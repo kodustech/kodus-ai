@@ -105,6 +105,8 @@ import {
 
 export const runtimeKeys = {
     all: ["runtime"] as const,
+    /** The plan's included compute; read again after a checkout. */
+    billing: () => ["runtime", "billing"] as const,
     orgEgress: () => ["runtime", "egress"] as const,
     runsAll: () => ["runtime", "runs"] as const,
     runs: (filter: {
@@ -978,7 +980,7 @@ export const useRuntimeSpeed = (windowDays: SpeedWindowDays, enabled = true) =>
 export const useRuntimeBillingSummary = () => {
     const { teamId } = useSelectedTeamId();
     return useQuery({
-        queryKey: [...runtimeKeys.all, "billing", teamId],
+        queryKey: [...runtimeKeys.billing(), teamId],
         queryFn: getRuntimeBillingSummary,
         retry: false,
         staleTime: 30_000,

@@ -27,8 +27,8 @@ export interface ResolvedSuite {
 }
 
 /**
- * Undefined when the recipe declares no suite: the feature is off for that environment. `origin` is the setup recipe's: only a
- * recipe the repository holds (`repository`, or none recorded) sets `shards` as a ceiling; an authored or inferred one gets the limit.
+ * Undefined when the recipe declares no suite: the feature is off for that environment. `origin` is the setup recipe's: committed and
+ * submitted recipes set the shard ceiling. Authored and inferred recipes get the suite limit.
  */
 export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: SetupRecipeOrigin } = {}): ResolvedSuite | undefined {
     const s = recipe.suite;
@@ -47,6 +47,7 @@ export function suiteConfigOf(recipe: Pick<Recipe, 'suite'>, opts: { origin?: Se
             // A recipe that names no artifact directory still keeps its runner's screenshots (never videos: e2e-suites.md section 13).
             ...artifactsOf(s),
             gate: s.gate,
+            ...(s.ciResult === 'tests' ? { ciTests: true } : {}),
             failFast: s.failFast,
         },
         specsGlob: s.specs,

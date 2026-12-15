@@ -90,6 +90,7 @@ type Seeded = { uuid: string; createdAt: string };
             pullRequestNumber?: number | null;
             reviewed?: boolean;
             uuid?: string;
+            data?: Record<string, unknown>;
         }): Promise<Seeded> => {
             const uuid = row.uuid ?? randomUUID();
             await dataSource.query(
@@ -105,6 +106,7 @@ type Seeded = { uuid: string; createdAt: string };
                         repository: {
                             name: row.repositoryId === REPO_WEB ? 'web' : 'api',
                         },
+                        ...row.data,
                     }),
                     row.pullRequestNumber === undefined
                         ? 1
@@ -771,6 +773,76 @@ type Seeded = { uuid: string; createdAt: string };
                     repositoryIds: [REPO_WEB],
                 });
             expect(otherRepository).toEqual([]);
+        });
+
+        it('finds the decision each PR stands on: the newest finished run that decided', async () => {
+            if (!canRun) return;
+
+            const approve = { kind: 'approve', reason: 'All met.' };
+            const hold = { kind: 'hold', reason: 'Target branch changed.' };
+            const run = (
+                number: number,
+                minutes: number,
+                status: string,
+                data?: Record<string, unknown>,
+                repositoryId = REPO_API,
+            ) =>
+                insertExecution({
+                    automation: reviewAutomation,
+                    createdAt: at(minutes),
+                    status,
+                    repositoryId,
+                    pullRequestNumber: number,
+                    data,
+                });
+
+            // 8801: a skipped run after the approval decided nothing.
+            await run(8801, 10, 'success', { approvalDecision: approve });
+            await run(8801, 11, 'skipped');
+            // 8802: the cron's re-check on a skipped run is a decision of its own.
+            await run(8802, 10, 'success', { approvalDecision: approve });
+            await run(8802, 11, 'skipped', { approvalRecheck: hold });
+            // 8803: a run still going has not decided.
+            await run(8803, 10, 'success', { approvalDecision: approve });
+            await run(8803, 11, 'in_progress', { approvalDecision: hold });
+            // 8804: a finished run that decided nothing (a custom agent) is passed over.
+            await run(8804, 10, 'partial_error', { approvalDecision: approve });
+            await run(8804, 11, 'success');
+            // 8805: no run ever decided. 8806: another repository, same number.
+            await run(8805, 10, 'skipped');
+            await run(8806, 10, 'success', { approvalDecision: approve });
+            await run(
+                8806,
+                11,
+                'success',
+                { approvalDecision: hold },
+                REPO_WEB,
+            );
+            // 8807: a stored value that is not an object does not count.
+            await run(8807, 10, 'success', { approvalDecision: null });
+
+            const found = await repository.findStandingApprovalDecisions({
+                organizationAndTeamData: { organizationId: org, teamId: team },
+                pullRequests: [8801, 8802, 8803, 8804, 8805, 8806, 8807].map(
+                    (pullRequestNumber) => ({
+                        repositoryId: REPO_API,
+                        pullRequestNumber,
+                    }),
+                ),
+            });
+            const byNumber = Object.fromEntries(
+                found.map((row) => [row.pullRequestNumber, row]),
+            );
+
+            expect(byNumber[8801].approvalDecision).toEqual(approve);
+            expect(byNumber[8802].approvalRecheck).toEqual(hold);
+            expect(byNumber[8803].approvalDecision).toEqual(approve);
+            expect(byNumber[8804].approvalDecision).toEqual(approve);
+            expect(byNumber[8805]).toBeUndefined();
+            expect(byNumber[8806].approvalDecision).toEqual(approve);
+            expect(byNumber[8807]).toBeUndefined();
+            // One row per PR, and the web repository's 8806 was not asked for.
+            expect(found).toHaveLength(5);
         });
     },
 );

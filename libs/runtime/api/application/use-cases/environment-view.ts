@@ -414,7 +414,8 @@ export class EnvironmentViewBuilder {
             this.buildCacheOf(env, ours),
             this.templateRetryOf(env),
         ]);
-        const storedRecipe = env.submittedRecipe?.content ?? ours?.recipe?.baseContent ?? ours?.recipe?.content;
+        const setupContent = ours?.recipe?.baseContent ?? ours?.recipe?.content;
+        const storedRecipe = env.submittedRecipe?.followDefaultBranch ? setupContent : env.submittedRecipe?.content ?? setupContent;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const state = effectiveState(env, ours);
@@ -426,7 +427,9 @@ export class EnvironmentViewBuilder {
             ...(env.submittedRecipe
                 ? {
                       recipe: {
-                          content: env.submittedRecipe.content,
+                          content: storedRecipe ?? '',
+                          ...(storedRecipe == null ? { contentUnavailable: true } : {}),
+                          ...(env.submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
                           ...(env.submittedRecipe.files?.length
                               ? { files: env.submittedRecipe.files.map((f) => ({ path: f.path, content: f.content })) }
                               : {}),

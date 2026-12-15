@@ -14,6 +14,7 @@ import {
     calculateCommentStartLine,
 } from '@libs/common/utils/comment-builder.utils';
 import { resolveAddedLineAnchor } from '@libs/common/utils/resolve-added-line-anchor';
+import { resolveGitlabRange } from '@libs/common/utils/gitlab-line-range';
 import { PlatformType } from '@libs/core/domain/enums';
 import {
     CodeReviewConfig,
@@ -34,6 +35,10 @@ import {
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
+import {
+    IPullRequestManagerService,
+    PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+} from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
 import { Inject, Injectable } from '@nestjs/common';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import { ICommit } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
@@ -55,8 +60,53 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
         @Inject(SUGGESTION_SERVICE_TOKEN)
         private readonly suggestionService: ISuggestionService,
+
+        @Inject(PULL_REQUEST_MANAGER_SERVICE_TOKEN)
+        private readonly pullRequestManagerService: IPullRequestManagerService,
     ) {
         super();
+    }
+
+    /**
+     * GitLab checks a range's line codes against the merge request's
+     * base-to-head diff. An incremental review without PR-wide settings never
+     * fetched that diff (`context.fullPrFiles`), so it is fetched here, once,
+     * and only when a GitLab note spans more than one line. If it cannot be
+     * read, the notes keep their single line.
+     */
+    private async fullDiffForGitlabRanges(
+        context: CodeReviewPipelineContext,
+        suggestions: Partial<CodeSuggestion>[],
+    ): Promise<FileChange[] | undefined> {
+        if (context.fullPrFiles) return context.fullPrFiles;
+        if (context.platformType !== PlatformType.GITLAB) return undefined;
+        if (
+            // A single line has no start line; only a range does.
+            !suggestions.some(
+                (suggestion) =>
+                    calculateCommentStartLine(suggestion) !== undefined,
+            )
+        )
+            return undefined;
+        try {
+            return await this.pullRequestManagerService.getChangedFilesMetadata(
+                context.organizationAndTeamData,
+                context.repository,
+                context.pullRequest,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the merge request diff; GitLab notes keep a single line',
+                context: this.stageName,
+                error,
+                metadata: {
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    prNumber: context.pullRequest?.number,
+                },
+            });
+            return undefined;
+        }
     }
 
     protected async executeStage(
@@ -337,6 +387,10 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                 platformType,
                 (error) => promptReplyErrors.push(error),
                 pullRequest?.head?.sha,
+                await this.fullDiffForGitlabRanges(
+                    context,
+                    sortedPrioritizedSuggestions,
+                ),
             );
 
         // Save pull request suggestions — comments already posted at this point
@@ -419,6 +473,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
         platformType?: PlatformType,
         onPromptReplyError?: (error: Error) => void,
         reviewedCommit?: string,
+        fullPrFiles?: FileChange[],
     ) {
         try {
             // Skip suggestions pointing at files deleted in this PR — posting
@@ -446,11 +501,19 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
             const patchByFile = new Map(
                 changedFiles.map((file) => [file.filename, file.patch]),
             );
+            // GitLab checks a range's line codes against the merge request's
+            // base-to-head diff, not the diff since the last reviewed commit
+            // that `changedFiles` holds on an incremental review. Without the
+            // full diff the note keeps its single line.
+            const fullPatchByFile = new Map(
+                (fullPrFiles ?? []).map((file) => [file.filename, file.patch]),
+            );
 
             const lineComments: Comment[] = [];
             for (const suggestion of candidateSuggestions) {
                 let startLine = calculateCommentStartLine(suggestion);
                 let line = calculateCommentEndLine(suggestion);
+                let gitlabRange: Comment['gitlabRange'];
 
                 if (isGitlab && typeof line === 'number') {
                     const patch = patchByFile.get(suggestion.relevantFile);
@@ -489,6 +552,13 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
 
                         startLine = anchor.startLine;
                         line = anchor.line;
+                        // The note cannot be pinned to the defect when the
+                        // range's ends are all GitLab takes, so it highlights
+                        // the range, as GitHub and Azure do.
+                        gitlabRange = resolveGitlabRange(
+                            fullPatchByFile.get(suggestion.relevantFile) ?? '',
+                            { startLine, line },
+                        );
                     }
                 }
 
@@ -506,6 +576,7 @@ export class CreateFileCommentsStage extends BasePipelineStage<CodeReviewPipelin
                     line,
                     side: 'RIGHT',
                     suggestion,
+                    ...(gitlabRange && { gitlabRange }),
                 });
             }
 

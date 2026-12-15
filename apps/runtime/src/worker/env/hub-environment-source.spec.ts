@@ -126,6 +126,83 @@ describe('HubEnvironmentClient with a source ticket', () => {
         expect(calls).toHaveLength(0);
     });
 
+    describe('an expired ticket on a Run with refreshTokens (it waited for room past the ticket\'s hour)', () => {
+        const FRESH = `${SOURCE_TICKET_PREFIX}fresh-fields-of-the-ticket`;
+        /** Expired for every ticket but FRESH. */
+        class ExpiringStager extends FakeStager {
+            override async stage(input: SourceStageInput): Promise<SourceStageOutcome> {
+                if (input.ticket !== FRESH) {
+                    this.staged.push(input);
+                    return { failed: 'the source ticket expired before it was redeemed', signature: 'source_expired' };
+                }
+                return super.stage(input);
+            }
+        }
+        const withRefresh = (calls: Call[], sources: SourceStager, refreshTokens: () => Promise<any>) =>
+            new HubEnvironmentClient(hub(calls), secrets, {
+                correlationId: 'corr',
+                organizationId: 'org-a',
+                runId: 'run-1',
+                repo,
+                repositoryId: 'r-app',
+                sealedRepoToken: seal(TICKET),
+                tokenBinding: 'run-1',
+                imageId: 'img',
+                expose: [],
+                sources,
+                refreshTokens,
+            });
+
+        it('asks for new tokens once, stages again with them, and sends the claim', async () => {
+            const calls: Call[] = [];
+            const sources = new ExpiringStager();
+            const refreshTokens = jest.fn(async () => ({ sealedRepoToken: seal(FRESH), sealedPrRepoToken: seal(FRESH) }));
+            const out = await withRefresh(calls, sources, refreshTokens).acquire(acquire);
+            expect(refreshTokens).toHaveBeenCalledTimes(1);
+            expect(sources.staged.map((s) => s.ticket)).toEqual([TICKET, FRESH]);
+            expect(out).not.toMatchObject({ status: 'blocked' });
+            expect(calls).toHaveLength(1);
+            expect(calls[0].body).toMatchObject({ repoSource: { kind: 'hub', sha256: DIGEST } });
+            expect(JSON.stringify(calls[0].body)).not.toContain(FRESH);
+        });
+
+        it('the PR side then stages with its own fresh token, without asking again', async () => {
+            const calls: Call[] = [];
+            const sources = new ExpiringStager();
+            const refreshTokens = jest.fn(async () => ({ sealedRepoToken: seal(FRESH), sealedPrRepoToken: seal(FRESH) }));
+            const c = withRefresh(calls, sources, refreshTokens);
+            await c.acquire(acquire);
+            await c.acquire({ ...acquire, ref: { side: 'pr', sha: C }, idempotencyKey: 'run-1:pr:1' });
+            expect(refreshTokens).toHaveBeenCalledTimes(1);
+            expect(sources.staged.map((s) => s.ticket)).toEqual([TICKET, FRESH, FRESH]);
+            expect(calls).toHaveLength(2);
+        });
+
+        it('no fresh tokens to be had: blocked source_expired as before, nothing reserved or sent', async () => {
+            const calls: Call[] = [];
+            const out = await withRefresh(calls, new ExpiringStager(), async () => null).acquire(acquire);
+            expect(out).toMatchObject({ status: 'blocked', blockers: [{ kind: 'platform', signature: 'source_expired' }] });
+            expect(calls).toHaveLength(0);
+        });
+
+        it('a ticket that is still refused after new tokens: asked at most twice in all, then blocked', async () => {
+            const calls: Call[] = [];
+            const refreshTokens = jest.fn(async () => ({ sealedRepoToken: seal(TICKET) }));
+            const c = withRefresh(calls, new ExpiringStager(), refreshTokens);
+            for (let i = 0; i < 3; i++) expect(await c.acquire(acquire)).toMatchObject({ status: 'blocked', blockers: [{ signature: 'source_expired' }] });
+            expect(refreshTokens).toHaveBeenCalledTimes(2);
+            expect(calls).toHaveLength(0);
+        });
+
+        it('a refusal that is not an expiry never asks for new tokens', async () => {
+            const calls: Call[] = [];
+            const refreshTokens = jest.fn(async () => null);
+            const out = await withRefresh(calls, new FakeStager({ failed: 'the product refused the source ticket (not valid)', signature: 'source_unavailable' }), refreshTokens).acquire(acquire);
+            expect(out).toMatchObject({ status: 'blocked', blockers: [{ signature: 'source_unavailable' }] });
+            expect(refreshTokens).not.toHaveBeenCalled();
+        });
+    });
+
     it('a forge token goes as before, with nothing staged', async () => {
         const calls: Call[] = [];
         const sources = new FakeStager();

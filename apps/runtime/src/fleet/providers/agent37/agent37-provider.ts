@@ -30,6 +30,8 @@ const SIZES: Record<string, { cpu: number; memoryGb: number; usdPerHour: number 
     '4x32': { cpu: 4, memoryGb: 32, usdPerHour: 0.0877 },
     '8x64': { cpu: 8, memoryGb: 64, usdPerHour: 0.1753 },
 };
+/** https://www.agent37.com/pricing lists compute separately from disk: performance is 4x the default rate, vm 2.5x. */
+const TYPE_RATE: Record<string, number> = { vm: 1, performance: 4 / 2.5 };
 /** Disk: $0.09 per GB per month. */
 const DISK_USD_PER_GB_HOUR = 0.09 / 730;
 
@@ -63,6 +65,8 @@ export interface Agent37ProviderOptions {
     apiKey: string;
     /** This installation's tag: list finds its hosts by it, destroy refuses any other. */
     installation: string;
+    /** Hosts every host with a network policy opens: the platform's own endpoints (RUNTIME_FLEET_HOST_ALLOW). */
+    platformHosts?: readonly string[];
     fetch?: typeof fetch;
     timeoutMs?: number;
 }
@@ -70,10 +74,15 @@ export interface Agent37ProviderOptions {
 type Instance = { id: string; name?: string | null; status: string; metadata?: Record<string, string> | null; resources?: { memory?: number } | null; status_reason?: string | null; past_due?: boolean };
 type Agent37Class = Extract<HostClass, { provider: 'agent37' }>['agent37'];
 
-/** The host's agent37 network policy: the class's entries plus the claim hosts, each once, lowercased; over agent37's limit is refused, never sent open or cut. */
-export function networkOf(c: Agent37Class, egressHosts: readonly string[] | undefined): { allow: string[] } | 'allow-all' {
+/**
+ * The host's agent37 network policy: the class's entries, the platform's own hosts (the evidence bucket a cell
+ * uploads to: RUNTIME_FLEET_HOST_ALLOW) and the claim hosts, each once, lowercased; over agent37's limit is refused,
+ * never sent open or cut. The platform hosts come from the fleet's config, not the pool, so re-applying a pool file
+ * that forgot them cannot cut the uploads off.
+ */
+export function networkOf(c: Agent37Class, egressHosts: readonly string[] | undefined, platformHosts: readonly string[] = []): { allow: string[] } | 'allow-all' {
     if (!c.network) return 'allow-all';
-    const allow = [...new Set([...c.network.allow, ...(egressHosts ?? [])].map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
+    const allow = [...new Set([...c.network.allow, ...platformHosts, ...(egressHosts ?? [])].map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean))];
     if (allow.length > AGENT37_ALLOW_MAX) throw new ProviderError('invalid_class', 'network_policy_too_long');
     return { allow };
 }
@@ -92,7 +101,8 @@ export class Agent37HostProvider implements HostProvider {
     describe(cls: HostClass): HostClassFacts {
         const c = classOf(cls);
         const s = SIZES[c.size];
-        return { vcpu: s.cpu, memoryMb: s.memoryGb * 1024, diskGb: c.diskGb, usdPerHour: Math.round((s.usdPerHour + c.diskGb * DISK_USD_PER_GB_HOUR) * 10_000) / 10_000 };
+        const compute = s.usdPerHour * TYPE_RATE[c.type];
+        return { vcpu: s.cpu, memoryMb: s.memoryGb * 1024, diskGb: c.diskGb, usdPerHour: Math.round((compute + c.diskGb * DISK_USD_PER_GB_HOUR) * 10_000) / 10_000 };
     }
 
     /** agent37's only start limit is the memory awake at once (GET /v1/billing memory_limit_gb), and a past-due wallet. */
@@ -133,13 +143,13 @@ export class Agent37HostProvider implements HostProvider {
         const s = SIZES[c.size];
         const body = {
             template,
-            type: 'vm',
+            type: c.type,
             region: c.region,
             resources: { cpu: s.cpu, memory: s.memoryGb, disk: c.diskGb },
             name: `kodus-${req.hostId}`.slice(0, 63),
             metadata: { [META.installation]: req.tags.installation, [META.pool]: req.tags.pool, [META.host]: req.tags.host },
             ...(req.bootstrap ? { env: enrollEnv(req.bootstrap) } : {}),
-            network: networkOf(c, req.egressHosts),
+            network: networkOf(c, req.egressHosts, this.opts.platformHosts),
             // The dead-man: asleep once nobody extended it for the ttl, deleted by agent37 after deleteAfterSleepSeconds asleep.
             auto_sleep: true,
             idle_timeout_seconds: c.ttlSeconds,

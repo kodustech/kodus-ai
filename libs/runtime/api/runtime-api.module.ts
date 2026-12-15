@@ -85,6 +85,7 @@ import { RUNTIME_PULL_REQUEST_RUNS_READER } from './domain/pull-request-runs';
 import { PgPullRequestRunsReader } from './infrastructure/pg-pull-request-runs.reader';
 import { RuntimeLlmGatewayUseCase } from './application/use-cases/llm-gateway.use-case';
 import { RuntimeRecipeAuthorUseCase } from './application/use-cases/recipe-author.use-case';
+import { RuntimeRunRepoTokensUseCase } from './application/use-cases/run-repo-tokens.use-case';
 import { RuntimeSetupRepoTokensUseCase } from './application/use-cases/setup-repo-tokens.use-case';
 import { RuntimeSourceTarballUseCase } from './application/use-cases/source-tarball.use-case';
 import { RUNTIME_RECIPE_AUTHOR_RECEIPTS, RUNTIME_SETUP_CALL_COUNTER } from './domain/setup-calls';
@@ -316,6 +317,7 @@ const useCases = [
     RuntimeLlmGatewayUseCase,
     RuntimeRecipeAuthorUseCase,
     RuntimeSetupRepoTokensUseCase,
+    RuntimeRunRepoTokensUseCase,
     RuntimeSourceTarballUseCase,
     RuntimeTestPlannerUseCase,
     RuntimeModelTurnGatewayUseCase,

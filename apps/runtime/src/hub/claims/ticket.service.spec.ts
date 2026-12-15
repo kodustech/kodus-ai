@@ -124,6 +124,13 @@ describe('TicketService', () => {
         expect(await f.service.reserve('cell', { ...wire, size: { memoryMb: 1024, cpus: 2 } })).toMatchObject({ status: 'refused', reason: 'owner_changed' });
     });
 
+    it('refuses another organization’s suite host before pinning memory', async () => {
+        const f = fixture();
+        f.session.boundKey = 'suite:other/suite-1/0';
+        expect(await f.service.reserve('cell', request)).toEqual({ status: 'refused', reason: 'unavailable', retryable: true });
+        expect(f.directory.pin).not.toHaveBeenCalled();
+    });
+
     it('never reserves on a cell whose isolation is below the minimum asked: refused for good, not owner_changed', async () => {
         const f = fixture();
         f.session.isolation = 'sandboxed-container';

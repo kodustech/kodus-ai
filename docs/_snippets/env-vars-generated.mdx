@@ -109,6 +109,7 @@
 | `API_JWT_REFRESH_SECRET` | ✅ | secret | ⚙️ Both | JWT refresh token signing secret. Read by libs/core/infrastructure/config/ loaders/jwt.config.loader.ts. Note: name is API_JWT_REFRESH_SECRET (with underscore). The legacy name API_JWT_REFRESHSECRET (without underscore) was a typo and is no longer read by code. |
 | `API_JWT_REFRESH_EXPIRES_IN` | – | string | ⚙️ Both | Cloud uses long-lived refresh (365d); self-hosted hardens to 7d. Override either side here without touching the other. |
 | `API_JWT_PRIVATE_KEY` | – | secret | ☁️ Cloud | RSA private key (PEM) used to sign RS256 tokens for integrated products (e.g. kodus-helpdesk cloud SSO). Newlines must be escaped as \\n in the env value. The matching public key is configured in the consuming service. |
+| `API_SIGNUP_INVITE_ONLY` | – | boolean | 🏠 Self-hosted | Invite-only sign-up. When true, once the instance has its first account, nobody gets in without an invitation or the organization's SSO: sign-up with email and password or an OAuth provider is refused, and so is joining an organization by email domain (auto-join). |
 | `API_CRYPTO_KEY` | ✅ | secret | ⚙️ Both | Symmetric key for column-level encryption (DB). |
 
 ## LLM providers
@@ -646,3 +647,4 @@
 | `RUNTIME_WORKER_TLS_CERT` | – | string | Kody Runtime | worker OU=worker client certificate (fleet: its own client certificate). Type and default: file path (PEM). Read by: worker, fleet. Must set: yes in production. Defined in `apps/runtime/src/shared/config.ts:318`; docs/runtime/knobs.md. |
 | `RUNTIME_WORKER_TLS_KEY` | – | secret | Kody Runtime | worker client key. Type and default: file path (secret, never log). Read by: worker, fleet. Must set: yes in production. Defined in `apps/runtime/src/shared/config.ts:319`; docs/runtime/knobs.md. |
 | `API_RUNTIME_ASKED_RUNS_PER_PR_DAY` | – | number | ⚙️ Both | Runs asked by hand (the kody runtime comment, Run again, Run on this PR) on one PR and environment in 24 h; the proof --all comment never counts against it. Type and default: int 1..10000, 100; out of range or not a number is the default. Read by: API (PR trigger). Must set: tune. Defined in `libs/runtime/api/infrastructure/runtime-api.config.ts:96`; docs/runtime/knobs.md. |
+| `RUNTIME_FLEET_HOST_ALLOW` | – | string | Kody Runtime | Hosts every Runtime host with a network policy opens, comma separated (e.g. the evidence bucket virtual-hosted name). Empty: only the pool egress list. |

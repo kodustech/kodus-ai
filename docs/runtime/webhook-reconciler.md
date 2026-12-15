@@ -21,8 +21,27 @@ migration `CreateRuntimeReconciledHeads2026111500000000` (product Postgres).
   `INSERT … ON CONFLICT` statement).
 - A head with any Run in that environment is left alone, whatever the Run's state: a Run superseded, stopped or
   cancelled with its PR is never started again.
-- Only environments that run without anyone asking: the primary's mode is `rules` and its setup is active. Members
-  that trigger are listed with their environment. `on_request` and `off` repositories are never read.
+- An active primary with `suiteCi: true` explicitly set may have a missing CI suite even when its Proof already ran.
+  In `on_request` mode, an explicit suite switch also enables suite recovery without a Proof. Only the primary is listed.
+  The reconciler never requests an on-demand Proof or starts a member repository through that switch.
+  After the grace period the reconciler checks for the deterministic suite id in the same organization. Any suite state
+  counts. A failed read, a cancelled or superseded Proof, and a changed head all prevent recovery. Only the suite is
+  requested, under a separate ledger key (`suite:<suiteRunId>` in the head column), with the same attempt and tick limits.
+  The deployment-wide suite default alone does not opt an environment into recovery. The PR must have been updated since
+  the environment was last saved. Unit and database tests cover this path. Live recovery remains to be verified.
+- A late webhook reads the current head and checks the suite id in the same organization. If that run already exists,
+  the requester returns `already_requested` before reading the diff, issuing download tokens or writing another command.
+  A new manual request has its own id. If the lookup fails on a webhook or two events race before the run is stored,
+  DBOS deduplicates the commands by workflow id. A failed lookup during reconciliation still defers recovery.
+- Each worker interleaves automatic Proof and suite-only repositories and keeps a separate position for each list.
+  Each position advances only through consecutive processed rows. An interrupted target stays eligible for the next
+  tick. A PR list interrupted by a limit resumes at the first unhandled PR number and wraps to the beginning.
+  The reconciler pins the unique Git connection for the listing. An ambiguous installation defers the read,
+  and a change of connection or a worker restart discards the corresponding progress.
+  The ledger still guards repeat deliveries. For a shared primary, recovery follows the single CI target chosen for
+  normal pushes and requires its explicit opt-in. It does not fan out to every environment.
+- Automatic Proof recovery requires `rules` mode and an active setup. Members that trigger are listed with their
+  environment. An `off` settings row never enrolls the repository. A regular `on_request` row without suite opt-in stays idle.
 - A PR not updated within the window (default 24 h) is left alone. The listing's `updatedAt` is the PR's last change of
   any kind, never earlier than its head's push, so such a head is older than the window. The floor is also the
   settings row's last save and the setup's activation: a PR last updated before the mode or the environment was on

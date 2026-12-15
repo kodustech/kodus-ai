@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import { createLogger } from '@libs/core/log/logger';
@@ -216,6 +217,23 @@ const riskHoldCleared = (
     reviewedDecision?.heldBy === 'risk' &&
     current?.status === 'assessed' &&
     !current.riskIdentified;
+
+/**
+ * The same value with each model justification (`rationale`) reduced to
+ * whether there is one: a reword compares equal, but a missing justification
+ * that appears (or goes away) is a change the card shows.
+ */
+function withRationalePresence<T>(value: T): T {
+    return JSON.parse(
+        JSON.stringify(value ?? null, (key, v) =>
+            key === 'rationale'
+                ? v === NO_RATIONALE_FROM_MODEL
+                    ? 'none'
+                    : Boolean(v) || undefined
+                : v,
+        ),
+    );
+}
 
 @Injectable()
 export class CheckIfPRCanBeApprovedCronProvider {
@@ -872,6 +890,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     this.postConditionalApprovalReason(
                                                         {
                                                             organizationAndTeamData,
+                                                            teamAutomationId:
+                                                                teamAutomation.uuid,
                                                             repository: {
                                                                 id: repository.id,
                                                                 name: repository.name,
@@ -1033,6 +1053,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                 await this.postConditionalApprovalReason(
                                                     {
                                                         organizationAndTeamData,
+                                                        teamAutomationId:
+                                                            teamAutomation.uuid,
                                                         repository: {
                                                             id: repository.id,
                                                             name: repository.name,
@@ -1082,6 +1104,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                             await this.postConditionalApprovalReason(
                                                 {
                                                     organizationAndTeamData,
+                                                    teamAutomationId:
+                                                        teamAutomation.uuid,
                                                     repository: {
                                                         id: repository.id,
                                                         name: repository.name,
@@ -1403,6 +1427,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } = input;
         const request = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: pr.repository,
             prNumber: pr.number,
         };
@@ -1492,6 +1517,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         repositoryId: pr.repository.id,
                     },
                 );
+            // A skipped or failed newest run is judged too, so the card and the
+            // list say what the comment says. Never a run still in progress:
+            // the pipeline writes that run's own data.
+            if (
+                latest &&
+                latest.status !== AutomationStatus.PENDING &&
+                latest.status !== AutomationStatus.IN_PROGRESS
+            )
+                judged = latest;
             if (!latest || !reviewExecutionAllowsApproval(latest))
                 return hold('The latest review did not complete.');
             const data = latest.dataExecution;
@@ -1522,10 +1556,20 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             if (
                 live.head.sha !== reviewed.reviewedHeadSha ||
-                live.base.sha !== reviewed.reviewedBaseSha ||
-                this.getLastAnalyzedCommitSha(data.lastAnalyzedCommit) !==
-                    reviewed.reviewedHeadSha
+                live.base.sha !== reviewed.reviewedBaseSha
             )
+                return hold('The PR changed after it was reviewed.');
+            // The review stored its decision but never recorded the commit it
+            // analyzed (finalizing failed): the PR did not change, the review
+            // did not complete.
+            const analyzedSha = this.getLastAnalyzedCommitSha(
+                data.lastAnalyzedCommit,
+            );
+            if (!analyzedSha)
+                return hold(
+                    'Run a complete PR review before automatic approval.',
+                );
+            if (analyzedSha !== reviewed.reviewedHeadSha)
                 return hold('The PR changed after it was reviewed.');
             if (summary.prFindings > 0)
                 return hold(
@@ -1611,7 +1655,13 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     heavy: data.heavy,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
-            if (Object.keys(eligibility).length) {
+            if (
+                Object.keys(eligibility).length &&
+                !isDeepStrictEqual(
+                    withRationalePresence(data.approvalPolicyEligibility),
+                    withRationalePresence(eligibility),
+                )
+            ) {
                 data.approvalPolicyEligibility = eligibility;
                 await this.automationExecutionService.update(
                     { uuid: latest.uuid },
@@ -1760,6 +1810,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             await this.postConditionalApprovalReason(
                 {
                     organizationAndTeamData,
+                    teamAutomationId,
                     repository: pr.repository,
                     prNumber: pr.number,
                 },
@@ -1781,6 +1832,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
         const codeManagementRequestData = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: {
                 id: repository?.id,
                 name: repository?.name,
@@ -2593,8 +2645,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
         execution: { uuid?: string; dataExecution?: any } | null | undefined,
         decision: ApprovalDecision,
     ): Promise<void> {
-        const data = execution?.dataExecution;
-        if (!execution?.uuid || !data) return;
+        if (!execution?.uuid) return;
+        // A skipped run may have stored no data at all.
+        const data = (execution.dataExecution ??= {});
         // Through JSON, so what is compared is what the database stores.
         const next = JSON.parse(
             JSON.stringify({
@@ -2603,11 +2656,26 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 matchedPolicy: decision.matchedPolicy,
                 heldBy: decision.heldBy,
                 requiresHumanApproval: decision.requiresHumanApproval,
+                // What the verdict was reached on: a changed PR or policy
+                // refreshes the stored justification even when the verdict
+                // stays the same.
+                reviewedHeadSha: decision.reviewedHeadSha,
+                reviewedBaseSha: decision.reviewedBaseSha,
+                reviewedMetadataKey: decision.reviewedMetadataKey,
                 policies: decision.policies,
             }),
         );
         const { decidedAt: _decidedAt, ...stored } = data.approvalRecheck ?? {};
-        if (data.approvalRecheck && isDeepStrictEqual(stored, next)) return;
+        // The model words an "insufficient-context" justification differently
+        // on every pass: the verdict is what decides whether to rewrite.
+        if (
+            data.approvalRecheck &&
+            isDeepStrictEqual(
+                withRationalePresence(stored),
+                withRationalePresence(next),
+            )
+        )
+            return;
         try {
             data.approvalRecheck = {
                 ...next,
@@ -2631,6 +2699,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { id: string; name: string };
             prNumber: number;
+            teamAutomationId?: string;
         },
         platformType: PlatformType,
         decision: ApprovalDecision,
@@ -2723,6 +2792,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
             await this.recordApprovalReasonDelivery(request, null, guard);
+            await this.recordDeliveredNote(request, decision);
         } catch (error) {
             this.logger.warn({
                 message: 'Could not post conditional approval reason',
@@ -2754,6 +2824,75 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 },
                 guard,
             );
+        }
+    }
+
+    /**
+     * The comment now says this, so the PR page and the list must too: they
+     * read the newest finished run's decision. Every note the check posts
+     * passes through here, so none can leave the stored decision behind. The
+     * write is a no-op when that run already holds the same decision.
+     */
+    private async recordDeliveredNote(
+        request: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: { id: string; name: string };
+            prNumber: number;
+            teamAutomationId?: string;
+        },
+        decision: ApprovalDecision,
+    ): Promise<void> {
+        if (!request.teamAutomationId) return;
+        try {
+            const latest =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        teamAutomation: { uuid: request.teamAutomationId },
+                        pullRequestNumber: request.prNumber,
+                        repositoryId: request.repository.id,
+                    },
+                );
+            if (
+                !latest ||
+                latest.status === AutomationStatus.PENDING ||
+                latest.status === AutomationStatus.IN_PROGRESS
+            )
+                return;
+            if (decision.kind === 'hold') {
+                // Holds written before the approval gates (changed-file
+                // lookup, missing head, settings) say nothing about an
+                // approval that already stands, and a run that never decided
+                // belongs to a repo where automatic approval is off: the
+                // note stays a comment, it must not become a badge.
+                const data = latest.dataExecution as any;
+                if (!data?.approvalDecision && !data?.approvalRecheck) return;
+                const status = await runWithBoundedTimeout(
+                    this.codeManagementService.getReviewStatusByPullRequest(
+                        request,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval status before recording a hold',
+                );
+                // GitLab, Azure, Bitbucket and Forgejo return null when the
+                // read fails (a 429 on the same call that just failed), so an
+                // unknown status is not proof that nothing is approved.
+                if (
+                    status == null ||
+                    status === PullRequestReviewState.APPROVED
+                )
+                    return;
+            }
+            await this.recordRecheck(latest, decision);
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the approval note on the run',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+                metadata: {
+                    repositoryId: request.repository.id,
+                    prNumber: request.prNumber,
+                },
+            });
         }
     }
 

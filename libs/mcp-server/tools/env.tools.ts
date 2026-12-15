@@ -253,7 +253,7 @@ export const ENV_TOOLS: EnvToolDefinition[] = [
     {
         name: 'env_recipe_submit',
         description:
-            "Send the recipe the developer's agent wrote: Kodus keeps it for the environment and sets it up from zero on a clean machine. It boots while the default branch has no recipe (a committed one always wins); Kody never rewrites it. Answers the `setupKey`: follow with env_status until its `setupKey` is this one and its state is `active` or `blocked`; when blocked, env_blockers has the evidence to fix it and send again. Once it boots, commit it in a pull request. Needs env:fix.",
+            "Send the recipe the developer's agent wrote: Kodus keeps it for the environment and sets it up from zero on a clean machine. This replaces the saved recipe and build files. Submit the full bundle again after editing it. Answers the `setupKey`: follow with env_status until its `setupKey` is this one and its state is `active` or `blocked`; when blocked, env_blockers has the evidence to fix it and send again. Needs env:fix.",
         inputSchema: {
             ...target,
             recipe: z.string().max(65_536).describe('The recipe text, version 1.'),

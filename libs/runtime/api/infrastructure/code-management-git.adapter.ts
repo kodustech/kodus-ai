@@ -198,7 +198,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * cut is said (`truncated`), never hidden: the Run is then partly tested.
      */
     async getPullRequestDiff(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string; baseSha?: string },
     ): Promise<PullRequestDiff> {
         const raw: Array<{ filename?: unknown; patch?: unknown; status?: unknown; previous_filename?: unknown }> =
             (await this.codeManagement.getFilesByPullRequestId({
@@ -206,6 +206,7 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
                 repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) },
                 prNumber: input.prNumber,
                 headSha: input.headSha,
+                ...(input.baseSha ? { baseSha: input.baseSha } : {}),
             })) ?? [];
         const named = raw.filter((f) => typeof f?.filename === 'string' && f.filename.length > 0);
         // Before any cut, and with the old name of a rename: the worker tells a PR that moves or edits the recipe (S-19).
@@ -331,10 +332,10 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
      * failed reads as empty (the platform services log and return []), so the
      * reconciler then hands nothing.
      */
-    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<OpenPullRequestSummary[]> {
+    async listOpenPullRequests(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string }): Promise<OpenPullRequestSummary[]> {
         const prs =
             (await this.codeManagement.getPullRequests({
-                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+                organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId, ...(input.integrationId ? { integrationId: input.integrationId } : {}) },
                 // Every platform service finds the repository by id; Forgejo reads owner/repo from the name.
                 repository: { id: input.repositoryId, name: input.repositoryName },
                 filters: { state: PullRequestState.OPENED },

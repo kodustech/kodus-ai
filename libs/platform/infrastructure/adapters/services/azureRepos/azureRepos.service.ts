@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
@@ -4171,11 +4172,13 @@ export class AzureReposService implements Omit<
     }
 
     async countReactions(params: {
+        summaryIds?: (number | string)[];
         comments: any[];
         pr: any;
     }): Promise<any[] | null> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
 
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
@@ -4183,7 +4186,7 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) && (comment.replies.length > 0 || summaryIds.has(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -4238,7 +4241,7 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter((comment) => comment.totalReactions > 0 || summaryIds.has(comment.threadId))
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -6317,6 +6320,9 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
 
@@ -6341,6 +6347,7 @@ export class AzureReposService implements Omit<
                     token: authDetails.token,
                     projectId,
                     repositoryId: repository.id,
+                    ...(params.includeAgentLabels && { includeAgentLabels: true }),
                     prId: prNumber,
                 });
 
@@ -6362,8 +6369,10 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
+            if (params.includeAgentLabels) pr.labels = pullRequest.agentLabels;
             return pr;
         } catch (error) {
+            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error getting pull request details for #${prNumber} in repository ${repository.name}`,
                 context: this.getPullRequest.name,

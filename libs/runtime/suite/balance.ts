@@ -45,6 +45,12 @@ export const SHARD_START_KEY = ':shard-start';
  * the shard's host, or the pull of the shared PR image, and the app's boot). Like the start, a shard pays it once.
  */
 export const SHARD_CLAIM_KEY = ':shard-claim';
+/**
+ * The row that holds an environment's measured start of a later pull: from a shard taking its second or later pull to that pull's
+ * first results, less what they reported. The app is up by then, so it is the runner's own start; `pullSize` splits a share only
+ * when it is cheap.
+ */
+export const PULL_START_KEY = ':pull-start';
 
 const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 

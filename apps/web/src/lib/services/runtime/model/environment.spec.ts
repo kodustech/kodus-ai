@@ -135,6 +135,55 @@ describe("environmentStatus (screens 2 to 4)", () => {
         });
     });
 
+    // QA: four setups that never got a machine read "Boot failed: a host of pool … is starting for this Run".
+    it("blocked after waiting the whole wait for a machine: says no machine was free, not a failed boot", () => {
+        const waited = setup({
+            state: "blocked",
+            blockers: [
+                {
+                    kind: "resources",
+                    signature: "no_capacity",
+                    message: "no machine was free for 30 min, the setup's whole wait for one; nothing booted and the repository is not the cause (last answer: a host of pool p is starting for this claim; the claim was not started yet)",
+                    at,
+                },
+            ],
+        });
+        expect(environmentStatus({ state: "blocked", setup: waited })).toMatchObject({
+            label: "No machine free",
+            tone: "warning",
+            detail: expect.stringContaining("your repository is not the cause"),
+        });
+        expect(
+            environmentNextStep({ environmentId: "env-1", state: "blocked", setup: waited } as any),
+        ).toMatchObject({ tone: "warning", title: "No machine free", action: { kind: "setup" } });
+    });
+
+    // QA: a setup queued 27 min behind the account's only host showed "Setting up" the whole time.
+    it("a setup whose boot only waits for a machine says so; once the cell moves past room, it is setting up", () => {
+        const progress = (phases: Array<{ phase: string; state: "started" | "done" }>) => ({
+            phases: phases.map((p) => ({ ...p, at })),
+            lines: [],
+            updatedAt: at,
+        });
+        const waiting = setup({ state: "setting_up", progress: progress([{ phase: "capacity", state: "started" }]) });
+        expect(environmentStatus({ state: "setting_up", setup: waiting })).toMatchObject({
+            label: "Waiting for a machine",
+            tone: "info",
+        });
+        expect(
+            environmentNextStep({ environmentId: "env-1", state: "setting_up", setup: waiting } as any),
+        ).toMatchObject({ tone: "info", title: "Waiting for a machine" });
+        const booting = setup({
+            state: "setting_up",
+            progress: progress([
+                { phase: "capacity", state: "started" },
+                { phase: "build", state: "started" },
+            ]),
+        });
+        expect(environmentStatus({ state: "setting_up", setup: booting })).toMatchObject({ label: "Setting up" });
+        expect(environmentStatus({ state: "setting_up", setup: setup({ state: "setting_up" }) })).toMatchObject({ label: "Setting up" });
+    });
+
     it("an active product row without any setup was never set up", () => {
         expect(environmentStatus({ state: "active" })).toMatchObject({
             label: "Not set up",
@@ -294,6 +343,19 @@ describe("environment timings", () => {
             }),
         ).toBe(108_000);
         expect(environmentBootMs({})).toBeUndefined();
+    });
+
+    it("boot time leaves out the time the boot step waited for a machine", () => {
+        expect(
+            environmentBootMs({
+                setup: setup({
+                    steps: [
+                        { name: "boot", state: "done", startedAt: at, durationMs: 1_642_000, capacityWaitMs: 1_630_000 },
+                        { name: "ready", state: "done", startedAt: at, durationMs: 8_000 },
+                    ],
+                }),
+            }),
+        ).toBe(20_000);
     });
 
     it("setup time runs from the request to the end", () => {
@@ -572,13 +634,18 @@ describe("environmentNextStep after a setup the recipe Kody wrote never had its 
 
     it.each([
         ["Kodus's platform", { kind: "platform", signature: "setup:ClaimLeaseUnavailableError", message: "the claim lease was lost" }],
-        ["no room on a cell", { kind: "resources", signature: "no_capacity", message: "no cell had room" }],
         ["a size no cell grants", { kind: "resources", signature: "size_unavailable", message: "no cell grants this size" }],
     ])("%s never says Kody rewrites the recipe", (_name, blocker) => {
         const step = blockedWith(blocker);
         expect(step).toMatchObject({ tone: "warning", title: "The setup stopped before the setup file could boot", action: { kind: "setup" } });
         expect(step.detail).not.toMatch(/rewrites/);
         expect(step.detail).toContain(blocker.message);
+    });
+
+    it("no machine free for the whole wait says so, and never says Kody rewrites the recipe", () => {
+        const step = blockedWith({ kind: "resources", signature: "no_capacity", message: "no cell had room" });
+        expect(step).toMatchObject({ tone: "warning", title: "No machine free", action: { kind: "setup" } });
+        expect(step.detail).not.toMatch(/rewrites/);
     });
 });
 

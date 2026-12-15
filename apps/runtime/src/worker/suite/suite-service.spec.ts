@@ -1,3 +1,5 @@
+import { suitePublishKey, type RuntimeSuitePublishRequested } from '@libs/runtime/run';
+import { SuitePublisher } from './suite-publisher';
 import { LIST_HOST_SHARD } from './spec-lister';
 import type { AcquireRequest, ExecRequest } from '@libs/runtime/environment';
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
@@ -86,7 +88,7 @@ function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: s
         ...(over.maps ? { maps: over.maps } : over.map ? { maps: { newest: async () => over.map, record: async () => ({ stored: true }) } } : {}),
         ...(over.publisher ? { publisher: { started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
     };
-    return { service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
+    return { deps, service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
 }
 
 describe('running a suite as a workflow', () => {
@@ -329,6 +331,63 @@ describe('running a suite as a workflow', () => {
         expect(w.cell.acquires).toEqual([]);
     });
 
+    it.each([false, true])('keeps a pre-existing failure red in tests mode and retries a failed publication at finish (broker down: %s)', async (failEarlyPublish) => {
+        const main = Array.from({ length: 6 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
+        const failure = { fail: 'already broken' as const };
+        const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 ? { pr: [failure, failure], main: [failure] } : {}]));
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs });
+        const sent: RuntimeSuitePublishRequested[] = [];
+        const finalAttempts: number[] = [];
+        const publisher = new SuitePublisher(w.runs, {
+            request: async (message) => {
+                if (message.check.status === 'completed') {
+                    finalAttempts.push(w.cell.starts.length);
+                    if (failEarlyPublish && finalAttempts.length === 1) throw new Error('broker unavailable');
+                }
+                sent.push(message);
+            },
+        });
+        const out = await new SuiteService({ ...w.deps, publisher }).run(request(), passthrough);
+        expect(out).toMatchObject({ status: 'ran', state: 'failed' });
+        expect(sent).toMatchObject([
+            { check: { status: 'in_progress' } },
+            { key: suitePublishKey('sr-1', 'final'), check: { status: 'completed', conclusion: 'failure' }, report: { state: 'failed' } },
+        ]);
+        expect(finalAttempts).toEqual(failEarlyPublish ? [1, w.cell.starts.length] : [1]);
+        expect((await w.runs.get(ORG, 'sr-1'))?.classification?.tests[0].class).toBe('pre_existing');
+        expect(w.cell.starts.length).toBeGreaterThan(1);
+    });
+
+    it.each([false, true])('keeps quarantined failures out of the tests-mode check (also has active failure: %s)', async (activeFailure) => {
+        const main = Array.from({ length: 12 }, (_, i) => `cypress/e2e/test-${i}.cy.ts`);
+        const failure = { fail: 'already broken' as const };
+        const broken = { pr: [failure, failure], main: [failure] };
+        const specs = Object.fromEntries(main.map((path, i) => [path, i === 0 || (activeFailure && i === 1) ? broken : {}]));
+        const w = world({ recipe: `${RECIPE}  ci_result: tests\n`, main, specs });
+        const sent: RuntimeSuitePublishRequested[] = [];
+        const publisher = new SuitePublisher(w.runs, { request: async m => void sent.push(m) });
+        const early = jest.spyOn(publisher, 'testsFailed');
+        const health = (spec: string) => ({ spec, version: '1', reason: 'manual', expected: [], failing: [] });
+        const held = new Map([[main[0], health(main[0])]]);
+        const quarantine = {
+            registerSpecs: async () => {},
+            quarantined: async () => new Map(held),
+            // Diagnosis can quarantine another spec for future runs. It cannot change this check retroactively.
+            observe: async () => { if (activeFailure) held.set(main[1], health(main[1])); },
+        };
+        const result = await new SuiteService({ ...w.deps, publisher, quarantine }).run(request(), passthrough);
+        expect(early).toHaveBeenCalledTimes(activeFailure ? 1 : 0);
+        const state = activeFailure ? 'failed' : 'passed';
+        expect(result).toStrictEqual({ status: 'ran', suiteRunId: 'sr-1', state, replayed: false });
+        expect(sent.map(m => m.check)).toEqual([
+            { status: 'in_progress' },
+            { status: 'completed', conclusion: activeFailure ? 'failure' : 'success' },
+        ]);
+        const stored = await w.runs.get(ORG, 'sr-1');
+        expect(stored?.state).toBe(state);
+        expect(stored?.quarantineDecisions?.map(d => d.spec)).toEqual([main[0]]);
+    });
+
     it('opens the check before the engine runs and closes it after, each as a publish step, with the suite directory for the annotation paths', async () => {
         const w = world({ publisher: true });
         const steps: string[] = [];
@@ -436,6 +495,24 @@ describe('running a suite as a workflow', () => {
         // Behavior: the recipe's PR selection, picked by the product, runs exactly its specs the suite lists, whatever the map says.
         describe('the PR selection the product sends', () => {
             const sel = { specs: ['cypress/e2e/b.cy.ts', 'cypress/e2e/gone.cy.ts'], total: 3, always: '@tier critical', areas: ['billing'] };
+            it('strict mode refuses an incomplete selection before any tests run', async () => {
+                for (const specs of [sel.specs, ['cypress/e2e/gone.cy.ts']]) {
+                    const w = world({ recipe: RECIPE + '  gate: strict\n' });
+                    const result = await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: { ...sel, specs } }), passthrough);
+                    expect(result).toMatchObject({ status: 'unavailable', reason: 'list_failed' });
+                    expect(w.cell.starts).toHaveLength(0);
+                }
+            });
+
+            it('strict mode accepts a complete selection and allows explicit retries', async () => {
+                for (const retry of [false, true]) {
+                    const w = world({ recipe: RECIPE + '  gate: strict\n' });
+                    const specs = ['cypress/e2e/b.cy.ts'];
+                    await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: retry ? sel : { ...sel, specs }, ...(retry ? { specs } : {}) }), passthrough);
+                    expect(w.cell.starts.flatMap((x) => x.specs)).toEqual(specs);
+                }
+            });
+
             it('runs its specs (those the suite lists), skips the coverage selection and says what chose them', async () => {
                 const w = world({ map: mapOf({ 'cypress/e2e/a.cy.ts': ['src/x.ts'], 'cypress/e2e/b.cy.ts': ['src/y.ts'] }) });
                 await w.service.run(request({ changedFiles: ['src/x.ts'], prSelection: sel }), passthrough);

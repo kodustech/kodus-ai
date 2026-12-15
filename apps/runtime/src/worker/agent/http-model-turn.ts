@@ -13,6 +13,8 @@ import { CanaryLeakError } from '../canary/canary';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { budgetRefusal, quotaRefusal } from './http-run-plan';
 import { LlmUnavailableError } from './llm-gateway';
+import { degrade } from '../../shared/observability/degrade';
+import { answerFailure } from './product-call';
 
 export type RuntimeRpcFetch = (
     url: string,
@@ -117,10 +119,15 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
             if (call.signal?.aborted) throw call.signal.reason;
             throw new LlmUnavailableError('Runtime model gateway unavailable');
         }
+        // A refusal in front of the API (a firewall's HTML page) is not JSON: named as that refusal, not as invalid JSON.
         const body = await readRuntimeRpc(
             response,
             MODEL_TURN_LIMITS.responseBytes + 4096,
-        );
+        ).catch((e: unknown) => {
+            if (response.ok) throw e;
+            degrade('model_turn_refusal_body', e);
+            return undefined;
+        });
         const error = body as { code?: string };
         if (response.status === 429 && error?.code === 'llm_budget_exceeded')
             throw budgetRefusal(error);
@@ -130,7 +137,11 @@ export class HttpModelTurnClient implements WorkerModelTurnClient {
             throw new CanaryLeakError('llm_prompt');
         if (!response.ok)
             throw new LlmUnavailableError(
-                `Runtime model gateway answered ${response.status}`,
+                answerFailure(
+                    'the Runtime model gateway',
+                    response.status,
+                    body,
+                ),
             );
         const out = parseModelTurnResponse(rpcData(body), request);
         if (containsCanary(JSON.stringify(out), bait))

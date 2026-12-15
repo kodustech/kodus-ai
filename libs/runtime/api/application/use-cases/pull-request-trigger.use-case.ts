@@ -439,7 +439,7 @@ export class RuntimePullRequestTriggerUseCase {
         // The diff is the PR's, the same for every environment: read once.
         let diff: PullRequestDiff | undefined;
         const diffOf = async (o: OrgTeam, h: PullRequestHead) =>
-            (diff ??= await this.git.getPullRequestDiff({ ...o, ...repo, prNumber: ev.prNumber, headSha: h.headSha }));
+            (diff ??= await this.git.getPullRequestDiff({ ...o, ...repo, prNumber: ev.prNumber, headSha: h.headSha, baseSha: h.baseSha }));
         const outcomes: Array<EnvironmentOutcome & { environmentId: string }> = [];
         // Two environments can both have this repository as their primary: each Run then needs its own id.
         const sharedPrimary = triggering.filter((m) => m.member.role === 'primary').length > 1;

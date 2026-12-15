@@ -15,7 +15,6 @@ import {
 } from "@components/ui/breadcrumb";
 import { Page } from "@components/ui/page";
 import { captureGateHit } from "src/core/utils/gate-hit";
-import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 
 import { getSelectedDateRange } from "../_helpers/get-selected-date-range";
 import { isCockpitTierAllowed } from "../_helpers/tier-policy";
@@ -23,7 +22,7 @@ import {
     listExplorerCustomAgents,
     searchSuggestions,
 } from "../_services/analytics/review/explorer-fetch";
-import { validateOrganizationLicense } from "../../subscription/_services/billing/fetch";
+import { validateOrganizationWideLicense } from "../../subscription/_services/billing/fetch";
 import { ExplorerFilters } from "./_components/explorer-filters";
 import { Pagination } from "./_components/pagination";
 import { SuggestionsTable } from "./_components/suggestions-table";
@@ -55,10 +54,9 @@ export default async function ReviewSuggestionsPage({
     // This is a Cockpit screen reachable by its own URL, so it needs the
     // Cockpit's gate. Without it the analytics call 403s for an org below
     // the tier and the page throws into the error boundary — "Something
-    // went wrong" for something that is working exactly as designed.
-    const license = await validateOrganizationLicense({
-        teamId: await getGlobalSelectedTeamId(),
-    }).catch(() => null);
+    // went wrong" for something that is working exactly as designed. The
+    // tier is read org-wide, like the Cockpit layout and the API's guard.
+    const license = await validateOrganizationWideLicense().catch(() => null);
 
     if (!isCockpitTierAllowed(license)) {
         await captureGateHit({

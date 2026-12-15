@@ -161,6 +161,7 @@ export class RuntimeEnvironmentsController {
             environmentId: id,
             content: body.content,
             files: body.files,
+            followDefaultBranch: body.followDefaultBranch,
             rebuild: body.rebuild,
         });
     }

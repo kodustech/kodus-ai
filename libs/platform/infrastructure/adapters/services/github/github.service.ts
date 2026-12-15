@@ -5834,6 +5834,7 @@ export class GithubService
             owner: this.ownerOf(repository, githubAuthDetail),
             repo: repository?.name,
             pull_number: prNumber,
+            per_page: 100,
         });
 
         const result = files.map((file) => ({
@@ -7583,6 +7584,7 @@ This is an experimental feature that generates committable changes. Review the d
         const comments = await octokit.paginate(
             octokit.pulls.listReviewComments,
             {
+                ...(params.signal && { request: { signal: params.signal } }),
                 owner: this.ownerOf(filters?.repository, githubAuthDetail),
                 repo: filters?.repository?.name ?? filters?.repository,
                 pull_number: filters?.pullRequestNumber,
@@ -7928,11 +7930,18 @@ This is an experimental feature that generates committable changes. Review the d
         const githubAuthDetail = await this.getGithubAuthDetails(
             params.organizationAndTeamData,
         );
-        const isOAuth = githubAuthDetail?.authMode === 'oauth';
+        // addThumbsReactions seeds review comments only, never issue comments.
+        const seeded =
+            !params.prLevel && githubAuthDetail?.authMode === 'oauth';
 
         return comments
             .filter((comment) => {
-                if (!isOAuth) return comment.reactions.total_count > 0;
+                if (params.prLevel)
+                    return (
+                        Number.isInteger(comment.reactions?.['+1']) &&
+                        Number.isInteger(comment.reactions?.['-1'])
+                    );
+                if (!seeded) return comment.reactions.total_count > 0;
 
                 const adjustedThumbsUp =
                     comment.reactions[GitHubReaction.THUMBS_UP] - 1;
@@ -7942,13 +7951,13 @@ This is an experimental feature that generates committable changes. Review the d
             })
             .map((comment) => ({
                 reactions: {
-                    thumbsUp: isOAuth
+                    thumbsUp: seeded
                         ? Math.max(
                               0,
                               comment.reactions[GitHubReaction.THUMBS_UP] - 1,
                           )
                         : comment.reactions[GitHubReaction.THUMBS_UP],
-                    thumbsDown: isOAuth
+                    thumbsDown: seeded
                         ? Math.max(
                               0,
                               comment.reactions[GitHubReaction.THUMBS_DOWN] - 1,
@@ -7965,7 +7974,11 @@ This is an experimental feature that generates committable changes. Review the d
                     number: pr.pull_number,
                     repository: {
                         id: pr.repository_id,
-                        fullName: pr.repository,
+                        fullName:
+                            typeof pr.repository === 'string'
+                                ? pr.repository
+                                : (pr.repository?.fullName ??
+                                  pr.repository?.name),
                     },
                 },
             }));
@@ -8976,6 +8989,7 @@ This is an experimental feature that generates committable changes. Review the d
     }
 
     async getAllCommentsInPullRequest(params: {
+        signal?: AbortSignal;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; id: string };
         prNumber: number;
@@ -8993,6 +9007,7 @@ This is an experimental feature that generates committable changes. Review the d
             const comments = await octokit.paginate(
                 octokit.issues.listComments,
                 {
+                    ...(params.signal && { request: { signal: params.signal } }),
                     owner: this.ownerOf(repository, githubAuthDetail),
                     repo: repository.name,
                     issue_number: prNumber,
@@ -9910,10 +9925,31 @@ This is an experimental feature that generates committable changes. Review the d
                 `${params.path} is ${data.size} bytes, more than ${params.maxBytes}`,
             );
         }
-        const text = Buffer.from(
+        // The Contents API omits the bytes of large files. Use the immutable
+        // blob identified by that response, even if a branch moved meanwhile.
+        const size = data.size;
+        if (data.encoding === 'none') {
+            if (!data.sha || !Number.isSafeInteger(size) || size < 0) {
+                throw new Error(`Incomplete GitHub metadata for ${params.path}`);
+            }
+            const { data: blob } = await octokit.rest.git.getBlob({
+                owner,
+                repo: params.repository.name,
+                file_sha: data.sha,
+            });
+            if (blob.sha !== data.sha || blob.encoding !== 'base64') {
+                throw new Error(`Incomplete GitHub blob for ${params.path}`);
+            }
+            data = blob;
+        }
+        const bytes = Buffer.from(
             String(data.content ?? ''),
             data.encoding === 'base64' ? 'base64' : 'utf8',
-        ).toString('utf8');
+        );
+        if (typeof size === 'number' && bytes.length !== size) {
+            throw new Error(`Incomplete GitHub content for ${params.path}`);
+        }
+        const text = bytes.toString('utf8');
         if (Buffer.byteLength(text) > params.maxBytes) {
             throw new Error(
                 `${params.path} is larger than ${params.maxBytes} bytes`,

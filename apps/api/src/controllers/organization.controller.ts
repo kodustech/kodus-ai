@@ -19,6 +19,7 @@ import {
 } from '@libs/identity/infrastructure/adapters/services/permissions/policy.guard';
 import { checkPermissions } from '@libs/identity/infrastructure/adapters/services/permissions/policy.handlers';
 import { UpdateInfoOrganizationAndPhoneDto } from '../dtos/updateInfoOrgAndPhone.dto';
+import { DomainQueryDto } from '../dtos/auth-requests.dto';
 import { GetOrganizationNameUseCase } from '@libs/organization/application/use-cases/organization/get-organization-name';
 import { UpdateInfoOrganizationAndPhoneUseCase } from '@libs/organization/application/use-cases/organization/update-infos.use-case';
 import { GetOrganizationsByDomainUseCase } from '@libs/organization/application/use-cases/organization/get-organizations-domain.use-case';
@@ -104,13 +105,10 @@ export class OrganizationController {
     })
     @ApiQuery({ name: 'domain', type: String, required: true })
     @ApiOkResponse({ type: ApiArrayResponseDto })
-    public async getOrganizationsByDomain(
-        @Query('domain')
-        domain: string,
-    ) {
+    public async getOrganizationsByDomain(@Query() query: DomainQueryDto) {
         return await this.getOrganizationsByDomainUseCase.execute(
-            domain,
-            this.request.user?.email,
+            query.domain,
+            this.request.user,
         );
     }
 

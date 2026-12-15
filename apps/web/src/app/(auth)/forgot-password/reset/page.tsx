@@ -11,6 +11,13 @@ import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
+import { isAxiosError } from "axios";
 import { CheckIcon, Eye, EyeClosed, LogInIcon } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { cn } from "src/core/utils/components";
@@ -29,7 +36,7 @@ const resetPassFormSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -78,10 +85,30 @@ function ResetPasswordForm() {
             await resetPassword(password, token);
             router.push("/forgot-password/reset/success");
         } catch (error) {
+            const status = isAxiosError(error)
+                ? error.response?.status
+                : undefined;
+            const responseMessage = isAxiosError(error)
+                ? String(error.response?.data?.message ?? "")
+                : "";
+            const linkExpired =
+                status === 401 ||
+                (status === 400 && /reset link/i.test(responseMessage));
+            if (linkExpired) {
+                toast({
+                    title: "Link expired",
+                    description:
+                        "This reset link is invalid or has already been used. Request a new one.",
+                    variant: "danger",
+                });
+                router.push("/forgot-password");
+                return;
+            }
+
             toast({
                 title: "Error",
                 description:
-                    "An error occurred while sending mail. Please try again.",
+                    "We could not reset your password. Please try again.",
                 variant: "danger",
             });
         }
@@ -102,15 +129,15 @@ function ResetPasswordForm() {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],

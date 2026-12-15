@@ -20,7 +20,7 @@ import type { CookieName } from "src/core/utils/cookie";
 import { captureGateHit } from "src/core/utils/gate-hit";
 import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 
-import { validateOrganizationLicense } from "../subscription/_services/billing/fetch";
+import { validateOrganizationWideLicense } from "../subscription/_services/billing/fetch";
 import { IssuesTabLink } from "./_components/cockpit-nav-tabs";
 import { CockpitTabs } from "./_components/cockpit-tabs";
 import { CodeAreasTab } from "./_components/code-areas-tab";
@@ -94,9 +94,11 @@ async function CockpitLayoutBody({
     // (the license call can be slow — billing cold-start), then await the
     // license first for the tier gate. This hides the analytics latency behind
     // the license round-trip instead of running them in series.
-    const licensePromise = validateOrganizationLicense({
-        teamId: selectedTeamId,
-    }).catch(() => null);
+    //
+    // The tier is the organization's, read org-wide like the API's
+    // `CockpitTierGuard`: with several Git connections, a plan bought for any
+    // of them opens the Cockpit.
+    const licensePromise = validateOrganizationWideLicense().catch(() => null);
     const analyticsPromise = Promise.all([
         getAnalyticsStatus().catch(() => ({ hasData: false })),
         getCockpitMetricsVisibility(),

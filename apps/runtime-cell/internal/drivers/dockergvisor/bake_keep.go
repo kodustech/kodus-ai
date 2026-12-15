@@ -145,9 +145,10 @@ func (d *Driver) KeepBakeImages(ctx context.Context) (driver.BakeImagesKept, err
 // keptLoad is one adopted bake image's load: pending until done is closed,
 // then loaded or, with failed set, one that never came.
 type keptLoad struct {
-	repo   string
-	done   chan struct{}
-	failed bool
+	repo         string
+	done         chan struct{}
+	failed       bool
+	retryRemoval bool // guarded by keptLoads.mu, independent of the rebuild marker
 }
 
 // keptLoads is what the cell knows of the bake images it is bringing back in
@@ -188,6 +189,38 @@ func (k *keptLoads) finish(ref string, failed bool) {
 		l.failed = failed
 		close(l.done)
 	}
+}
+
+// Replace a completed load atomically. Readers may still hold the old record.
+func (k *keptLoads) evict(ref string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.by == nil {
+		k.by = map[string]*keptLoad{}
+	}
+	l := &keptLoad{done: make(chan struct{}), failed: true}
+	if old := k.by[ref]; old != nil {
+		select {
+		case <-old.done:
+			if old.failed && !old.retryRemoval {
+				return false
+			}
+			l.repo = old.repo
+		default:
+			return false
+		}
+	}
+	close(l.done)
+	k.by[ref] = l
+	return true
+}
+
+// A failed removal may have reached Docker. Keep rebuilding on a miss
+// while allowing the next reclaim to retry the idempotent removal.
+func (k *keptLoads) removalFailed(ref string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.by[ref].retryRemoval = true
 }
 
 // keptUnready is whether ref is an image the cell is still loading or gave

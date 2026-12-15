@@ -21,6 +21,9 @@ import { CoreModel } from '@libs/core/infrastructure/repositories/model/typeOrm'
 @Entity('users')
 @Index('IDX_users_email', ['email'], { concurrent: true })
 @Index('IDX_users_org_status', ['organization', 'status'], { concurrent: true })
+// LOWER(email), for case-insensitive lookups. TypeORM cannot declare an
+// expression index; migration UsersEmailLowerIndex2026121400000010 creates it.
+@Index('IDX_users_email_lower', { synchronize: false })
 export class UserModel extends CoreModel {
     @Column({ unique: true, nullable: false })
     email: string;
@@ -33,6 +36,15 @@ export class UserModel extends CoreModel {
 
     @Column({ type: 'enum', enum: STATUS, default: STATUS.PENDING })
     status: STATUS;
+
+    /**
+     * When the account proved it owns `email`: a confirmation token opened,
+     * an invitation accepted, or a sign-in through SSO or an OAuth provider
+     * that vouches for the address. Null means nobody proved it, whatever the
+     * status says: self-hosted activates password sign-ups without an email.
+     */
+    @Column({ name: 'email_verified_at', type: 'timestamptz', nullable: true })
+    emailVerifiedAt: Date | null;
 
     @OneToOne('ProfileModel', 'user')
     profile: ProfileModel[];

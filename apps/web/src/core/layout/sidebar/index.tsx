@@ -88,9 +88,7 @@ import {
     hasUnsavedChanges,
     triggerNavigationBlock,
 } from "src/core/utils/navigation-guard";
-import { isEnterprisePlan } from "src/features/ee/byok/_utils";
 import { useFeatureGates } from "src/features/ee/subscription/_hooks/use-feature-gates";
-import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
 
 import { CommandPalette } from "../navbar/_components/command-palette";
 import { GithubStars } from "../navbar/_components/github-stars";
@@ -1048,7 +1046,6 @@ const ScopeSelector = ({
 const OrganizationGroup = () => {
     const featureFlags = useFeatureFlags();
     const pathname = usePathname();
-    const { license } = useSubscriptionContext();
     const gates = useFeatureGates();
     const canEditOrg = usePermission(
         Action.Update,
@@ -1066,9 +1063,7 @@ const OrganizationGroup = () => {
     );
     // Same rule as the organization sub-sidebar: listed on every plan, the
     // page shows the locked preview.
-    const ssoLocked = !(
-        isEnterprisePlan(license) || license.subscriptionStatus === "trial"
-    );
+    const ssoLocked = !gates.sso;
 
     const items: Array<{
         href: string;

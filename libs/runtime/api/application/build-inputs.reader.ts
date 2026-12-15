@@ -6,6 +6,7 @@ import type { OrgTeam, RuntimeGitPort } from '../domain/ports';
 type Target = OrgTeam & { repositoryId: string; repositoryName: string; sha: string };
 
 const READ_PARALLEL = 6;
+const BATCH_SIZE = 50;
 
 /**
  * The digest of what changes the environment's build at a commit (lockfiles, package manifests, Dockerfiles and the compose
@@ -15,25 +16,44 @@ const READ_PARALLEL = 6;
  * rebuild, never serve a template that skipped a dependency change.
  */
 export async function readBuildInputsDigest(
-    git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'>,
+    git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'readFilesAtCommit' | 'listFilesAtCommit' | 'listFileSizesAtCommit'>,
     target: Target,
     recipeContent: string | null,
 ): Promise<string | undefined> {
     try {
-        if (!git.listFilesAtCommit) return undefined;
-        const listing = await git.listFilesAtCommit(target);
-        if (listing === 'unsupported_platform') return undefined;
+        const sized = git.readFilesAtCommit && git.listFileSizesAtCommit ? await git.listFileSizesAtCommit(target) : undefined;
+        if (sized === 'unsupported_platform') return undefined;
+        const listing = sized ? sized.map((f) => f.path) : await git.listFilesAtCommit?.(target);
+        if (!listing || listing === 'unsupported_platform') return undefined;
         const parsed = recipeContent ? parseRecipe(recipeContent) : undefined;
         const paths = buildInputPathsOf(listing, parsed?.ok ? parsed.recipe.composeFiles : []);
         if (paths.length === 0 || paths.length > BUILD_INPUTS_MAX_FILES) return undefined;
         const entries: Array<{ path: string; digest: string }> = [];
-        for (let i = 0; i < paths.length; i += READ_PARALLEL) {
-            const batch = paths.slice(i, i + READ_PARALLEL);
-            const texts = await Promise.all(batch.map((path) => git.readFileAtCommit({ ...target, path, maxBytes: BUILD_INPUT_MAX_BYTES })));
-            for (const [j, text] of texts.entries()) {
+        // Keep the original six-file memory ceiling even for a tree full of large lockfiles.
+        // Unknown sizes reserve a full slot. Batch small manifests into a single provider query.
+        const sizes = new Map(sized?.map(({ path, size }) => [path, size]));
+        const limit = git.readFilesAtCommit ? BATCH_SIZE : READ_PARALLEL;
+        for (let i = 0; i < paths.length;) {
+            const batch: string[] = [];
+            let remaining = READ_PARALLEL * BUILD_INPUT_MAX_BYTES;
+            while (i < paths.length && batch.length < limit) {
+                const size = sizes.get(paths[i]) ?? -1;
+                if (size > BUILD_INPUT_MAX_BYTES) return undefined;
+                const bytes = size >= 0 ? size : BUILD_INPUT_MAX_BYTES;
+                if (bytes > remaining) break;
+                remaining -= bytes;
+                batch.push(paths[i++]);
+            }
+            const input = { ...target, maxBytes: BUILD_INPUT_MAX_BYTES };
+            const files = git.readFilesAtCommit
+                ? await git.readFilesAtCommit({ ...input, paths: batch })
+                : new Map(await Promise.all(batch.map(async (path) => [path, await git.readFileAtCommit({ ...input, path })] as const)));
+            if (files === 'unsupported_platform') return undefined;
+            for (const path of batch) {
+                const text = files.get(path);
                 // A file listed and not readable is not "unchanged": no digest.
                 if (typeof text !== 'string' || text === 'unsupported_platform') return undefined;
-                entries.push({ path: batch[j], digest: buildInputContentDigest(batch[j], text) });
+                entries.push({ path, digest: buildInputContentDigest(path, text) });
             }
         }
         return buildInputsDigest(entries);

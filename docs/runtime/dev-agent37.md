@@ -48,7 +48,7 @@ Re-running is safe: it rewrites the files and applies the pool again.
 
 agent37 bills per minute while a VM is awake, with no fee per start and no starts quota; the account limit is the total memory awake at once. A stopped or sleeping VM bills only its disk. agent37 never deletes a running VM by itself, so the dead-man is auto-sleep (idle timeout `ttlSeconds`; the fleet's `extend` touches the host's URL) followed by auto-delete `deleteAfterSleepSeconds` later.
 
-The class carries agent37's outbound fence, `network.allow` (29 entries, plus the image store's host with `--image-store`): the hub (`--public-host`, lowercased), the egress resolver's upstream `1.1.1.1`, Docker Hub and its blob hosts, the repository download, the mirror's upstreams and every claim's base list. The template says why each entry is there; `agent37-pilot.yaml.tmpl` carries the same list. The fleet adds the recommended list and the environment's approvals when it makes a host, at most 100 in all. Not measured on agent37 yet: whether the fence matches names, SNI or addresses, which ports an entry opens, and which host Docker Hub's blob redirect lands on. `scripts/runtime/dev-agent37/network-check.sh` measures them on a host the pool made (its header shows how to run it through agent37 exec).
+The class carries agent37's outbound fence, `network.allow` (29 entries, plus the image store's host with `--image-store`): the hub (`--public-host`, lowercased), the egress resolver's upstream `1.1.1.1`, Docker Hub and its blob hosts, the repository download, the mirror's upstreams and every claim's base list. The template says why each entry is there; `agent37-pilot.yaml.tmpl` carries the same list. The fleet adds the recommended list and the environment's approvals when it makes a host, at most 100 in all. Not measured on agent37 yet: whether the fence matches names, SNI or addresses, which ports an entry opens, and which host Docker Hub's blob redirect lands on. `scripts/runtime/dev-agent37/network-check.sh` measures them on a host the pool made (its header shows how to run it through agent37 exec); with `EVIDENCE_HOST` set to the evidence bucket's host it also checks that opening that bucket did not open the rest of S3.
 
 A template build's setup host waits for room in the account before it makes its VM (60 checks 30 s apart by default); past that the build ends `quota_exceeded`.
 
@@ -59,6 +59,14 @@ To change what the pool does (a bigger class, `network.allow`, a warm host), edi
 `CELL_BASE` is one variable at the top of `dev-up.sh` (default `kodus-cell-dev`). Pass `--cell-base kodus-cell-<name>` to use another one, then re-run. It must be an agent37 template your account holds: a name it does not hold leaves the pool with hosts that never boot.
 
 These dev bases start the cell with `-dev` (personal-token downloads), so the hub must accept dev cells: `RUNTIME_DEV_ALLOW_INSECURE_CELLS` defaults to `1` in `docker-compose.dev.yml`. Customer code runs only on the pilot base without `-dev` (`docs/runtime/pilot-runbook.md` sections 9 and 10).
+
+### PR builds under runc
+
+Use an organization-bound VM. For rootless [BuildKit with upstream OverlayFS](https://github.com/moby/buildkit/blob/master/docs/rootless.md), use Linux 5.11 or newer (Ubuntu also ships backports). This is the storage driver's baseline. The VM must allow nested user namespaces, with `CONFIG_USER_NS=y`, `user.max_user_namespaces` above zero and `kernel.unprivileged_userns_clone=1` where that switch exists. Check the kernel and sysctls on the running VM. A saved disk does not pin its kernel. Base setup logs these values without changing host policy.
+
+The VM separates organizations. The rootless builder drops capabilities and each RUN has its own process namespace. Docker's seccomp, AppArmor and system path masks are disabled for the builder. Treat a VM compromise as exposure of the cell's identity, active claim secrets (including build secrets passed by environment), and any credentials on disk. Revoke the identity and grants and replace the VM.
+
+The hub uses the enrolled binding at reservation and acquire. A cell cannot choose the organization through hello. Only a seeding setup gets a registry config in the builder (`cache_grant.go`). The hub scopes signed grants to repositories under the organization and environment. PR writes are limited to the PR SHA. Keep any separately configured static host credentials off these VMs. The builder's log is untrusted diagnostic text. `ReadBuilderLog` accepts a regular file without following links, keeps at most 1 MiB and counts warnings and errors for diagnostics.
 
 ## Build a new cell base
 

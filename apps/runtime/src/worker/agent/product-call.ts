@@ -41,6 +41,28 @@ export const mayHaveReached = (e: unknown): boolean => {
 export const productRestarting = (status: number, body: unknown): boolean =>
     (status === 502 || status === 503) && !(body && typeof body === 'object' && typeof (body as { code?: unknown }).code === 'string');
 
+/**
+ * Whether a non-2xx answer came from the product: the API writes JSON (its exceptions filter, or Nest's own
+ * `{ statusCode, message }`). An answer with no such body (an HTML page, nothing) was written by what stands in
+ * front of the API (a load balancer, a proxy, a web application firewall), and the request never reached it.
+ */
+export const productWrote = (body: unknown): boolean =>
+    !!body && typeof body === 'object' && ['code', 'statusCode', 'message', 'error'].some((k) => k in (body as object));
+
+/**
+ * The failure of a non-2xx answer as one line: `<what> answered 403`, or, when the product did not write the answer,
+ * that the request was refused in front of the product, so nobody reads "the model was unavailable" for a firewall
+ * that blocked the request before any model was asked.
+ */
+export const answerFailure = (what: string, status: number, body: unknown): string => {
+    if (productWrote(body)) return `${what} answered ${status}`;
+    // A 4xx nobody in the product wrote is a refusal at the door (a firewall rule, a throttle): the request never reached
+    // the API. A 408 is a timeout, which may come after it did: like a gateway's 5xx below.
+    if (status >= 400 && status < 500 && status !== 408) return `${what} was refused before it reached the product (HTTP ${status} with no answer of the product's: a load balancer, proxy or firewall in front of the API refused the request)`;
+    // A 5xx of a gateway may come after the request reached the product (a timeout): it is not called a refusal.
+    return `a gateway in front of ${what} answered ${status}, with no answer of the product's`;
+};
+
 /** The error's name and, for a network failure (fetch's TypeError), the code of its cause: `TypeError: UND_ERR_HEADERS_TIMEOUT`. */
 export const failureName = (e: unknown): string => {
     if (!(e instanceof Error)) return 'error';

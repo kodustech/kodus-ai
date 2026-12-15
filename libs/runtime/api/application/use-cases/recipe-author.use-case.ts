@@ -70,6 +70,7 @@ import { PULL_REQUEST_FOCUS_LIMITS, type PullRequestPaths } from '../recipe-auth
 import {
     authorRecipe,
     AUTHOR_INSTRUCTIONS_CHANGED,
+    BUILD_INPUTS_CHANGED,
     type PreviousAttempt,
     RECIPE_AUTHOR_LIMITS,
     recipeAuthorWorkspace,
@@ -145,8 +146,8 @@ export const recipeAuthorCallKey = (organizationId: string, setupKey: string, at
     nulJoinedHex(['recipe-author', organizationId, setupKey, attempt]);
 
 /** What a recipe author request asked: the same key asked with another fingerprint is another request. */
-export const recipeAuthorFingerprint = (body: Pick<RecipeAuthorRequest, 'sha' | 'last' | 'reauthor'>) =>
-    sha256Hex(insertionOrderJson({ sha: body.sha, last: body.last ?? null, ...(body.reauthor ? { reauthor: body.reauthor } : {}) }));
+export const recipeAuthorFingerprint = (body: Pick<RecipeAuthorRequest, 'sha' | 'last' | 'reauthor' | 'inputsChanged'>) =>
+    sha256Hex(insertionOrderJson({ sha: body.sha, last: body.last ?? null, ...(body.reauthor ? { reauthor: body.reauthor } : {}), ...(body.inputsChanged ? { inputsChanged: true } : {}) }));
 
 /**
  * POST /internal/runtime/recipe-author (docs RECIPE-AGENT-TEST-PLAN, "Ligar ao
@@ -424,6 +425,17 @@ export class RuntimeRecipeAuthorUseCase {
                     ...(last.files ? { files: last.files } : {}),
                     stage: 'reauthor',
                     blocker: { signature: AUTHOR_INSTRUCTIONS_CHANGED, title: `the author's instructions changed (v${body.reauthor!.from} to v${revision.version}): ${revision.reason}`, evidence: [] },
+                },
+            ];
+        } else if (last && body.inputsChanged) {
+            // The manifests, lockfiles or Dockerfiles changed since it booted: passing the checks does not say it still
+            // starts this app (QA 2026-12-12: a recipe written before the repository had a server kept booting without it).
+            previous = [
+                {
+                    recipe: last.recipe,
+                    ...(last.files ? { files: last.files } : {}),
+                    stage: 'inputs_changed',
+                    blocker: { signature: BUILD_INPUTS_CHANGED, title: 'the build inputs (package manifests, lockfiles, Dockerfiles) changed since this recipe booted', evidence: [] },
                 },
             ];
         } else if (last) {

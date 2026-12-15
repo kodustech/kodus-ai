@@ -277,7 +277,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
         if (readiness.exited) {
             const lost = { code: 'transport_lost' as const, stepId, services: [readiness.exited] };
             if (args.evidence) await putStepOutput(args.evidence, { runId: args.run.runId, side, stepId }, { ...head(stepId), stage: 'ready', error: { ...envErrorEvidence(lost), reason: exitedMessage(args.ready, readiness.exited) } });
-            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true }), leaked: false };
+            return { gate: toGateStep({ probe, side, round, stepId, result: lost, afterReset: true, exitedBeforeProbe: true }), leaked: false };
         }
     }
     // The data the probe needs, made on this side's fresh machine (contracts/probe-given.ts). A given
@@ -310,10 +310,19 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     sent = roleRead.probe;
     // Cold after the reset for this route: send it unrecorded until it answers, then measure. A round that
     // fails after the warm-up still counts as it is: the warm-up only skips the first cold answers.
+    // A write is warmed with OPTIONS/HEAD, not with itself: when those already find the app exited, it died before the probe was
+    // sent, so the round cannot say the app crashed on the probe's request.
+    // Only the service the probe calls counts: a sidecar or a finished one-shot that exited says nothing about the app.
+    let exitedBeforeProbe = false;
+    const target = probedService(probe) ?? args.ready?.service;
     if (warmupOf(sent, 0)) {
         for (let i = 0; i < WARMUP_MAX_TRIES; i++) {
-            const warm = masked(await env.probe(claims[side], warmupOf(sent, i)!, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
+            const request = warmupOf(sent, i)!;
+            const warm = masked(await env.probe(claims[side], request, stableStepId(args.run.runId, args.run.attempt, `${name}:warm:${i}`)));
             if (isSecurityViolation(warm)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: warm.signature };
+            // Sticky until a warm-up answers: a later lost link without services does not clear an exit already seen.
+            const sawExit = isEnvError(warm) && 'services' in warm && !!target && !!warm.services?.some((x) => x.name === target) && request.spec.kind === 'http' && sent.spec.kind === 'http' && request.spec.method !== sent.spec.method;
+            exitedBeforeProbe = answered(warm) ? false : exitedBeforeProbe || sawExit;
             if (answered(warm)) break;
             if (i < WARMUP_MAX_TRIES - 1) await sleep(WARMUP_INTERVAL_MS);
         }
@@ -337,7 +346,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     }
     // The first healthy base round of a browser probe is the baseline: its screenshots are `same` by definition.
     const isBaseline = browser && side === 'base' && !knownBaseline && !('code' in result) && result.transport === 'ok' && (result.vmHealth ?? 'ok') === 'ok' && !!result.browser?.steps?.length;
-    const gate = toGateStep({ probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
+    const gate = toGateStep({ publicService: target, ...(exitedBeforeProbe ? { exitedBeforeProbe: true } : {}), probe, assertions: args.assertions, intent: args.intent, side, round, stepId: 'stepId' in result ? result.stepId : stepId, result, baselineRound: isBaseline, readyStatus, afterReset: true });
     // Inside the step: a resumed workflow does not write it twice. Only the redacted result, never a canary;
     // a round without one says why, so the Run page never links to nothing.
     if (args.evidence) {
@@ -364,6 +373,13 @@ export function playFirstBaseRound(args: Omit<RoundArgs, 'claims'> & { baseClaim
     // Only the base side plays here: no PR claim is read.
     return playRoundBody({ ...rest, claims: { base: baseClaimId, pr: '' } }, 'base', 1, undefined, false);
 }
+
+/**
+ * The service this probe calls: its own target when it names one, else none (the ready check's service is the fallback).
+ * Only the round that sent the probe is given it, so an exit before the probe (ready check, given, role) never reads as the
+ * app crashing on this request.
+ */
+const probedService = (probe: Probe): string | undefined => ('target' in probe.spec ? probe.spec.target?.service : undefined) || undefined;
 
 export async function replayProbe(args: ReplayArgs): Promise<ReplayResult> {
     const { probe, step } = args;

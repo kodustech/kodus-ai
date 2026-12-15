@@ -193,12 +193,14 @@ export const EvidenceVideo = forwardRef<
         side: EvidenceSide;
         label: string;
         available: boolean;
+        /** The browser's own controls; off when a player draws its own. */
+        controls?: boolean;
     } & Pick<
         VideoHTMLAttributes<HTMLVideoElement>,
-        "onTimeUpdate" | "onPlay" | "onPause"
+        "onTimeUpdate" | "onPlay" | "onPause" | "onLoadedMetadata" | "onEnded"
     >
 >(function EvidenceVideo(
-    { runId, stepId, side, label, available, ...events },
+    { runId, stepId, side, label, available, controls = true, ...events },
     ref,
 ) {
     const box = useRef<HTMLDivElement>(null);
@@ -227,7 +229,7 @@ export const EvidenceVideo = forwardRef<
                     playsInline
                     // Only its length and first frame until the reader plays it.
                     preload="metadata"
-                    controls
+                    controls={controls}
                     className="bg-background block w-full rounded-md"
                     {...events}
                 />

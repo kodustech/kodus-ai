@@ -56,7 +56,7 @@ export const FLEET_TEMPLATE_SETUP_REQUESTER = Symbol('FLEET_TEMPLATE_SETUP_REQUE
 /** The providers this config holds: agent37 when its key is configured, the fake one only in dev. */
 export function providersOf(config: FleetConfig, extra: HostProvider[] = []): ProviderRegistry {
     return new ProviderRegistry([
-        ...(config.agent37 ? [new Agent37HostProvider({ ...config.agent37, installation: config.installation })] : []),
+        ...(config.agent37 ? [new Agent37HostProvider({ ...config.agent37, installation: config.installation, platformHosts: config.platformHosts })] : []),
         ...(config.fakeProvider ? [new FakeHostProvider({ installation: config.installation, startState: 'running' })] : []),
         ...extra,
     ]);

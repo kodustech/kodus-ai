@@ -29,6 +29,19 @@ export interface ApprovalDecision {
     reviewedMetadataKey?: string;
     /** Only risk held it: every other condition would have approved. */
     heldBy?: 'risk';
+    /**
+     * This run did not approve because the PR already carries an approval. The
+     * run stays a hold for the cron, but the app shows the PR as approved,
+     * which is what the Git provider and the comment say.
+     */
+    alreadyApproved?: true;
+    /**
+     * No policy matched this run, but Kody's own earlier approval is still on
+     * the PR (named policies do not dismiss it). The run stays out of scope for
+     * the app; only the next review reads this, to know the approval it finds
+     * is still Kody's.
+     */
+    approvalStands?: true;
 }
 
 /**

@@ -518,6 +518,16 @@
             "runo": "accept",
             "why": "data.in_place is the cell's own key; Runo ignores keys it does not know"
         },
+        "libs/runtime/protocol/fixtures/recipes/kody-suite-ci-result.yaml": {
+            "cell": "accept",
+            "runo": "unvalidated",
+            "why": "The standalone CI result policy is interpreted by the worker."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-ci-result.yaml": {
+            "cell": "refuse: suite.ci_result:",
+            "runo": "unvalidated",
+            "why": "The standalone CI result policy is interpreted by the worker."
+        },
         "libs/runtime/protocol/fixtures/recipes/kody-suite-guards.yaml": {
             "cell": "accept",
             "runo": "unvalidated",

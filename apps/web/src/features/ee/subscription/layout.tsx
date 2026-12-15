@@ -14,13 +14,13 @@ import { Action, ResourceType } from "@services/permissions/types";
 import { PlusIcon, SearchIcon } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { isSelfHosted } from "src/core/utils/self-hosted";
-
 import { CreditsWalletStrip } from "src/features/ee/byok/_components/credits-wallet";
 
 import { BillingConnectionPicker } from "./_components/billing-connection-picker";
-import { RuntimeBillingCard } from "./_components/runtime-billing-card";
+import { CheckoutReturnRefresh } from "./_components/checkout-return-refresh";
 import { InviteModal } from "./_components/invite-modal";
 import { LicenseKeySettings } from "./_components/license-key-settings";
+import { RuntimeBillingCard } from "./_components/runtime-billing-card";
 import { useSubscriptionStatus } from "./_hooks/use-subscription-status";
 import { TableFilterContext } from "./_providers/table-filter-context";
 
@@ -84,6 +84,7 @@ export default function SubscriptionLayout({
 
     return (
         <Page.Root>
+            <CheckoutReturnRefresh />
             <Page.Header>
                 <Page.TitleContainer>
                     <Page.Title>Billing</Page.Title>
@@ -113,10 +114,7 @@ export default function SubscriptionLayout({
                 <RuntimeBillingCard />
 
                 {!isUnlicensedSelfHosted && (
-                    <Card
-                        id="balance"
-                        color="lv1"
-                        className="mt-4 w-full p-5">
+                    <Card id="balance" color="lv1" className="mt-4 w-full p-5">
                         <Suspense>
                             <CreditsWalletStrip />
                         </Suspense>

@@ -445,6 +445,28 @@ describe('Runtime environments', () => {
         expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', content: recipe, variableNames: ['APP_REGION'] });
     });
 
+    it('shows the tracked YAML from the setup alongside the managed files, even when the saved copy is older', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const files = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }];
+        await s.environments.setSubmittedRecipe(ORG, env.environmentId, {
+            followDefaultBranch: true, content: 'version: 1\n# old', files, keyId: 'user', submittedAt: NOW.toISOString(),
+        });
+        const record = {
+            environmentId: env.environmentId, organizationId: ORG, repositoryId: REPO, key: 'k',
+            state: 'active' as const, steps: [], blockers: [], sha: HEAD, branch: 'main',
+            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, state: 'found' as const, origin: 'submitted' as const, content: RECIPE },
+            requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+        };
+        const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
+        const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
+        expect(view.recipe).toMatchObject({ followDefaultBranch: true, content: RECIPE, files });
+        expect(view.recipe?.contentUnavailable).toBeUndefined();
+        const empty = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => null });
+        const pending = await new GetRuntimeEnvironmentUseCase(empty, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
+        expect(pending.recipe).toMatchObject({ followDefaultBranch: true, contentUnavailable: true, files });
+    });
+
     it('an inferred recipe is shown with its text and clean boots: Kodus wrote it, so it is not repository text', async () => {
         const s = await setup();
         const env = await s.create.execute({ user: owner, repositoryId: REPO });

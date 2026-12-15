@@ -561,6 +561,11 @@ describe('RuntimeEnvToolsService (/mcp/env)', () => {
         });
     });
 
+    it('does not let a full CLI submission silently disable default branch tracking', async () => {
+        const h = harness({ environments: [env({ submittedRecipe: { content: 'version: 1\n', followDefaultBranch: true, keyId: 'admin', submittedAt: env().createdAt } })] });
+        await expect(h.service.submitRecipe(KEY, { environmentId: 'env-a', recipe: 'version: 1\n' })).rejects.toThrow(/default branch/);
+    });
+
     it('a key that reaches several environments is told which, as a message and as data the CLI can choose from', async () => {
         const h = harness({ environments: [env(), env({ environmentId: 'env-c', repositoryId: 'repo-c', repositoryName: 'acme/billing' })] });
         const key = { ...KEY, repositoryIds: ['repo-a', 'repo-c'] };

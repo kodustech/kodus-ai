@@ -79,7 +79,7 @@ func checkSuite(r *Recipe) error {
 		return nil
 	}
 	n := &r.Suite
-	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "unskippable", "full_run_files", "pr_selection")
+	f, err := fields(n, "runner", "command", "cwd", "specs", "shards", "service", "image", "timeout", "env", "results", "baseline", "ignore", "retries", "gate", "ci_result", "unskippable", "full_run_files", "pr_selection")
 	if err != nil {
 		return fmt.Errorf("suite: %w", err)
 	}
@@ -89,7 +89,7 @@ func checkSuite(r *Recipe) error {
 		}
 	}
 	var s suiteBlock
-	for _, k := range []string{"runner", "command", "cwd", "specs", "service", "image", "gate"} {
+	for _, k := range []string{"runner", "command", "cwd", "specs", "service", "image", "gate", "ci_result"} {
 		if f[k] == nil {
 			continue
 		}
@@ -111,6 +111,10 @@ func checkSuite(r *Recipe) error {
 			s.Service = v
 		case "image":
 			s.Image = v
+		case "ci_result":
+			if v != "tests" && v != "classified" {
+				return fmt.Errorf("suite.ci_result: expected tests or classified")
+			}
 		case "gate":
 			s.Gate = v
 		}

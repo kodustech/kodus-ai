@@ -710,6 +710,14 @@
           },
           "additionalProperties": false
         },
+        "ci_result": {
+          "description": "tests: in standalone CI, a failed test fails the check before regression analysis. Defaults to classified.",
+          "type": "string",
+          "enum": [
+            "tests",
+            "classified"
+          ]
+        },
         "gate": {
           "description": "strict: any unclassified failure fails the check.",
           "type": "string",

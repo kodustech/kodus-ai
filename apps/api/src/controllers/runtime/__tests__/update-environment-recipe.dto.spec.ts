@@ -17,3 +17,10 @@ describe('PUT /runtime/environments/:id/recipe body', () => {
         expect(AuthoredFilesSchema.safeParse(body.files).success).toBe(true);
     });
 });
+
+it('only accepts an explicit boolean to switch the YAML source', async () => {
+    for (const followDefaultBranch of [false, true]) {
+        expect((await parse({ content: 'version: 1', followDefaultBranch })).followDefaultBranch).toBe(followDefaultBranch);
+    }
+    await expect(parse({ content: 'version: 1', followDefaultBranch: 'false' })).rejects.toThrow();
+});

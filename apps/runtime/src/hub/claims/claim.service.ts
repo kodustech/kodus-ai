@@ -11,6 +11,7 @@ import { memberAliasOfReason } from '@libs/runtime/run/run-workspace';
 import type { RuntimeMetrics } from '@libs/runtime/telemetry';
 import { blockerSignatureClass, telemetryDetail, telemetryPhaseName } from '@libs/runtime/telemetry';
 import { claimHeldMinutes, claimMbMinutes } from '@libs/runtime/api/domain/run-cost';
+import { servesOrganization } from './claim-scope';
 import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
 
 import { claimIdFor } from '../../shared/claim-id';
@@ -556,7 +557,7 @@ export class ClaimService {
     private async acquireRound(cellId: string, claimId: string, req: AcquireInput): Promise<Claim | Blocked> {
         const session = await this.store.session(cellId);
         if (!session) throw new CellUnavailableError(cellId);
-        if (session.owner === 'customer' && session.orgId !== req.organizationId) {
+        if (!servesOrganization(session, req.organizationId)) {
             // Claims of an org only go to that org's cells or to managed cells.
             this.metrics.recordProtocolViolation({ cellId, code: 'cross_org_claim' });
             throw new ClaimScopeError('cell does not serve this organization');

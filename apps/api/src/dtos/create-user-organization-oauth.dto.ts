@@ -4,6 +4,7 @@ import {
     IsObject,
     IsOptional,
     IsString,
+    MaxLength,
 } from 'class-validator';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
@@ -11,15 +12,18 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateUserOrganizationOAuthDto {
     @IsString()
+    @MaxLength(120)
     @ApiProperty({ example: 'Jane Doe' })
     public name: string;
 
     @IsString()
     @IsEmail()
+    @MaxLength(320)
     @ApiProperty({ format: 'email', example: 'jane.doe@example.com' })
     public email: string;
 
     @IsString()
+    @MaxLength(8192)
     @ApiProperty({ example: '{{oauthRefreshToken}}' })
     public refreshToken: string;
 

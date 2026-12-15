@@ -41,6 +41,38 @@ describe('PipelineExecutor', () => {
         expect(after[0].stage).toBe('after TestPipeline');
     });
 
+    it("logs the previous run's id, never its stored decisions or the model's text", async () => {
+        const context: PipelineContext = {
+            statusInfo: { status: AutomationStatus.IN_PROGRESS },
+            errors: [],
+            pipelineMetadata: {
+                lastExecution: {
+                    uuid: 'run-1',
+                    dataExecution: {
+                        approvalDecision: {
+                            policies: [{ rationale: 'MODEL-JUSTIFICATION' }],
+                        },
+                    },
+                },
+            },
+        } as any;
+        mockStage.execute.mockResolvedValue(context);
+        const log = jest
+            .spyOn((executor as any).logger, 'log')
+            .mockImplementation(() => undefined);
+
+        await executor.execute(context, [mockStage], 'TestPipeline');
+
+        expect(log).toHaveBeenCalledTimes(3);
+        const logged = JSON.stringify(log.mock.calls);
+        expect(logged).not.toContain('MODEL-JUSTIFICATION');
+        expect(logged).toContain('run-1');
+        // The context itself still carries the whole previous run.
+        expect(
+            (context as any).pipelineMetadata.lastExecution.dataExecution,
+        ).toBeDefined();
+    });
+
     it('should notify observer on stage start and finish', async () => {
         const context: PipelineContext = {
             statusInfo: { status: AutomationStatus.IN_PROGRESS },

@@ -354,7 +354,9 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
             ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
               ? `the probe was not sent: ${quoteSpan(u.probeNotSent)}`
-              : UNCOVERED_LABEL[u.reason];
+              : u.reason === 'inconclusive' && u.inconclusiveCause === 'route_not_served'
+                ? 'main and this PR both answered 404 or 405 to a route the changed code declares; the app Kody booted does not serve it'
+                : UNCOVERED_LABEL[u.reason];
 
 /**
  * A changed file with no route of its own (a service, a helper) may run under a
@@ -644,9 +646,30 @@ const sharesRoute = (p: ReportPath, all: readonly ReportPath[]) => all.some((q) 
 const isBrowserPath = (p: ReportPath) =>
     !!(p.base?.browser || p.pr?.browser || p.browserStep || p.pixelDiffPercent !== undefined);
 
-/** The link to a path's evidence on the Run page; nothing when the comment has no dashboard URL, as a bare label reads as part of the sentence. */
-const evidenceLink = (p: ReportPath, links: RuntimeLinks) =>
-    links.run ? link(isBrowserPath(p) ? 'Screenshots and video' : 'Command and output', links.run) : '';
+/** The finding's id on the Run page (apps/web run-findings.tsx findingAnchorId): the two must stay the same. */
+export const findingAnchor = (probeId: string) => `finding-${probeId.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+
+/**
+ * The link to a path's evidence on the Run page; nothing when the comment has no dashboard URL, as a bare label
+ * reads as part of the sentence. A browser step that differs opens the finding with both recordings at that step.
+ */
+const evidenceLink = (p: ReportPath, links: RuntimeLinks) => {
+    if (!links.run) return '';
+    if (p.browserStep) {
+        const step = p.browserStep.index + 1;
+        // Through URL, so a run link that already carries a query or a fragment keeps them and still gets the step.
+        // A link that is not an absolute URL keeps the plain form rather than failing the comment.
+        let href = `${links.run}?step=${step}#${findingAnchor(p.probeId)}`;
+        if (URL.canParse(links.run)) {
+            const url = new URL(links.run);
+            url.searchParams.set('step', String(step));
+            url.hash = findingAnchor(p.probeId);
+            href = url.toString();
+        }
+        return link(`Watch step ${step}`, href);
+    }
+    return link(isBrowserPath(p) ? 'Screenshots and video' : 'Command and output', links.run);
+};
 
 const withEvidence = (sentence: string, p: ReportPath, links: RuntimeLinks) => {
     const evidence = evidenceLink(p, links);
@@ -832,6 +855,10 @@ const pathLine = (p: ReportPath, links: RuntimeLinks, all: readonly ReportPath[]
     const base = formatObserved(p.base);
     const pr = formatObserved(p.pr);
     if (p.findingKind === 'pr_destabilizes_machine') {
+        // The cell read the app exit by itself with an error in every round: the PR's app crashes on this request.
+        if (p.proof?.pr?.kind === 'app_crashed') {
+            return withEvidence(`${where}: this PR's app crashes when it gets this request, in every round; main answered ${base}.`, p, links);
+        }
         return withEvidence(`${where}: the machine fails on this PR (${pr}) and stays up on main.`, p, links);
     }
     if (isNewEndpointError(p) || isNewEndpoint(p)) {
@@ -965,7 +992,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'route_not_served' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -981,6 +1008,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal) return 'browser_not_played';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent) return 'probe_not_sent';
+    if (u.reason === 'inconclusive' && u.inconclusiveCause === 'route_not_served') return 'route_not_served';
     return u.reason;
 }
 
@@ -1015,12 +1043,14 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
     browser_not_played: (list, many) => `The browser probe${many ? 's' : ''} for ${list} could not play. Check the Run details before trying again.`,
     // Worded per cause by probeNotSentReasons: the entry points alone do not say what the worker could not prepare.
     probe_not_sent: (list, many) => `Kody did not send the probe${many ? 's' : ''} for ${list}: it could not prepare ${many ? 'them' : 'it'}. Check the Run details before trying again.`,
+    route_not_served: (list, many, links) =>
+        `Main and this PR both answered 404 or 405 to ${list}, which the changed code declares, so the app Kody booted does not serve ${many ? 'them' : 'it'} and nothing was compared. The environment's recipe may start an older build or another app: ${link('set it up again', links.settings)}, and if ${many ? 'they' : 'it'} still ${many ? 'answer' : 'answers'} 404 or 405, check the recipe's start command.`,
     unverified: (list, many) => `${list} ${many ? 'were' : 'was'} reported as tested without a probe to back it, so ${many ? 'they do' : 'it does'} not count.`,
     not_reached: (list, many, links) =>
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -1136,6 +1166,7 @@ const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     not_authenticated: (n) => `${n} not authenticated`,
     browser_not_played: (n) => `${n} browser ${n === 1 ? 'probe' : 'probes'} could not play`,
     probe_not_sent: (n) => `${n} ${n === 1 ? 'probe' : 'probes'} not sent`,
+    route_not_served: (n) => `${n} not served by the booted app`,
     unverified: (n) => `${n} not verified`,
     not_reached: (n) => `${n} not reached before the Run stopped`,
 };
@@ -1232,6 +1263,11 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
             const cause = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
+            // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
+            if (kind === 'platform') {
+                return `Kody could not boot the environment because of a problem on Kodus's side${where}, so nothing was tested. This is not a bug in the pull request. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
+            }
             return report.bootFailure?.failsOnBase === false
                 ? `The environment did not boot${cause}. This is not a bug in the pull request. The review is not affected.`
                 : `Fails on main too${cause}. This is not a bug in the pull request. The review is not affected.`;

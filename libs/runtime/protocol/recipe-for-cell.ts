@@ -7,7 +7,7 @@ import { UNTRUSTED_YAML } from './yaml-limits';
  * existed refuses it (its suite block refuses unknown keys), and the cell has no use for them. `suite.pr_selection` picks a PR's
  * specs before any claim is asked for (docs/runtime/e2e-suites.md 6.3).
  */
-const WORKER_ONLY_SUITE_KEYS = ['pr_selection'] as const;
+const WORKER_ONLY_SUITE_KEYS = ['pr_selection', 'ci_result'] as const;
 
 /** The recipe text as the cell gets it: unchanged unless it carries a worker-only key, which is then removed. Text that does not parse is returned as is, for the cell to refuse. */
 export function recipeContentForCell(content: string): string {
