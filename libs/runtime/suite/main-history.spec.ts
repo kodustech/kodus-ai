@@ -1,4 +1,4 @@
-import { baselineDue, BASELINE_CADENCE_DEFAULT_MS, mainOutcomeAt, mainSpecHistory, MAIN_HISTORY_RUNS, type MainObservation } from './main-history';
+import { consistentFailureAt, baselineDue, BASELINE_CADENCE_DEFAULT_MS, mainOutcomeAt, mainSpecHistory, MAIN_HISTORY_RUNS, type MainObservation } from './main-history';
 import { MAP_MAX_AGE_MS } from './select';
 import { errorSignature } from './error-signature';
 
@@ -86,5 +86,24 @@ describe('baselineDue', () => {
     // The lazy case: same suite, fresh map, inside the cadence: main runs nothing for this commit.
     it('is not due when the suite, the map and the cadence are all fresh', () => {
         expect(baselineDue(base)).toEqual({ due: false, reason: 'lazy' });
+    });
+});
+
+describe('consistentFailureAt', () => {
+    const test = { title: 'a', status: 'failed', errorSignature: 'failure' };
+    const report = { ...obs('main', 'failed', 1), tests: [test, { title: 'b', status: 'passed' }] };
+    it('requires unanimous reports', () => {
+        expect(consistentFailureAt([report, report])).toEqual({ title: 'a', signature: 'failure' });
+        expect(consistentFailureAt([])).toBeUndefined();
+    });
+    it.each([
+        { ...report, mainSha: 'previous' },
+        { ...report, tests: [{ ...test, title: 'other' }] },
+        { ...report, tests: [{ ...test, errorSignature: 'new' }] },
+        { ...report, tests: [test, { ...test, status: 'passed' }] },
+        { ...report, tests: [test, { ...test, title: 'another' }] },
+        { ...report, tests: [] },
+    ])('declines contradictory or incomplete evidence %#', (other) => {
+        expect(consistentFailureAt([report, other])).toBeUndefined();
     });
 });

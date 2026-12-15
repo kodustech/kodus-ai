@@ -23,6 +23,21 @@ function world(o: { suiteCi?: boolean; env?: object | null; all?: object[] } = {
     return { trigger, asked, requester };
 }
 
+it('only accepts current approvals when configured, including during recovery, and leaves manual requests alone', async () => {
+    const approved = event({ event: 'approved' });
+    expect(await world().trigger.onPullRequest(approved)).toMatchObject({ reason: 'event' });
+    const w = world({ env: { ...environment, suiteCi: true, suiteCiEvents: ['approved'] } });
+    for (const name of ['opened', 'synchronize', 'ready_for_review', 'reopened']) {
+        expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ reason: 'event' });
+    }
+    await w.trigger.onPullRequest(event(), undefined, { environmentId: 'env-1', headSha: SHA });
+    await w.trigger.onPullRequest({ ...approved, headSha: undefined });
+    expect(w.asked).toHaveLength(0);
+    await w.trigger.onPullRequest(approved);
+    await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: '22' }));
+    expect(w.asked).toEqual([expect.objectContaining({ eventHead: SHA }), expect.objectContaining({ askedBy: '22' })]);
+});
+
 describe('the suite config of the product', () => {
     it('is off unless API_RUNTIME_SUITE_CI is true', () => {
         expect(loadRuntimeApiConfig({} as NodeJS.ProcessEnv).suiteCi).toBe(false);

@@ -691,8 +691,8 @@ export class RuntimeEnvToolsService {
     async submitRecipe(p: EnvKeyPrincipal, input: EnvTarget & { recipe?: unknown; files?: unknown }): Promise<EnvRecipeSubmitResult> {
         this.require(p, TEAM_CLI_KEY_CAPABILITIES.ENV_FIX);
         const target = await this.recipeTarget(p, input);
-        if ('env' in target && target.env.submittedRecipe?.followDefaultBranch) {
-            throw new BadRequestException({ code: 'recipe_refused', message: 'This environment follows the default branch. Edit .kodus/workspace.yaml there.' });
+        if ('env' in target && (target.env.submittedRecipe?.followDefaultBranch || target.env.submittedRecipe?.gitSource)) {
+            throw new BadRequestException({ code: 'recipe_refused', message: target.env.submittedRecipe?.gitSource ? 'Edit the YAML in the configured Git repository.' : 'This environment follows the default branch. Edit .kodus/workspace.yaml there.' });
         }
         const checked = this.recipeProblems(input);
         if (checked.errors.length || !checked.recipe) {

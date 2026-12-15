@@ -28,6 +28,7 @@ describe('GitHubPullRequestHandler', () => {
         getCommitsForPullRequestForCodeReview: jest.Mock;
         getPullRequest: jest.Mock;
         isOwnAccount: jest.Mock;
+        hasCurrentApproval: jest.Mock;
         getReviewStatusByPullRequest: jest.Mock;
     };
     let generateIssuesFromPrClosedUseCase: { execute: jest.Mock };
@@ -90,6 +91,7 @@ describe('GitHubPullRequestHandler', () => {
                 base: { ref: 'main', sha: 'base-sha' },
             }),
             isOwnAccount: jest.fn().mockResolvedValue(false),
+            hasCurrentApproval: jest.fn(),
             getReviewStatusByPullRequest: jest.fn().mockResolvedValue(null),
         };
         generateIssuesFromPrClosedUseCase = {
@@ -460,6 +462,30 @@ describe('GitHubPullRequestHandler', () => {
             outboxRepository.create.mock.calls
                 .map(([row]) => row)
                 .filter((row) => row?.payload?.event_name === 'runtime.pull_request.observed');
+
+        it('records only submitted approvals for this head without starting a code review', async () => {
+            const payload: any = makeGitHubPullRequestWebhookPayload('opened');
+            const sha = 'a'.repeat(40);
+            payload.pull_request.head.sha = sha;
+            const input = { event: 'pull_request_review', platformType: PlatformType.GITHUB, payload } as any;
+            for (const [action, state, commit_id] of [['dismissed', 'approved', sha], ['submitted', 'commented', sha], ['submitted', 'approved', 'b'.repeat(40)], ['submitted', 'approved', sha]]) {
+                payload.action = action;
+                payload.review = { state, commit_id, node_id: 'review-id' };
+                expect(handler.canHandle(input)).toBe(action === 'submitted' && state === 'approved' && commit_id === sha);
+                await handler.execute(input);
+            }
+            expect(runtimeRows()).toHaveLength(0);
+            expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            runtimeGate.shouldRecord.mockResolvedValueOnce(false);
+            await handler.execute(input);
+            expect(codeManagementService.hasCurrentApproval).toHaveBeenCalledTimes(1);
+            expect(runtimeRows()).toHaveLength(0);
+            codeManagementService.hasCurrentApproval.mockResolvedValue(true);
+            await handler.execute(input);
+            expect(runtimeRows()).toHaveLength(1);
+            expect(runtimeRows()[0].payload.payload).toMatchObject({ event: 'approved', headSha: sha, prNumber: 42 });
+            expect(enqueueCodeReviewJobUseCase.execute).not.toHaveBeenCalled();
+        });
 
         it('records each pull request event for the Runtime trigger in the outbox', async () => {
             const payload: any = makeGitHubPullRequestWebhookPayload('opened');

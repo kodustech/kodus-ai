@@ -64,17 +64,21 @@ export class PgSuiteMainResults {
     }
 
     /** Per spec, every run at the first of `shas` (the merge base first, then the template's commit) that has one, for this suite digest. */
-    async at(organizationId: string, environmentId: string, suiteDigest: string, shas: readonly string[], specs: readonly string[]): Promise<Map<string, StoredMainResult>> {
+    async at(organizationId: string, environmentId: string, suiteDigest: string, shas: readonly string[], specs: readonly string[], repositoryId?: string): Promise<Map<string, StoredMainResult>> {
         const out = new Map<string, StoredMainResult>();
         if (shas.length === 0 || specs.length === 0) return out;
         const r = await this.pool.query(
             `WITH hits AS (
                SELECT o.spec, o.main_sha, o.status, o.error_signature, o.tests, o.observed_at, w.pos
                  FROM runtime.runtime_suite_main_observations o JOIN unnest($4::text[]) WITH ORDINALITY AS w(sha, pos) ON w.sha = o.main_sha
-                WHERE o.organization_id = $1 AND o.environment_id = $2 AND o.suite_digest = $3 AND o.spec = ANY($5::text[])),
+                WHERE o.organization_id = $1 AND o.environment_id = $2 AND o.suite_digest = $3 AND o.spec = ANY($5::text[])
+                  AND ($6::text IS NULL OR EXISTS (
+                      SELECT 1 FROM runtime.runtime_suite_runs r
+                       WHERE r.organization_id = o.organization_id AND r.environment_id = o.environment_id
+                         AND r.suite_run_id = o.suite_run_id AND r.repository_id = $6 AND r.state IN ('passed', 'failed')))),
              best AS (SELECT spec, min(pos) AS pos FROM hits GROUP BY spec)
              SELECT h.* FROM hits h JOIN best b ON b.spec = h.spec AND b.pos = h.pos ORDER BY h.spec, h.observed_at`,
-            [organizationId, environmentId, suiteDigest, [...shas], [...specs]],
+            [organizationId, environmentId, suiteDigest, [...shas], [...specs], repositoryId ?? null],
         );
         for (const x of r.rows as Array<{ spec: string; main_sha: string; status: 'passed' | 'failed'; error_signature: string | null; tests: MainTestResult[]; observed_at: Date }>) {
             const held = out.get(x.spec) ?? { mainSha: x.main_sha, observations: [] };

@@ -54,8 +54,8 @@ import {
 
 /** GitLab's project and group access token users (`project_<id>_bot_<hex>`), the bot accounts a webhook names. */
 const GITLAB_BOT_USERNAME = /^(?:project|group)_\d+_bot(?:_[0-9a-f]+)?$/i;
-const FULL_SHA = /^[0-9a-f]{40}$/;
-const ZERO_SHA = /^0{40}$/;
+import { gitlabDefaultBranchPushOf } from './default-branch-push';
+export { gitlabDefaultBranchPushOf } from './default-branch-push';
 
 /**
  * The Runtime event of a `Merge Request Hook`, or none: open, reopen, close,
@@ -86,25 +86,6 @@ export function gitlabRuntimeEventOf(payload: any): RuntimePullRequestEvent | un
     }
 }
 
-/** The branch of a push to the project's default branch, with its new head; null for any other push or a deleted branch. */
-export function gitlabDefaultBranchPushOf(
-    event: string,
-    payload: any,
-): { branch: string; after: string } | null {
-    if (event !== 'Push Hook') return null;
-    const defaultBranch = payload?.project?.default_branch;
-    const after = String(payload?.after ?? '').toLowerCase();
-    if (
-        typeof defaultBranch !== 'string' ||
-        !defaultBranch ||
-        payload?.ref !== `refs/heads/${defaultBranch}` ||
-        !FULL_SHA.test(after) ||
-        ZERO_SHA.test(after)
-    ) {
-        return null;
-    }
-    return { branch: defaultBranch, after };
-}
 
 const labelTitles = (labels: unknown): string[] =>
     (Array.isArray(labels) ? labels : [])
@@ -212,12 +193,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         if (params.platformType !== PlatformType.GITLAB) {
             return false;
         }
-        // A push matters only to the Runtime, and only on the default branch
-        // (an environment's setup, R6).
+        // Runtime filters candidates by membership and configured branch before recording.
         if (params.event === 'Push Hook') {
             return (
                 !!this.runtimeGate &&
-                gitlabDefaultBranchPushOf(params.event, params.payload) !== null
+                gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush) !== null
             );
         }
         return ['Merge Request Hook', 'Note Hook'].includes(params.event);
@@ -911,11 +891,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         });
     }
 
-    /** A push to the project's default branch, for the Runtime (R6). */
+    /** Forward a candidate push to the Runtime gate. */
     private async recordDefaultBranchPushForRuntime(
         params: IWebhookEventParams,
     ): Promise<void> {
-        const push = gitlabDefaultBranchPushOf(params.event, params.payload);
+        const push = gitlabDefaultBranchPushOf(params.event, params.payload, !!this.runtimeGate?.shouldRecordPush);
         const repository = this.runtimeRepositoryOf(params.payload);
         if (!this.runtime.enabled || !push || !repository.id || !repository.name) {
             return;
@@ -923,6 +903,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         await this.runtime.recordDefaultBranchPush({
             platform: PlatformType.GITLAB,
             repository,
+            defaultBranch: push.branch === params.payload?.project?.default_branch,
             branch: push.branch,
             headSha: push.after,
             correlationId: params.correlationId,

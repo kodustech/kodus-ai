@@ -1061,6 +1061,7 @@ export const useUpdateEnvironmentRecipe = () => {
     return useMutation({
         mutationFn: updateEnvironmentRecipe,
         onSuccess: (_data, vars) => {
+            if (vars.validateOnly) return;
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environments(),
             });

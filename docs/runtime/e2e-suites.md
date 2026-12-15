@@ -613,6 +613,16 @@ Notes:
   its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
   so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
   is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
+  hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
+  its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
+  stay within both the mass-failure threshold and the re-run budget. Individual reports count toward this bound
+  before a batch ends. The normal diagnosis step joins these re-runs and the publication policy is unchanged.
+- In standalone CI with `ci_result: tests`, when there is no full baseline and main is the merge base, a spec
+  already quarantined as `pre_existing` can reuse evidence from completed runs in the same organization, repository,
+  environment and suite digest at that commit. Every observation must agree on one failing test and signature.
+  The PR must report that same single failure, with a title recorded in quarantine. Ambiguous titles, hook failures
+  and timeouts follow the normal re-run path. This shortcut cannot detect a pass on retry for that failure.
 - A test that passes on the PR re-run is `flaky` even if main also failed; the first-pass failure is not reproducible.
   Its flake counter goes up (section 9.6).
 - One PR re-run and one main re-run is the decided minimum. `suite.retries.main` (default 1) may be raised to 2 when the
@@ -710,6 +720,20 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
 - Proof Flows (the e2e suite) runs on its own lifecycle, in CI mode (10.3): on the PR's own events where the environment's
   `suiteCi` switch (or `API_RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
   check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
+- Select automatic events in Flows or the environment settings. A null `suiteCiEvents` keeps opening, reopening, ready for review and pushes.
+  To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
+  to wait for a GitHub approval. The integration needs pull request review events. GitHub must confirm that a human owner,
+  member or collaborator approved the current head. Each event works independently.
+  With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
+  allows another request on a selected event. Manual requests retain their own IDs.
+- By default the PR side uses the head. Set `suiteCiPolicy.merge` to true for the test merge of a mergeable GitHub PR.
+  The suite ID uses that exact merge SHA. The command carries `mergeSha` for checkout and `prSha` for cancellation and publication.
+  Recovery skips heads with an existing CI suite even when the base changes. If GitHub is still preparing the merge,
+  the queue retries the verified approval within its retry budget. A merge conflict skips dispatch. The original revision is also used for retries and shadows.
+- Set `suiteCiPolicy.workflow` to a base branch file such as `.github/workflows/dashboard.yml` to read `on.pull_request.paths`,
+  or set `suiteCiPolicy.paths` to an array of filenames, directories ending in `/**`, or patterns with one segment wildcard.
+  The include filter applies to automatic events including approval. Renames check both names. Unsupported syntax, an unreadable
+  workflow, an empty file listing or a partial diff leaves the suite eligible. The manual command bypasses this filter.
 - `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
@@ -1000,7 +1024,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     stored; the key is found server side), `GET /runtime/environments/:id/suite` (Settings) and `POST
     /runtime/environments/:id/suite/selection/resume`; the usage report gains `suite`. **Where each setting lives.** The recipe owns the
     command, the specs, the results, the shard ceiling (`suite.shards`) and the gate (`suite.gate`, D4): Settings shows them read-only with
-    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "run on every push as a CI check" is a product column
+    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "Run Flows automatically" is a product column
     (`runtime_environments.suite_ci`, null follows `API_RUNTIME_SUITE_CI`), and "run only the specs the change reaches" is the Runtime's state
     (`runtime_suite_selection_state`, which the shadow check also writes): the product asks through `runtime.suite.selection_changed` on
     the control lane and never writes it; a brake the shadow check set shows as "paused" with Resume selection, a person's off as the

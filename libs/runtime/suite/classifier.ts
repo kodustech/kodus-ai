@@ -23,8 +23,8 @@ export type Rerun =
     | { result: 'passed' }
     | { result: 'failed'; errorSignature: string; timedOut: boolean }
     | { result: 'infra' }
-    /** Never ran: the re-run cap (`timeout.rerun`) tripped, or the host went away. */
-    | { result: 'not_run' };
+    /** A finished report without this title is distinct from a re-run that never completed. */
+    | { result: 'not_run'; missingTitle?: true };
 
 /** The baseline of the PR's merge base, as 7.1 stores it, with how fresh it is. */
 export interface BaselineEvidence {
@@ -101,14 +101,21 @@ export interface RerunPlan {
  * `failingOnMain`: the specs a usable baseline records as failed on main. They are main's failures, not this PR's, so
  * they do not count toward a mass failure (they are still re-run and classified, pre_existing by the baseline).
  */
-export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
+export function planReruns(i: { specsRun: number; failures: readonly SuiteFailure[]; budget?: number; confirmedOnMain?: ReadonlySet<string>; failingOnMain?: ReadonlySet<string>; mainSignatures?: Readonly<Record<string, string>> }): RerunPlan {
     const failedSpecs = new Set(i.failures.map((f) => f.spec).filter((s) => !i.failingOnMain?.has(s)));
     if (i.specsRun > 0 && failedSpecs.size / i.specsRun > MASS_FAILURE_RATIO) {
         return { massFailure: true, rerunSpecs: [], overBudgetSpecs: [], infraRetrySpecs: [] };
     }
     const infra = new Set(i.failures.filter((f) => f.kind === 'infra').map((f) => f.spec));
-    const failed = [...new Set(i.failures.filter((f) => f.kind === 'test' && !infra.has(f.spec)).map((f) => f.spec))];
-    const red = new Set(failed.filter((spec) => redOnMain(spec, i.failures, i.failingOnMain, i.mainSignatures)));
+    const bySpec = new Map<string, SuiteFailure[]>();
+    for (const failure of i.failures) {
+        if (failure.kind !== 'test' || infra.has(failure.spec)) continue;
+        const group = bySpec.get(failure.spec);
+        if (group) group.push(failure);
+        else bySpec.set(failure.spec, [failure]);
+    }
+    const failed = [...bySpec.keys()];
+    const red = new Set(failed.filter((spec) => i.confirmedOnMain?.has(spec) || redOnMain(spec, bySpec.get(spec)!, i.failingOnMain, i.mainSignatures)));
     const wanted = failed.filter((spec) => !red.has(spec));
     const budget = i.budget ?? RERUN_BUDGET;
     return { massFailure: false, rerunSpecs: wanted.slice(0, budget), overBudgetSpecs: wanted.slice(budget), infraRetrySpecs: [...infra], ...(red.size > 0 ? { redOnMainSpecs: [...red] } : {}) };
@@ -122,8 +129,7 @@ export function planReruns(i: { specsRun: number; failures: readonly SuiteFailur
 function redOnMain(spec: string, failures: readonly SuiteFailure[], failingOnMain: ReadonlySet<string> | undefined, mainSignatures: Readonly<Record<string, string>> | undefined): boolean {
     const main = mainSignatures?.[spec];
     if (!main || !failingOnMain?.has(spec)) return false;
-    const tests = failures.filter((f) => f.spec === spec);
-    return tests.length > 0 && tests.every((f) => f.kind === 'test' && !f.timedOut && f.errorSignature === main);
+    return failures.length > 0 && failures.every((f) => f.kind === 'test' && !f.timedOut && f.errorSignature === main);
 }
 
 /**
@@ -151,7 +157,7 @@ export type FailureClass =
     | 'infra'
     | 'unclassified';
 
-export type UnclassifiedReason = 'infra' | 'budget' | 'mass_failure' | 'timeout' | 'not_run';
+export type UnclassifiedReason = 'infra' | 'budget' | 'mass_failure' | 'timeout' | 'not_run' | 'missing_on_main' | 'missing_on_rerun';
 
 export interface ClassifiedTest {
     spec: string;
@@ -234,6 +240,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
         if (f.kind === 'infra') {
             const retry = i.infraRerun[key];
             if (retry?.result === 'passed') return make(f, 'infra');
+            if (retry?.result === 'not_run' && retry.missingTitle) return unclassified(f, 'missing_on_rerun');
             return unclassified(f, retry?.result === 'not_run' ? 'timeout' : 'infra');
         }
 
@@ -241,7 +248,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
 
         const pr = i.prRerun[key] ?? { result: 'not_run' as const };
         if (pr.result === 'passed') return make(f, 'flaky');
-        if (pr.result === 'not_run') return unclassified(f, 'timeout');
+        if (pr.result === 'not_run') return unclassified(f, pr.missingTitle ? 'missing_on_rerun' : 'timeout');
         if (pr.result === 'infra') return unclassified(f, 'infra');
 
         if (i.main.state === 'template_missing') {
@@ -249,7 +256,7 @@ export function classifyFailures(i: ClassifyInput): Classification {
             return make(f, 'failed_unconfirmed', { prSignature: pr.errorSignature });
         }
         const main: Rerun = i.main.state === 'ran' ? (i.main.results[key] ?? { result: 'infra' }) : { result: 'infra' };
-        if (main.result === 'not_run') return unclassified(f, 'timeout');
+        if (main.result === 'not_run') return unclassified(f, main.missingTitle ? 'missing_on_main' : 'timeout');
         if (main.result === 'infra') return fromBaseline(f, pr.errorSignature);
         if (main.result === 'passed') {
             const hist = i.mainHistory?.[f.spec];
