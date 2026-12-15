@@ -12,6 +12,12 @@ import { MultiStep, useMultiStep } from "@components/ui/multi-step";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
+import {
     AlertTriangleIcon,
     ArrowLeft,
     ArrowRight,
@@ -41,7 +47,6 @@ import { OAuthButtons } from "./oauth";
 // Shared between the zod schema and the Sign up button's synchronous validity
 // check, so the two can't drift.
 const NAME_REGEX = /^[\p{L}\s'-]+$/u;
-const PASSWORD_REGEX = /^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/;
 const DISPOSABLE_EMAIL_MESSAGE =
     "Disposable email addresses cannot be used to sign up. Use your work email.";
 
@@ -197,15 +202,15 @@ const WithEmail = () => {
             },
             hasUppercaseLetter: {
                 text: "1 uppercase letter",
-                valid: /[A-Z]/.test(password),
+                valid: PASSWORD_UPPERCASE.test(password),
             },
             hasNumber: {
                 text: "1 number",
-                valid: /\d/.test(password),
+                valid: PASSWORD_NUMBER.test(password),
             },
             hasSymbol: {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password),
+                valid: PASSWORD_SYMBOL.test(password),
             },
         }),
         [password],
@@ -222,7 +227,7 @@ const WithEmail = () => {
         !!name?.trim() &&
         NAME_REGEX.test(name.trim()) &&
         (password?.length ?? 0) >= 8 &&
-        PASSWORD_REGEX.test(password ?? "") &&
+        isAccountPassword(password ?? "") &&
         !!confirmPassword &&
         password === confirmPassword;
 
@@ -533,7 +538,7 @@ const formSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(PASSWORD_REGEX, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({

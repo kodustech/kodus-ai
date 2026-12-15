@@ -7,6 +7,12 @@ import { FormControl } from "@components/ui/form-control";
 import { Input } from "@components/ui/input";
 import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
+import {
+    isAccountPassword,
+    PASSWORD_NUMBER,
+    PASSWORD_SYMBOL,
+    PASSWORD_UPPERCASE,
+} from "@libs/identity/domain/account-password";
 import { isAxiosError } from "axios";
 import { CheckIcon, Eye, EyeClosed } from "lucide-react";
 import { signIn } from "next-auth/react";
@@ -35,7 +41,7 @@ const confirmEmailFormSchema = z
             .min(8, {
                 error: "Invalid password",
             })
-            .regex(/^(?=.*[A-Z])(?=.*\d)(?=.*[\W_]).+$/, {
+            .refine(isAccountPassword, {
                 error: "Password must include at least 1 uppercase letter, 1 number, and 1 special character",
             }),
         confirmPassword: z.string({
@@ -143,11 +149,14 @@ export const ConfirmEmailForm = ({
     const passwordRules = useMemo(
         () => [
             { text: "8 characters", valid: (password?.length ?? 0) >= 8 },
-            { text: "1 uppercase letter", valid: /[A-Z]/.test(password ?? "") },
-            { text: "1 number", valid: /\d/.test(password ?? "") },
+            {
+                text: "1 uppercase letter",
+                valid: PASSWORD_UPPERCASE.test(password ?? ""),
+            },
+            { text: "1 number", valid: PASSWORD_NUMBER.test(password ?? "") },
             {
                 text: "1 symbol",
-                valid: /[^a-zA-Z0-9\s]/.test(password ?? ""),
+                valid: PASSWORD_SYMBOL.test(password ?? ""),
             },
         ],
         [password],
