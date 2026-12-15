@@ -39,6 +39,7 @@ import {
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
 import { GetOrganizationsByDomainUseCase } from '../organization/get-organizations-domain.use-case';
 
 @Injectable()
@@ -84,7 +85,7 @@ export class JoinOrganizationUseCase implements IUseCase {
         // own account, and only into an organization that opened auto-join
         // to their email domain — the same list the web shows on
         // choose-workspace, which until now was the only place it was checked.
-        const domain = actor?.email?.split('@')[1];
+        const domain = extractEmailDomain(actor?.email);
         const joinable =
             userId && userId === actor?.uuid && domain
                 ? await this.getOrganizationsByDomainUseCase.execute(
