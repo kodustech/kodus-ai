@@ -13,6 +13,7 @@ import {
 import { REQUEST } from '@nestjs/core';
 
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
+import { OrganizationParametersKey } from '@libs/core/domain/enums/organization-parameters-key.enum';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
 import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
@@ -27,6 +28,10 @@ import {
     MCPManagerService,
 } from '@libs/mcp-server/services/mcp-manager.service';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
+import {
+    IOrganizationParametersService,
+    ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
+} from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
@@ -58,6 +63,8 @@ export class DeleteIntegrationUseCase {
             };
         },
         private readonly connectionBilling: ConnectionBillingService,
+        @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
+        private readonly organizationParametersService: IOrganizationParametersService,
         @Optional()
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService?: IParametersService,
@@ -258,6 +265,12 @@ export class DeleteIntegrationUseCase {
             integration.authIntegration.uuid,
         );
 
+        await this.removeAutoLicenseConnection(
+            integration.uuid,
+            params.organizationId,
+            params.teamId,
+        );
+
         // Hands the plan over now that the connection is gone. Billing never
         // holds up a reset: a blip here is completed by the next pass
         // (another connection added, the daily seat sweep).
@@ -284,6 +297,43 @@ export class DeleteIntegrationUseCase {
                 actorUserId: this.request?.user?.uuid,
             },
         });
+    }
+
+    /**
+     * Drops the PR author lists and seeded bots of the reset connection from
+     * the organization's auto-license settings; other connections stay.
+     */
+    private async removeAutoLicenseConnection(
+        connectionId: string,
+        organizationId: string,
+        teamId: string,
+    ): Promise<void> {
+        if (!this.organizationParametersService) return;
+        try {
+            const stored = await this.organizationParametersService.findByKey(
+                OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
+                { organizationId, teamId },
+            );
+            const connections = stored?.configValue?.connections;
+            if (!connections || !(connectionId in connections)) return;
+
+            const remaining = { ...connections };
+            delete remaining[connectionId];
+
+            await this.organizationParametersService.mergeConfigValue(
+                OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
+                organizationId,
+                { connections: remaining },
+            );
+        } catch (error) {
+            this.logger.error({
+                message:
+                    'Error removing the reset connection from auto-license settings',
+                context: DeleteIntegrationUseCase.name,
+                error,
+                metadata: { organizationId, teamId, connectionId },
+            });
+        }
     }
 
     /** Whether the workspace's centralized config repository is on this connection. */

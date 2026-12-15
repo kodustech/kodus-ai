@@ -12,6 +12,7 @@ jest.mock('@libs/core/log/logger', () => ({
 import { BadRequestException } from '@nestjs/common';
 
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
+import { OrganizationParametersKey } from '@libs/core/domain/enums/organization-parameters-key.enum';
 
 import { DeleteIntegrationUseCase } from '../delete-integration.use-case';
 
@@ -28,6 +29,7 @@ type Conn = {
 const build = (opts: {
     connections: Conn[];
     centralizedRepositoryId?: string;
+    autoLicenseConnections?: Record<string, unknown>;
 }) => {
     const entity = (c: Conn) => ({
         uuid: c.uuid,
@@ -65,6 +67,19 @@ const build = (opts: {
     const codeManagementService = { deleteWebhook: jest.fn() };
     const mcpManagerService = { deleteConnectionByIntegrationId: jest.fn() };
     const createOrUpdateParametersUseCase = { execute: jest.fn() };
+    const organizationParametersService = {
+        findByKey: jest.fn(async () =>
+            opts.autoLicenseConnections
+                ? {
+                      configValue: {
+                          enabled: true,
+                          connections: opts.autoLicenseConnections,
+                      },
+                  }
+                : null,
+        ),
+        mergeConfigValue: jest.fn(async () => undefined),
+    };
     const parametersService = {
         findByKey: jest.fn(async () =>
             opts.centralizedRepositoryId
@@ -97,6 +112,7 @@ const build = (opts: {
         mcpManagerService,
         { user: { uuid: 'user-1', email: 'owner@example.test' } },
         connectionBilling,
+        organizationParametersService,
         parametersService,
     ) as DeleteIntegrationUseCase;
 
@@ -107,6 +123,7 @@ const build = (opts: {
         mcpManagerService,
         createOrUpdateParametersUseCase,
         connectionBilling,
+        organizationParametersService,
         parametersService,
     };
 };
@@ -403,5 +420,34 @@ describe('DeleteIntegrationUseCase — billing', () => {
         });
 
         expect(integrationService.delete).toHaveBeenCalledWith('gh-a');
+    });
+
+    it('drops the auto-license entries of the reset connection and keeps the others', async () => {
+        const ghB = {
+            ignoredUsers: ['bot-1'],
+            allowedUsers: ['user-1'],
+            seededBotIds: ['bot-1'],
+        };
+        const { useCase, organizationParametersService } = build({
+            connections: [{ uuid: 'gh-a' }, { uuid: 'gh-b' }],
+            autoLicenseConnections: {
+                'gh-a': { ignoredUsers: ['bot-a'] },
+                'gh-b': ghB,
+            },
+        });
+
+        await useCase.execute({
+            organizationId: ORG,
+            teamId: TEAM,
+            connectionId: 'gh-b',
+        });
+
+        expect(
+            organizationParametersService.mergeConfigValue,
+        ).toHaveBeenCalledWith(
+            OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
+            ORG,
+            { connections: { 'gh-a': { ignoredUsers: ['bot-a'] } } },
+        );
     });
 });
