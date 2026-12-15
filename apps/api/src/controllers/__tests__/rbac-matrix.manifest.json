@@ -3025,6 +3025,17 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#estimate",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/estimate",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "securityScans.controller.ts#get",
     "httpMethod": "GET",
     "urlPath": "/security-scans/:id",

@@ -26,6 +26,7 @@ import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
+    estimateSecurityScan,
     securityScansPath,
     startSecurityScan,
 } from "@services/security-scans/fetch";
@@ -33,7 +34,7 @@ import type {
     SecurityScan,
     SecurityScanMode,
 } from "@services/security-scans/types";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { ShieldIcon, XCircleIcon } from "lucide-react";
 import { useAuth } from "src/core/providers/auth.provider";
@@ -149,6 +150,33 @@ const RunSecurityScanDialog = ({
         limit,
         limitBy,
     );
+
+    const selectedModel = modelId === ROUTING_MODEL ? undefined : modelId;
+    const quote = useQuery({
+        queryKey: [
+            "deep-scan-estimate",
+            organizationId,
+            teamId,
+            repositoryId,
+            selectedModel,
+            choice.code,
+        ],
+        enabled:
+            !!organizationId &&
+            !!teamId &&
+            !!repositoryId &&
+            choice.analyses.length > 0,
+        queryFn: () =>
+            estimateSecurityScan({
+                teamId,
+                repositoryId,
+                modelId: selectedModel,
+                analyses: choice.analyses,
+            }),
+        staleTime: 60_000,
+        retry: false,
+        refetchOnWindowFocus: false,
+    });
 
     const canSubmit =
         !!teamId &&
@@ -445,6 +473,8 @@ const RunSecurityScanDialog = ({
                 </form>
 
                 <ScanCost
+                    quote={quote.data}
+                    loading={quote.isLoading}
                     history={history}
                     scope={
                         repositoryId && teamId && choice.valid

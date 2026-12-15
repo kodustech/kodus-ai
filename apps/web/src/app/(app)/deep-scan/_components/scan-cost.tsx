@@ -1,5 +1,6 @@
 import type {
     Analysis,
+    ScanEstimate,
     SecurityScan,
     SecurityScanMode,
 } from "@services/security-scans/types";
@@ -26,7 +27,8 @@ const median = (numbers: number[]) => {
         ? numbers[middle]
         : (numbers[middle - 1] + numbers[middle]) / 2;
 };
-const dollars = (n: number) => (n < 0.01 ? "<$0.01" : "$" + n.toFixed(2));
+const dollars = (n: number) =>
+    n === 0 ? "$0.00" : n < 0.01 ? "<$0.01" : "$" + n.toFixed(2);
 
 // The page supplies authorized scans newest first. Routing may have changed
 // between runs, so never combine runs across different resolved model names.
@@ -61,16 +63,55 @@ export function estimateCost(history: SecurityScan[], scope: Scope) {
     };
 }
 
+export function fileEstimate(quote: ScanEstimate, scope: Scope) {
+    const code = scope.analyses.includes("code");
+    const inventory = scope.analyses.some((a) => a !== "code");
+    const plan = code ? quote[scope.mode] : undefined;
+    if (code && !plan) return;
+    const parts = [
+        ...(plan ? [plan] : []),
+        ...(inventory ? [quote.inventory] : []),
+    ];
+    const usd = parts.every((p) => p.usd !== undefined)
+        ? parts.reduce((sum, p) => sum + (p.usd ?? 0), 0)
+        : undefined;
+    return {
+        tokens: parts.reduce((sum, p) => sum + p.tokens, 0),
+        usd,
+        basis: [
+            plan &&
+                plan.files.toLocaleString("en-US") +
+                    (plan.files === 1 ? " file" : " files"),
+            inventory && "Inventory review",
+            plan?.unknownSizes ? "Some sizes assumed" : undefined,
+        ]
+            .filter(Boolean)
+            .join(" · "),
+    };
+}
+
 export function ScanCost({
+    quote,
+    loading,
     history,
     scope,
     cap,
 }: {
+    quote?: ScanEstimate;
+    loading?: boolean;
     history: SecurityScan[];
     scope?: Scope;
     cap?: { unit: "usd" | "tokens"; value: number };
 }) {
-    const estimate = scope && estimateCost(history, scope);
+    const byFile = scope && quote && fileEstimate(quote, scope);
+    const prior =
+        !byFile && !loading && scope ? estimateCost(history, scope) : undefined;
+    const estimate = byFile ?? prior;
+    const basis =
+        byFile?.basis ??
+        (prior?.count === 1
+            ? "1 similar scan"
+            : "Median of " + prior?.count + " similar scans");
     const hasPrice = estimate?.usd !== undefined;
     const above =
         cap &&
@@ -100,7 +141,9 @@ export function ScanCost({
                         ? estimate.usd !== undefined
                             ? dollars(estimate.usd)
                             : formatTokenCount(estimate.tokens) + " tokens"
-                        : "Billed by your provider"}
+                        : loading
+                          ? "Estimating…"
+                          : "Billed by your provider"}
                 </span>
             </div>
             <div className="text-text-secondary mt-1 flex flex-wrap justify-between gap-x-2 gap-y-1">
@@ -111,14 +154,12 @@ export function ScanCost({
                                   ? formatTokenCount(estimate.tokens) +
                                     " tokens"
                                   : "USD price unavailable",
-                              estimate.count === 1
-                                  ? "1 similar scan"
-                                  : "Median of " +
-                                    estimate.count +
-                                    " similar scans",
+                              basis,
                           ].join(" · ")
                         : scope
-                          ? "No comparable runs yet"
+                          ? loading
+                              ? "Checking repository metadata"
+                              : "Estimate unavailable"
                           : "Input and output tokens"}
                 </span>
                 <span className={above ? "text-warning" : undefined}>

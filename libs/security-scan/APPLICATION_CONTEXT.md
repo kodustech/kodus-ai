@@ -11,6 +11,14 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 - Terraform resource labels, Dockerfile base images, Kubernetes manifest identities and Helm Chart.yaml names. Templates are not rendered. Recognized unsupported lockfiles and Helm template paths mark coverage partial for the applicable analysis. No infrastructure tools or installation scripts run during collection.
 - Each checkout allows 60 matching files, 4 MB of input, 1,500 dependency links and 300 declarations. Limits, unreadable inputs and ambiguous comparisons mark coverage partial. Collection reads the current checkout even in incremental mode. One structured AI request covers all selected inventory sections together. The model receives totals, coverage and bounded samples of package names and versions, advisory IDs, declared resources, provider and environment labels, storage names and versioning. Inventory stays available if the model fails or the budget runs out. A resumed slice reuses the saved assessment.
 
+## Cost preview
+
+The run dialog requests an estimate with the same repository permission and model pricing used to start a scan. It reads default-branch Git metadata only, without checking out source, calling a model or contacting cloud accounts. The browser receives aggregate counts and cost for both modes. An unavailable tree falls back to comparable recent runs when possible. Missing model rates yield a token estimate.
+
+The initial heuristic uses one request per eligible source file, four bytes per token, 4 KiB for missing sizes, up to 32,768 source tokens, 2,048 context tokens and 512 output tokens. Above the plan limit, it uses the mean across candidates. Incremental estimates discount matching Git blobs only when their recorded evidence also matches. Selected inventory sections share one allowance of 2,048 input and 1,024 output tokens.
+
+These assumptions are not calibrated against production scans. The worker can select different files and perform extra reads, verification or repeated model calls. Actual charges also depend on caching and model pricing. Only the configured spend limit constrains execution.
+
 ## Cloud plugins
 
 In **Settings → Plugins → Cloud providers**, choose the repository, add an environment and finish setup before testing the connection. Managing connections requires plugin management and repository scan creation access. Select up to three connections per manual or scheduled scan, each with up to 20 named resources. The API resolves the current repository identity and the worker checks the binding again before collecting evidence. Disconnecting prevents future lookups. Update schedules that referenced the old connection.

@@ -69,7 +69,7 @@ import {
     LinkedRabbitContracts,
     sameContractRepo,
 } from './linked-rabbit-contracts';
-import { boundedEnvInt } from '../domain/env-limits';
+import { boundedEnvInt, SCAN_MAX_UNITS } from '../domain/env-limits';
 import {
     consolidateOpenIssues,
     occurrenceOf,
@@ -103,11 +103,7 @@ export const SCAN_SLICE_MS = 20 * 60 * 1000;
  */
 const SCAN_JOB_LEASE_MS = 40 * 60 * 1000;
 const LEASE_TTL_MS = 34 * 60 * 1000;
-/**
- * The most areas one plan holds. It bounds the stored plan, not the scan's
- * length: a plan runs across as many slices as it needs.
- */
-export const SCAN_MAX_UNITS = 2000;
+export { SCAN_MAX_UNITS };
 
 /**
  * The most units one job starts. A job is a bounded piece of a scan: a

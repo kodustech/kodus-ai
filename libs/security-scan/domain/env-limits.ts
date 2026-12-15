@@ -10,3 +10,9 @@ export function boundedEnvInt(
         ? value
         : fallback;
 }
+
+/**
+ * The most areas one plan holds. It bounds the stored plan, not the scan's
+ * length: a plan runs across as many slices as it needs.
+ */
+export const SCAN_MAX_UNITS = 2000;

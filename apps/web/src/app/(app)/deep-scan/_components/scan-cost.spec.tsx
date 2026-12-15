@@ -57,6 +57,34 @@ it("distinguishes an unknown token rate from a free run and missing history", ()
     expect(screen.getByText("300 tokens")).toBeTruthy();
     expect(screen.getByText(/USD price unavailable/)).toBeTruthy();
     rerender(<ScanCost history={[]} scope={scope} />);
-    expect(screen.getByText("No comparable runs yet")).toBeTruthy();
+    expect(screen.getByText("Estimate unavailable")).toBeTruthy();
     expect(screen.queryByText(/\$0/)).toBeNull();
+});
+
+it("quotes the first run and adds one inventory request across sections", () => {
+    const quote = {
+        full: { tokens: 9000, usd: 0.45, files: 3, unknownSizes: 0 },
+        incremental: { tokens: 3000, usd: 0.15, files: 1, unknownSizes: 1 },
+        inventory: { tokens: 2000, usd: 0.1 },
+    };
+    const { rerender } = render(
+        <ScanCost
+            history={[]}
+            quote={quote}
+            scope={{ ...scope, analyses: ["code", "supply", "cloud"] }}
+        />,
+    );
+    expect(screen.getByText("$0.25")).toBeTruthy();
+    expect(
+        screen.getByText(/1 file · Inventory review · Some sizes assumed/),
+    ).toBeTruthy();
+    rerender(
+        <ScanCost
+            history={[scan(99)]}
+            quote={quote}
+            scope={{ ...scope, mode: "full" }}
+        />,
+    );
+    expect(screen.getByText("$0.45")).toBeTruthy();
+    expect(screen.getByText(/3 files/)).toBeTruthy();
 });

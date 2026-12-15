@@ -1,3 +1,4 @@
+import { estimateScan } from '../domain/scan-estimate';
 import { CloudConnections, resolveCloud } from './cloud-connections';
 import { selection } from '../domain/scan-analyses';
 
@@ -163,6 +164,35 @@ export class StartSecurityScanUseCase {
             throw new BadRequestException(budgetError);
         }
         return { model, rates };
+    }
+
+    async estimate(
+        orgTeam: OrganizationAndTeamData,
+        repositoryId: string,
+        modelId?: string,
+        code = true,
+    ) {
+        const repository = await this.configuredRepository(
+            orgTeam,
+            repositoryId,
+        );
+        const { platform, repositoryKey } = await this.keyOf(
+            orgTeam,
+            repository,
+        );
+        const { rates } = await this.scanModelFor(orgTeam, {}, modelId);
+        if (!code) return estimateScan([], [], rates);
+        const tree = await this.codeManagementService.getRepositoryTree(
+            { organizationAndTeamData: orgTeam, repositoryId },
+            platform,
+        );
+        const coverage = tree.length
+            ? await this.scans.findCoverage(
+                  orgTeam.organizationId,
+                  repositoryKey,
+              )
+            : [];
+        return estimateScan(tree, coverage, rates);
     }
 
     /** Open to every plan, free included, while the scan is in beta (#2451). */

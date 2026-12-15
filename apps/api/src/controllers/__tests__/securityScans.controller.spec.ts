@@ -11,6 +11,7 @@ import { SecurityScanSchedulesUseCase } from '@libs/security-scan/application/se
 describe('SecurityScansController.start', () => {
     const setup = (allowed: string[]) => {
         const startSecurityScan = {
+            estimate: jest.fn(),
             execute: jest.fn(async () => ({ uuid: 'scan-1' })),
         };
         const authorizationService = {
@@ -32,6 +33,26 @@ describe('SecurityScansController.start', () => {
         return { controller, startSecurityScan, authorizationService };
     };
 
+    it('checks the requested repository before estimating without starting a scan', async () => {
+        const { controller, startSecurityScan } = setup(['repo-allowed']);
+        const body = {
+            teamId: 'team',
+            repositoryId: 'repo-other',
+            modelId: 'model',
+        };
+        await expect(controller.estimate(body)).rejects.toThrow(
+            ForbiddenException,
+        );
+        expect(startSecurityScan.estimate).not.toHaveBeenCalled();
+        await controller.estimate({ ...body, repositoryId: 'repo-allowed' });
+        expect(startSecurityScan.estimate).toHaveBeenCalledWith(
+            { teamId: 'team', organizationId: 'org-1' },
+            'repo-allowed',
+            'model',
+            true,
+        );
+        expect(startSecurityScan.execute).not.toHaveBeenCalled();
+    });
     it('authorizes the repository the scan runs on, and starts nothing for one the caller may not scan', async () => {
         const { controller, startSecurityScan, authorizationService } = setup([
             'repo-allowed',

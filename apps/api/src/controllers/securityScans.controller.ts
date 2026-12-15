@@ -340,6 +340,27 @@ export class SecurityScansController {
         throw new BadRequestException();
     }
 
+    @Post('estimate')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canStartScan)
+    async estimate(@Body() body: StartSecurityScanDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        return this.startSecurityScan.estimate(
+            {
+                organizationId: await this.organizationId(),
+                teamId: body.teamId,
+            },
+            body.repositoryId,
+            body.modelId,
+            body.analyses?.includes('code') ?? true,
+        );
+    }
+
     @Post()
     @ApiOperation({
         summary: 'Start a security scan',
