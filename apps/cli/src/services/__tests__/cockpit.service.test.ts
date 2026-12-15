@@ -454,11 +454,12 @@ describe('cockpitService.getSuggestions', () => {
         });
     });
 
-    it('tells connection-scoped members to pass --repo on a scope 403', async () => {
+    it('tells connection-scoped members to pass --repo on a structured scope 403', async () => {
         mockApi.get.mockRejectedValue(
             new ApiError(
                 403,
                 'Your access covers some of the Git connections of the workspace: choose one of their repositories.',
+                'COCKPIT_REPOSITORY_REQUIRED',
             ),
         );
 
@@ -466,6 +467,20 @@ describe('cockpitService.getSuggestions', () => {
             code: 'API_REQUEST_FAILED',
             message:
                 'Your access covers only some Git connections: pass --repo <owner/name>.',
+        });
+    });
+
+    it('keeps the generic 403 message when no recognized error code is present', async () => {
+        mockApi.get.mockRejectedValue(
+            new ApiError(
+                403,
+                'choose one of their repositories (unstructured text)',
+            ),
+        );
+
+        await expect(cockpitService.getSuggestions({})).rejects.toMatchObject({
+            code: 'API_REQUEST_FAILED',
+            message: 'Cockpit is not available for this user or plan.',
         });
     });
 

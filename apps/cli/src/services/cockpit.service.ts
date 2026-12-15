@@ -648,8 +648,10 @@ function localDayEndIso(ymd: string): string {
     return new Date(`${ymd}T23:59:59.999`).toISOString();
 }
 
+const COCKPIT_REPOSITORY_REQUIRED_CODE = 'COCKPIT_REPOSITORY_REQUIRED';
+
 function cockpitForbiddenError(error: ApiError): CommandError {
-    if (/choose one of their repositories/i.test(error.message)) {
+    if (error.errorCode === COCKPIT_REPOSITORY_REQUIRED_CODE) {
         return new CommandError(
             'API_REQUEST_FAILED',
             'Your access covers only some Git connections: pass --repo <owner/name>.',
