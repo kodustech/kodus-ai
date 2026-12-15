@@ -75,6 +75,15 @@ export type ProxyHandlerOptions = {
     }) => Promise<NextResponse | Record<string, string>>;
 };
 
+function isJson(text: string): boolean {
+    try {
+        JSON.parse(text);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 /** Most a guarded proxy reads into memory before refusing (413). */
 export const GUARD_BODY_LIMIT_BYTES = 256 * 1024;
 
@@ -149,25 +158,69 @@ function isRateLimited(key: string): boolean {
     return false;
 }
 
+/** Decoding passes before a value that keeps changing is refused. */
+const MAX_DECODE_PASSES = 4;
+
+/**
+ * Percent-decodes until the value stops changing, so "%252e" and "%2e" both
+ * read as ".". Null when the value is not valid percent-encoding: a browser
+ * always sends "%" as "%25", so a malformed escape is never a real path, and
+ * reading it raw would let the rest of it skip the checks below. Null too
+ * when it still changes after MAX_DECODE_PASSES: a half-decoded value would
+ * hide what the checks look for.
+ */
+function decodeFully(value: string): string | null {
+    let current = value;
+    for (let i = 0; i <= MAX_DECODE_PASSES; i++) {
+        let next: string;
+        try {
+            next = decodeURIComponent(current);
+        } catch {
+            return null;
+        }
+        if (next === current) return current;
+        current = next;
+    }
+    return null;
+}
+
 function pathIsDenied(
     upstreamPath: string,
     denyPathPrefixes?: string[],
 ): boolean {
     if (!denyPathPrefixes?.length) return false;
-    const normalized = upstreamPath.toLowerCase();
+    const decoded = decodeFully(upstreamPath);
+    if (decoded === null) return true;
+    const forms = [upstreamPath, decoded].map((p) => p.toLowerCase());
     return denyPathPrefixes.some((prefix) =>
-        normalized.startsWith(prefix.toLowerCase()),
+        forms.some((form) => form.startsWith(prefix.toLowerCase())),
     );
 }
 
 /**
+ * Characters the upstream URL parser would not keep as plain path text:
+ * control characters (fetch drops tab, LF and CR, so "ad\tmin" would arrive
+ * as "admin"), "?" / "#", which would start a query or fragment of their
+ * own that the tenant checks never read, and "\\", which it reads as "/".
+ */
+const REREAD_BY_URL_PARSER = /[\u0000-\u001f\u007f?#\\]/;
+
+/**
  * Normalize the path segments to prevent directory-traversal abuse
- * (`..`, empty, dot). Returns null when the path is unsafe so the
- * caller can 404 without forwarding.
+ * (`..`, empty, dot). A segment is read the way the upstream URL will be:
+ * decoded, and split on "/" and "\", so "%2e%2e" or "x%2F..%2Fadmin" cannot
+ * climb past the denylist once fetch resolves the URL, and a segment the URL
+ * parser would rewrite (REREAD_BY_URL_PARSER) is refused. Returns null when
+ * the path is unsafe so the caller can 404 without forwarding.
  */
 function normalizeUpstreamPath(segments: string[]): string | null {
     for (const segment of segments) {
-        if (segment === ".." || segment === "." || segment.includes("\0")) {
+        const decoded = decodeFully(segment);
+        if (decoded === null || REREAD_BY_URL_PARSER.test(decoded)) {
+            return null;
+        }
+        const parts = decoded.split(/[\\/]/);
+        if (parts.some((part) => part === ".." || part === ".")) {
             return null;
         }
     }
@@ -331,6 +384,21 @@ async function forward(
             );
         }
         bufferedBody = read;
+        // The guard reads the body as UTF-8 JSON text, and that text is what
+        // is forwarded. The upstream must parse those same characters the
+        // same way, so a body that is not JSON is refused, and the type,
+        // charset and encoding the browser declared are not passed on.
+        headers.delete("content-encoding");
+        headers.delete("content-type");
+        if (bufferedBody.trim()) {
+            if (!isJson(bufferedBody)) {
+                return NextResponse.json(
+                    { error: "Unsupported Media Type" },
+                    { status: 415 },
+                );
+            }
+            headers.set("content-type", "application/json");
+        }
         const verdict = await options.guard({
             req,
             method: req.method,

@@ -55,6 +55,7 @@ const JWT_PAYLOAD = {
     status: STATUS.ACTIVE,
     organizationId: ORG_ID,
     sub: 'user-uuid-3333',
+    iat: Math.floor(Date.now() / 1000),
 };
 
 const VALID_JWT = 'valid.jwt.token';
@@ -454,6 +455,36 @@ describe('PullRequestController', () => {
                 ),
             ).rejects.toThrow(UnauthorizedException);
         });
+
+        // The token's status matches the account; the CLI still only takes
+        // ACTIVE accounts.
+        it.each([STATUS.PENDING_EMAIL, STATUS.PENDING, STATUS.INACTIVE])(
+            'throws 401 when the account is %s, even with a token minted for that status',
+            async (status) => {
+                mockJwtService.verify.mockReturnValue({
+                    ...JWT_PAYLOAD,
+                    status,
+                });
+                mockAuthService.validateUser.mockResolvedValue({
+                    email: USER_EMAIL,
+                    role: JWT_PAYLOAD.role,
+                    status,
+                });
+
+                await expect(
+                    controller.getSuggestionsByPullRequest(
+                        PR_URL,
+                        undefined,
+                        undefined,
+                        'json',
+                        undefined,
+                        undefined,
+                        undefined,
+                        BEARER_JWT,
+                    ),
+                ).rejects.toThrow(UnauthorizedException);
+            },
+        );
 
         it('throws 401 when user role has changed', async () => {
             mockAuthService.validateUser.mockResolvedValue({

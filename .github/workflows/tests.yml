@@ -229,7 +229,11 @@ jobs:
     test:
         name: Backend unit/integration tests
         needs: test-shard
-        if: always()
+        # Runs after a failed shard, but not when the run itself was cancelled:
+        # a newer push to the PR cancels this run (concurrency above), and a
+        # superseded run must not post "failing tests" or a failure signal.
+        # A shard that times out still lands here, since only the shard ends.
+        if: ${{ !cancelled() }}
         runs-on: ubuntu-latest
         environment: ci
         permissions:

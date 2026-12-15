@@ -63,6 +63,17 @@ export class AuthMessageResponseDto extends ApiResponseBaseDto {
     data: AuthMessageDto;
 }
 
+export class AuthConfirmEmailDto extends AuthMessageDto {
+    // The web signs in with it and the password just set.
+    @ApiProperty({ format: 'email' })
+    email: string;
+}
+
+export class AuthConfirmEmailResponseDto extends ApiResponseBaseDto {
+    @ApiProperty({ type: AuthConfirmEmailDto })
+    data: AuthConfirmEmailDto;
+}
+
 export class AuthResetPasswordErrorDetailsDto {
     @ApiProperty()
     message: string;

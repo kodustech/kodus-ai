@@ -144,10 +144,11 @@ body = {
         'cert': kc['cert'],
     },
     'domains': [os.environ['DOMAIN']],
-    # active=false matches bootstrap-kodus.sh: the API rejects
-    # active=true without a prior /sso-config/test session, which
-    # this fixture doesn't exercise. The cookie-domain code path
-    # at /auth/sso/login/<orgId> works the same either way.
+    # The API rejects active=true without a prior /sso-config/test
+    # session, which this fixture doesn't exercise, so the config is
+    # stored off and provision.sh switches it on in the row
+    # (activate-sso-config.sh): a switched-off config does not start
+    # a SAML login.
     'active': False,
 }
 if os.environ.get('EXISTING_UUID'):

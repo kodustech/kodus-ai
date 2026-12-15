@@ -13,4 +13,7 @@ export interface IAuthRepository {
     findRefreshToken(auth: Partial<IAuth>): Promise<AuthModel | undefined>;
 
     deactivateRefreshToken(auth: Partial<IAuth>): Promise<void>;
+
+    /** Marks every stored refresh token of the user as used. */
+    revokeAllForUser(userId: string): Promise<void>;
 }

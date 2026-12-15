@@ -68,6 +68,8 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #   - libs/runtime/run/failure-cause.ts — the environment page names a failed
 #     step's cause with the worker's own rule. It imports nothing.
 #   - libs/runtime/contracts/suite-ci-events.ts — shared event defaults and path validation.
+#   - libs/identity/domain/account-password.ts — the screens that set a
+#     password check it with the API's own rule. It imports nothing.
 # docker/dockerfile-web.spec.ts fails when the web imports a lib not copied here.
 # Anything else in the repo (apps/api, libs/code-review, etc.) would just
 # bloat the build context without being touched by Next.
@@ -85,6 +87,7 @@ COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts
 COPY libs/runtime/run/browser-refusal-words.ts ./libs/runtime/run/browser-refusal-words.ts
 COPY libs/runtime/run/failure-cause.ts ./libs/runtime/run/failure-cause.ts
+COPY libs/identity/domain/account-password.ts ./libs/identity/domain/account-password.ts
 
 WORKDIR /usr/src/app/apps/web
 # Turbopack persists its compiler artifacts to .next/cache, and since Next 16.3

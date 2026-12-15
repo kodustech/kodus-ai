@@ -44,6 +44,9 @@ const authPaths = [
     "/api/auth",
 ];
 
+const AUTH_JS_ROUTE =
+    /^\/api\/auth\/(providers|csrf|signin|signout|callback|session|error)(\/|$)/;
+
 // Next 16: `middleware.ts` foi renomeado para `proxy.ts` e roda no runtime
 // nodejs (não mais edge). O Auth.js expõe o wrapper via export nomeado `proxy`.
 export const proxy = auth(async (req) => {
@@ -116,6 +119,10 @@ export const proxy = auth(async (req) => {
     }
 
     const isConfirmEmailPath = pathname.startsWith("/confirm-email");
+    // Auth.js's own endpoints. The confirm page signs in again, from a
+    // signed-in session, with the password it just set: these must answer
+    // rather than redirect.
+    const isAuthJsRoute = AUTH_JS_ROUTE.test(pathname);
     const normalizedStatus = user?.status
         ? String(user.status).toLowerCase()
         : undefined;
@@ -137,7 +144,7 @@ export const proxy = auth(async (req) => {
     );
 
     if (requiresEmailConfirmation) {
-        if (!isConfirmEmailPath) {
+        if (!isConfirmEmailPath && !isAuthJsRoute) {
             return NextResponse.redirect(new URL("/confirm-email", req.url), {
                 status: 302,
             });
@@ -156,8 +163,14 @@ export const proxy = auth(async (req) => {
         );
     }
 
+    // A signed-in ACTIVE account may still hold an unproven email (a
+    // self-hosted password sign-up): let the link it opens be submitted.
+    if (isConfirmEmailPath && req.nextUrl.searchParams.has("token")) {
+        return next;
+    }
+
     // If you are on an authentication route and are already authenticated, redirect to /settings
-    if (authPaths.some((path) => pathname.startsWith(path))) {
+    if (!isAuthJsRoute && authPaths.some((path) => pathname.startsWith(path))) {
         return NextResponse.redirect(new URL("/settings", req.url), {
             status: 302,
         });
