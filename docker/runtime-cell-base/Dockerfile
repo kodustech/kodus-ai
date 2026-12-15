@@ -11,10 +11,12 @@
 #     --build-context scripts=scripts/runtime/dev-agent37 docker/runtime-cell-base
 FROM docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
-RUN apk add --no-cache bash curl python3 coreutils ca-certificates
+RUN apk add --no-cache bash curl python3 coreutils ca-certificates \
+ && install -d -m 0555 /opt/cell-base /opt/cell-base/pkg
 
 COPY --chmod=0555 --from=scripts build-cell-base.sh /opt/cell-base/build-cell-base.sh
 COPY --chmod=0555 entrypoint.sh /opt/cell-base/entrypoint.sh
+# Files only: a --chmod on a directory COPY creates would drop its search bit.
 COPY --chmod=0444 --from=pkg pkg.tgz pkg.env /opt/cell-base/pkg/
 
 USER 1000:1000
