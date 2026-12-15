@@ -23,7 +23,9 @@ import {
     hostsToAsk,
     MASS_FAILURE_RATIO,
     RERUN_BUDGET,
+    consistentFailureAt,
     mainOutcomeAt,
+    singleFailure,
     mainSpecHistory,
     needsMainRerun,
     orderBin,
@@ -464,6 +466,7 @@ interface RunCtx {
     shortBatches?: { firstPullAt?: number };
     reserve?: number;
     earlyRetries: Map<string, Promise<Ran>>;
+    knownOnMain?: Map<string, { title: string; signature: string }>;
     pulling?: Set<number>;
     quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
@@ -654,6 +657,7 @@ export class SuiteEngine {
     private async drive(ctx: RunCtx): Promise<SuiteOutcome> {
         const { req } = ctx;
         if (req.mode !== 'baseline') ctx.baselineLookup = await this.baselineOf(ctx);
+        ctx.knownOnMain = await this.knownQuarantinedFailures(ctx);
         await this.firstPass(ctx);
         const firstPass = this.firstPassOf(ctx);
         // A canary in an artifact halts the suite: nothing is re-run or judged.
@@ -1943,7 +1947,25 @@ export class SuiteEngine {
 
     // ---- the re-run phase (section 9)
 
-    private retryPlan(firstPass: readonly FirstPassSpec[], baseline?: BaselineEvidence) {
+    /** Only a pre-existing quarantine with unanimous evidence at this exact base can save a PR retry. */
+    private async knownQuarantinedFailures(ctx: RunCtx) {
+        const { req, inputs, quarantined } = ctx;
+        const store = this.d.mainResults;
+        if (!store || req.mode !== 'ci' || !inputs.config.ciTests || !quarantined?.size ||
+            !req.mergeBase || req.mergeBase !== req.mainSha || ctx.baselineLookup?.baseDrift || ctx.baselineLookup?.baseline) return;
+        const specs = inputs.specs.map((s) => s.path).filter((s) => quarantined.get(s)?.reason === 'pre_existing');
+        if (!specs.length) return;
+        const found = await settled(store.at(req.organizationId, req.environmentId, this.digestOf(ctx), [req.mergeBase], specs, req.repositoryId), 'suite_baseline');
+        const known = new Map<string, { title: string; signature: string }>();
+        for (const [spec, { mainSha, observations }] of found ?? []) {
+            if (mainSha !== req.mergeBase) continue;
+            const match = consistentFailureAt(observations);
+            if (match && !HOOK_TITLE.test(match.title) && quarantined.get(spec)?.failing.includes(match.title)) known.set(spec, match);
+        }
+        return known;
+    }
+
+    private retryPlan(ctx: RunCtx, firstPass: readonly FirstPassSpec[], baseline?: BaselineEvidence) {
         // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
         const failures: SuiteFailure[] = [];
         for (const entry of firstPass) {
@@ -1957,7 +1979,14 @@ export class SuiteEngine {
         const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
         // A spec red on main with the error the PR shows is pre_existing without a re-run on either side (classifier `redOnMain`).
         const mainSignatures = usableBaseline ? Object.fromEntries(Object.entries(baseline!.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
-        const plan = planReruns({ specsRun: ran, failures, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
+        const confirmedOnMain = new Set<string>();
+        for (const entry of firstPass) {
+            const known = ctx.knownOnMain?.get(entry.spec);
+            if (!known || entry.status !== 'failed' || !entry.result || ctx.specTimedOut.has(entry.spec)) continue;
+            const failed = singleFailure(entry.result.tests);
+            if (failed?.title === known.title && signatureOf(failed) === known.signature) confirmedOnMain.add(entry.spec);
+        }
+        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
         return { failures, plan, usableBaseline };
     }
 
@@ -1972,7 +2001,7 @@ export class SuiteEngine {
         for (const s of ctx.finished) if (s.failed) green.delete(s.spec);
         const total = ctx.inputs.specs.length;
         if (total - green.size > Math.min(RERUN_BUDGET, total * MASS_FAILURE_RATIO)) return;
-        const { plan } = this.retryPlan(complete, ctx.baselineLookup?.baseline);
+        const { plan } = this.retryPlan(ctx, complete, ctx.baselineLookup?.baseline);
         const taken = new Set(shards.map((s) => s.retrySpec));
         const durations = new Map(complete.map((s) => [s.spec, s.result!.durationMs]));
         return plan.rerunSpecs.filter((s) => !taken.has(s)).sort((a, b) => durations.get(b)! - durations.get(a)!)[0];
@@ -2010,7 +2039,10 @@ export class SuiteEngine {
         freshRun?.catch((e: unknown) => degrade('suite_fresh_host', e));
 
         const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
-        const { failures, plan, usableBaseline } = this.retryPlan(firstPass, baseline);
+        const { failures, plan, usableBaseline } = this.retryPlan(ctx, firstPass, baseline);
+        if (ctx.knownOnMain?.size && plan.redOnMainSpecs?.length) {
+            this.d.log?.({ msg: 'suite.quarantined_retries_saved', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, count: plan.redOnMainSpecs.length });
+        }
         const rerunSpecs = new Set(plan.rerunSpecs);
         ctx.judged = { ...(usableBaseline ? { baselineSha: baseline!.sha } : {}), baseDrift };
 
@@ -2018,10 +2050,9 @@ export class SuiteEngine {
         let main: Parameters<typeof classifyFailures>[0]['main'] = { state: 'ran', results: {} };
         if (rerunSpecs.size > 0) {
             const wanted = failures.filter((f) => rerunSpecs.has(f.spec));
-            const usable = usableBaseline;
             let mainSide: Awaited<ReturnType<SuiteEngine['mainRerun']>>;
             let mainWanted = wanted;
-            if (usable) {
+            if (usableBaseline) {
                 // A baseline that already says what the PR says saves the main run: the PR goes first, main only for the rest (8.1).
                 prRerun = this.rerunsOf(wanted, (await this.prRerun(ctx, firstPass, [...rerunSpecs])).ran);
                 mainWanted = wanted.filter((f) => prRerun[testKey(f.spec, f.title)]?.result === 'failed' && needsMainRerun(f, prRerun[testKey(f.spec, f.title)], baseline));

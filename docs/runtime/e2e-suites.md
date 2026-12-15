@@ -613,6 +613,15 @@ Notes:
   its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
   so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
   is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
+  hosts may start one PR re-run each from a completed batch. Even if every outstanding spec fails, the run must
+  stay within both the mass-failure threshold and the re-run budget. Individual reports count toward this bound
+  before a batch ends. The normal diagnosis step joins these re-runs and the publication policy is unchanged.
+- In standalone CI with `ci_result: tests`, when there is no full baseline and main is the merge base, a spec
+  already quarantined as `pre_existing` can reuse evidence from completed runs in the same organization, repository,
+  environment and suite digest at that commit. Every observation must agree on one failing test and signature.
+  The PR must report that same single failure, with a title recorded in quarantine. Ambiguous titles, hook failures
+  and timeouts follow the normal re-run path. This shortcut cannot detect a pass on retry for that failure.
 - A test that passes on the PR re-run is `flaky` even if main also failed; the first-pass failure is not reproducible.
   Its flake counter goes up (section 9.6).
 - One PR re-run and one main re-run is the decided minimum. `suite.retries.main` (default 1) may be raised to 2 when the
