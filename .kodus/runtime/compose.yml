@@ -114,6 +114,11 @@ services:
             MONGO_INITDB_ROOT_USERNAME: kodusdev
             MONGO_INITDB_ROOT_PASSWORD: '123456'
             MONGO_INITDB_DATABASE: kodus_db
+    # Memory: the cell refuses services whose declared limits add up past the
+    # environment's machine size (small, 4 GB, by default); the dev file asks
+    # 7 GB for these three. The caps below fit small with room for the
+    # databases, and each V8 heap stays under its cap so a process fails on
+    # its own heap limit instead of being OOM-killed.
     # The apps read preview.env through dotenv (`import 'dotenv/config'` in
     # each instrument.ts, the ormconfigs and the seed), which takes
     # DOTENV_CONFIG_PATH. What a compose file sets in `environment` still wins
@@ -127,6 +132,10 @@ services:
             # libs/ee/configs/environment/environment.ts.
             args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-api:latest
+        deploy:
+            resources:
+                limits:
+                    memory: 1536M
         container_name: !reset null
         env_file: !reset []
         ports: !override ['3001:3001']
@@ -136,6 +145,7 @@ services:
         environment:
             - API_CLOUD_MODE=true
             - DOTENV_CONFIG_PATH=/run/preview/preview.env
+            - NODE_OPTIONS=--max-old-space-size=1024 --max-semi-space-size=32
             # The dev file's Runtime signing keys are public dev-only values,
             # which a production image refuses to boot with
             # (libs/runtime/contracts/production-secrets.ts). Empty turns
@@ -168,6 +178,10 @@ services:
             target: worker
             args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-worker:latest
+        deploy:
+            resources:
+                limits:
+                    memory: 1024M
         container_name: !reset null
         env_file: !reset []
         ports: !reset []
@@ -176,6 +190,7 @@ services:
         environment:
             - API_CLOUD_MODE=true
             - DOTENV_CONFIG_PATH=/run/preview/preview.env
+            - NODE_OPTIONS=--max-old-space-size=640 --max-semi-space-size=32
             - API_RUNTIME_RUN_TOKEN_SECRET=
             - API_RUNTIME_SECRET_SEAL_KEY=
             - RUN_MIGRATIONS=false
@@ -193,6 +208,10 @@ services:
             target: webhooks
             args: !override [API_CLOUD_MODE=true]
         image: kodus-ai-runtime-webhooks:latest
+        deploy:
+            resources:
+                limits:
+                    memory: 768M
         container_name: !reset null
         env_file: !reset []
         ports: !override ['3332:3332']
@@ -200,6 +219,7 @@ services:
         environment:
             - API_CLOUD_MODE=true
             - DOTENV_CONFIG_PATH=/run/preview/preview.env
+            - NODE_OPTIONS=--max-old-space-size=384 --max-semi-space-size=32
             - RUN_MIGRATIONS=false
             - RUN_SEEDS=false
         volumes: !override
