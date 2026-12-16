@@ -274,8 +274,8 @@ export class KodyRuleSummaryService {
     }
 
     /**
-     * Generate a summary for one long rule. Model policy = the review's: BYOK
-     * main when configured; managed default only during trial; post-trial
+     * Generate a summary for one long rule. Model policy = the ruleGeneration
+     * task's: BYOK when configured; managed default only during trial; post-trial
      * without BYOK generates nothing. Returns null on gate/LLM/shape failure —
      * callers always fall back to the full rule text. No temperature is set:
      * some BYOK models (GLM) reject temperature 0 outright, and a failed call
@@ -290,12 +290,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,
@@ -510,12 +510,12 @@ export class KodyRuleSummaryService {
         }
         try {
             const [byokConfig, subscriptionStatus] = await Promise.all([
-                // Model policy = the review's: resolve the codeReview task to a
-                // `{main}` carrier (BYOK main when configured; managed default
-                // only during trial). undefined ⇒ no BYOK ⇒ env default downstream.
+                // Rule upkeep: resolve the ruleGeneration task (BYOK when
+                // configured; managed default only during trial). undefined ⇒
+                // no BYOK ⇒ env default downstream.
                 this.permissionValidationService.resolveTaskSlot(
                     organizationAndTeamData,
-                    LLM_TASK.codeReview,
+                    LLM_TASK.ruleGeneration,
                 ),
                 this.permissionValidationService.getSubscriptionStatus(
                     organizationAndTeamData,

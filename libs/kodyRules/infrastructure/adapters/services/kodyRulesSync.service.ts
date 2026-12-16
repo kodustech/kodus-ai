@@ -1367,9 +1367,9 @@ export class KodyRulesSyncService {
         }
 
         // Sourced once: this method needs the FULL config for BOTH the
-        // codeReview carrier (below) and the has-BYOK gate (further down), so it
-        // resolves the carrier locally rather than through the per-task API,
-        // which would re-fetch the same config.
+        // ruleGeneration carrier (below) and the has-BYOK gate (further down),
+        // so it resolves the carrier locally rather than through the per-task
+        // API, which would re-fetch the same config.
         const [rawV2, subscriptionStatus] = await Promise.all([
             this.permissionValidationService.getBYOKConfig(
                 params.organizationAndTeamData,
@@ -1378,9 +1378,12 @@ export class KodyRulesSyncService {
                 params.organizationAndTeamData,
             ),
         ]);
-        // native carrier for the codeReview task (runStructuredReviewCall +
+        // native carrier for the ruleGeneration task (runStructuredReviewCall +
         // the raw-JSON fallback build); non-v2/managed/BLOCKED → env default.
-        const byokConfigValue = resolveTaskSlot(rawV2, LLM_TASK.codeReview).slot;
+        const byokConfigValue = resolveTaskSlot(
+            rawV2,
+            LLM_TASK.ruleGeneration,
+        ).slot;
 
         const effectiveDefaultStatus =
             options?.defaultStatus ??
@@ -1754,11 +1757,11 @@ export class KodyRulesSyncService {
             },
         ];
 
-        // native carrier for the reference-detection chain (codeReview task).
+        // native carrier for the reference-detection chain (ruleGeneration task).
         const [byokConfig, subscriptionStatus] = await Promise.all([
             this.permissionValidationService.resolveTaskSlot(
                 detectionOrgData,
-                LLM_TASK.codeReview,
+                LLM_TASK.ruleGeneration,
             ),
             this.permissionValidationService.getSubscriptionStatus(
                 detectionOrgData,

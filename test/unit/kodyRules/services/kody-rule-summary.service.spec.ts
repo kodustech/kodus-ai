@@ -83,8 +83,8 @@ function createService(
     } = {},
 ) {
     const permissionValidationService = {
-        // v2-native: generateAtoms/summary ask the service for the codeReview
-        // carrier (null → env/managed default).
+        // v2-native: generateAtoms/summary ask the service for the
+        // ruleGeneration carrier (null → env/managed default).
         resolveTaskSlot: jest.fn().mockResolvedValue(null),
         getBYOKConfig: jest
             .fn()
@@ -238,6 +238,19 @@ describe('KodyRuleSummaryService', () => {
     });
 
     describe('generate', () => {
+        it('resolves the ruleGeneration task, not codeReview', async () => {
+            const { service, permissionValidationService } = createService();
+
+            await service.generate(
+                { uuid: 'r1', title: 't', rule: LONG_TEXT },
+                orgData,
+            );
+
+            expect(
+                permissionValidationService.resolveTaskSlot,
+            ).toHaveBeenCalledWith(orgData, 'ruleGeneration');
+        });
+
         it('returns a summary with the sourceHash of the exact rule text', async () => {
             const { service } = createService();
 
@@ -421,6 +434,22 @@ describe('KodyRuleSummaryService', () => {
     });
 
     describe('atoms (virtual decomposition)', () => {
+        it('resolves the ruleGeneration task, not codeReview', async () => {
+            const { service, permissionValidationService } = createService();
+
+            await service.generateAtoms(
+                { uuid: 'r1', title: 't', rule: LONG_TEXT, examples: [] },
+                orgData,
+            );
+
+            expect(
+                permissionValidationService.resolveTaskSlot,
+            ).toHaveBeenCalledWith(orgData, 'ruleGeneration');
+            expect(
+                permissionValidationService.resolveTaskSlot,
+            ).not.toHaveBeenCalledWith(orgData, 'codeReview');
+        });
+
         it('decomposes a long rule into atoms carrying stable ids and the atoms hash', async () => {
             const { service } = createService();
 
