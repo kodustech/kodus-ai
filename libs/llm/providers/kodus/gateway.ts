@@ -89,7 +89,14 @@ async function prices(vendor: Vendor, keyFor: KeyFor) {
     if (!response.ok) throw new Error('Unavailable model directory');
     const { data } = await response.json();
     const result = new Map<string, number[]>();
+    const seen = new Set<string>();
     for (const entry of data) {
+        // Never let directory ordering select a quote for a duplicated ID.
+        if (seen.has(entry.id)) {
+            result.delete(entry.id);
+            continue;
+        }
+        seen.add(entry.id);
         const p = vendor === 'wafer' ? entry.wafer?.pricing : entry.pricing;
         if (!p) continue;
         const values =
@@ -102,7 +109,19 @@ async function prices(vendor: Vendor, keyFor: KeyFor) {
                         p.cache_read_cents_per_million,
                     ]
                   : [p.input_per_m, p.output_per_m, p.cached_input_per_m];
-        if (vendor !== 'silk' && p.currency?.toLowerCase() !== 'usd') continue;
+        // Silk omits currency on its USD feed. An explicit currency or
+        // additional request fee must still match our token-only USD quote.
+        if (
+            !(vendor === 'silk' && p.currency === undefined) &&
+            String(p.currency).toLowerCase() !== 'usd'
+        )
+            continue;
+        if (
+            p.request !== undefined &&
+            p.request !== 0 &&
+            !(typeof p.request === 'string' && /^0(?:\.0+)?$/.test(p.request))
+        )
+            continue;
         const factor = vendor === 'silk' ? 1e6 : vendor === 'wafer' ? 0.01 : 1;
         result.set(
             entry.id,

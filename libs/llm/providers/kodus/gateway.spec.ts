@@ -946,3 +946,37 @@ it('releases a healthy route when the caller aborts an unread stream', async () 
     expect(await (await next).json()).toEqual(await success().json());
     await expect(unread.text()).rejects.toBe(controller.signal.reason);
 });
+
+it.each(['currency', 'request', 'higher first', 'higher last'])(
+    'rejects ambiguous or extra provider charges before dispatch (%s)',
+    async (scenario) => {
+        const calls = mockProvider(200);
+        const provider = global.fetch;
+        global.fetch = async (url, init) => {
+            const response = await provider(url, init);
+            if (!String(url).endsWith('/models')) return response;
+            const { data } = await response.json();
+            const [entry] = data;
+            if (scenario === 'currency') entry.pricing.currency = 'EUR';
+            else if (scenario === 'request') entry.pricing.request = '0.05';
+            else {
+                const higher = structuredClone(entry);
+                higher.pricing.prompt = '0.00000005';
+                if (scenario === 'higher first') data.unshift(higher);
+                else data.push(higher);
+            }
+            return Response.json({ data });
+        };
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
+        );
+        await expect(request('', payload)).rejects.toThrow(
+            new Error(
+                'No available Kodus route within the verified price limit for ' +
+                    offer.id,
+            ),
+        );
+        expect(calls()).toHaveLength(0);
+    },
+);
