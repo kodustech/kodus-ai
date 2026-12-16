@@ -146,7 +146,7 @@ export const DateRangeFilter = ({
 
             <PopoverContent
                 align="end"
-                className="flex w-68 flex-col items-center px-0 py-0">
+                className="flex max-h-[var(--radix-popover-content-available-height)] w-68 flex-col items-center px-0 py-0">
                 <Calendar
                     {...props}
                     mode="range"

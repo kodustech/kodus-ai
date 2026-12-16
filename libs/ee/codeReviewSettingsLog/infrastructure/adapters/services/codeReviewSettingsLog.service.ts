@@ -81,6 +81,13 @@ export class CodeReviewSettingsLogService implements ICodeReviewSettingsLogServi
         return this.codeReviewSettingsLogRepository.find(filter);
     }
 
+    async findPage(
+        filter: Record<string, unknown>,
+        options: { skip: number; limit: number },
+    ): Promise<{ logs: CodeReviewSettingsLogEntity[]; total: number }> {
+        return this.codeReviewSettingsLogRepository.findPage(filter, options);
+    }
+
     async findByOrganizationInRange(
         organizationId: string,
         from: Date,
