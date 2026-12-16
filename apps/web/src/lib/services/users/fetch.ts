@@ -1,8 +1,15 @@
+import { authorizedFetch } from "@services/fetch";
 import { axiosAuthorized } from "src/core/utils/axios";
 import { pathToApiUrl } from "src/core/utils/helpers";
 
 import { USERS_PATHS } from ".";
 import { User } from "./types";
+
+export const getUserInfo = async (): Promise<User | null> => {
+    return await authorizedFetch<User | null>(USERS_PATHS.INFO, {
+        cache: "no-store",
+    });
+};
 
 export const joinOrganization = async (
     userId: string,

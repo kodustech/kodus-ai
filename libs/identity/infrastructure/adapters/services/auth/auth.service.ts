@@ -12,7 +12,9 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { createLogger } from '@libs/core/log/logger';
+import { environment } from '@libs/ee/configs/environment';
 import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import {
     IAuthService,
     OAuthProviderIdentity,
@@ -346,6 +348,9 @@ export class AuthService implements IAuthService {
 
             const payload = {
                 email: user.email,
+                emailVerified: Boolean(user.emailVerifiedAt),
+                emailVerificationRequired:
+                    environment.API_CLOUD_MODE || isEmailDeliveryConfigured(),
                 role: user.role,
                 teamRole: teamMember?.teamRole,
                 status: user.status,

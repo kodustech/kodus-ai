@@ -24,3 +24,10 @@ it('only accepts an explicit boolean to switch the YAML source', async () => {
     }
     await expect(parse({ content: 'version: 1', followDefaultBranch: 'false' })).rejects.toThrow();
 });
+
+it('accepts a Git source without inline YAML and rejects a string preview flag', async () => {
+    const gitSource = { repositoryId: 'repo', path: 'configs/dev.yaml', branch: 'release/dev', buildFiles: ['.kodus/Dockerfile'] };
+    expect((await parse({ gitSource, validateOnly: true })).gitSource).toEqual(gitSource);
+    await expect(parse({ gitSource, validateOnly: 'false' })).rejects.toThrow();
+    await expect(parse({})).rejects.toThrow();
+});

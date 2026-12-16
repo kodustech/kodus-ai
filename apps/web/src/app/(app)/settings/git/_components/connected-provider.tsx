@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
@@ -17,7 +17,6 @@ import { toast } from "@components/ui/toaster/use-toast";
 import { updateConnection } from "@services/codeManagement/fetch";
 import type { RepositorySelection } from "@services/codeManagement/repositorySelection";
 import type { WebhookCreationFailure } from "@services/codeManagement/webhookCreationFailures";
-import type { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
@@ -44,6 +43,7 @@ import { ConnectionAccessModal } from "./_modals/connection-access-modal";
 import { RenameConnectionModal } from "./_modals/rename-connection-modal";
 import { ResetIntegrationModal } from "./_modals/reset-integration-modal";
 import { UpdateTokenIntegrationModal } from "./_modals/update-token-integration-modal";
+import { unpackRepositories } from "./repository-index";
 import { ReviewAllRepositoriesCard } from "./review-all-repositories-card";
 import { GitRepositoriesTable } from "./table";
 
@@ -59,7 +59,7 @@ export const GitConnectedProvider = ({
     connections,
     showConnectionActions = false,
     repositoryCount,
-    repositories,
+    repositoryIndex,
     webhookFailures,
     webhookFailuresUnavailable,
     initialRepositorySelection,
@@ -75,7 +75,7 @@ export const GitConnectedProvider = ({
     /** Number of repositories currently configured under this connection. */
     repositoryCount?: number;
     /** Repositories rendered inside this connection card so removal stays in sync with mode changes. */
-    repositories?: AwaitedReturnType<typeof getIntegrationConfig>;
+    repositoryIndex?: string;
     webhookFailures?: Record<string, WebhookCreationFailure>;
     webhookFailuresUnavailable?: boolean;
     /** Per-connection "review every repository" state; shown inline when provided. */
@@ -84,7 +84,7 @@ export const GitConnectedProvider = ({
     repositorySelectionUnavailable?: boolean;
     /** The sync adds every repository, so adding by hand is hidden. */
     reviewsAllRepositories?: boolean;
-    /** Optional custom content rendered inside the card when `repositories` is not supplied. */
+    /** Optional custom content rendered inside the card when `repositoryIndex` is not supplied. */
     children?: ReactNode;
 }) => {
     const router = useRouter();
@@ -143,6 +143,11 @@ export const GitConnectedProvider = ({
         ? `/settings/git/repositories?connectionId=${encodeURIComponent(connection.connectionId)}`
         : "/settings/git/repositories";
 
+    const repositories = useMemo(
+        () =>
+            repositoryIndex ? unpackRepositories(repositoryIndex) : undefined,
+        [repositoryIndex],
+    );
     const effectiveRepositoryCount =
         repositoryCount ?? repositories?.length ?? undefined;
     const repositoryCountLabel =

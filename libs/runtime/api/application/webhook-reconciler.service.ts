@@ -54,6 +54,7 @@ export type ReconcilerSkip =
     | 'too_recent'
     | 'already_ran'
     | 'already_reconciled'
+    | 'merge_pending'
     | 'runs_unreadable'
     | 'org_cap'
     | 'tick_cap'
@@ -128,6 +129,8 @@ interface Target {
     floors: Map<string, number>;
     suiteEnvironmentId?: string;
     suiteEnabledSince?: number;
+    suiteByBase?: boolean;
+    suiteMerge?: boolean;
 }
 
 const targetKey = (teamId: string, repositoryId: string, repositoryName: string) => JSON.stringify([teamId, repositoryId, repositoryName]);
@@ -186,7 +189,7 @@ export class RuntimeWebhookReconciler {
         @Inject(RUNTIME_RUN_PROJECTION_STORE)
         private readonly runs: Pick<RunProjectionReader, 'list'>,
         @Inject(RUNTIME_GIT_PORT)
-        private readonly git: Pick<RuntimeGitPort, 'listOpenPullRequests'>,
+        private readonly git: Pick<RuntimeGitPort, 'listOpenPullRequests' | 'getPullRequestHead'>,
         @Inject(RUNTIME_PLATFORM_RESOLVER)
         private readonly platforms: RuntimePlatformResolver & {
             connectionIdFor(scope: { organizationId: string; teamId: string }, repo: ReturnType<typeof repositoryHintOf>): Promise<string | undefined>;
@@ -203,7 +206,7 @@ export class RuntimeWebhookReconciler {
         private readonly metrics: WebhookReconcilerMetrics = new OtelWebhookReconcilerMetrics(),
         @Optional()
         @Inject(RUNTIME_SUITE_READER)
-        private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
+        private readonly suites?: Pick<RuntimeSuiteReader, 'exists' | 'hasCiForHead'>,
         @Optional()
         @Inject(RuntimeSuiteCiTrigger)
         private readonly suiteCi?: Pick<RuntimeSuiteCiTrigger, 'onPullRequest'>,
@@ -313,7 +316,8 @@ export class RuntimeWebhookReconciler {
                 if (resume?.target === identity) this.resumePr.delete(organizationId);
                 for (const pr of startAt > 0 ? [...listed.slice(startAt), ...listed.slice(0, startAt)] : listed) {
                     summary.pullRequests++;
-                    const reason = await this.leaveAlone(target, pr, now);
+                    const candidate = { ...pr, mergeSha: undefined as string | undefined };
+                    const reason = await this.leaveAlone(target, candidate, now);
                     if (reason && reason !== 'missing_suite') {
                         skip(reason);
                         continue;
@@ -332,7 +336,7 @@ export class RuntimeWebhookReconciler {
                     const key: ReconciledHeadKey = { organizationId, repositoryId: target.repositoryId, prNumber: pr.number, headSha: pr.headSha };
                     // The Proof may already have a settled claim. Namespace the independent suite claim by its deterministic ID.
                     if (reason === 'missing_suite' && target.suiteEnvironmentId) {
-                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha);
+                        key.headSha = 'suite:' + suiteCiId({ organizationId, environmentId: target.suiteEnvironmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? candidate.baseSha : undefined, candidate.mergeSha);
                     }
                     const attempt = await this.ledger.claim(key);
                     if (attempt === null) {
@@ -341,7 +345,7 @@ export class RuntimeWebhookReconciler {
                     }
                     handedInOrg++;
                     summary.handed++;
-                    summary.started += await this.hand(target, pr, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
+                    summary.started += await this.hand(target, candidate, key, attempt, now, reason === 'missing_suite' ? target.suiteEnvironmentId : undefined);
                 }
             }
             // A break at a cap or deadline leaves this target (possibly part way through its PRs) and the rest unread.
@@ -425,8 +429,10 @@ export class RuntimeWebhookReconciler {
             const setup = await this.setups.get(organizationId, env.environmentId).catch(failed('setup_unreadable', row.repositoryId, env.environmentId));
             if (setup === 'unreadable' || setup?.state !== 'active') continue;
             const floor = Math.max(windowFloor, Date.parse(row.updatedAt) || 0, Date.parse(setup.finishedAt ?? '') || 0);
+            // Polling can recover a push, never infer an approval or an opening from an updated PR.
+            const recoverSuite = env.suiteCi === true && (env.suiteCiEvents?.includes('synchronize') ?? true);
             if (row.suiteOnlyEnvironmentId) {
-                if (env.repositoryId !== row.repositoryId || env.suiteCi !== true || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
+                if (env.repositoryId !== row.repositoryId || !recoverSuite || env.environmentId !== row.suiteOnlyEnvironmentId) continue;
                 // Never borrow a member's Git connection just because its provider-local id matches.
                 const key = targetKey(env.teamId, env.repositoryId, env.repositoryName);
                 const target: Target = targets.get(key) ?? {
@@ -434,6 +440,8 @@ export class RuntimeWebhookReconciler {
                     organizationId, teamId: env.teamId, repositoryId: row.repositoryId, repositoryName: env.repositoryName, floors: new Map(),
                 };
                 target.suiteEnvironmentId = env.environmentId;
+                target.suiteMerge = env.suiteCiPolicy?.merge;
+                target.suiteByBase = env.suiteCiEvents?.includes('approved');
                 target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 target.sources.add(row);
                 targets.set(key, target);
@@ -451,8 +459,10 @@ export class RuntimeWebhookReconciler {
                     repositoryName: repo.fullName || repo.repositoryName,
                     floors: new Map<string, number>(),
                 };
-                if (env.suiteCi === true && repo.repositoryId === env.repositoryId) {
+                if (recoverSuite && repo.repositoryId === env.repositoryId) {
                     target.suiteEnvironmentId = env.environmentId;
+                    target.suiteMerge = env.suiteCiPolicy?.merge;
+                    target.suiteByBase = env.suiteCiEvents?.includes('approved');
                     target.suiteEnabledSince = Math.max(floor, Date.parse(env.updatedAt) || 0);
                 }
                 target.floors.set(env.environmentId, floor);
@@ -487,7 +497,7 @@ export class RuntimeWebhookReconciler {
     }
 
     /** Why this PR is not handed to the trigger, or undefined when one of its environments has no Run on its head. */
-    private async leaveAlone(target: Target, pr: OpenPullRequestSummary, now: Date): Promise<ReconcilerSkip | 'missing_suite' | undefined> {
+    private async leaveAlone(target: Target, pr: OpenPullRequestSummary & { mergeSha?: string }, now: Date): Promise<ReconcilerSkip | 'missing_suite' | undefined> {
         if (pr.draft === true) return 'draft';
         const updated = Date.parse(pr.updatedAt ?? '');
         if (!Number.isFinite(updated)) return 'no_updated_at';
@@ -509,7 +519,23 @@ export class RuntimeWebhookReconciler {
             const environmentId = target.suiteEnvironmentId;
             if (!environmentId || !suiteDue || !this.suites || !this.suiteCi) return 'already_ran';
             if (cancelled) return 'already_ran';
-            const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha);
+            // A base push recomputes GitHub's merge commit. Recovery is for missing PR events only.
+            if ((target.suiteMerge || target.suiteByBase) &&
+                await this.suites.hasCiForHead(target.organizationId, environmentId, pr.number, pr.headSha)) return 'already_ran';
+            if (target.suiteMerge) {
+                const current = await this.git.getPullRequestHead({
+                    organizationId: target.organizationId, teamId: target.teamId, repositoryId: target.repositoryId,
+                    repositoryName: target.repositoryName, prNumber: pr.number,
+                });
+                if (!current || current.headSha !== pr.headSha) return 'runs_unreadable';
+                if (!current.mergeSha && current.mergePending) return 'merge_pending';
+                // A confirmed conflict still needs one check. The recovery claim suppresses repeat publications.
+                pr.mergeSha = current.mergeSha;
+                if (target.suiteByBase) pr.baseSha = current.baseSha;
+            }
+            if (target.suiteByBase && !pr.baseSha) return 'runs_unreadable';
+            if (target.suiteMerge && !pr.mergeSha) return 'missing_suite';
+            const id = suiteCiId({ organizationId: target.organizationId, environmentId }, pr.number, pr.headSha, undefined, target.suiteByBase ? pr.baseSha : undefined, pr.mergeSha);
             return (await this.suites.exists(target.organizationId, id)) ? 'already_ran' : 'missing_suite';
         } catch {
             return 'runs_unreadable';

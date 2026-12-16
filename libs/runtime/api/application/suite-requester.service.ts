@@ -1,3 +1,5 @@
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { outsideSuitePaths, workflowPaths } from './suite-ci-paths';
 import { servingSetup } from '@libs/runtime/run/environment-setup';
 import { EnvironmentBindingInputs } from './environment-binding-inputs.service';
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -11,6 +13,8 @@ import { traceparentFor } from '@libs/runtime/telemetry/runtime-telemetry';
 
 import {
     RUNTIME_API_CONFIG,
+    RUNTIME_MERGE_UNAVAILABLE_CHECK,
+    type RuntimeMergeUnavailableCheck,
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_GIT_PORT,
@@ -32,13 +36,15 @@ import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
 
-export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string): string {
-    return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${askedBy ? `:asked:${askedBy}` : ''}`));
+export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string, mergeSha?: string): string {
+    const revision = mergeSha ? `:merge:${mergeSha}` : '';
+    const suffix = askedBy ? `:asked:${askedBy}${revision}` : revision || (baseSha ? `:base:${baseSha}` : '');
+    return uuidV5From(sha256(`suite-ci:${env.organizationId}:${env.environmentId}:${prNumber}:${headSha}${suffix}`));
 }
 
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'outside_paths' | 'worker_upgrade_required' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -46,7 +52,7 @@ export type SuiteCiOutcome =
  * head and files from the Git API (ADR-057, never the webhook), the recipe at the template's commit (how many claims, so how
  * many download tokens: the cell revokes a token once it fetched with it) and writes the publish target the check is written
  * under (`runtime_run_targets`, keyed by the suite run id) before the command. The same push is the same suite run (its id derives
- * from the PR and the head), so a trigger delivered twice starts one. A fork is not offered CI mode: its code waits for a maintainer.
+ * from the PR and the head, plus the base when approvals are enabled), so a trigger delivered twice starts one. A fork is not offered CI mode: its code waits for a maintainer.
  */
 @Injectable()
 export class RuntimeSuiteRequester {
@@ -66,6 +72,7 @@ export class RuntimeSuiteRequester {
         @Optional() @Inject(RuntimeSuiteInputs) inputs?: RuntimeSuiteInputs,
         @Inject(EnvironmentBindingInputs) private readonly bindings?: EnvironmentBindingInputs,
         @Optional() @Inject(RUNTIME_SUITE_READER) private readonly suites?: Pick<RuntimeSuiteReader, 'exists'>,
+        @Inject(RUNTIME_MERGE_UNAVAILABLE_CHECK) private readonly mergeCheck?: RuntimeMergeUnavailableCheck,
     ) {
         this.inputs = inputs ?? new RuntimeSuiteInputs(git, repoTokens, config, setups);
     }
@@ -73,23 +80,35 @@ export class RuntimeSuiteRequester {
     private readonly inputs: RuntimeSuiteInputs;
 
     /** `askedBy`: the comment that asked for it by hand (`@kody proof --all`), a run of its own even on a head CI mode already ran. */
-    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
+    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; eventHead?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
         const env = input.environment;
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
-        const head = await this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
+        const readHead = () => this.git.getPullRequestHead({ ...orgTeam, ...repo, prNumber: input.prNumber });
+        let head = await readHead();
+        const policy = env.suiteCiPolicy;
+        if (policy?.merge && !this.config.revisionCommands) return { status: 'skipped', reason: 'worker_upgrade_required' };
+        // GitHub computes its test merge asynchronously after opening or updating a PR.
+        for (const delay of [500, 1500, 3000]) {
+            if (!policy?.merge || !head?.mergePending || head.draft || head.fork) break;
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            head = await readHead();
+        }
         if (!head) return { status: 'skipped', reason: 'no_pull_request' };
+        if (input.eventHead !== undefined && head.headSha !== input.eventHead) return { status: 'skipped', reason: 'head_changed' };
         if (input.expectedHead !== undefined && head.headSha !== input.expectedHead) return { status: 'skipped', reason: 'head_changed' };
         if (head.state && head.state !== 'open') return { status: 'skipped', reason: 'not_open' };
         // No timer on drafts (D13): the suite runs when the pull request turns ready for review.
         if (head.draft) return { status: 'skipped', reason: 'draft' };
         if (head.fork) return { status: 'skipped', reason: 'fork' };
-        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy);
+        const mergeSha = policy?.merge ? head.mergeSha : undefined;
+        if (policy?.merge && !mergeSha && head.mergePending) return { status: 'skipped', reason: 'merge_pending' };
+        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
         // checked for an existing run before handing us an expected head.
-        if (this.suites && input.expectedHead === undefined) {
+        if ((!policy?.merge || mergeSha) && this.suites && input.expectedHead === undefined) {
             try {
                 if (await this.suites.exists(env.organizationId, suiteRunId)) return { status: 'skipped', reason: 'already_requested' };
             } catch {
@@ -107,17 +126,41 @@ export class RuntimeSuiteRequester {
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
         const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
+        if (!input.askedBy && policy) {
+            let paths = policy.paths;
+            if (policy.workflow) {
+                const warn = (reason: string) => this.logger.warn({
+                    message: 'Runtime suite workflow unavailable, running without path filtering',
+                    context: RuntimeSuiteRequester.name,
+                    metadata: { suiteRunId, repositoryId: env.repositoryId, prNumber: input.prNumber, reason },
+                });
+                const content = await this.git.readFileAtCommit({
+                    ...orgTeam, ...repo, sha: head.baseSha, path: policy.workflow, maxBytes: 256 * 1024,
+                }).catch(() => {
+                    warn('read_failed');
+                    return null;
+                });
+                paths = workflowPaths(content, () => warn('invalid_yaml'));
+            }
+            if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
+        }
+        if (policy?.merge && !mergeSha) {
+            if (platform === PlatformType.GITHUB) {
+                await this.mergeCheck?.publish(env, head.headSha);
+            }
+            return { status: 'skipped', reason: 'merge_unavailable' };
+        }
         // A diff the product had to cut says nothing of the files it left out: unknown, so the whole suite runs.
         const { changedFiles, removedFiles } = this.inputs.changesOf(diff);
 
         // The true merge base and how far main is past it (the compare API); the PR's own base and no count when the platform cannot say.
-        const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, head.headSha);
+        const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, mergeSha ?? head.headSha);
 
         // One token per claim: the spec listing, each shard, the fresh host and the main host.
         const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId);
         const { mainSpecs } = await this.inputs.mainSpecsOf({ ...orgTeam, ...repo }, mainSha, suite);
         // The recipe's PR selection, read at the PR head; absent, the worker selects as usual.
-        const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, head.headSha, suite, changedFiles);
+        const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, mergeSha ?? head.headSha, suite, changedFiles);
 
         const target: RunTarget = {
             runId: suiteRunId,
@@ -144,10 +187,12 @@ export class RuntimeSuiteRequester {
                     repositoryId: env.repositoryId,
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
+                    ...(input.askedBy && this.config.revisionCommands ? { manualCi: true as const } : {}),
                     ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,
                     prNumber: input.prNumber,
                     prSha: head.headSha,
+                    ...(mergeSha ? { mergeSha } : {}),
                     ...(botAuthored(head) ? { prAuthorIsBot: true } : {}),
                     mergeBase: standing.mergeBase ?? head.baseSha,
                     ...(standing.mainBehind !== undefined ? { mainBehind: standing.mainBehind } : {}),

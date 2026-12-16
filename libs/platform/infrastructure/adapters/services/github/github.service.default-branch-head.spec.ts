@@ -39,6 +39,15 @@ const notFound = () =>
         );
 
 describe('GithubService.getDefaultBranchHead', () => {
+    it('resolves the exact named configuration branch without a default-branch fallback', async () => {
+        const get = jest.fn();
+        const getBranch = jest.fn().mockResolvedValue({ data: { commit: { sha: SHA } } });
+        const branch = 'releases/shop';
+        expect(await build({ get, getBranch }).getDefaultBranchHead({ organizationAndTeamData, repository, branch })).toEqual({ branch, sha: SHA });
+        expect(get).not.toHaveBeenCalled();
+        expect(getBranch.mock.calls).toEqual([[{ owner: 'acme', repo: 'api', branch }]]);
+    });
+
     it('reads the default branch, then the SHA at its head', async () => {
         const get = jest
             .fn()

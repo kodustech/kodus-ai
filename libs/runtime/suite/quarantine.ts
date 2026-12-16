@@ -91,6 +91,8 @@ export function suppressibleAssertion(
         test.class !== 'infra' &&
         test.reason !== 'infra' &&
         test.reason !== 'timeout' &&
+        test.reason !== 'missing_on_main' &&
+        test.reason !== 'missing_on_rerun' &&
         test.reason !== 'not_run'
     );
 }

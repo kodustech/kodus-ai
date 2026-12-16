@@ -62,11 +62,13 @@ export class IntegrationConfigController {
         description:
             'A Git connection of the workspace; every connection when absent.',
     })
+    @ApiQuery({ name: 'view', required: false, enum: ['repository-list'] })
     @ApiOkResponse({ type: ApiArrayResponseDto })
     public async getIntegrationConfigsByIntegrationCategory(
         @Query('integrationCategory') integrationCategory: string,
         @Query('teamId') teamId: string,
         @Query('connectionId') connectionId?: string,
+        @Query('view') view?: string,
     ) {
         const restriction = await this.connectionAccess.restrictionFor(
             this.request?.user,
@@ -76,6 +78,7 @@ export class IntegrationConfigController {
             integrationCategory,
             teamId,
             connectionId,
+            repositoryList: view === 'repository-list',
             readableConnectionIds: readableConnectionIds(restriction),
         });
     }

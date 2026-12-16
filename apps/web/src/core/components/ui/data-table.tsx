@@ -194,7 +194,10 @@ export function DataTable<TData extends RowData>({
         ...tableProps,
     });
 
-    const filteredCount = table.getFilteredRowModel().rows.length;
+    const filteredCount =
+        tableProps.manualPagination && tableProps.rowCount != null
+            ? tableProps.rowCount
+            : table.getFilteredRowModel().rows.length;
 
     const tableEl = (
         <Table>

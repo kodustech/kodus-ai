@@ -77,7 +77,6 @@ const modelData = {
     } as LLMConfigStatus,
     // Provider catalog — no longer consumed by the selector; kept only to
     // satisfy the context shape.
-    byokModels: [],
 };
 const originalModels = JSON.parse(
     JSON.stringify(modelData.llmConfigStatus.models),

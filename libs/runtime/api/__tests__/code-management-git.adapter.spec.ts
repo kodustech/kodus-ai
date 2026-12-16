@@ -1,6 +1,26 @@
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 
-import { CodeManagementRuntimeGitAdapter } from '../infrastructure/code-management-git.adapter';
+import { CodeManagementRuntimeGitAdapter, IntegrationConfigOrgRepositories } from '../infrastructure/code-management-git.adapter';
+
+it('keeps repositories and cached recipe reads scoped to the connected Git server', async () => {
+    const catalog = new IntegrationConfigOrgRepositories(
+        { findOneByOrganizationId: async () => ({ uuid: 'team' }) } as any,
+        { findAllOfTeamByConfigKey: async () => ['first', 'second'].map(uuid => ({
+            integration: { uuid }, configValue: [{ id: 7, full_name: 'owner/app' }],
+        })) } as any,
+    );
+    const { teamId, repositories } = await catalog.list('org');
+    expect(repositories.map(r => r.integrationId)).toEqual(['first', 'second']);
+    const adapter = new CodeManagementRuntimeGitAdapter({
+        getFileContentAtRef: async ({ organizationAndTeamData }: any) => [organizationAndTeamData.teamId, organizationAndTeamData.integrationId].join('/'),
+    } as any);
+    const read = (index: number, team = teamId) => adapter.readFileAtCommit({
+        organizationId: 'org', teamId: team, ...repositories[index], path: 'ci.yml', sha: 'f'.repeat(40), maxBytes: 100,
+    });
+    expect(await read(0)).toBe('team/first');
+    expect(await read(1)).toBe('team/second');
+    expect(await read(0, 'other')).toBe('other/first');
+});
 
 // Environments store the repository as owner/repo (the integration's
 // full_name); the platform calls take the repo name, owner apart. Passing the

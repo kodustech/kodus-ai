@@ -498,6 +498,7 @@ export class SuiteService {
     /** The PR's earlier finished run, as the re-push rule reads it: what it ran and what was red after classification. */
     private previousOf(cmd: RuntimeSuiteRequested, prev: StoredSuiteRun | null): PreviousSuiteRun | undefined {
         if (cmd.prNumber === undefined) return undefined;
+        if (cmd.mergeSha || prev?.mergeSha) return undefined;
         if (!prev?.finishedAt || prev.suiteRunId === cmd.suiteRunId || !prev.prSha || !prev.mergeBase) return undefined;
         // A run the recipe's PR selection chose says nothing of the specs it left out: the next push selects from the whole diff.
         if (prev.selection?.by === 'pr_selection') return undefined;
@@ -525,6 +526,7 @@ export class SuiteService {
             repositoryId: cmd.repositoryId,
             mode: cmd.mode,
             ...(cmd.prNumber !== undefined ? { prNumber: cmd.prNumber } : {}),
+            ...(cmd.mergeSha ? { mergeSha: cmd.mergeSha } : {}),
             ...(cmd.prSha ? { prSha: cmd.prSha } : {}),
             ...(cmd.mergeBase ? { mergeBase: cmd.mergeBase } : {}),
             mainSha: cmd.mainSha,

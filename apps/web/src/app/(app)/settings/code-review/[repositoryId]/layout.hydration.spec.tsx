@@ -18,11 +18,17 @@ import {
 import Layout from "./layout";
 
 let mockConfig: any;
+let mockLanguage: string | undefined = "en-US";
+afterEach(() => {
+    mockLanguage = "en-US";
+});
 jest.mock("next/navigation", () => ({
     useParams: () => ({ repositoryId: "global" }),
 }));
 jest.mock("@services/parameters/hooks", () => ({
-    useOptionalParameterQuery: () => ({ data: { configValue: "en-US" } }),
+    useOptionalParameterQuery: () => ({
+        data: mockLanguage ? { configValue: mockLanguage } : undefined,
+    }),
 }));
 jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
 jest.mock("src/core/providers/selected-team-context", () => ({
@@ -47,10 +53,12 @@ function Editor() {
         control: form.control,
         name: "riskCriteria.value",
     });
+    const language = useWatch({ control: form.control, name: "language" });
     const { isDirty } = useFormState({ control: form.control });
     return (
         <>
             <output>{JSON.stringify(criteria)}</output>
+            <span>{language}</span>
             <span>{isDirty ? "dirty" : "clean"}</span>
             <button
                 onClick={() =>
@@ -89,5 +97,24 @@ it("preserves the last criterion deletion through the actual layout's same-scope
     await waitFor(() =>
         expect(screen.getByRole("status")).toHaveTextContent("[]"),
     );
+    expect(screen.getByText("dirty")).toBeVisible();
+});
+
+it("hydrates a late team language without undoing edits in the same scope", async () => {
+    mockLanguage = undefined;
+    mockConfig = {
+        riskCriteria: {
+            value: [{ id: "access", name: "Access", enabled: true }],
+            level: "global",
+        },
+    };
+    const editor = <Editor />;
+    const view = render(<Layout>{editor}</Layout>);
+    fireEvent.click(screen.getByRole("button", { name: "Delete criterion" }));
+    expect(screen.getByText("dirty")).toBeVisible();
+    mockLanguage = "pt-BR";
+    view.rerender(<Layout>{editor}</Layout>);
+    expect(await screen.findByText("pt-BR")).toBeVisible();
+    expect(screen.getByRole("status").textContent).toBe("[]");
     expect(screen.getByText("dirty")).toBeVisible();
 });

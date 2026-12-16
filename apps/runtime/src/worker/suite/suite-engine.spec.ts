@@ -48,6 +48,15 @@ function world(spec: FakeSuiteWorld, cfg: Partial<SuiteConfig> = {}) {
 const statusOf = (o: { firstPass: Array<{ spec: string; status: string }> }) => Object.fromEntries(o.firstPass.map((s) => [s.spec, s.status]));
 
 describe('the first pass of a suite run', () => {
+    it('checks out the merge on every PR shard and keeps the head for publishing and cancellation', async () => {
+        const w = world({ specs: { 'a.cy.ts': { ms: MIN }, 'b.cy.ts': { ms: MIN } } });
+        const mergeSha = 'c'.repeat(40);
+        await w.engine.run(request({ mergeSha }), w.inputs(['a.cy.ts', 'b.cy.ts']));
+        expect(w.cell.acquires.length).toBeGreaterThan(0);
+        expect(w.cell.acquires.every((a) => a.ref.sha === mergeSha)).toBe(true);
+        expect(await w.runs.get(ORG, 'sr-1')).toMatchObject({ prSha: 'b'.repeat(40), mergeSha });
+    });
+
     it('moves the run from requested to running when its first shard has a host, before any result is recorded', async () => {
         const w = world({ specs: { 'a.cy.ts': { ms: MIN } } });
         const seen: string[] = [];
@@ -653,7 +662,7 @@ describe('a failed test its re-run reports without it', () => {
         expect(missingTestRerun('suite "after all" hook for "x"', [t('suite x', 'failed', 'boom')])).toEqual({ result: 'passed' });
     });
     it('is not_run for a test genuinely missing', () => {
-        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run' });
+        expect(missingTestRerun('suite x', [t('suite y', 'passed')])).toEqual({ result: 'not_run', missingTitle: true });
     });
 });
 

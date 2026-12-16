@@ -45,6 +45,8 @@ export interface RuntimePullRequestFacts {
 }
 
 export interface RuntimeDefaultBranchPushFacts {
+    /** False for a named configuration branch. Never admits a generic member push. */
+    defaultBranch?: boolean;
     platform: PlatformType;
     repository: { id: string; name: string; fullName?: string };
     branch: string;
@@ -54,7 +56,7 @@ export interface RuntimeDefaultBranchPushFacts {
     source?: Parameters<WebhookContextService['getContext']>[2];
 }
 
-const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'closed', 'comment']);
+const EVENTS: ReadonlySet<RuntimePullRequestEvent> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize', 'approved', 'closed', 'comment']);
 const SHA = /^[0-9a-f]{40}$/;
 
 export class RuntimeWebhookEvents {
@@ -65,7 +67,7 @@ export class RuntimeWebhookEvents {
             /** Provided only where Kody Runtime is on; without it nothing is written. */
             gate?: RuntimePullRequestGate;
             outbox: Pick<IOutboxMessageRepository, 'create'>;
-            context: Pick<WebhookContextService, 'getContext'>;
+            context: Pick<WebhookContextService, 'getContext'> & Partial<Pick<WebhookContextService, 'getRuntimePushContext'>>;
             platform: PlatformType;
         },
     ) {}
@@ -138,11 +140,18 @@ export class RuntimeWebhookEvents {
     async recordDefaultBranchPush(input: RuntimeDefaultBranchPushFacts): Promise<void> {
         if (!this.deps.gate || !input.repository.id || !input.repository.name || !SHA.test(input.headSha)) return;
         try {
-            const context = await this.deps.context.getContext(input.platform, input.repository.id, input.source);
+            const context = this.deps.context.getRuntimePushContext
+                ? await this.deps.context.getRuntimePushContext(input.platform, input.repository.id, input.source)
+                : await this.deps.context.getContext(input.platform, input.repository.id, input.source);
             const { organizationId, teamId } = context?.organizationAndTeamData ?? {};
             if (!organizationId || !teamId) return;
-            if (!(await this.deps.gate.shouldRecord({ organizationId, repositoryId: input.repository.id }))) return;
+            const ref = { organizationId, repositoryId: input.repository.id };
+            const allowed = this.deps.gate.shouldRecordPush
+                ? await this.deps.gate.shouldRecordPush({ ...ref, branch: input.branch, defaultBranch: input.defaultBranch !== false })
+                : input.defaultBranch !== false && await this.deps.gate.shouldRecord(ref);
+            if (!allowed) return;
             const payload: RuntimeDefaultBranchPushObserved = {
+                integrationId: context.organizationAndTeamData.integrationId,
                 organizationId,
                 teamId,
                 repository: {

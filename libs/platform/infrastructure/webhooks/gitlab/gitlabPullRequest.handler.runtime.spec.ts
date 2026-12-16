@@ -229,6 +229,18 @@ const push = (ref: string, after = HEAD) => ({
 });
 
 describe('GitLabMergeRequestHandler: default branch pushes', () => {
+    it('records a named branch only when selected as a configuration source', async () => {
+        const t = make();
+        const shouldRecordPush = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        Object.assign(t.gate, { shouldRecordPush });
+        const params = push('refs/heads/releases/shop');
+        expect(t.handler.canHandle(params as any)).toBe(true);
+        await run(t.handler, params);
+        expect(t.outbox.create).not.toHaveBeenCalled();
+        await run(t.handler, params);
+        expect(written(t.outbox)[0]).toMatchObject({ branch: 'releases/shop' });
+    });
+
     it('records a push to the default branch', async () => {
         const t = make();
         const params = push('refs/heads/main');

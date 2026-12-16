@@ -38,6 +38,8 @@ export const useAuth = () => {
     return {
         role: data?.user.role!,
         email: data?.user.email!,
+        emailVerified: data?.user.emailVerified,
+        emailVerificationRequired: data?.user.emailVerificationRequired,
         userId: data?.user.userId!,
         status: data?.user.status!,
         accessToken: data?.user.accessToken!,

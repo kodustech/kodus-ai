@@ -24,6 +24,11 @@ export type OrganizationRepositoryList = {
 };
 
 export interface IIntegrationConfigRepository {
+    replaceRepositoriesIfUnchanged(
+        uuid: string,
+        expected: unknown[],
+        next: unknown[],
+    ): Promise<boolean>;
     findRepositoryListsOfOrganization(
         organizationId: string,
     ): Promise<OrganizationRepositoryList[]>;

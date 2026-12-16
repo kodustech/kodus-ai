@@ -152,3 +152,44 @@ describe('a baseline records main per spec', () => {
         expect(store.records[0].rows.map((r) => [r.spec, r.status]).sort()).toEqual([...Object.keys(oks).map((s) => [s, 'passed']), ['old.cy.ts', 'failed']].sort());
     });
 });
+
+describe('diagnosing a quarantined failure from exact main evidence', () => {
+    const spec = 'known.cy.ts';
+    const title = spec + ' works';
+    const signature = errorSignature(ERR);
+    async function scenario(change = '') {
+        const clock = new SuiteClock();
+        const store = new InMemorySuiteMainResults();
+        const match = { title, status: 'failed' as const, errorSignature: signature };
+        const record = { organizationId: ORG, environmentId: ENV, suiteRunId: 'prior-run', mainSha: MAIN, suiteDigest: 'digest', source: 'rerun' as const, observedAt: new Date(clock.now()) };
+        const row = { spec, status: 'failed' as const, errorSignature: signature, tests: [match] };
+        await store.record({ ...record, rows: [row] });
+        if (change === 'missing') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [{ ...match, errorSignature: undefined }] }] });
+        if (change === 'extra') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, { ...match, title: 'another failure' }] }] });
+        if (change === 'mixed') await store.record({ ...record, suiteRunId: 'other', rows: [{ spec, status: 'passed', tests: [{ title, status: 'passed' }] }] });
+        if (change === 'duplicate') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, match] }] });
+        const cell = new FakeSuiteCell(clock, { specs: { ...oks, [spec]: { pr: [{ fail: change === 'error' ? 'different' : ERR }] } } });
+        const engine = new SuiteEngine({
+            env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store,
+            quarantine: {
+                registerSpecs: async () => {}, observe: async () => {},
+                quarantined: async () => new Map([[spec, { spec, version: '1', reason: change === 'flaky' ? 'flaky' : 'pre_existing', expected: [], failing: [change === 'unknown' ? 'another' : title] }]]),
+            },
+        });
+        const out = await engine.run(request(change === 'drift' ? { mergeBase: 'd'.repeat(40) } : {}), {
+            config: { ...config, ciTests: change !== 'classified' }, specs: [...Object.keys(oks), spec].map(path => ({ path, sizeBytes: 100 })),
+            suiteDigest: change === 'digest' ? 'other' : 'digest',
+        });
+        return { out, starts: cell.starts.filter(s => s.specs.includes(spec) && cell.claims.get(s.claimId)?.side === 'pr') };
+    }
+
+    it('always executes the first pass and reuses only a matching pre-existing failure', async () => {
+        const { out, starts } = await scenario();
+        expect(starts).toHaveLength(1);
+        expect(out.classification?.tests[0]).toMatchObject({ class: 'pre_existing', title, prSignature: signature, mainSignature: signature });
+        expect(out.state).toBe('passed');
+    });
+    it.each(['missing', 'extra', 'mixed', 'duplicate', 'drift', 'digest', 'unknown', 'error', 'flaky', 'classified'])('keeps the PR retry for %s', async change => {
+        expect((await scenario(change)).starts).toHaveLength(2);
+    });
+});
