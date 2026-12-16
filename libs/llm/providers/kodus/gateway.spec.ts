@@ -925,3 +925,24 @@ it('retries a shared directory outage before dispatching exactly once per agent'
     expect(lookups).toBe(2);
     expect(calls()).toHaveLength(3);
 });
+
+it('releases a healthy route when the caller aborts an unread stream', async () => {
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+    const calls = mockProvider(200);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    const controller = new AbortController();
+    const unread = await request('', {
+        body: JSON.stringify({ stream: true }),
+        signal: controller.signal,
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.abort(new Error('caller left'));
+    const next = request('', payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(calls()).toHaveLength(2);
+    expect(await (await next).json()).toEqual(await success().json());
+    await expect(unread.text()).rejects.toBe(controller.signal.reason);
+});

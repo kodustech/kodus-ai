@@ -441,10 +441,10 @@ export function gatewayFetch(
                         });
                         const stop = () =>
                             bridgeController.error(signal?.reason);
-                        if (probe)
-                            signal?.addEventListener('abort', stop, {
-                                once: true,
-                            });
+                        // A blocked write can outlive pipeTo's abort signal
+                        // until the consumer reads again, even on healthy routes.
+                        signal?.addEventListener('abort', stop, { once: true });
+                        if (signal?.aborted) stop();
                         streamed.resolve(
                             new Response(bridge.readable, {
                                 status: reply.status,
@@ -455,9 +455,7 @@ export function gatewayFetch(
                             const copying = reply.body.pipeTo(bridge.writable, {
                                 signal,
                             });
-                            await (probe
-                                ? waitForShared(copying, signal)
-                                : copying);
+                            await waitForShared(copying, signal);
                         } catch (error) {
                             if (
                                 signal?.reason?.name === 'TimeoutError' ||
@@ -468,8 +466,7 @@ export function gatewayFetch(
                                 fail('transport');
                             return reply;
                         } finally {
-                            if (probe)
-                                signal?.removeEventListener('abort', stop);
+                            signal?.removeEventListener('abort', stop);
                         }
                     }
                     if (reply.ok && current()) circuits.delete(route);
