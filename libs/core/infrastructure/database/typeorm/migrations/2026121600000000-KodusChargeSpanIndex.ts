@@ -1,4 +1,5 @@
 import { MigrationInterface } from 'typeorm';
+import { ensureReleaseIndexes } from '../../mongo/release-indexes/ensure-release-indexes';
 import {
     mongoMigrationClient,
     mongoMigrationsSkipped,
@@ -12,9 +13,13 @@ export class KodusChargeSpanIndex2026121600000000 implements MigrationInterface 
         if (mongoMigrationsSkipped()) return;
         const { db, close } = await mongoMigrationClient();
         try {
-            await db
-                .collection('kodus_credit_charges')
-                .createIndex({ spanId: 1 }, { name: 'spanId_1', unique: true });
+            await ensureReleaseIndexes(db, (message) => console.log(message), [
+                {
+                    collection: 'kodus_credit_charges',
+                    key: { spanId: 1 },
+                    options: { name: 'spanId_1', unique: true },
+                },
+            ]);
         } finally {
             await close();
         }

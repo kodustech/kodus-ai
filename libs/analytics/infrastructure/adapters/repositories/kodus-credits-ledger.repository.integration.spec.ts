@@ -115,6 +115,32 @@ const TEST_DB = 'kodus_credits_ledger_it';
             ).rejects.toMatchObject({ code: 11000 });
         });
 
+        it('reports a refused unique index without exposing the duplicate key or stopping startup', async () => {
+            const isolated = connection.useDb(TEST_DB + '_duplicates');
+            const close = jest.fn();
+            (mongoMigrationClient as jest.Mock).mockResolvedValue({
+                db: isolated.db,
+                close,
+            });
+            const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+            try {
+                const charges = isolated.collection('kodus_credit_charges');
+                await charges.insertMany([
+                    { spanId: 'private-duplicate' },
+                    { spanId: 'private-duplicate' },
+                ]);
+                await new KodusChargeSpanIndex2026121600000000().up();
+                expect(close).toHaveBeenCalledTimes(1);
+                expect(log).toHaveBeenCalledWith(
+                    '[release-indexes] ERROR kodus_credit_charges.spanId_1 not built (code 11000), fix by hand: existing documents break this unique index; deduplicate them',
+                );
+                expect(await charges.countDocuments()).toBe(2);
+            } finally {
+                log.mockRestore();
+                await isolated.dropDatabase();
+            }
+        });
+
         it('keeps a full overlap from hiding new and late spans', async () => {
             const telemetry = connection.model(
                 'OverlapSpan',
