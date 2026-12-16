@@ -11,7 +11,7 @@ import type {
     KodyRuleHealthRow,
     KodyRuleHealthState,
 } from "src/features/ee/cockpit/_services/analytics/review/fetch";
-import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
+import { useOrganizationPlan } from "src/features/ee/subscription/_providers/subscription-context";
 
 export const HEALTH_WINDOW_DAYS = 30;
 
@@ -80,7 +80,9 @@ export type KodyRulesHealthIndex = {
  */
 export const useKodyRulesHealth = (): KodyRulesHealthIndex => {
     const { organizationId } = useAuth();
-    const { license } = useSubscriptionContext();
+    // Cockpit-tier, like the API's `CockpitTierGuard`: the organization's
+    // plan, not the selected workspace's (#2715).
+    const { license } = useOrganizationPlan();
     const enabled = isCockpitTierAllowed(license) && !!organizationId;
 
     const range = useMemo(() => {

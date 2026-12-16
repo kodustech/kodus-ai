@@ -13,6 +13,7 @@ import {
     RUNTIME_WHO_CAN_ASK,
     type AutomaticRepositoriesReader,
     type AutomaticRepositoryRow,
+    type AutomaticRepositoryCursor,
     type EnvironmentRepository,
     type EnvironmentRepositoryPatch,
     type EnvironmentRepositoryStore,
@@ -72,6 +73,8 @@ const toEnvironment = (m: RuntimeEnvironmentModel): ProductEnvironment => ({
     // A value no policy names any more reads as the safe default.
     forkPullRequests: forkPolicyOf(m.forkPullRequests),
     previewSecrets: m.previewSecrets === 'run' ? 'run' : 'none',
+    suiteCiPolicy: m.suiteCiPolicy ?? null,
+    suiteCiEvents: m.suiteCiEvents ?? null,
     suiteCi: typeof m.suiteCi === 'boolean' ? m.suiteCi : null,
     submittedRecipe: m.submittedRecipe ?? null,
     poolPolicy: m.poolPolicy ?? null,
@@ -88,6 +91,14 @@ export class TypeOrmProductEnvironmentStore implements ProductEnvironmentStore {
         @InjectRepository(RuntimeEnvironmentModel)
         private readonly repo: Repository<RuntimeEnvironmentModel>,
     ) {}
+
+    async listByRecipeRepository(organizationId: string, repositoryId: string) {
+        const rows = await this.repo.createQueryBuilder('env')
+            .where('env.organizationId = :organizationId', { organizationId })
+            .andWhere("env.submitted_recipe -> 'gitSource' ->> 'repositoryId' = :repositoryId", { repositoryId })
+            .getMany();
+        return rows.map(toEnvironment);
+    }
 
     async listByOrganization(organizationId: string) {
         return (await this.repo.find({ where: { organizationId }, order: { createdAt: 'DESC' }, take: 500 })).map(toEnvironment);
@@ -383,9 +394,35 @@ export class TypeOrmRuntimeSettingsStore implements RuntimeSettingsStore, Runtim
         });
     }
 
-    async listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]> {
-        const rows = await this.repos.find({ where: { mode: 'rules' }, order: { organizationId: 'ASC', repositoryId: 'ASC' }, take: limit });
-        return rows.map((m) => ({ organizationId: m.organizationId, repositoryId: m.repositoryId, updatedAt: new Date(m.updatedAt).toISOString() }));
+    async listAutomaticAcrossOrganizations(limit: number, after: AutomaticRepositoryCursor = {}): Promise<AutomaticRepositoryRow[]> {
+        // Reserve room for both sources even when either fills the entire scan budget.
+        if (limit <= 0) return [];
+        const page = (mode: 'rules' | 'on_request', cursor: AutomaticRepositoryCursor['rules']) => {
+            const query = this.repos.createQueryBuilder('settings').where('settings.mode = :mode', { mode })
+                .orderBy('settings.organizationId').addOrderBy('settings.repositoryId').limit(limit);
+            if (cursor) query.andWhere('(settings.organizationId, settings.repositoryId) > (:organizationId, :repositoryId)', cursor);
+            return query;
+        };
+        const rows = await page('rules', after.rules).getMany();
+        const result: AutomaticRepositoryRow[] = rows.map((m) => ({ organizationId: m.organizationId, repositoryId: m.repositoryId, updatedAt: new Date(m.updatedAt).toISOString() }));
+        // Match RuntimeSuiteCiTrigger.ciEnvironmentOf: only the oldest enabled primary runs CI per repository.
+        const suites = await page('on_request', after.suites)
+            .innerJoin(RuntimeEnvironmentModel, 'env', 'env.organizationId = settings.organizationId AND env.repositoryId = settings.repositoryId')
+            .andWhere('env.suiteCi = TRUE')
+            .select('settings.organizationId', 'org')
+            .addSelect('settings.repositoryId', 'repo')
+            .addSelect('settings.updatedAt', 'saved')
+            .addSelect('env.uuid', 'id')
+            .addOrderBy('env.createdAt').addOrderBy('env.uuid')
+            .distinctOn(['settings.organizationId', 'settings.repositoryId'])
+            .getRawMany<{ org: string; repo: string; saved: Date; id: string }>();
+        const selected: AutomaticRepositoryRow[] = [];
+        for (let i = 0; selected.length < limit && (i < result.length || i < suites.length); i++) {
+            if (result[i]) selected.push(result[i]);
+            const row = suites[i];
+            if (row && selected.length < limit) selected.push({ organizationId: row.org, repositoryId: row.repo, updatedAt: new Date(row.saved).toISOString(), suiteOnlyEnvironmentId: row.id });
+        }
+        return selected;
     }
 
     async upsertRepository(organizationId: string, s: RuntimeRepositorySettingsRecord) {

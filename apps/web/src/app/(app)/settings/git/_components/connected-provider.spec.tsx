@@ -6,6 +6,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { AuthMode } from "src/core/types";
 
 import { GitConnectedProvider } from "./connected-provider";
+import { packRepositories } from "./repository-index";
 import { GitRepositoriesTable } from "./table";
 
 const mockRefresh = jest.fn();
@@ -176,7 +177,7 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         render(
             <GitConnectedProvider
                 connection={connection}
-                repositories={[makeRepo(1)]}
+                repositoryIndex={packRepositories([makeRepo(1)])}
                 initialRepositorySelection={{
                     mode: "manual",
                     includeForksAndMirrors: false,
@@ -205,7 +206,7 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         render(
             <GitConnectedProvider
                 connection={connection}
-                repositories={[makeRepo(1)]}
+                repositoryIndex={packRepositories([makeRepo(1)])}
                 initialRepositorySelection={{
                     mode: "manual",
                     includeForksAndMirrors: false,
@@ -241,5 +242,63 @@ describe("GitConnectedProvider and GitRepositoriesTable", () => {
         expect(screen.getByText("1 of 5")).toBeInTheDocument();
         expect(screen.getByText("service-3")).toBeInTheDocument();
         expect(screen.queryByText("service-1")).not.toBeInTheDocument();
+    });
+
+    it("can clear a search after deleting the fifth repository", () => {
+        const repos = Array.from({ length: 5 }, (_, i) => makeRepo(i + 1));
+        const view = render(
+            <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
+        );
+        const search = () => screen.getByPlaceholderText("Find repository");
+        fireEvent.change(search(), { target: { value: "service-5" } });
+        view.rerender(
+            <GitRepositoriesTable
+                platformName="GITHUB"
+                repositories={repos.slice(0, 4)}
+            />,
+        );
+        expect(search()).toHaveValue("service-5");
+        fireEvent.change(search(), { target: { value: "" } });
+        for (const repo of repos.slice(0, 4))
+            expect(screen.getByText(repo.name)).toBeVisible();
+        expect(screen.queryByPlaceholderText("Find repository")).toBeNull();
+    });
+    it("goes back from the displayed page after removing the last row", () => {
+        const repos = Array.from({ length: 51 }, (_, i) => makeRepo(i + 1));
+        const view = render(
+            <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
+        );
+        fireEvent.click(screen.getByText("Next"));
+        fireEvent.click(screen.getByText("Next"));
+        expect(screen.getByText("Page 3 of 3 · 51 rows")).toBeInTheDocument();
+        view.rerender(
+            <GitRepositoriesTable
+                platformName="GITHUB"
+                repositories={repos.slice(0, 50)}
+            />,
+        );
+        expect(screen.getByText("Page 2 of 2 · 50 rows")).toBeInTheDocument();
+        fireEvent.click(screen.getByText("Prev"));
+        expect(screen.getByText("Page 1 of 2 · 50 rows")).toBeInTheDocument();
+    });
+
+    it("sorts and searches the entire selection from a later page", () => {
+        const repos = Array.from({ length: 5000 }, (_, i) => makeRepo(i + 1));
+        render(
+            <GitRepositoriesTable platformName="GITHUB" repositories={repos} />,
+        );
+        expect(
+            screen.getByText("Page 1 of 200 · 5000 rows"),
+        ).toBeInTheDocument();
+        fireEvent.click(screen.getByText("Next"));
+        expect(screen.getByText("service-26")).toBeInTheDocument();
+        fireEvent.click(screen.getByText("Name"));
+        fireEvent.click(screen.getByText("Name"));
+        expect(screen.getByText("service-5000")).toBeInTheDocument();
+        fireEvent.change(screen.getByPlaceholderText("Find repository"), {
+            target: { value: " KODUSTECH/service-2793 " },
+        });
+        expect(screen.getByText("service-2793")).toBeInTheDocument();
+        expect(screen.getByText("1 of 5000")).toBeInTheDocument();
     });
 });

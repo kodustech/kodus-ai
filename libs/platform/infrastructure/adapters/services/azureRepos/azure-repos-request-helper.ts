@@ -1,3 +1,9 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import {
+    is429Error,
+    isTransientFetchError,
+    with429Retry,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
 import type { ApprovalTeamMembership } from '@libs/platform/domain/platformIntegrations/types/codeManagement/approvalTeamMembership.type';
 import { Injectable } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
@@ -149,12 +155,47 @@ export class AzureReposRequestHelper {
         projectId: string;
         repositoryId: string;
         prId: number | string;
-    }): Promise<AzureRepoPullRequest> {
+        includeAgentLabels?: boolean;
+    }): Promise<AzureRepoPullRequest & { agentLabels?: string[] }> {
         const instance = await this.azureRequest(params);
         const { data } = await instance.get(
             `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullrequests/${params.prId}?api-version=7.1`,
         );
-        return data;
+        if (!params.includeAgentLabels || !data) return data;
+        const url = `/${params.projectId}/_apis/git/repositories/${params.repositoryId}/pullRequests/${params.prId}/labels?api-version=7.1`;
+        try {
+            const labels = await with429Retry(() => instance.get(url), {
+                label: 'Azure PR labels',
+                maxAttempts: 2,
+            });
+            const values = labels.data?.value;
+            if (
+                !Array.isArray(values) ||
+                values.some(
+                    (label) =>
+                        typeof label?.name !== 'string' || !label.name.trim(),
+                )
+            ) {
+                return { ...data, agentLabels: undefined };
+            }
+            return {
+                ...data,
+                agentLabels: values.map(
+                    (label: { name: string }) => label.name,
+                ),
+            };
+        } catch (error) {
+            // Never pass Axios request headers to pipeline logs.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                (axios.isAxiosError(error) &&
+                    (error.response?.status ?? 0) >= 500)
+            ) {
+                throw new AzureLabelReadError();
+            }
+            return { ...data, agentLabels: undefined };
+        }
     }
 
     async getPullRequestsByRepo(params: {

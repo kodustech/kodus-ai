@@ -1,4 +1,8 @@
-import { currentApprovalDecision, projectPrDecision } from './pr-decision-view';
+import {
+    currentApprovalDecision,
+    newestDecidedRun,
+    projectPrDecision,
+} from './pr-decision-view';
 
 const execution = (dataExecution: Record<string, any> | null) => ({
     uuid: 'exec-1',
@@ -218,6 +222,41 @@ describe('the approval check re-deciding on the same run', () => {
     });
 });
 
+describe('a run that did not approve because the PR already had an approval', () => {
+    const stored = {
+        kind: 'hold',
+        reason: 'The PR already has an approval, so Kody did not approve again.',
+        alreadyApproved: true,
+        matchedPolicy: { id: 'p1', name: 'Docs title rule' },
+    };
+
+    it('shows the PR as approved on the card and the list alike', () => {
+        const data = { approvalDecision: stored };
+        expect(currentApprovalDecision(data)?.kind).toBe('approve');
+        const view = projectPrDecision(execution(data));
+        expect(view.decision).toEqual({
+            kind: 'approve',
+            reason: stored.reason,
+            matchedPolicy: { id: 'p1', name: 'Docs title rule' },
+        });
+    });
+
+    it('lets a later re-check decide', () => {
+        const data = {
+            approvalDecision: stored,
+            approvalRecheck: { kind: 'hold', reason: 'Held again.' },
+        };
+        expect(currentApprovalDecision(data)?.kind).toBe('hold');
+    });
+
+    it('leaves an ordinary hold a hold', () => {
+        const hold = { kind: 'hold', reason: 'Held.' };
+        expect(currentApprovalDecision({ approvalDecision: hold })?.kind).toBe(
+            'hold',
+        );
+    });
+});
+
 describe('reviewedHeadSha', () => {
     const hold = { kind: 'hold', reason: 'Held.' };
 
@@ -259,4 +298,103 @@ describe('reviewedHeadSha', () => {
                 .reviewedHeadSha,
         ).toBeUndefined();
     });
+});
+
+describe('newestDecidedRun', () => {
+    const run = (status: string, dataExecution: any = {}) => ({
+        status,
+        dataExecution,
+    });
+    const decided = { approvalDecision: { kind: 'approve', reason: 'r' } };
+
+    it('takes the newest finished run that recorded a decision or a re-check', () => {
+        const recheck = run('skipped', {
+            approvalRecheck: { kind: 'hold', reason: 'h' },
+        });
+        expect(
+            newestDecidedRun([
+                run('success', {}),
+                recheck,
+                run('success', decided),
+            ]),
+        ).toBe(recheck);
+    });
+
+    it('passes over runs that decided nothing, whatever their status', () => {
+        const older = run('partial_error', decided);
+        expect(
+            newestDecidedRun([
+                run('skipped'),
+                run('error'),
+                run('success'),
+                older,
+            ]),
+        ).toBe(older);
+    });
+
+    it('never takes a run still pending or running', () => {
+        const older = run('success', decided);
+        expect(
+            newestDecidedRun([
+                run('in_progress', decided),
+                run('pending', decided),
+                older,
+            ]),
+        ).toBe(older);
+    });
+
+    it('ignores a stored value that is not an object', () => {
+        expect(
+            newestDecidedRun([
+                run('success', {
+                    approvalDecision: null,
+                    approvalRecheck: 'x',
+                }),
+            ]),
+        ).toBeUndefined();
+    });
+});
+
+it('shows why an instruction got no verdict, and still shows rows stored before that existed (#2946)', () => {
+    const row = (policyId: string, status: string, reason: string) => ({
+        policyId,
+        policyName: policyId,
+        status,
+        reason,
+    });
+    const view = projectPrDecision(
+        execution({
+            approvalDecision: {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                policies: [
+                    row(
+                        'evidence',
+                        'not-matched',
+                        'instruction-insufficient-context',
+                    ),
+                    row('diff', 'not-matched', 'instruction-diff-unreadable'),
+                    row('failed', 'unavailable', 'instruction-check-failed'),
+                    row('legacy', 'unavailable', 'instruction-unavailable'),
+                ],
+            },
+        }),
+    );
+    expect(view.policies.map(({ id, reasonText }) => [id, reasonText])).toEqual(
+        [
+            [
+                'evidence',
+                'The PR does not show enough to confirm the eligibility instruction. Kody checks again when the PR or the policy changes.',
+            ],
+            [
+                'diff',
+                'The PR diff is too large or not fully readable, so the eligibility instruction was not checked.',
+            ],
+            [
+                'failed',
+                'Kody could not check the eligibility instruction. It will try again.',
+            ],
+            ['legacy', 'The eligibility instruction could not be evaluated.'],
+        ],
+    );
 });

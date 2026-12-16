@@ -14,9 +14,9 @@ const ORIGINAL = '0b8e3c2a-6d1f-4a57-9c3e-1f2a3b4c5d6e';
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
 
-async function world(over: { finished?: boolean; drift?: number } = {}) {
+async function world(over: { finished?: boolean; drift?: number; mergeSha?: string } = {}) {
     const runs = new InMemorySuiteRuns();
-    await runs.create({ suiteRunId: ORIGINAL, organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A, requestedAt: new Date('2026-11-23T12:00:00.000Z') });
+    await runs.create({ suiteRunId: ORIGINAL, organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', mode: 'ci', prNumber: 7, prSha: B, mergeSha: over.mergeSha, mergeBase: A, mainSha: A, requestedAt: new Date('2026-11-23T12:00:00.000Z') });
     await runs.savePlan('org-a', ORIGINAL, [{ shard: 0, specs: ['a.cy.ts', 'b.cy.ts'] }, { shard: 1, specs: ['c.cy.ts', 'd.cy.ts'] }]);
     await runs.recordResults('org-a', ORIGINAL, { phase: 'shard', shard: 0 }, [
         { spec: 'a.cy.ts', status: 'passed', durationMs: 1, tests: [] },
@@ -45,17 +45,17 @@ const body = (over: Record<string, unknown> = {}) => ({
 });
 
 describe('SuiteRetriedHandler', () => {
-    it('runs again every spec that did not pass, as a new suite run of the same commits that carries the retry tokens', async () => {
-        const w = await world();
+    it.each([undefined, 'c'.repeat(40)])('retries exactly the failed specs with the original checkout (merge %s)', async (mergeSha) => {
+        const w = await world({ mergeSha });
         expect(await w.handler.handle(body())).toBeUndefined();
-        expect(w.started).toEqual([
-            expect.objectContaining({
-                organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', repositoryFullName: 'acme/shop', mode: 'ci', prNumber: 7, prSha: B, mergeBase: A, mainSha: A,
-                specs: ['b.cy.ts', 'c.cy.ts'], key: 'retry-1', repoToken: 'sealed:v1:t0', moreRepoTokens: ['sealed:v1:t1'], requestedAt: '2026-11-23T13:00:00.000Z',
-            }),
-        ]);
-        expect(w.started[0].suiteRunId).toMatch(/^[0-9a-f-]{36}$/);
-        expect(w.started[0].suiteRunId).not.toBe(ORIGINAL);
+        expect(w.started).toEqual([{
+            suiteRunId: 'afd673a2-2b4c-5a38-8081-dc5133c1dddc',
+            organizationId: 'org-a', environmentId: 'env-shop', repositoryId: 'repo-1', repositoryFullName: 'acme/shop',
+            mode: 'ci', manualCi: true, prNumber: 7, prSha: B, mergeBase: A, mainSha: A,
+            ...(mergeSha ? { mergeSha } : {}),
+            specs: ['b.cy.ts', 'c.cy.ts'], key: 'retry-1', repoToken: 'sealed:v1:t0',
+            moreRepoTokens: ['sealed:v1:t1'], requestedAt: '2026-11-23T13:00:00.000Z',
+        }]);
     });
 
     it('keeps the drift the original run was judged with, so the retry is classified the same way', async () => {

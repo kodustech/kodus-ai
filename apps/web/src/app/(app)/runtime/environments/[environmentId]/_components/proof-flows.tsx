@@ -43,6 +43,118 @@ type ChangeFn = (
 
 type SpecFilter = "all" | "quarantined" | "active" | "unmapped";
 
+function QuarantinePolicyControls({
+    id,
+    manage,
+    change,
+    pending,
+}: {
+    id: string;
+    manage: boolean;
+    change: ChangeFn;
+    pending: boolean;
+}) {
+    const policy = useQuery({
+        queryKey: ["proof-flows", id, "quarantine-policy"],
+        queryFn: () =>
+            suiteCatalogRequest<{
+                autoEntry: boolean;
+                entryFlakyCount: number;
+                recoveryTarget: number;
+                version: number;
+            }>(id, "quarantine-policy"),
+    });
+    const [autoEntry, setAutoEntry] = useState(true);
+    const [entryFlakyCount, setEntryFlakyCount] = useState<number | "">(1);
+    const [recoveryTarget, setRecoveryTarget] = useState<number | "">(3);
+    useEffect(() => {
+        if (policy.data) {
+            setAutoEntry(policy.data.autoEntry);
+            setEntryFlakyCount(policy.data.entryFlakyCount);
+            setRecoveryTarget(policy.data.recoveryTarget);
+        }
+    }, [policy.data]);
+    if (!policy.data) return null;
+    return (
+        <form
+            className="border-card-lv3/60 flex flex-wrap items-end gap-3 rounded-lg border p-3 text-xs"
+            onSubmit={(e) => {
+                e.preventDefault();
+                if (
+                    !e.currentTarget.checkValidity() ||
+                    entryFlakyCount === "" ||
+                    recoveryTarget === ""
+                )
+                    return;
+                change(
+                    "PUT",
+                    "quarantine-policy",
+                    {
+                        version: policy.data.version,
+                        autoEntry,
+                        entryFlakyCount,
+                        recoveryTarget,
+                        reason: "Environment quarantine policy updated",
+                    },
+                    "Quarantine policy update requested",
+                );
+            }}
+        >
+            <label className="flex items-center gap-2">
+                <input
+                    type="checkbox"
+                    checked={autoEntry}
+                    disabled={!manage || pending}
+                    onChange={(e) => setAutoEntry(e.target.checked)}
+                />
+                Automatic entry for flaky tests
+            </label>
+            <label className="flex flex-col gap-1">
+                Distinct commits with a flaky failure before entry
+                <input
+                    required
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={entryFlakyCount}
+                    disabled={!manage || pending}
+                    onChange={(e) =>
+                        setEntryFlakyCount(
+                            e.target.value === "" ? "" : e.target.valueAsNumber,
+                        )
+                    }
+                />
+            </label>
+            <label className="flex flex-col gap-1">
+                Clean main runs before release
+                <input
+                    required
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={recoveryTarget}
+                    disabled={!manage || pending}
+                    onChange={(e) =>
+                        setRecoveryTarget(
+                            e.target.value === "" ? "" : e.target.valueAsNumber,
+                        )
+                    }
+                />
+            </label>
+            {manage && (
+                <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={pending}
+                >
+                    Save policy
+                </Button>
+            )}
+        </form>
+    );
+}
+
 function useCatalogPage<T>(id: string, path: string, page: number) {
     return useQuery({
         queryKey: ["proof-flows", id, path, page],
@@ -127,7 +239,7 @@ function SpecHistoryPanel({ id, spec }: { id: string; spec: ProofSpec }) {
                 <ul className="divide-card-lv3 divide-y">
                     {events.data?.items.map((e) => (
                         <li
-                            key={e.eventKey}
+                            key={JSON.stringify([e.title, e.eventKey])}
                             className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5">
                             <span className="text-text-tertiary tabular-nums">
                                 {new Date(e.createdAt).toLocaleString()}
@@ -135,6 +247,7 @@ function SpecHistoryPanel({ id, spec }: { id: string; spec: ProofSpec }) {
                             <span className="text-text-primary font-medium">
                                 {e.actor}
                             </span>
+                            {e.title && <span className="break-all">{e.title}</span>}
                             <span className="text-text-secondary">
                                 {e.fromState} → {e.toState}
                             </span>
@@ -212,6 +325,9 @@ function SpecRow({
     const [showFlows, setShowFlows] = useState(false);
     const [reason, setReason] = useState("");
 
+    const [testTitle, setTestTitle] = useState("");
+    const [signature, setSignature] = useState("");
+
     const repoLabel =
         repos.find((r) => r.repositoryId === spec.repositoryId)?.label ??
         spec.repositoryId;
@@ -234,13 +350,22 @@ function SpecRow({
                 </TableCell>
                 <TableCell className="py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
-                        <StatusChip
-                            tone={isQuarantined ? "warning" : "success"}>
-                            {isQuarantined ? "Quarantined" : "Active"}
-                        </StatusChip>
+                        {spec.legacySpecQuarantine && (
+                            <span className="text-warning text-xs">
+                                Legacy spec quarantine no longer applies. Enroll individual tests to suppress known failures.
+                            </span>
+                        )}
+                        {spec.tests ? (
+                            <StatusChip tone={isQuarantined ? "warning" : "success"}>
+                                {spec.tests.filter((test) => test.state === "quarantined").length}{" "}
+                                tests quarantined
+                            </StatusChip>
+                        ) : (
+                            <span>Quarantine data unavailable</span>
+                        )}
                         {isQuarantined && (
                             <span className="text-text-secondary text-xs tabular-nums">
-                                {spec.greenStreak} / 3 on main
+                                {spec.greenStreak} / {spec.recoveryTarget} on main
                             </span>
                         )}
                         {(spec.reason || spec.lastStatus) && (
@@ -353,7 +478,7 @@ function SpecRow({
                                         ? "text-text-secondary hover:bg-card-lv2 hover:text-text-primary cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
                                         : "text-text-secondary hover:bg-warning/10 hover:text-warning cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors"
                                 }>
-                                {isQuarantined ? "Release" : "Quarantine"}
+                                Manage tests
                             </button>
                         )}
                     </div>
@@ -364,64 +489,152 @@ function SpecRow({
                 <TableRow>
                     <TableCell colSpan={4} className="bg-card-lv2/30 py-3">
                         {manage && showAudit && (
-                            <form
-                                className="flex flex-wrap items-center gap-2"
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    const trimmed = reason.trim();
-                                    if (!trimmed) return;
-                                    change(
-                                        "POST",
-                                        "specs/quarantine",
-                                        {
-                                            spec: spec.spec,
-                                            repositoryId: spec.repositoryId,
-                                            state: isQuarantined
-                                                ? "active"
-                                                : "quarantined",
-                                            expectedVersion: spec.version,
-                                            reason: trimmed,
-                                        },
-                                        isQuarantined
-                                            ? "Release requested"
-                                            : "Quarantine requested",
-                                    );
-                                    setReason("");
-                                    setShowAudit(false);
-                                }}>
-                                <div className="min-w-64 flex-1">
+                            <div className="flex flex-col gap-3">
+                                <p className="text-text-secondary text-xs">
+                                    A quarantine only covers one test and one
+                                    known error signature. Tests keep running.
+                                </p>
+                                {(spec.tests ?? []).map((t) => (
+                                    <div
+                                        key={t.title}
+                                        className="flex flex-wrap items-center gap-2 text-xs">
+                                        <span className="text-text-primary font-mono">
+                                            {t.title}
+                                        </span>
+                                        <span>{t.state}</span>
+                                        <span>{t.policy}</span>
+                                        {t.signature?.startsWith("[pw:") &&
+                                            !/^\[pw:relative:[a-p]{32}\]/.test(t.signature) && (
+                                                <span className="text-warning">
+                                                    Older Playwright signature. Enroll the current failure again.
+                                                </span>
+                                            )}
+                                        <select
+                                            aria-label={`Policy for ${t.title}`}
+                                            value={t.policy}
+                                            disabled={pending}
+                                            onChange={(e) =>
+                                                change("PUT", "tests/policy", {
+                                                    repositoryId:
+                                                        spec.repositoryId,
+                                                    spec: spec.spec,
+                                                    title: t.title,
+                                                    version: t.version,
+                                                    policy: e.target.value,
+                                                    reason: `Policy changed to ${e.target.value}`,
+                                                })
+                                            }>
+                                            <option value="automatic">
+                                                Automatic
+                                            </option>
+                                            <option
+                                                value="always"
+                                                disabled={!t.signature}>
+                                                Always for known error
+                                            </option>
+                                            <option value="never">Never</option>
+                                        </select>
+                                        {t.state === "quarantined" && (
+                                            <button
+                                                type="button"
+                                                disabled={pending}
+                                                onClick={() =>
+                                                    change(
+                                                        "POST",
+                                                        "tests/quarantine",
+                                                        {
+                                                            repositoryId:
+                                                                spec.repositoryId,
+                                                            spec: spec.spec,
+                                                            title: t.title,
+                                                            state: "active",
+                                                            expectedVersion:
+                                                                t.version,
+                                                            reason: "Manual release",
+                                                        },
+                                                    )
+                                                }>
+                                                Release
+                                            </button>
+                                        )}
+                                    </div>
+                                ))}
+
+                                <form
+                                    className="flex flex-wrap items-center gap-2"
+                                    onSubmit={(e) => {
+                                        e.preventDefault();
+                                        if (
+                                            !testTitle.trim() ||
+                                            !signature.trim() ||
+                                            !reason.trim()
+                                        )
+                                            return;
+                                        change(
+                                            "POST",
+                                            "tests/quarantine",
+                                            {
+                                                repositoryId: spec.repositoryId,
+                                                spec: spec.spec,
+                                                title: testTitle.trim(),
+                                                signature: signature.trim(),
+                                                state: "quarantined",
+                                                expectedVersion:
+                                                    spec.tests?.find(
+                                                        (t) =>
+                                                            t.title ===
+                                                            testTitle.trim(),
+                                                    )?.version ?? 0,
+                                                reason: reason.trim(),
+                                            },
+                                            "Test quarantine requested",
+                                        );
+                                        setReason("");
+                                        setTestTitle("");
+                                        setSignature("");
+                                    }}>
                                     <Input
                                         size="md"
-                                        name="reason"
-                                        aria-label="Reason"
-                                        placeholder={
-                                            isQuarantined
-                                                ? "Why is this spec safe to release?"
-                                                : "Why should this spec be quarantined?"
-                                        }
-                                        maxLength={500}
+                                        aria-label="Test title"
+                                        placeholder="Exact test title"
                                         required
+                                        maxLength={500}
+                                        value={testTitle}
+                                        onChange={(e) =>
+                                            setTestTitle(e.target.value)
+                                        }
+                                    />
+                                    <Input
+                                        size="md"
+                                        aria-label="Known error signature"
+                                        placeholder="Known error signature"
+                                        required
+                                        maxLength={200}
+                                        value={signature}
+                                        onChange={(e) =>
+                                            setSignature(e.target.value)
+                                        }
+                                    />
+                                    <Input
+                                        size="md"
+                                        aria-label="Reason"
+                                        placeholder="Reason"
+                                        required
+                                        maxLength={500}
                                         value={reason}
                                         onChange={(e) =>
                                             setReason(e.target.value)
                                         }
                                     />
-                                </div>
-                                <Button
-                                    type="submit"
-                                    variant="primary"
-                                    size="sm"
-                                    loading={pending}>
-                                    Confirm
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => setShowAudit(false)}>
-                                    Cancel
-                                </Button>
-                            </form>
+                                    <Button
+                                        type="submit"
+                                        variant="primary"
+                                        size="sm"
+                                        loading={pending}>
+                                        Quarantine test
+                                    </Button>
+                                </form>
+                            </div>
                         )}
                         {showHistory && (
                             <SpecHistoryPanel id={id} spec={spec} />
@@ -616,6 +829,12 @@ export function ProofFlows({
                     {manage && !hideSync && <SyncFromRepo id={id} />}
                 </div>
             }>
+            <QuarantinePolicyControls
+                id={id}
+                manage={manage}
+                change={change}
+                pending={mutation.isPending}
+            />
             {flowList.length > 0 && (
                 <div
                     role="group"

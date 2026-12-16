@@ -2,6 +2,7 @@ import { estimateTextTokens } from '@libs/llm/token-estimate';
 
 import {
     buildContextBlock,
+    buildIdentifiersBlock,
     buildSystemPrompt,
     buildUserPrompt,
     DESCRIPTION_LEFT_OUT,
@@ -48,6 +49,23 @@ describe('buildSystemPrompt', () => {
 
         expect(prompt).toContain('Write your ENTIRE response in pt-BR');
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
+    });
+});
+
+describe('buildIdentifiersBlock', () => {
+    // Without the owner the agent guesses it, and host tools answer 404.
+    it.each([
+        ['GitHub', { name: 'web', owner: 'acme' }, 'acme/web'],
+        [
+            'GitLab',
+            { name: 'web', owner: 'Acme Corp', fullName: 'acme/apps/web' },
+            'acme/apps/web',
+        ],
+        ['Forgejo', { name: 'acme/web', owner: 'acme' }, 'acme/web'],
+    ])('names the repository by its path on %s', (_host, repository, path) => {
+        const block = buildIdentifiersBlock({ repository }, ORG);
+
+        expect(block.split('\n')).toContain(`- repositoryFullName: ${path}`);
     });
 });
 

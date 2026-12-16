@@ -445,6 +445,28 @@ describe('Runtime environments', () => {
         expect(view.setup?.recipe).toEqual({ path: '.kodus/workspace.yaml', sha: HEAD, state: 'found', digest: 'sha256:abc', content: recipe, variableNames: ['APP_REGION'] });
     });
 
+    it('shows the tracked YAML from the setup alongside the managed files, even when the saved copy is older', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const files = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }];
+        await s.environments.setSubmittedRecipe(ORG, env.environmentId, {
+            followDefaultBranch: true, content: 'version: 1\n# old', files, keyId: 'user', submittedAt: NOW.toISOString(),
+        });
+        const record = {
+            environmentId: env.environmentId, organizationId: ORG, repositoryId: REPO, key: 'k',
+            state: 'active' as const, steps: [], blockers: [], sha: HEAD, branch: 'main',
+            recipe: { path: '.kodus/workspace.yaml', sha: HEAD, state: 'found' as const, origin: 'submitted' as const, content: RECIPE },
+            requestedAt: NOW.toISOString(), updatedAt: NOW.toISOString(),
+        };
+        const reader = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => record });
+        const view = await new GetRuntimeEnvironmentUseCase(reader, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
+        expect(view.recipe).toMatchObject({ followDefaultBranch: true, content: RECIPE, files });
+        expect(view.recipe?.contentUnavailable).toBeUndefined();
+        const empty = new RuntimeEnvironmentsReader(s.environments, await storeWith(), egress, clock, { get: async () => null });
+        const pending = await new GetRuntimeEnvironmentUseCase(empty, realAuthorization([REPO])).execute({ user: owner, environmentId: env.environmentId });
+        expect(pending.recipe).toMatchObject({ followDefaultBranch: true, contentUnavailable: true, files });
+    });
+
     it('an inferred recipe is shown with its text and clean boots: Kodus wrote it, so it is not repository text', async () => {
         const s = await setup();
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
@@ -692,8 +714,46 @@ describe("Secrets in an environment's previews (docs/runtime/preview-urls.md §7
 });
 
 describe("The e2e suite's settings (docs/runtime/e2e-suites.md section 13)", () => {
-    const updateOf = (s: Awaited<ReturnType<typeof setup>>) =>
-        new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock));
+    const updateOf = (s: Awaited<ReturnType<typeof setup>>, github = true) =>
+        new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, new RuntimeSuiteSelection(s.outbox as any, clock),
+            { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop', github }] }) });
+
+    it('prevents saving merge checkout before the Runtime worker upgrade', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(
+            s.environments, realAuthorization([REPO]), config({ revisionCommands: false }),
+            new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined,
+            { list: async () => ({ teamId: TEAM, repositories: [{ repositoryId: REPO, repositoryName: 'acme/shop', github: true }] }) },
+        );
+        await expect(update.execute({ user: owner, environmentId, body: { suiteCiPolicy: { merge: true } } }))
+            .rejects.toThrow(/^Merge checkout requires an upgraded Runtime worker\.$/);
+        expect(s.environments.settingsWrites).toEqual([]);
+    });
+
+    it('rejects GitHub-only settings on another provider', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = updateOf(s, false);
+        for (const body of [{ suiteCiEvents: ['approved'] }, { suiteCiPolicy: { merge: true } }]) {
+            const rejected = update.execute({ user: owner, environmentId, body });
+            await expect(rejected).rejects.toBeInstanceOf(BadRequestException);
+            await expect(rejected).rejects.toThrow(/^Approval events and merge commits require a GitHub repository\.$/);
+        }
+    });
+
+    it('allows only owners to choose a nonempty set of known triggers or restore defaults', async () => {
+        const s = await setup();
+        const { environmentId } = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = updateOf(s);
+        const patch = (suiteCiEvents: unknown, user = owner) => update.execute({ user, environmentId, body: { suiteCiEvents } });
+        for (const bad of [[], ['unknown'], ['opened', 'opened'], 'approved', [1]]) await expect(patch(bad)).rejects.toBeInstanceOf(BadRequestException);
+        await expect(patch(['approved'], contributor)).rejects.toBeInstanceOf(ForbiddenException);
+        await patch(['opened', 'approved']);
+        expect(s.environments.settingsWrites.at(-1)).toEqual({ suiteCiEvents: ['opened', 'approved'] });
+        await patch(null);
+        expect(s.environments.settingsWrites.at(-1)).toEqual({ suiteCiEvents: null });
+    });
 
     it('"run on every push" is the environment\'s own switch: true, false, or null for the deployment\'s default, and nothing else', async () => {
         const s = await setup();

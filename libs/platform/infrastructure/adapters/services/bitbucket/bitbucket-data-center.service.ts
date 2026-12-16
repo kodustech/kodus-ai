@@ -20,7 +20,12 @@ import {
 } from '@libs/common/utils/glob-utils';
 import { createLogger } from '@libs/core/log/logger';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios, { AxiosInstance } from 'axios';
 import pLimit from 'p-limit';
@@ -2874,7 +2879,11 @@ export class BitbucketDataCenterService implements Omit<
                         body: comment.text,
                         createdAt: new Date(comment.createdDate).toISOString(),
                         updatedAt: new Date(comment.updatedDate).toISOString(),
-                        isResolved: comment.state === 'RESOLVED',
+                        // The "Resolve" button sets threadResolved; Kody's own
+                        // resolve, and servers without threadResolved, set state.
+                        isResolved:
+                            comment.threadResolved === true ||
+                            comment.state === 'RESOLVED',
                         author: {
                             id: comment.author?.name || '',
                             username: comment.author?.name || '',
@@ -3568,6 +3577,7 @@ export class BitbucketDataCenterService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<void> {
         try {
             const integration = await this.integrationService.findOne({
@@ -3579,6 +3589,11 @@ export class BitbucketDataCenterService implements Omit<
                 platform: PlatformType.BITBUCKET,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) return;
 
             await this.integrationConfigService.createOrUpdateConfig(
@@ -3587,6 +3602,9 @@ export class BitbucketDataCenterService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // If repositories are updated, ensure webhooks are generated for
@@ -3610,6 +3628,7 @@ export class BitbucketDataCenterService implements Omit<
                 });
             }
         } catch (error) {
+            if (error instanceof ConflictException) throw error;
             this.logger.error({
                 message: 'Error creating/updating DC integration config',
                 context: BitbucketDataCenterService.name,

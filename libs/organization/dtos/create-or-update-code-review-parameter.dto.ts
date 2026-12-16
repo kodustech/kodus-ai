@@ -778,21 +778,27 @@ class CustomAgentConfigDto {
     runWhen?: 'always' | 'risk-found';
 
     @ValidateIf((_, value) => value !== undefined)
-    @IsArray()
-    @ArrayMaxSize(CUSTOM_AGENT_LIMITS.maxPrConditions)
     @Type(() => Object)
     @ValidateBy({
         name: 'customAgentPrConditions',
         validator: {
             validate: (value: unknown) =>
                 Array.isArray(value) &&
+                value.length <= CUSTOM_AGENT_LIMITS.maxPrConditions &&
                 value.every(
                     (condition) =>
                         customAgentPrConditionSchema.safeParse(condition)
                             .success,
                 ),
-            defaultMessage: () =>
-                'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.',
+            defaultMessage: (args) => {
+                const value = args?.value;
+                if (!Array.isArray(value))
+                    return 'prConditions must be an array.';
+                if (value.length > CUSTOM_AGENT_LIMITS.maxPrConditions) {
+                    return `prConditions must contain at most ${CUSTOM_AGENT_LIMITS.maxPrConditions} conditions.`;
+                }
+                return 'Each pull-request condition needs a field, a matching operator (label: is-one-of; title, description, branch: contains or starts-with) and 1 to 20 non-blank values of at most 200 characters.';
+            },
         },
     })
     prConditions?: CustomAgentPrCondition[];

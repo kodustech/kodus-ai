@@ -62,6 +62,16 @@ describe('selectPrSpecs', () => {
         spec('f.cy.ts'),
     ];
 
+    it('a shared path runs every tagged area, including new ones, while respecting the tier', () => {
+        const areaMap = JSON.stringify({ '*': ['app/start.*', 'app/router/**'], billing: ['app/bill.ts'] });
+        const select = (...changed: string[]) => selectPrSpecs({ rule: RULE, specs: [...specs, spec('g.cy.ts', '// @tier daily')], changed, areaMap });
+        for (const paths of [['app/start.ts'], ['app/router/a/b.ts', 'app/bill.ts']]) {
+            expect(select(...paths)).toMatchObject({ specs: ['a.cy.ts', 'b.cy.ts', 'c.cy.ts'] });
+        }
+        expect(select('app/bill.ts')).toMatchObject({ areas: ['billing'], specs: ['a.cy.ts', 'b.cy.ts'] });
+        expect(select('other/router/x.ts')).toMatchObject({ areas: [], specs: ['a.cy.ts'] });
+    });
+
     // Behavior: always-specs plus the daily specs of the areas the change touches; weekly and untagged ones never.
     it('selects the always specs and the specs of the touched areas, in the suite order', () => {
         expect(selectPrSpecs({ rule: RULE, specs, changed: ['src/billing/pay.ts', 'README.md'], areaMap: MAP })).toEqual({ ok: true, specs: ['a.cy.ts', 'b.cy.ts'], total: 6, always: '@tier critical', areas: ['billing'] });

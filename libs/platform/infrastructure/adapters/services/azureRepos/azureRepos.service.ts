@@ -1,3 +1,4 @@
+import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
@@ -10,7 +11,12 @@ import {
     is429Error,
     isTransientFetchError,
 } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import pLimit from 'p-limit';
 import { v4 } from 'uuid';
@@ -173,6 +179,17 @@ let azureWebhookPassSeq = 0;
 // guard in create-repositories.ts uses.
 const azureWebhookPassInFlight = new Set<string>();
 const azureWebhookPassRerunRequested = new Set<string>();
+
+/**
+ * Azure thread states a person uses to close a finding: fixed, closed, won't
+ * fix and by design. Only active and pending threads are still open.
+ */
+const RESOLVED_THREAD_STATUSES = new Set<unknown>([
+    'fixed',
+    'closed',
+    'wontFix',
+    'byDesign',
+]);
 
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
@@ -1452,9 +1469,9 @@ export class AzureReposService implements Omit<
                         body: note.content,
                         createdAt: note.publishedDate,
                         originalCommit: commitId,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: note.author?.id,
                             username: note.author?.uniqueName,
@@ -1556,9 +1573,9 @@ export class AzureReposService implements Omit<
                         commentType: note?.commentType,
                         body: note.content,
                         createdAt: note.publishedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         originalCommit: commitId,
                         author: {
                             id: note.author?.id,
@@ -2719,9 +2736,9 @@ export class AzureReposService implements Omit<
                         body: comment.content ?? '',
                         createdAt: comment.publishedDate,
                         updatedAt: comment.lastUpdatedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: comment.author?.id,
                             username: comment.author?.displayName,
@@ -3738,6 +3755,11 @@ export class AzureReposService implements Omit<
                 platform: PlatformType.AZURE_REPOS,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -3748,6 +3770,9 @@ export class AzureReposService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -3769,6 +3794,7 @@ export class AzureReposService implements Omit<
                 );
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             this.logger.error({
                 message: 'Error to create or update integration config',
                 context: this.createOrUpdateIntegrationConfig.name,
@@ -3784,6 +3810,7 @@ export class AzureReposService implements Omit<
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
         filters?: {
             startDate: string;
@@ -3807,10 +3834,28 @@ export class AzureReposService implements Omit<
                 }created_on <= "${filters.endDate}"`;
             }
 
-            const projectId = await this.getProjectIdFromRepository(
-                organizationAndTeamData,
-                repository.id,
-            );
+            // The repository may come from the host listing rather than the
+            // saved selection (the past-reviewers list reads every repository),
+            // so the project it was listed under is used before the config read.
+            const projectId =
+                repository.project?.id ??
+                (await this.getProjectIdFromRepository(
+                    organizationAndTeamData,
+                    repository.id,
+                ));
+
+            if (!projectId) {
+                this.logger.error({
+                    message: 'No project to read pull requests from',
+                    context: this.getPullRequestsByRepository.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        reason: 'missing_project',
+                    },
+                });
+                return null;
+            }
 
             const pullRequests =
                 await this.azureReposRequestHelper.getPullRequestsByRepo({
@@ -4165,11 +4210,13 @@ export class AzureReposService implements Omit<
     }
 
     async countReactions(params: {
+        summaryIds?: (number | string)[];
         comments: any[];
         pr: any;
     }): Promise<any[] | null> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
 
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
@@ -4177,7 +4224,7 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) && (comment.replies.length > 0 || summaryIds.has(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -4232,7 +4279,7 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter((comment) => comment.totalReactions > 0 || summaryIds.has(comment.threadId))
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -5016,7 +5063,7 @@ export class AzureReposService implements Omit<
 
         const repo = repositories.find((repo) => repo.id === repositoryId);
 
-        return repo.project.id || null;
+        return repo?.project?.id || null;
     }
 
     private async getRepoById(
@@ -6311,6 +6358,9 @@ export class AzureReposService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
 
@@ -6335,6 +6385,7 @@ export class AzureReposService implements Omit<
                     token: authDetails.token,
                     projectId,
                     repositoryId: repository.id,
+                    ...(params.includeAgentLabels && { includeAgentLabels: true }),
                     prId: prNumber,
                 });
 
@@ -6356,8 +6407,10 @@ export class AzureReposService implements Omit<
                 organizationAndTeamData,
             );
 
+            if (params.includeAgentLabels) pr.labels = pullRequest.agentLabels;
             return pr;
         } catch (error) {
+            if (error instanceof AzureLabelReadError) throw error;
             this.logger.error({
                 message: `Error getting pull request details for #${prNumber} in repository ${repository.name}`,
                 context: this.getPullRequest.name,

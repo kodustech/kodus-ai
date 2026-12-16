@@ -15,7 +15,12 @@ import type {
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v4 as uuidv4 } from 'uuid';
 import { isAxiosError } from 'axios';
@@ -1372,6 +1377,7 @@ export class ForgejoService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<any> {
         try {
             const integration = await this.integrationService.findOne({
@@ -1383,6 +1389,11 @@ export class ForgejoService implements Omit<
                 platform: PlatformType.FORGEJO,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -1393,6 +1404,9 @@ export class ForgejoService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Skipped for an intermediate chunk of a chunked save: the
@@ -1407,6 +1421,7 @@ export class ForgejoService implements Omit<
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -4104,6 +4119,7 @@ export class ForgejoService implements Omit<
     }
 
     async getAllCommentsInPullRequest(params: {
+        signal?: AbortSignal;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string };
         prNumber: number;
@@ -4127,6 +4143,7 @@ export class ForgejoService implements Omit<
         try {
             const client = this.createForgejoClient(authDetail);
             const result = await issueGetComments({
+                ...(params.signal && { signal: params.signal }),
                 client,
                 path: {
                     owner: repoInfo.owner,
@@ -5390,6 +5407,8 @@ export class ForgejoService implements Omit<
     }
 
     async countReactions(params: {
+        signal?: AbortSignal;
+        prLevel?: boolean;
         organizationAndTeamData: OrganizationAndTeamData;
         comments: Array<{ id?: number; pull_request_review_id?: number }>;
         pr: {
@@ -5438,6 +5457,7 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
+                                    ...(params.signal && { signal: params.signal }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5488,7 +5508,8 @@ export class ForgejoService implements Omit<
                                 }
                             }
 
-                            if (thumbsUp === 0 && thumbsDown === 0) {
+                            if (result?.error) return null;
+                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
                                 return null;
                             }
 

@@ -328,6 +328,7 @@ export interface CustomAgentPullRequest {
     body?: string;
     head?: { ref?: string };
     tags?: readonly string[];
+    labelsUnavailable?: boolean;
     labels?: ReadonlyArray<string | { name?: string }>;
 }
 
@@ -353,6 +354,9 @@ export function customAgentPrConditionSkipReason(
         return undefined;
     }
     const unmet = conditions[index];
+    if (unmet.field === 'label' && pullRequest?.labelsUnavailable) {
+        return `condition ${index + 1}: label lookup unavailable`;
+    }
     return `condition ${index + 1}: ${unmet.field} ${unmet.operator}`;
 }
 
@@ -371,6 +375,7 @@ export function prConditionHolds(
         return false;
     }
     if (condition.field === 'label') {
+        if (pullRequest?.labelsUnavailable) return false;
         const labels = new Set(pullRequestLabels(pullRequest));
         return values.some((value) => labels.has(value));
     }

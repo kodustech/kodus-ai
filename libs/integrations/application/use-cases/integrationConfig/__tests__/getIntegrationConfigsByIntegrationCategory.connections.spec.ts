@@ -34,6 +34,34 @@ const build = (reposByConnection: Record<string, Array<{ id: string }>>) => {
 };
 
 describe('GetIntegrationConfigsByIntegrationCategoryUseCase — Git connections', () => {
+    it('projects only display fields after restricting readable connections', async () => {
+        const repo = {
+            id: '1',
+            name: 'api',
+            organizationName: 'org',
+            http_url: 'unused',
+        };
+        const { useCase } = build({ a: [repo], b: [repo] });
+        const result = await useCase.execute({
+            teamId: 'team-1',
+            integrationCategory: IntegrationCategory.CODE_MANAGEMENT,
+            readableConnectionIds: ['b'],
+            repositoryList: true,
+        });
+        expect(result).toEqual([
+            {
+                configKey: 'repositories',
+                configValue: [
+                    {
+                        id: '1',
+                        name: 'api',
+                        organizationName: 'org',
+                        connectionId: 'b',
+                    },
+                ],
+            },
+        ]);
+    });
     it('lists every connection’s repositories, each tagged with its connection', async () => {
         const { useCase } = build({
             'gh-a': [{ id: '1' }],

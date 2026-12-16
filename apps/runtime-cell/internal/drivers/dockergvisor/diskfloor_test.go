@@ -193,6 +193,9 @@ func TestUnderTheMarginOnlyTheBuildThatWroteTheMostIsStopped(t *testing.T) {
 	d, docker := bakeDriver(t)
 	d.cfg.DiskMinFreeBytes = 5 << 30
 	d.cfg.MaxBuilds = 2
+	// Simulate an admission reclaim that cannot finish until both builds return.
+	d.bakeCleanup.done = make(chan struct{})
+	defer close(d.bakeCleanup.done)
 	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
 	work := d.workDir()
 	// The disk is short while the big build's fill is on it.
@@ -257,4 +260,63 @@ func TestTheDiskWatchdogNeverPrunesTheHostsBuildCacheItDoesNotOwn(t *testing.T) 
 	if n != 1 {
 		t.Fatalf("a host the operator gave the cell alone: %d prunes, want 1", n)
 	}
+}
+
+func TestAdmissionsShareReclaimBeyondTheFirstClaimsDeadline(t *testing.T) {
+	d, _ := bakeDriver(t)
+	started, resume := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		first <- d.waitForBakeReclaim(ctx, func() bool {
+			close(started)
+			<-resume
+			return false
+		})
+	}()
+	<-started
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		close(resume)
+		t.Fatalf("first admission: %v", err)
+	}
+	var free atomic.Bool
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	d.hooksForTest().freeBytes = func(string) (int64, error) {
+		if free.Load() {
+			return 50 << 30, nil
+		}
+		return 9 << 30, nil
+	}
+	// The second admission must wait on the existing driver task. Signal
+	// when it enters the select so the test needs no scheduler sleeps.
+	joined := make(chan struct{})
+	second := make(chan error, 1)
+	go func() { second <- d.diskShort(&admissionWaitContext{Context: context.Background(), joined: joined}) }()
+	select {
+	case <-joined:
+	case err := <-second:
+		close(resume)
+		t.Fatalf("second returned before cleanup: %v", err)
+	case <-time.After(5 * time.Second):
+		close(resume)
+		t.Fatal("second admission stalled")
+	}
+	free.Store(true)
+	close(resume)
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type admissionWaitContext struct {
+	context.Context
+	joined chan struct{}
+	once   sync.Once
+}
+
+func (c *admissionWaitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.joined) })
+	return c.Context.Done()
 }

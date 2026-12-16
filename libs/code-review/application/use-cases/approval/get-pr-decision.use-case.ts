@@ -8,6 +8,7 @@ import {
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import {
+    isDecidedRun,
     projectPrDecision,
     type PrDecisionView,
 } from '@libs/code-review/domain/approval/pr-decision-view';
@@ -54,6 +55,8 @@ export class GetPrDecisionUseCase {
     }): Promise<PrDecisionView | null> {
         let newestFinished: string | undefined;
         let reviewInProgress: boolean | undefined;
+        let found: any;
+        let reviewed: any;
         for (let page = 0; page < MAX_PAGES; page++) {
             // A page query never counts (`total` is 0), so a short page is the end.
             const { data } =
@@ -78,37 +81,57 @@ export class GetPrDecisionUseCase {
                 // latest review" the stored decision can be compared against.
                 if (!running) newestFinished ??= run.uuid;
             }
-            const found = data.find(
-                (run) =>
-                    !RUNNING.includes(run.status) &&
-                    // The approval check's re-decision counts as a stored decision.
-                    (run.dataExecution?.approvalRecheck ||
-                        run.dataExecution?.approvalDecision),
-            );
-            if (found) {
-                const view = projectPrDecision(found);
-                const live = view.reviewedHeadSha
-                    ? await this.currentHeadSha(
-                          params,
-                          view.reviewedAt ? Date.parse(view.reviewedAt) : 0,
-                      )
-                    : undefined;
-                return {
-                    ...view,
-                    // Only a head that really differs: Bitbucket's webhook
-                    // sha is a 12-character prefix of the provider's full one.
-                    currentHeadSha:
-                        live &&
-                        !reviewedCommitIn([{ sha: live }], view.reviewedHeadSha)
-                            ? live
-                            : undefined,
-                    isLatestRun: found.uuid === newestFinished,
-                    reviewInProgress,
-                };
+            for (const run of data) {
+                if (RUNNING.includes(run.status)) continue;
+                const stored = run.dataExecution;
+                // The approval check's re-decision counts as a stored decision.
+                if (!found && isDecidedRun(run)) found = run;
+                // A run holding only a re-check (a skipped one) has no review
+                // of its own: the details come from the review behind it.
+                if (found && stored?.approvalDecision) {
+                    reviewed = run;
+                    break;
+                }
             }
+            if (reviewed) break;
             if (data.length < PAGE_SIZE) break;
         }
-        return null;
+        if (!found) return null;
+
+        const own = projectPrDecision(found);
+        const behind =
+            reviewed && reviewed !== found
+                ? projectPrDecision(reviewed)
+                : undefined;
+        const view: PrDecisionView = behind
+            ? {
+                  ...own,
+                  policies: own.policies.length
+                      ? own.policies
+                      : behind.policies,
+                  risk: own.risk ?? behind.risk,
+                  reviewedHeadSha:
+                      own.reviewedHeadSha ?? behind.reviewedHeadSha,
+                  reviewedAt: behind.reviewedAt ?? own.reviewedAt,
+              }
+            : own;
+        const live = view.reviewedHeadSha
+            ? await this.currentHeadSha(
+                  params,
+                  view.reviewedAt ? Date.parse(view.reviewedAt) : 0,
+              )
+            : undefined;
+        return {
+            ...view,
+            // Only a head that really differs: Bitbucket's webhook
+            // sha is a 12-character prefix of the provider's full one.
+            currentHeadSha:
+                live && !reviewedCommitIn([{ sha: live }], view.reviewedHeadSha)
+                    ? live
+                    : undefined,
+            isLatestRun: found.uuid === newestFinished,
+            reviewInProgress,
+        };
     }
 
     /**

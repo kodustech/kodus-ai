@@ -166,6 +166,8 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
         includeLabels?: boolean;
+        // Azure agent routing only. Approval snapshots must stay label-independent.
+        includeAgentLabels?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -377,6 +379,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
     }): Promise<any[]>;
 
@@ -396,6 +399,14 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: Partial<Repository>;
         prNumber: number;
     }): Promise<Set<string> | null>;
+
+    hasCurrentApproval?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }): Promise<boolean | null>;
 
     getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -472,6 +483,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
      * Optional: a provider without it cannot set up a Kody Runtime environment.
      */
     getDefaultBranchHead?(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null>;

@@ -19,11 +19,8 @@ jest.mock("src/core/feature-gate/kody-runtime", () => ({
     getKodyRuntimeAccess: jest.fn(),
 }));
 jest.mock("src/core/utils/gate-hit", () => ({ captureGateHit: jest.fn() }));
-jest.mock("src/core/utils/get-global-selected-team-id", () => ({
-    getGlobalSelectedTeamId: jest.fn(async () => "team-1"),
-}));
 jest.mock("src/features/ee/subscription/_services/billing/fetch", () => ({
-    validateOrganizationLicense: jest.fn(async () => ({
+    validateOrganizationWideLicense: jest.fn(async () => ({
         valid: true,
         planType: "free_byok",
         subscriptionStatus: "active",

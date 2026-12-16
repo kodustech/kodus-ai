@@ -243,28 +243,34 @@ describe('ValidateNewCommitsStage', () => {
         );
     });
 
-    it('reviews the whole PR when one custom agent is asked for (`@kody -v`)', async () => {
-        context.origin = 'command';
-        context.onlyCustomAgent = 'ledger-rules';
+    it.each([
+        ['@kody -v ledger-rules', 'command', 'ledger-rules'],
+        ['@kody start-review --force', 'command-force', undefined],
+    ] as const)(
+        'reviews the whole PR without a new commit for %s',
+        async (_, origin, slug) => {
+            context.origin = origin;
+            context.onlyCustomAgent = slug;
 
-        mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
-            {
-                uuid: 'exec-1',
-                dataExecution: { lastAnalyzedCommit: 'sha-1' },
-            },
-        );
-        mockAutomationExecutionService.hasStageWithStatus.mockResolvedValue(
-            false,
-        );
-        mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
-            [{ sha: 'sha-1' }],
-        );
+            mockAutomationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
+                {
+                    uuid: 'exec-1',
+                    dataExecution: { lastAnalyzedCommit: 'sha-1' },
+                },
+            );
+            mockAutomationExecutionService.hasStageWithStatus.mockResolvedValue(
+                false,
+            );
+            mockPullRequestManagerService.getNewCommitsSinceLastExecution.mockResolvedValue(
+                [{ sha: 'sha-1' }],
+            );
 
-        const result = await stage.execute(context);
+            const result = await stage.execute(context);
 
-        expect(result.statusInfo?.status).not.toBe(AutomationStatus.SKIPPED);
-        expect(result.pipelineMetadata?.forceFullRerun).toBe(true);
-    });
+            expect(result.statusInfo).toBeUndefined();
+            expect(result.pipelineMetadata?.forceFullRerun).toBe(true);
+        },
+    );
 
     it.each([
         ['heavy', false, true],

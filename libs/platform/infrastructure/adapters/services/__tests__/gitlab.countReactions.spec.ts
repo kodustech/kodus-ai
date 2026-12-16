@@ -83,6 +83,22 @@ describe('GitlabService – countReactions', () => {
             MergeRequestNoteAwardEmojis: { all },
         });
 
+    it('refreshes a removed vote by discussion id even though the note id differs', async () => {
+        mockAwards(jest.fn().mockResolvedValue([]));
+        const result = await service.countReactions({
+            organizationAndTeamData,
+            pr,
+            summaryIds: ['discussion-abcd'],
+            comments: [
+                { ...buildComment(7), id: 'discussion-abcd' },
+                buildComment(8),
+            ],
+        });
+        expect(result.map((r) => [r.comment.id, r.reactions])).toEqual([
+            [7, { thumbsUp: 0, thumbsDown: 0 }],
+        ]);
+    });
+
     it('counts thumbs up and down per comment', async () => {
         mockAwards(
             jest

@@ -128,7 +128,15 @@ const LOSSES: Record<string, Loss> = {
             run.warningKinds.includes('RULE_CONTEXT_UNAVAILABLE'),
         title: (n, t) => `${n} of ${t} reviews did not apply every Kody Rule.`,
         impact: 'The rules that were skipped could not flag anything on those pull requests.',
-        fix: 'Rules that need the repository fail without it (see the sandbox line); otherwise check the worker logs for "PARTIAL judge-shard failure".',
+        fix: 'The review\'s details name why each rule was skipped: the Git host refused Kodus\'s credentials (reconnect the Git integration) or its network (see the sandbox line), or the repository could not be read. Otherwise check the worker logs for "PARTIAL judge-shard failure".',
+    },
+    'reviews.kody_rules_on_diff': {
+        matches: kind('RULE_JUDGED_ON_DIFF'),
+        title: (n, t) =>
+            `${n} of ${t} reviews judged some Kody Rules that look up symbol references on the diff alone.`,
+        impact: 'Where the change named no definition to search for, those rules saw no other uses of the code it touches.',
+        fix: 'Nothing to configure: the review records which rules and files in its details.',
+        infoOnly: true,
     },
     'reviews.path_mismatch': {
         matches: kind('SUGGESTIONS_DROPPED_PATH_MISMATCH'),
@@ -206,6 +214,7 @@ const MAPPED_KINDS = new Set([
     'LOW_SIGNAL_FILES_DROPPED',
     'KODY_RULES_PARTIAL',
     'RULE_CONTEXT_UNAVAILABLE',
+    'RULE_JUDGED_ON_DIFF',
     'SUGGESTIONS_DROPPED_PATH_MISMATCH',
     'VERIFY_UNAVAILABLE',
     ...KNOWLEDGE_KINDS,

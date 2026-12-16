@@ -1193,6 +1193,8 @@ export class CodeManagementService implements ICodeManagementService {
             repository: Partial<Repository>;
             prNumber: number;
             includeLabels?: boolean;
+            // Azure agent routing only. Approval snapshots must stay label-independent.
+            includeAgentLabels?: boolean;
         },
         type?: PlatformType,
     ): Promise<PullRequest | null> {
@@ -1237,7 +1239,10 @@ export class CodeManagementService implements ICodeManagementService {
 
     async countReactions(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
+            prLevel?: boolean;
+            summaryIds?: (number | string)[];
             comments: any[];
             pr: any;
         },
@@ -1401,6 +1406,7 @@ export class CodeManagementService implements ICodeManagementService {
 
     async getAllCommentsInPullRequest(
         params: {
+            signal?: AbortSignal;
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { name: string; id: string; fullName?: string };
             prNumber: number;
@@ -1529,7 +1535,12 @@ export class CodeManagementService implements ICodeManagementService {
     async getPullRequestsByRepository(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
-            repository: { id: string; name: string; fullName?: string };
+            repository: {
+                id: string;
+                name: string;
+                fullName?: string;
+                project?: { id?: string; name?: string };
+            };
             filters?: {
                 startDate: string;
                 endDate: string;
@@ -1624,6 +1635,18 @@ export class CodeManagementService implements ICodeManagementService {
         return codeManagementService.getPullRequestsWithChangesRequested(
             params,
         );
+    }
+
+    async hasCurrentApproval(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }, type?: PlatformType): Promise<boolean | null> {
+        const routed = await this.route(params, type);
+        const provider = this.platformIntegrationFactory.getCodeManagementService(routed.type);
+        return (await provider.hasCurrentApproval?.(routed.params)) ?? null;
     }
 
     async getListOfValidReviews(
@@ -1737,6 +1760,7 @@ export class CodeManagementService implements ICodeManagementService {
      * read it here (the caller reports that as unsupported, not as missing).
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null | undefined> {

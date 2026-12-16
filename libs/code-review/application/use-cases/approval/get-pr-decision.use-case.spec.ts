@@ -5,7 +5,12 @@ const run = (
     uuid: string,
     approvalDecision?: object,
     status = AutomationStatus.SUCCESS,
-) => ({
+): {
+    uuid: string;
+    status: AutomationStatus;
+    createdAt: Date;
+    dataExecution: Record<string, any>;
+} => ({
     uuid,
     status,
     createdAt: new Date('2026-12-10T10:00:00Z'),
@@ -85,6 +90,54 @@ describe('GetPrDecisionUseCase', () => {
         expect(view?.executionId).toBe('custom-agent-run');
         expect(view?.decision?.kind).toBe('hold');
         expect(view?.isLatestRun).toBe(true);
+    });
+
+    it("keeps the review's policies, risk and commit under a skipped run's hold", async () => {
+        const skipped = {
+            ...run('skipped', undefined, AutomationStatus.SKIPPED),
+            dataExecution: {
+                approvalRecheck: {
+                    kind: 'hold',
+                    reason: 'The latest review did not complete.',
+                },
+            },
+        };
+        const review = {
+            ...run('review', {
+                kind: 'out-of-scope',
+                reason: 'No approval policy matched.',
+                reviewedHeadSha: 'sha-reviewed',
+                policies: [
+                    {
+                        policyId: 'p1',
+                        policyName: 'Docs',
+                        status: 'not-matched',
+                        reason: 'outside-included-files',
+                    },
+                ],
+            }),
+            createdAt: new Date('2026-12-10T09:00:00Z'),
+        };
+        review.dataExecution = {
+            ...review.dataExecution,
+            riskAssessment: {
+                status: 'assessed',
+                riskIdentified: false,
+                reason: 'Fine.',
+            },
+        } as any;
+        const { useCase } = build([skipped, review]);
+
+        const view = await useCase.execute(params);
+
+        expect(view?.executionId).toBe('skipped');
+        expect(view?.decision?.reason).toBe(
+            'The latest review did not complete.',
+        );
+        expect(view?.policies.map((p) => p.id)).toEqual(['p1']);
+        expect(view?.risk?.reason).toBe('Fine.');
+        expect(view?.reviewedHeadSha).toBe('sha-reviewed');
+        expect(view?.reviewedAt).toBe('2026-12-10T09:00:00.000Z');
     });
 
     it('returns null when no run stored a decision', async () => {

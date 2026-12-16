@@ -1,3 +1,4 @@
+import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
 import type { ProbeAssertions } from '@libs/runtime/contracts/probe-assertions';
@@ -112,6 +113,8 @@ export interface RuntimeApiConfig {
     machineSize: RuntimeMachineSizePlan;
     /** API_RUNTIME_SUITE_CI: the PR's own events ask for the repository's e2e suite (CI mode, docs/runtime/e2e-suites.md section 11). Off by default. */
     suiteCi?: boolean;
+    /** Enable only after every Runtime worker accepts Git configuration and suite revision fields. */
+    revisionCommands?: boolean;
     /** API_RUNTIME_ASKED_RUNS_PER_PR_DAY: Runs asked by hand on one PR and environment in 24 hours (domain/trigger-rules.ts); unset, the default. */
     askedRunsPerPrDay?: number;
     /** Kodus on-call users: global stop and managed cells (API_RUNTIME_ONCALL_USER_IDS). */
@@ -239,6 +242,9 @@ export interface OrgTeam {
 
 /** What the Git API says about a PR right now (ADR-057): every trigger decision reads this, never the webhook. */
 export interface PullRequestHead {
+    mergeSha?: string;
+    mergePending?: boolean;
+    changedFilesCount?: number;
     headSha: string;
     baseSha: string;
     /** The native PR target ref, when the Git API answers it; never the repo default. */
@@ -285,6 +291,7 @@ export const RUNTIME_LINKED_TASKS = Symbol.for('RuntimeApi.LinkedTasks');
  * pushed before it.
  */
 export interface OpenPullRequestSummary {
+    baseSha?: string;
     number: number;
     headSha: string;
     draft?: boolean;
@@ -312,7 +319,7 @@ export interface GitIdentity {
 export interface RuntimeGitPort {
     getPullRequestHead(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number }): Promise<PullRequestHead | null>;
     getPullRequestDiff(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; headSha: string; baseSha?: string },
     ): Promise<PullRequestDiff>;
     /** The Git identity of a Kodus user, or null when it cannot be told. */
     resolveGitIdentity(input: OrgTeam & { userId: string; email?: string }): Promise<GitIdentity | null>;
@@ -335,7 +342,7 @@ export interface RuntimeGitPort {
      * gives no full SHA for is left out, never guessed.
      */
     listOpenPullRequests?(
-        input: OrgTeam & { repositoryId: string; repositoryName: string },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string },
     ): Promise<OpenPullRequestSummary[] | 'unsupported_platform'>;
     /**
      * How the PR's head stands against `main` (the commit the environment's template was built from) by the platform's compare
@@ -350,15 +357,15 @@ export interface RuntimeGitPort {
      * reactions (Bitbucket, Azure Repos) does nothing. May throw; the caller treats it as best effort.
      */
     acknowledgeComment?(input: OrgTeam & { repositoryId: string; repositoryName: string; prNumber: number; commentId: string }): Promise<void>;
-    /** The default branch and its head SHA, the commit an environment setup boots (§6). */
-    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<DefaultBranchHead>;
+    /** Resolve the default branch for setup, or an explicit configuration branch, to its current SHA. */
+    getDefaultBranchHead(input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; branch?: string }): Promise<DefaultBranchHead>;
     /**
      * One file at an exact commit: its text, null when it is not there, or
      * `unsupported_platform` when this platform cannot read it here. Throws on
      * a Git API failure or a file larger than maxBytes.
      */
     readFileAtCommit(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string; maxBytes: number },
+        input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'>;
     /**
      * Several files at one commit, each answered as readFileAtCommit would
@@ -752,17 +759,21 @@ export interface KeptCheckResultsReader {
 export const RUNTIME_KEPT_CHECK_RESULTS_READER = Symbol.for('RuntimeApi.KeptCheckResultsReader');
 
 /** `runtime_settings` and `runtime_repository_settings`, product Postgres (§8), written by the API. */
-/** A repository whose Runtime runs without anyone asking (mode `rules`), and when its settings last changed. */
+/** An automatic Proof repository, or an explicitly enabled CI suite with on-request Proofs. */
 export interface AutomaticRepositoryRow {
+    /** Present only for a suite-only row. No Proof or member repository is triggered by it. */
+    suiteOnlyEnvironmentId?: string;
     organizationId: string;
     repositoryId: string;
     /** ISO time of the settings row's last write: the mode may have been turned on then. */
     updatedAt: string;
 }
 
-/** Repositories in mode `rules`, across organizations: only the lost-webhook reconciler (a system job) reads it. */
+export type AutomaticRepositoryCursor = Partial<Record<'rules' | 'suites', Pick<AutomaticRepositoryRow, 'organizationId' | 'repositoryId'>>>;
+
+/** Repositories with automatic work, across organizations: only the lost-webhook reconciler (a system job) reads it. */
 export interface AutomaticRepositoriesReader {
-    listAutomaticAcrossOrganizations(limit: number): Promise<AutomaticRepositoryRow[]>;
+    listAutomaticAcrossOrganizations(limit: number, after?: AutomaticRepositoryCursor): Promise<AutomaticRepositoryRow[]>;
 }
 
 /** The org row of `runtime_settings`; null when the org saved nothing. */
@@ -841,19 +852,36 @@ export interface ProductEnvironment {
     poolUsage?: PoolUsage | null;
     /** The org's secrets in this environment's previews; absent: none (decision 4). */
     previewSecrets?: PreviewSecrets;
-    /** Run the e2e suite on every push as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
+    /** Run the e2e suite on selected PR events as a CI check (docs/runtime/e2e-suites.md section 11); null or absent: the deployment's default (`API_RUNTIME_SUITE_CI`). */
     suiteCi?: boolean | null;
+    suiteCiEvents?: SuiteCiEvent[] | null;
+    suiteCiPolicy?: SuiteCiPolicy | null;
     /**
-     * The recipe a developer's own coding agent sent through a team key (env_recipe_submit, the Kodus CLI):
-     * set up from while the default branch has no recipe; a committed one always wins. Null or absent: none.
+     * The recipe and build files saved through the environment editor or CLI. The product setup requester
+     * uses this bundle until it is changed or removed.
      */
     submittedRecipe?: SubmittedRecipe | null;
     createdAt: string;
     updatedAt: string;
 }
 
+export interface GitRecipeSource {
+    /** Legacy records may omit the connection. New selections always pin the provider and server. */
+    integrationId?: string;
+    repositoryId: string;
+    repositoryName: string;
+    /** Omit to follow the repository's current default branch. */
+    branch?: string;
+    path: string;
+    /** Absent keeps the auxiliary files managed by Kodus. */
+    buildFiles?: string[];
+}
+
 /** A recipe sent by a developer's agent: its text, its .kodus/ build files, which key sent it and when. */
 export interface SubmittedRecipe {
+    gitSource?: GitRecipeSource;
+    /** Opt in to YAML from the primary default branch at setup time. Files stay managed. */
+    followDefaultBranch?: boolean;
     content: string;
     files?: AuthoredFile[];
     keyId: string;
@@ -870,10 +898,14 @@ export type ProductEnvironmentSettings = Partial<{
     poolPolicy: PoolPolicy | null;
     previewSecrets: PreviewSecrets;
     suiteCi: boolean | null;
+    suiteCiEvents: SuiteCiEvent[] | null;
+    suiteCiPolicy: SuiteCiPolicy | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
 export interface ProductEnvironmentStore {
+    /** Environments that read a configuration repository, regardless of workspace membership. */
+    listByRecipeRepository?(organizationId: string, repositoryId: string): Promise<ProductEnvironment[]>;
     listByOrganization(organizationId: string): Promise<ProductEnvironment[]>;
     get(organizationId: string, environmentId: string): Promise<ProductEnvironment | null>;
     findByRepository(organizationId: string, repositoryId: string): Promise<ProductEnvironment | null>;
@@ -966,9 +998,15 @@ export interface EnvironmentRepositoryStore {
     update(organizationId: string, environmentId: string, repositoryId: string, patch: EnvironmentRepositoryPatch): Promise<EnvironmentRepository | null>;
 }
 
+export const RUNTIME_MERGE_UNAVAILABLE_CHECK = Symbol.for('RuntimeApi.MergeUnavailableCheck');
+
+export interface RuntimeMergeUnavailableCheck {
+    publish(env: ProductEnvironment, headSha: string): Promise<void>;
+}
+
 /** Repositories connected to the org (integration config of its team). */
 export interface RuntimeOrgRepositories {
-    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string }> }>;
+    list(organizationId: string): Promise<{ teamId: string; repositories: Array<{ repositoryId: string; repositoryName: string; integrationId?: string; github?: boolean }> }>;
 }
 
 export interface EgressBlockedRow {
@@ -1053,6 +1091,7 @@ export interface PendingSuiteShadow {
     repositoryId: string;
     /** The id the shadow's suite run will have: the command's `suiteRunId` and key. */
     shadowRunId: string;
+    mergeSha?: string;
     prNumber: number;
     prSha: string;
     mergeBase: string;

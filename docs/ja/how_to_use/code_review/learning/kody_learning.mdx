@@ -3,7 +3,7 @@ title: "提案へのフィードバック"
 description: "現在フィードバックとして記録される内容と、今後のレビューに影響する仕組み。"
 ---
 
-Kody のコメントへのリアクションが、モデルの学習や次回レビューのフィルタリングに使われることはありません。Kody は 👍 と 👎 のリアクション、および各提案が適用されたかどうかを記録し、Cockpit に表示します。これらが作用する唯一の場所が、以下の **Pause ignored and noisy rules** です。提案が 👎 を集める、またはほとんど適用されない Kody Rule は一時停止されることがあります。
+Kody のコメントへのリアクションが、モデルの学習や次回レビューのフィルタリングに使われることはありません。Kody は 👍 と 👎 のリアクション、および各提案が適用されたかどうかを記録し、Cockpit に表示します。これらが作用する唯一の場所が、以下の **Pause ignored, noisy and unused rules** です。提案が 👎 を集める、またはほとんど適用されない Kody Rule は一時停止されることがあります。
 
 提案にリアクションして、チームへのフィードバックとして残すことはできます。ある種類の提案が再び表示されないようにするには、以下の仕組みのいずれかを使用してください。
 
@@ -13,4 +13,4 @@ Kody のコメントへのリアクションが、モデルの学習や次回レ
 - [メモリ](/ja/knowledge_base/how-to-teach-ai-your-team-conventions)：`@kody remember` や会話を通じて、明示的なチームの規約を保存します。
 - [Kody Rules](/ja/how_to_use/code_review/configs/kody_rules)：コードレビュー時に適用する基準を定義します。
 - [ルールの自動生成](/ja/how_to_use/code_review/learning/kody_rules_generation)：レビュー履歴からルールを生成します。ルールはデフォルトで有効になります。**Kody knowledge approval** がオンの場合は、承認のため **Pending review** に保留されます。
-- [Pause ignored and noisy rules](/ja/how_to_use/code_review/configs/kody_rules#pause-ignored-and-noisy-rules)：Teams および Enterprise プランで利用でき、デフォルトではオフです。オンにすると、Kody は直近 30 日間で **Ignored**（適用された提案が少ない）または **Noisy**（👎 が多い）とラベル付けされた有効なルールを、1 日 1 回一時停止します。
+- [Pause ignored, noisy and unused rules](/ja/how_to_use/code_review/configs/kody_rules#pause-ignored-noisy-and-unused-rules)：Teams および Enterprise プランで利用でき、デフォルトではオフです。オンにすると、Kody は直近 30 日間で **Ignored**（適用された提案が少ない）または **Noisy**（👎 が多い）とラベル付けされた有効なルールと、30 日間何も検出せず、その間もレビューでモデルに送られていた Kody 作成のルールを、1 日 1 回一時停止します。

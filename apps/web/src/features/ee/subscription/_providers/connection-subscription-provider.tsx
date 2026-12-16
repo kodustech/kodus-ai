@@ -8,13 +8,15 @@ import type {
 } from "../_services/billing/fetch";
 import {
     SubscriptionProvider,
+    useOrganizationPlan,
     useSubscriptionContext,
 } from "./subscription-context";
 
 /**
  * The subscription page speaks about the selected Git connection: its plan
  * and seats replace the workspace's, while the workspace-wide flags (a
- * connected key, the Kodus provider) stay as the app layout set them.
+ * connected key, the Kodus provider) and the organization's plan stay as the
+ * app layout set them.
  */
 export const ConnectionSubscriptionProvider = ({
     children,
@@ -25,6 +27,7 @@ export const ConnectionSubscriptionProvider = ({
     usersWithAssignedLicense: AwaitedReturnType<typeof getUsersWithLicense>;
 }) => {
     const workspace = useSubscriptionContext();
+    const organization = useOrganizationPlan();
     if (!license) return children;
 
     return (
@@ -36,6 +39,7 @@ export const ConnectionSubscriptionProvider = ({
                 } as typeof license
             }
             usersWithAssignedLicense={usersWithAssignedLicense}
+            organization={organization}
             usesKodusProvider={workspace.usesKodusProvider}>
             {children}
         </SubscriptionProvider>

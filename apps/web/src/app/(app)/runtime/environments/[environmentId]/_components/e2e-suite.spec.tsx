@@ -189,7 +189,7 @@ describe("Settings, e2e suite", () => {
             name: "Run only the specs the change reaches",
         });
         const ci = screen.getByRole("switch", {
-            name: "Run on every push, as a CI check",
+            name: "Run Flows automatically",
         });
         expect(selection).toBeChecked();
         expect(ci).not.toBeChecked();
@@ -209,11 +209,71 @@ describe("Settings, e2e suite", () => {
         );
     });
 
+    it("disables GitHub-specific options on other providers", () => {
+        show(suite({ ci: { enabled: true, source: "environment", github: false } }));
+        expect(screen.getByLabelText("Current commit approved on GitHub")).toBeDisabled();
+        expect(screen.getByLabelText("Test the GitHub merge commit")).toBeDisabled();
+        expect(screen.getByLabelText("New commits pushed")).toBeEnabled();
+    });
+
+    it("replaces a legacy approval-only selection on another provider", () => {
+        show(suite({ ci: { enabled: true, source: "environment", github: false, events: ["approved"] } }));
+        fireEvent.click(screen.getByLabelText("New commits pushed"));
+        expect(update.mock.calls[0][0]).toEqual({ environmentId: "env-1", suiteCiEvents: ["synchronize"] });
+        expect(screen.getByLabelText("Current commit approved on GitHub")).not.toBeChecked();
+    });
+
+    it("saves selected events, protects the last choice and restores a failed edit", () => {
+        show(
+            suite({
+                ci: {
+                    enabled: true,
+                    source: "environment",
+                    events: ["approved"],
+                },
+            }),
+        );
+        const approval = screen.getByLabelText(
+            "Current commit approved on GitHub",
+        );
+        const push = screen.getByLabelText("New commits pushed");
+        expect(approval).toBeDisabled();
+        expect(push).not.toBeChecked();
+        fireEvent.click(push);
+        expect(update).toHaveBeenCalledWith(
+            {
+                environmentId: "env-1",
+                suiteCiEvents: ["synchronize", "approved"],
+            },
+            expect.anything(),
+        );
+        act(() => update.mock.calls[0][1].onError(new Error("boom")));
+        expect(push).not.toBeChecked();
+        expect(approval).toBeDisabled();
+    });
+
+    it("applies the merge option and paths together without changing events", () => {
+        show(suite({ ci: { enabled: true, source: "environment" } }));
+        const apply = screen.getByRole("button", { name: "Apply paths and checkout" });
+        expect(apply).toBeDisabled();
+        fireEvent.click(screen.getByLabelText("Test the GitHub merge commit"));
+        fireEvent.change(screen.getByLabelText(/Or enter included paths/), {
+            target: { value: "src/**\nconfig.json" },
+        });
+        fireEvent.click(apply);
+        expect(update).toHaveBeenCalledWith(
+            { environmentId: "env-1", suiteCiPolicy: { merge: true, paths: ["src/**", "config.json"] } },
+            expect.anything(),
+        );
+        act(() => update.mock.calls[0][1].onError(new Error("boom")));
+        expect(apply).toBeEnabled();
+    });
+
     it("says where the CI default comes from, and rolls back when a save fails", () => {
         show(suite({ ci: { enabled: true, source: "deployment" } }));
         expect(screen.getByText(/Default: on/i)).toBeInTheDocument();
         const ci = screen.getByRole("switch", {
-            name: "Run on every push, as a CI check",
+            name: "Run Flows automatically",
         });
         expect(ci).toBeChecked();
         fireEvent.click(ci);

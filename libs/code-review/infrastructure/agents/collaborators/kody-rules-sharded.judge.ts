@@ -583,6 +583,10 @@ export interface ShardedJudgeResult {
     violations: ShardViolation[];
     shardsRun: number;
     shardsErrored: number;
+    /** Rules sent to the model in a shard that answered. */
+    evaluatedRuleUuids: string[];
+    /** Rules the model reported at least one violation of. */
+    firedRuleUuids: string[];
     /**
      * The terminal provider failure (an LlmErrorCategory) after which the
      * remaining shards were skipped without a call, if that happened.
@@ -878,9 +882,9 @@ function fileContentLines(
     return [
         `<FileContent path="${file.filename}">`,
         `The complete file as it stands in the repository, for context only. Line numbers match the diff below.`,
-        '```',
-        text,
-        '```',
+        // Repository text: a fence it cannot close, so a ``` inside it does
+        // not end the block and turn what follows into prompt.
+        fenced(text),
         judgedAsAWhole ? WHOLE_FILE_JUDGED_AS_A_WHOLE : WHOLE_FILE_CONTEXT_ONLY,
         `</FileContent>`,
         ``,
@@ -915,9 +919,9 @@ function contextLines(
         rendered.push(
             `- ${slice.label}${slice.truncated ? ' (cut short at the context budget — there may be more)' : ''}:`,
         );
-        rendered.push('```');
-        rendered.push(slice.content);
-        rendered.push('```');
+        // Repository text, possibly from files no one on the team wrote: a
+        // fence it cannot close (#2947).
+        rendered.push(fenced(slice.content));
     }
 
     // Two kinds of slice with OPPOSITE instructions, and getting this wrong
@@ -1128,45 +1132,57 @@ function matchesPathPattern(filePath: string, pattern: string): boolean {
     return ruleAppliesToFile(filePath, pattern);
 }
 
+/**
+ * Whether a file-scope rule goes on `filename`'s shard, before any unmet
+ * context need is taken out. The provider retrieves context only where this
+ * holds, so its lookups and file counts cover the files the rule is judged on.
+ */
+export function ruleIsJudgedOnFile(
+    filename: string,
+    r: Partial<IKodyRule>,
+    detectorHits?: DetectorHitIndex,
+): boolean {
+    if (r.path && !matchesPathPattern(filename, r.path)) return false;
+    // The rule's OWN language scope (issue #1826). A Ruby rule stops being
+    // sharded against .tsx files — which until now it was, for every one of
+    // the 92,5% of rules that carry no detector, because the scope only
+    // existed inside the detector plan. Cheapest clause, so it runs first
+    // after the author's glob; the author's `path` still outranks it, since
+    // `path` is stated and this is inferred.
+    if (!extensionScopeAppliesToFile(filename, r.fileScope?.extensions))
+        return false;
+    // A rule carrying a compiled detector is judged only where the detector
+    // fired. Without this the T0 pre-filter would buy nothing — a mechanical
+    // rule would shard every file, exactly like a semantic one.
+    if (r.detector) {
+        const key = reviewUnitKey(r);
+        // No identity to look hits up with (a rule that was never stored, so
+        // it has no uuid and is no atom either): judge it everywhere, as
+        // before. Dropping it would lose the rule silently, and `judgeable`
+        // takes the same branch.
+        if (!key) return true;
+        // An atom is judged where ITS detector fired, not where a sibling's
+        // did (#2509).
+        return !!detectorHits?.get(key)?.has(filename);
+    }
+    return true;
+}
+
 function rulesForFile(
     file: FileChange,
     rules: Array<Partial<IKodyRule>>,
     detectorHits?: DetectorHitIndex,
     unmetRules?: Map<string, Set<string>>,
 ): Array<Partial<IKodyRule>> {
-    return rules.filter((r) => {
-        if (r.path && !matchesPathPattern(file.filename, r.path)) return false;
-        // The rule's OWN language scope (issue #1826). A Ruby rule stops being
-        // sharded against .tsx files — which until now it was, for every one of
-        // the 92,5% of rules that carry no detector, because the scope only
-        // existed inside the detector plan. Cheapest clause, so it runs first
-        // after the author's glob; the author's `path` still outranks it, since
-        // `path` is stated and this is inferred.
-        if (
-            !extensionScopeAppliesToFile(file.filename, r.fileScope?.extensions)
-        )
-            return false;
-        // A rule whose declared context need could not be retrieved for this
-        // file is not judged here. Sits before the detector clause so it holds
-        // for mechanical rules too — a detector hit is a candidate line, not
-        // the context the rule said it needs to judge it.
-        if (r.uuid && unmetRules?.get(file.filename)?.has(r.uuid)) return false;
-        // A rule carrying a compiled detector is judged only where the detector
-        // fired. Without this the T0 pre-filter would buy nothing — a mechanical
-        // rule would shard every file, exactly like a semantic one.
-        if (r.detector) {
-            const key = reviewUnitKey(r);
-            // No identity to look hits up with (a rule that was never stored, so
-            // it has no uuid and is no atom either): judge it everywhere, as
-            // before. Dropping it would lose the rule silently, and `judgeable`
-            // takes the same branch.
-            if (!key) return true;
-            // An atom is judged where ITS detector fired, not where a sibling's
-            // did (#2509).
-            return !!detectorHits?.get(key)?.has(file.filename);
-        }
-        return true;
-    });
+    return rules.filter(
+        (r) =>
+            // A rule whose declared context need could not be retrieved for
+            // this file is not judged here, mechanical rules included: a
+            // detector hit is a candidate line, not the context the rule said
+            // it needs to judge it.
+            !(r.uuid && unmetRules?.get(file.filename)?.has(r.uuid)) &&
+            ruleIsJudgedOnFile(file.filename, r, detectorHits),
+    );
 }
 
 /**
@@ -1670,6 +1686,15 @@ export async function judgeKodyRulesSharded(
         if (suspectedFor && !stoppedFor) stoppedFor = suspectedFor;
     };
     const violations: ShardViolation[] = [];
+    const evaluated = new Set<string>();
+    const fired = new Set<string>();
+    const recordActivity = (
+        judged: Array<Partial<IKodyRule>>,
+        found: ShardViolation[],
+    ): void => {
+        for (const rule of judged) if (rule.uuid) evaluated.add(rule.uuid);
+        for (const v of found) if (v.ruleUuid) fired.add(v.ruleUuid);
+    };
     const referenceStats: ShardReferenceStats = {
         shards: 0,
         entries: 0,
@@ -1769,6 +1794,7 @@ export async function judgeKodyRulesSharded(
                 // anchor every violation to this file
                 providerAnswered();
                 const resolved = resolveShardViolations(vs, ruleUuids);
+                recordActivity(applicable, resolved);
                 const proposing = resolved.filter(proposesAChange);
                 if (proposing.length < resolved.length) {
                     logger?.warn({
@@ -1868,8 +1894,9 @@ export async function judgeKodyRulesSharded(
                 cachePrefixes: [],
             });
             // PR-level violations carry no relevantFile by design
-            for (const v of resolveShardViolations(vs, ruleUuids))
-                violations.push(v);
+            const resolved = resolveShardViolations(vs, ruleUuids);
+            recordActivity(prRules, resolved);
+            violations.push(...resolved);
         } catch (err) {
             shardsErrored++;
             logger?.warn({
@@ -1884,6 +1911,8 @@ export async function judgeKodyRulesSharded(
         violations,
         shardsRun,
         shardsErrored,
+        evaluatedRuleUuids: [...evaluated],
+        firedRuleUuids: [...fired],
         referenceStats,
         promptCacheStats,
         ...(stoppedFor ? { providerRefusal: stoppedFor } : {}),

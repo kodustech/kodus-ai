@@ -23,6 +23,21 @@ function world(o: { suiteCi?: boolean; env?: object | null; all?: object[] } = {
     return { trigger, asked, requester };
 }
 
+it('only accepts current approvals when configured, including during recovery, and leaves manual requests alone', async () => {
+    const approved = event({ event: 'approved' });
+    expect(await world().trigger.onPullRequest(approved)).toMatchObject({ reason: 'event' });
+    const w = world({ env: { ...environment, suiteCi: true, suiteCiEvents: ['approved'] } });
+    for (const name of ['opened', 'synchronize', 'ready_for_review', 'reopened']) {
+        expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ reason: 'event' });
+    }
+    await w.trigger.onPullRequest(event(), undefined, { environmentId: 'env-1', headSha: SHA });
+    await w.trigger.onPullRequest({ ...approved, headSha: undefined });
+    expect(w.asked).toHaveLength(0);
+    await w.trigger.onPullRequest(approved);
+    await w.trigger.onPullRequest(event({ event: 'comment', flows: true, commentId: '22' }));
+    expect(w.asked).toEqual([expect.objectContaining({ eventHead: SHA }), expect.objectContaining({ askedBy: '22' })]);
+});
+
 describe('the suite config of the product', () => {
     it('is off unless API_RUNTIME_SUITE_CI is true', () => {
         expect(loadRuntimeApiConfig({} as NodeJS.ProcessEnv).suiteCi).toBe(false);
@@ -32,6 +47,22 @@ describe('the suite config of the product', () => {
 });
 
 describe('the CI trigger', () => {
+    it('rechecks the explicit switch and environment before recovery and pins the expected head', async () => {
+        const recovery = { environmentId: 'env-1', headSha: SHA };
+        for (const env of [environment, { ...environment, suiteCi: false }, { ...environment, suiteCi: true, environmentId: 'other' }]) {
+            const w = world({ env });
+            await w.trigger.onPullRequest(event(), undefined, recovery);
+            expect(w.asked).toHaveLength(0);
+        }
+        const w = world({ env: { ...environment, suiteCi: true } });
+        await w.trigger.onPullRequest(event(), undefined, recovery);
+        expect(w.asked).toMatchObject([{ expectedHead: SHA, prNumber: 42 }]);
+        for (const mismatch of [{ teamId: 'another-team' }, { repository: { id: REPO, name: 'other/shop' } }]) {
+            expect(await w.trigger.onPullRequest(event(mismatch), undefined, recovery)).toEqual({ status: 'skipped', reason: 'disabled' });
+        }
+        expect(w.asked).toHaveLength(1);
+    });
+
     it.each(['opened', 'reopened', 'ready_for_review', 'synchronize'])('asks for the suite of the repository environment on %s', async (name) => {
         const w = world();
         expect(await w.trigger.onPullRequest(event({ event: name }))).toMatchObject({ status: 'requested' });

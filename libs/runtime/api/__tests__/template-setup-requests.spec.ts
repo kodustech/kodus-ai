@@ -103,3 +103,46 @@ describe('RuntimeSetupRequester.request with a key and a bound key', () => {
         expect(marked).toEqual(['env-1']);
     });
 });
+
+describe('opt-in default-branch YAML with managed build files', () => {
+    const files = [{ path: '.kodus/compose.yml', content: 'services: {}\n' }];
+    const saved = { content: 'version: 1\n# saved', files, keyId: 'user', submittedAt: NOW.toISOString() };
+    function setup(read: () => Promise<string | null>, follow = true) {
+        const readFileAtCommit = jest.fn(read);
+        const issue = jest.fn(tokens.issue);
+        const requester = new RuntimeSetupRequester({} as any, { ...git, readFileAtCommit } as unknown as RuntimeGitPort, { issue }, new FakeOutbox() as any, clock, config());
+        const result = requester.resolve(env({ submittedRecipe: { ...saved, ...(follow ? { followDefaultBranch: true } : {}) } }), 'setup');
+        return { result, readFileAtCommit, issue };
+    }
+
+    it('pins the YAML to the resolved main SHA and keeps the submitted build files', async () => {
+        const { result, readFileAtCommit } = setup(async () => RECIPE);
+        expect(await result).toMatchObject({ ref: { sha: SHA }, recipe: { content: RECIPE, files, sha: SHA, origin: 'submitted' } });
+        expect(readFileAtCommit).toHaveBeenCalledTimes(1);
+        expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/workspace.yaml', repositoryId: REPO }));
+    });
+
+    it('leaves existing saved recipes alone', async () => {
+        const { result, readFileAtCommit } = setup(async () => RECIPE, false);
+        expect(await result).toMatchObject({ recipe: { content: saved.content, files } });
+        expect(readFileAtCommit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [null, 'recipe_unreadable'],
+        ['unsupported_platform', 'recipe_unreadable'],
+        ['   ', 'recipe_invalid'],
+        ['version: 2', 'recipe_invalid'],
+        ['version: 1\n#' + 'é'.repeat(33_000), 'recipe_invalid'],
+    ] as const)('blocks before token issuance for invalid repository input %#', async (text, kind) => {
+        const { result, issue } = setup(async () => text);
+        expect((await result).blocker?.kind).toBe(kind);
+        expect(issue).not.toHaveBeenCalled();
+    });
+
+    it('never silently falls back to the saved copy after a Git failure', async () => {
+        const { result, issue } = setup(async () => { throw new Error('unavailable'); });
+        expect((await result).blocker?.kind).toBe('git_unavailable');
+        expect(issue).not.toHaveBeenCalled();
+    });
+});

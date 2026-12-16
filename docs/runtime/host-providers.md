@@ -574,6 +574,10 @@ perRun:
 - **Idle expiry.** The host's workflow checks every 15 s and takes the host back (retire, destroy) when `idleMinutes` pass,
   when the environment's template is no longer the one the host was made from (a rebuild), when the template is gone, or
   when the pool no longer has `warm`. None of these is a failure.
+- **Given back for waiting demand.** A reconcile pass that leaves demand waiting for room (a Run, a setup or a shard of
+  another environment, since a ready warm host of the same one was bound first) moves up to that many ready warm hosts to
+  `terminating` (`reclaimWarm`, log `fleet.warm.reclaimed`), with the same compare-and-set as the idle expiry; the host's
+  workflow sees the row on its next read and tears it down. A warm host still booting is left alone. No step is added.
 - **Steps.** Warm hosts run in the same `fleet.perRun:<hostId>` workflow with new step names only (`clock.warm`, `warm:<i>`,
   `warm.expire:<i>`, `warm.extend:<i>`); the steps of a Run host are unchanged, so a deploy needs no `RUNTIME_RELEASE_VERSION`
   bump for them. Change the version only if a release changes an existing step.
@@ -850,6 +854,9 @@ stale files, and falls back to a plain clone when the restore fails
   Dockerfiles, and the compose files the recipe names. The cell base is the other half of a template's identity and was
   already in its row and its name. The product reads the inputs (it holds the repository credentials;
   `build-inputs.reader.ts`) and sends one digest on the setup command (`buildInputsDigest`), which the setup record keeps.
+  It groups up to 50 paths per read, with a 48 MiB budget for file contents. Unknown sizes reserve the full 8 MiB
+  per file. When GitHub's Contents API returns `encoding: none`, the reader fetches the blob by SHA and checks
+  its decoded size. An omitted lockfile body must never hash as an empty file.
   A main push that changes only app source gives the same key, so the template stays and the commit's setup runs as before.
 - **Falls back to the commit.** When the product cannot tell (no listing on the platform, a Git failure, a listed file it
   cannot read, no input files, more than 300), or for a multi-repository environment (its bake is keyed by every

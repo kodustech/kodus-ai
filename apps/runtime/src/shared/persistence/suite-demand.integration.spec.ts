@@ -88,6 +88,18 @@ const POOL = 'agent37-eu-perrun';
         expect(await demand.orgLoad(POOL, 'org-z', 'sr-1')).toEqual({ otherOrgs: 3, ownElsewhere: 0 });
     });
 
+    it('retires only the selected shard, even when another run uses the same shard number', async () => {
+        await ask([0, 1]);
+        await ask([0], { suiteRunId: 'sr-2' });
+        await demand.endShard('org-a', 'sr-1', 0);
+        await demand.endShard('org-a', 'sr-1', 0);
+        expect((await keys()).map((k) => [k.bound_key, k.live])).toEqual([
+            ['suite:org-a/sr-1/0', false],
+            ['suite:org-a/sr-1/1', true],
+            ['suite:org-a/sr-2/0', true],
+        ]);
+    });
+
     it('ends the demand of one suite run at once, so its hosts are retired without waiting for the time to live; other runs keep theirs', async () => {
         await ask([0, 1]);
         await ask([0], { suiteRunId: 'sr-2' });

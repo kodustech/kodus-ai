@@ -1,5 +1,6 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from './transient-provider-error';
+import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -30,7 +31,12 @@ import {
     RepositoryTreeSchema,
 } from '@gitbeaker/rest';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
 import {
@@ -1350,6 +1356,11 @@ export class GitlabService implements Omit<
                 platform: PlatformType.GITLAB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -1360,6 +1371,9 @@ export class GitlabService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -1380,6 +1394,7 @@ export class GitlabService implements Omit<
                 }).catch(() => undefined);
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -2964,6 +2979,22 @@ export class GitlabService implements Omit<
                 suggestionCopyPrompt,
             );
 
+            // Only while the range still is the one resolved from the diff: a
+            // line-mismatch retry that collapses it posts a single-line note.
+            // And only while the merge request's latest version is the commit
+            // that was reviewed: a push during the review moves the line codes
+            // away from the lines the range was resolved on, and GitLab does
+            // not validate them, so the note keeps its single line instead.
+            const range = lineComment.gitlabRange;
+            const lineRange =
+                range &&
+                lineComment.start_line === range.start.line &&
+                lineComment.line === range.end.line &&
+                !!commit?.sha &&
+                versions[0].head_commit_sha === commit.sha
+                    ? buildGitlabLineRange(lineComment.path, range)
+                    : undefined;
+
             const discussion = await gitlabAPI.MergeRequestDiscussions.create(
                 repository.id,
                 prNumber,
@@ -2979,8 +3010,10 @@ export class GitlabService implements Omit<
                         // range needs `line_range` with line codes), so a
                         // `start_line` here pinned the note to the top of the
                         // range, above the defect. `line` is the range's last
-                        // line, where GitHub and Azure place the note.
+                        // line, where the note sits; `lineRange` makes GitLab
+                        // highlight the whole range, so the defect is inside it.
                         newLine: lineComment.line,
+                        ...(lineRange && { lineRange }),
                     },
                 },
             );
@@ -4237,6 +4270,7 @@ export class GitlabService implements Omit<
 
     async countReactions(params: any) {
         const { comments, pr, organizationAndTeamData } = params;
+        const summaryIds = new Set(params.summaryIds);
 
         const gitlabAuthDetail = await this.getAuthDetails(
             organizationAndTeamData,
@@ -4254,7 +4288,7 @@ export class GitlabService implements Omit<
                         // Whatever is still queued when the first rate-limit
                         // lands would hit the same exhausted bucket, so it
                         // drains without issuing a request.
-                        if (rateLimited) {
+                        if (rateLimited || params.signal?.aborted) {
                             return comment;
                         }
 
@@ -4342,7 +4376,12 @@ export class GitlabService implements Omit<
                     thumbsUp: 0,
                     thumbsDown: 0,
                 };
-                return reactions.thumbsUp > 0 || reactions.thumbsDown > 0;
+                return (
+                    reactions.thumbsUp > 0 ||
+                    reactions.thumbsDown > 0 ||
+                    (comment.notes[0].reactions &&
+                        (summaryIds.has(comment.id) || summaryIds.has(comment.notes[0].id)))
+                );
             })
             .map((comment) => ({
                 reactions: comment.notes[0].reactions || {
@@ -5944,7 +5983,10 @@ export class GitlabService implements Omit<
         params: RepositoryArchiveRequest,
     ): Promise<RepositoryArchiveAnswer> {
         const projectId = String(params.repository?.id ?? '');
-        if (!/^[1-9]\d{0,19}$/.test(projectId) || !COMMIT_SHA_PATTERN.test(params.sha)) {
+        if (
+            !/^[1-9]\d{0,19}$/.test(projectId) ||
+            !COMMIT_SHA_PATTERN.test(params.sha)
+        ) {
             throw new RepositoryDownloadTokenError(
                 'invalid_repository_id',
                 'A source archive needs the numeric GitLab project id and a full commit SHA',
@@ -6014,10 +6056,14 @@ export class GitlabService implements Omit<
     ): Record<string, string> {
         if (gitlabAuthDetail?.accessToken) {
             if (gitlabAuthDetail.authMode === AuthMode.TOKEN) {
-                return { 'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken) };
+                return {
+                    'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken),
+                };
             }
             if (gitlabAuthDetail.authMode === AuthMode.OAUTH) {
-                return { Authorization: `Bearer ${gitlabAuthDetail.accessToken}` };
+                return {
+                    Authorization: `Bearer ${gitlabAuthDetail.accessToken}`,
+                };
             }
         }
         throw new RepositoryDownloadTokenError(
@@ -6032,6 +6078,7 @@ export class GitlabService implements Omit<
      * empty project.
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null> {
@@ -6039,8 +6086,7 @@ export class GitlabService implements Omit<
             await this.getAuthDetails(params.organizationAndTeamData),
         );
         try {
-            const project = await gitlabAPI.Projects.show(params.repository.id);
-            const branch = project?.default_branch;
+            const branch = params.branch ?? (await gitlabAPI.Projects.show(params.repository.id))?.default_branch;
             if (!branch) return null;
             const head = await gitlabAPI.Branches.show(
                 params.repository.id,

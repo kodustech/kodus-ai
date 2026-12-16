@@ -5,6 +5,14 @@ import { signUploadGrant } from '@libs/runtime/contracts/evidence';
 import { UploadGrantSchema } from '@libs/runtime/protocol/messages';
 
 describe('runtime config', () => {
+    it('enables short Cypress batches only when explicitly requested', () => {
+        const base = { RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX };
+        expect(loadWorkerConfig(base).suiteShortCypressBatches).toBe(false);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '0' }).suiteShortCypressBatches).toBe(false);
+        expect(loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '1' }).suiteShortCypressBatches).toBe(true);
+        expect(() => loadWorkerConfig({ ...base, RUNTIME_SUITE_SHORT_CYPRESS_BATCHES: '2' })).toThrow('RUNTIME_SUITE_SHORT_CYPRESS_BATCHES must be 0 or 1');
+    });
+
     it.each([
         'http://host.orb.internal:3420/',
         'http://169.254.169.254/',
@@ -507,7 +515,18 @@ describe('tokens per Run', () => {
 });
 
 describe('loadFleetConfig', () => {
-    const { loadFleetConfig, fleetSystemDatabaseOf } = jest.requireActual('./config') as typeof import('./config');
+    const { loadFleetConfig, fleetSystemDatabaseOf, platformHostsOf } = jest.requireActual('./config') as typeof import('./config');
+
+    it('RUNTIME_FLEET_HOST_ALLOW: host names, lowercased and once; anything with a scheme, port or path is refused', () => {
+        expect(platformHostsOf(undefined)).toEqual([]);
+        expect(platformHostsOf(' Kodus-Evidence.s3.us-east-1.amazonaws.com. , kodus-evidence.s3.us-east-1.amazonaws.com,')).toEqual(['kodus-evidence.s3.us-east-1.amazonaws.com']);
+        for (const bad of ['https://bucket.s3.amazonaws.com', 'bucket.s3.amazonaws.com:443', 'bucket.s3.amazonaws.com/x', 'localhost', '*.amazonaws.com']) {
+            expect(() => platformHostsOf(bad)).toThrow(new Error('RUNTIME_FLEET_HOST_ALLOW must be host names separated by commas (no scheme, port or path)'));
+        }
+        const env = { RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') };
+        expect(loadFleetConfig({ ...env, RUNTIME_FLEET_HOST_ALLOW: 'b.s3.us-east-1.amazonaws.com' }).platformHosts).toEqual(['b.s3.us-east-1.amazonaws.com']);
+        expect(loadFleetConfig(env).platformHosts).toEqual([]);
+    });
 
     it('runs its own DBOS system database next to the Runtime one, and holds no agent37 key unless one is given', () => {
         const c = loadFleetConfig({ RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') });

@@ -199,6 +199,8 @@ export interface WorkerConfig extends RuntimeConfig {
      * 3 GB image the push and pull took longer than the build they saved.
      */
     suiteSharedPrImage: boolean;
+    /** Allow additional Cypress CI shards with short queue batches when runner startup is cheap. */
+    suiteShortCypressBatches: boolean;
     /**
      * RUNTIME_WORKER_CONCURRENCY (1..global, default min(10, RUNTIME_GLOBAL_CONCURRENCY)): workflows one
      * replica runs at once on each machine-work queue (Runs, setups, suites; DBOS applies it per queue).
@@ -631,6 +633,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
         suiteMaxHosts: boundedInt(env, 'RUNTIME_SUITE_MAX_HOSTS', 20, 1, 64),
         suiteBaselineCadenceHours: boundedInt(env, 'RUNTIME_SUITE_BASELINE_CADENCE_HOURS', 24, 1, 720),
         suiteSharedPrImage: flag01(env, 'RUNTIME_SUITE_SHARED_PR_IMAGE'),
+        suiteShortCypressBatches: flag01(env, 'RUNTIME_SUITE_SHORT_CYPRESS_BATCHES'),
         workerConcurrency,
         roundSnapshots: flag01(env, 'RUNTIME_ROUND_SNAPSHOTS', '1'),
         capacityWaitMaxMs: boundedInt(env, 'RUNTIME_CAPACITY_WAIT_MAX_MS', 30 * 60_000, 0, 30 * 60_000),
@@ -698,8 +701,25 @@ export interface FleetConfig extends RuntimeConfig {
     secretSealKey: Buffer;
     /** agent37 (RUNTIME_AGENT37_API_KEY; RUNTIME_AGENT37_API_URL, RUNTIME_AGENT37_EXEC_URL, RUNTIME_AGENT37_INSTANCE_DOMAIN): absent, no agent37 pool is scalable. */
     agent37?: { apiUrl: string; execUrl: string; instanceDomain: string; apiKey: string };
+    /**
+     * RUNTIME_FLEET_HOST_ALLOW: hosts every host with a network policy opens, comma separated (the evidence bucket,
+     * `<bucket>.s3.<region>.amazonaws.com`, which the cell uploads to). Empty: only the pool's list.
+     */
+    platformHosts: string[];
     /** Dev only (RUNTIME_FLEET_FAKE_PROVIDER=1): the in-process fake provider for `fake` pools. Refused in production. */
     fakeProvider: boolean;
+}
+
+/** A host name a network policy can carry: letters, digits, dots and hyphens, no scheme, port or path. */
+const POLICY_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** RUNTIME_FLEET_HOST_ALLOW as a list; an entry that is not a host name is refused at start, not sent to the provider. */
+export function platformHostsOf(raw: string | undefined): string[] {
+    const hosts = (raw ?? '').split(',').map((h) => h.trim().toLowerCase().replace(/\.$/, '')).filter(Boolean);
+    const bad = hosts.find((h) => !POLICY_HOST.test(h));
+    if (bad !== undefined) throw new Error('RUNTIME_FLEET_HOST_ALLOW must be host names separated by commas (no scheme, port or path)');
+    if (hosts.length > 20) throw new Error('RUNTIME_FLEET_HOST_ALLOW takes at most 20 hosts');
+    return [...new Set(hosts)];
 }
 
 export function loadFleetConfig(env: Env = process.env): FleetConfig {
@@ -755,6 +775,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
                   },
               }
             : {}),
+        platformHosts: platformHostsOf(env.RUNTIME_FLEET_HOST_ALLOW),
         fakeProvider,
     };
 }

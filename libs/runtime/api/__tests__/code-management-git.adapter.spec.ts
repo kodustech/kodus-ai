@@ -1,6 +1,26 @@
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 
-import { CodeManagementRuntimeGitAdapter } from '../infrastructure/code-management-git.adapter';
+import { CodeManagementRuntimeGitAdapter, IntegrationConfigOrgRepositories } from '../infrastructure/code-management-git.adapter';
+
+it('keeps repositories and cached recipe reads scoped to the connected Git server', async () => {
+    const catalog = new IntegrationConfigOrgRepositories(
+        { findOneByOrganizationId: async () => ({ uuid: 'team' }) } as any,
+        { findAllOfTeamByConfigKey: async () => ['first', 'second'].map(uuid => ({
+            integration: { uuid }, configValue: [{ id: 7, full_name: 'owner/app' }],
+        })) } as any,
+    );
+    const { teamId, repositories } = await catalog.list('org');
+    expect(repositories.map(r => r.integrationId)).toEqual(['first', 'second']);
+    const adapter = new CodeManagementRuntimeGitAdapter({
+        getFileContentAtRef: async ({ organizationAndTeamData }: any) => [organizationAndTeamData.teamId, organizationAndTeamData.integrationId].join('/'),
+    } as any);
+    const read = (index: number, team = teamId) => adapter.readFileAtCommit({
+        organizationId: 'org', teamId: team, ...repositories[index], path: 'ci.yml', sha: 'f'.repeat(40), maxBytes: 100,
+    });
+    expect(await read(0)).toBe('team/first');
+    expect(await read(1)).toBe('team/second');
+    expect(await read(0, 'other')).toBe('other/first');
+});
 
 // Environments store the repository as owner/repo (the integration's
 // full_name); the platform calls take the repo name, owner apart. Passing the
@@ -78,6 +98,17 @@ describe('CodeManagementRuntimeGitAdapter: facts from the Git API (ADR-057)', ()
         expect(await adapter.getPullRequestHead(input)).toMatchObject({ authorIsBot: true, authorLogin: 'Copilot' });
         const person = new CodeManagementRuntimeGitAdapter({ getPullRequest: async () => pr({ user: { id: 3, login: 'maria', type: 'User' } }) } as any);
         expect(await person.getPullRequestHead(input)).not.toHaveProperty('authorIsBot');
+    });
+
+    it('passes both refs to the diff cache only when the caller knows the base', async () => {
+        const getFilesByPullRequestId = jest.fn().mockResolvedValue([]);
+        const adapter = new CodeManagementRuntimeGitAdapter({ getFilesByPullRequestId } as any);
+        const headSha = 'a'.repeat(40);
+        const baseSha = 'b'.repeat(40);
+        await adapter.getPullRequestDiff({ ...input, headSha, baseSha });
+        await adapter.getPullRequestDiff({ ...input, headSha });
+        expect(getFilesByPullRequestId.mock.calls[0][0]).toMatchObject({ headSha, baseSha });
+        expect(getFilesByPullRequestId.mock.calls[1][0]).not.toHaveProperty('baseSha');
     });
 
     it('says when the diff was cut (too many files or a patch too big), never hides it', async () => {
@@ -202,12 +233,16 @@ describe('CodeManagementRuntimeGitAdapter: open pull requests (the lost-webhook 
             },
         };
         const adapter = new CodeManagementRuntimeGitAdapter(codeManagement as any);
-        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', repositoryId: '42', repositoryName: 'acme/shop' });
+        const listed = await adapter.listOpenPullRequests({ organizationId: 'o', teamId: 't', integrationId: 'installation-a', repositoryId: '42', repositoryName: 'acme/shop' });
         expect(listed).toEqual([
             { number: 7, headSha: 'a'.repeat(40), draft: false, updatedAt: '2026-11-13T10:00:00.000Z' },
             { number: 8, headSha: 'b'.repeat(40), draft: true },
         ]);
-        expect(asked[0]).toMatchObject({ organizationAndTeamData: { organizationId: 'o', teamId: 't' }, repository: { id: '42', name: 'acme/shop' }, filters: { state: PullRequestState.OPENED } });
+        expect(asked).toStrictEqual([{
+            organizationAndTeamData: { organizationId: 'o', teamId: 't', integrationId: 'installation-a' },
+            repository: { id: '42', name: 'acme/shop' },
+            filters: { state: PullRequestState.OPENED },
+        }]);
     });
 });
 

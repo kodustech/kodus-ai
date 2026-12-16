@@ -13,6 +13,7 @@ interface Site {
 }
 
 const SITES: Site[] = [
+    { file: 'apps/runtime/src/worker/suite/suite-engine.ts', arg: 'job', created: 'queuedShard: retryOnHost starts diagnosis before the other shards finish', handledBy: 'the retry phase joins earlyRetries and cleanup awaits every outstanding job' },
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'base', created: 'bootBoth: the base side acquire promise handed to announceMainUp', handledBy: 'bootBoth rethrows a thrown acquire into the workflow' },
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'result', created: 'startEarlyPlan: deps.step("agent:plan:early")', handledBy: 'planProbes takes the result and sees its failure; dropEarlyPlan degrades it' },
     { file: 'apps/runtime/src/worker/run/run-orchestrator.ts', arg: 'firstBase', created: 'bootBoth: the base side acquire promise handed to baseAhead', handledBy: 'bootBoth rethrows a thrown acquire into the workflow' },

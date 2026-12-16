@@ -10,7 +10,14 @@ import {
     type EnvironmentRepositoryStore,
     type ProductEnvironment,
     type ProductEnvironmentStore,
+    type RuntimeOrgRepositories,
 } from '../domain/ports';
+
+export async function supportsGitHubCi(env: ProductEnvironment, catalog: RuntimeOrgRepositories): Promise<boolean> {
+    const { teamId, repositories } = await catalog.list(env.organizationId);
+    const matches = repositories.filter(repo => repo.repositoryId === env.repositoryId);
+    return teamId === env.teamId && matches.length === 1 && matches[0].github === true;
+}
 
 /** The fields of an environment its repositories are read by. */
 export type EnvironmentKey = Pick<ProductEnvironment, 'environmentId' | 'organizationId' | 'repositoryId' | 'repositoryName'>;

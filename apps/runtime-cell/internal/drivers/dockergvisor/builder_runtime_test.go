@@ -23,14 +23,11 @@ func TestBuilderRuntimeIsTheMachinesUnlessTheCellGaveOne(t *testing.T) {
 	}
 }
 
-// The threat: the builder runs with seccomp (and, under runc, AppArmor) unconfined and BuildKit's process sandbox
-// off, which only gVisor makes safe. A template host's runc builder, or a bound host's (buildSectionRuntime), ran a
-// pull request's build too: only the hub kept PR claims off those hosts. Now only a setup machine (MachineSpec.Setup:
-// a setup that runs no PR code) builds under runc; any other build runs under the machines' gVisor runtime, and a cell
-// with no gVisor runtime to give it refuses the build.
-func TestAPullRequestBuildNeverRunsInARuncBuilder(t *testing.T) {
+// An unbound host must refuse a PR when it cannot fall back to runsc.
+func TestUnboundHostRefusesPRBuildWhenOnlyRuncIsAvailable(t *testing.T) {
 	d, docker := bakeDriver(t)
 	d.cfg.BuilderRuntime = "runc"
+	d.cfg.BakeAdoptOrg = ""
 	setup := machine("claim-template", bakeEnv)
 	asSetup(d, setup, true)
 	boot(t, d, setup, sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
@@ -46,5 +43,34 @@ func TestAPullRequestBuildNeverRunsInARuncBuilder(t *testing.T) {
 	n := len(docker.builds)
 	if _, _, err := d.build(context.Background(), machine("claim-pr-runc-2", bakeEnv), []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil); err == nil || len(docker.builds) != n {
 		t.Fatalf("a PR build with no gVisor runtime: err %v, builds %d -> %d", err, n, len(docker.builds))
+	}
+}
+
+// The goal: on a fleet host bound to one org (BakeAdoptOrg: the VM serves that org alone, its workload already runs
+// under runc), a pull request's build runs in the runc builder the host gave, rootless with BuildKit's process sandbox
+// on, instead of under gVisor, which cost it 4 to 9 minutes (dev 2026-12-10). A host bound to no org keeps the rule
+// above.
+func TestAPullRequestBuildRunsInTheRuncBuilderOfAHostBoundToOneOrg(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.BuilderRuntime = "runc"
+	d.cfg.BakeAdoptOrg = "org-1"
+	boot(t, d, machine("claim-pr-bound", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if got := docker.builds[len(docker.builds)-1].Runtime; got != "runc" {
+		t.Fatalf("a PR build on a host bound to one org ran under %q", got)
+	}
+	d.cfg.BakeAdoptOrg = ""
+	boot(t, d, machine("claim-pr-unbound", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"})
+	if got := docker.builds[len(docker.builds)-1].Runtime; got != d.cfg.Runtime {
+		t.Fatalf("a PR build on a host bound to no org ran under %q (machines %q)", got, d.cfg.Runtime)
+	}
+}
+
+func TestBoundRuncPRBuildGetsNoRegistryConfigEvenWithCachePushGrant(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.BuilderRuntime = "runc"
+	d.cfg.BakeAdoptOrg = bakeOrg
+	got := bootWithGrant(t, d, docker, "claim-pr-runc-cache", cacheCreds(cacheToken, true), false)
+	if got.Runtime != "runc" || got.DockerConfig != "" || got.RemoteCacheFrom != "" || got.RemoteCacheTo != "" {
+		t.Fatal("expected a runc PR build without registry credentials or remote cache routes")
 	}
 }

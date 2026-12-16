@@ -123,6 +123,9 @@ export class ApplyBlockerFixUseCase {
         }
         const change = group.recipeChanges.get(fix.id);
         if (isRecipePrAction(fix.action) && change && fix.recipeDiff) {
+            if (product.submittedRecipe?.followDefaultBranch || product.submittedRecipe?.gitSource) {
+                throw new ConflictException(product.submittedRecipe?.gitSource ? 'Edit the YAML in the configured Git repository.' : 'This environment follows the default branch. Edit .kodus/workspace.yaml there.');
+            }
             const currentText = product.submittedRecipe?.content ?? setup?.recipe?.content ?? null;
             if (!currentText) {
                 throw new ConflictException('This environment has no recipe saved yet.');

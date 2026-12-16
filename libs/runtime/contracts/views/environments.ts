@@ -1,4 +1,4 @@
-import type { EgressApprovalRow, EgressBlockedRow, ProductEnvironment } from '@libs/runtime/api/domain/ports';
+import type { EgressApprovalRow, EgressBlockedRow, GitRecipeSource, ProductEnvironment } from '@libs/runtime/api/domain/ports';
 import type { PoolPolicy, PoolReason } from '@libs/runtime/api/domain/pool';
 import type { BlockerEvidence, BlockerFixView } from '@libs/runtime/blockers/catalog';
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
@@ -46,6 +46,10 @@ export interface RuntimeEnvironmentView {
      * Absent when Kody infers/authors the recipe automatically.
      */
     recipe?: {
+        followDefaultBranch?: boolean;
+        gitSource?: GitRecipeSource;
+        /** A tracked recipe has no setup snapshot yet. The empty string is not saved YAML. */
+        contentUnavailable?: boolean;
         content: string;
         files?: Array<{ path: string; content: string }>;
         updatedAt?: string;

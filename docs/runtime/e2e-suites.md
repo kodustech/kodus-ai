@@ -112,9 +112,9 @@ suite:
     areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }
 ```
 
-`suite.shards` is the customer's cost ceiling only when the customer committed the recipe in the repository. A recipe the environment
-booted (Kody's `authored` or Kodus's `inferred`, recorded on the setup) never sets it: the inference does not write it (a CI matrix
-entry is a runner, not a Runtime host) and a value found there is ignored, so the limit of the suite (`SUITE_LIMITS.shards`, 16) is the
+`suite.shards` is the customer's cost ceiling for a committed recipe or one explicitly submitted to Kodus.
+A generated recipe (`authored` or `inferred`) never sets it. The inference does not write it (a CI matrix
+entry is a runner, not a Runtime host) and a value found there is ignored, so the limit of the suite (`SUITE_LIMITS.shards`, 24) is the
 ceiling and the engine sizes the shards from the measured wall time (section 6). The worker (`suiteConfigOf`) and the product
 (`suiteOfRecipeAt`, one download token per shard) both apply `suiteShardCeiling` (`libs/runtime/protocol/recipe.ts`), so they agree.
 
@@ -133,7 +133,8 @@ Rules:
   block with `origin: inferred` like an inferred recipe; the user edits it in the recipe editor, and the web shows
   which keys were inferred. If nothing is certain the block is absent and the feature is off (no guess).
 - Suite changes on a PR's recipe never apply to that PR: the recipe is read from the default branch (S-52), as today.
-- **Where the block is read.** The recipe committed in the repository decides, a suite or none. With none committed, the
+- **Where the block is read.** An explicitly submitted suite booted at this commit takes precedence, including when tracking
+  the primary default branch YAML. Otherwise the first committed recipe decides, a suite or none. With none committed, the
   recipe the environment booted at the main commit decides the same way (Kody's or Kodus's, recorded on the setup;
   `suite-recipe.ts` `environmentRecipeAt`): the Runs already boot it, so a customer has e2e from the first pull
   request instead of after a commit of `.kodus/`. The command carries `suiteSource`, and the check says when the suite
@@ -243,6 +244,7 @@ The engine then splits them:
    8 min: a small suite is not spread over 3 hosts that each pay a PR build. The target is cut to 80% of the shard cap
    and, in Run mode, of the time left to the Run's deadline (`shardTargetMs`), so a plan never gives a shard more work
    than it may use; `suite.shards` (committed recipes only) stays the ceiling, and a suite that does not fit even there is the recipe's to widen. The pool headroom is also cut to the org's fair share of the pool (`PlacementSuiteDemand.fairShare`: the pool's `maxHosts` split between this org and the other orgs with open demand on it, less the org's own open demand outside this run, at least 1; alone on the pool, the whole pool), so one org's suites cannot hold every host while other orgs' Runs wait.
+   With measured startup, the dynamic queue tries smaller shard counts until every host can take a batch under the actual pull policy. Coverage takes one spec per pull.
 6. **A shard that boots late.** A shard's specs are `pending` until its command starts. A shard that has finished its own
    specs takes half of the pending specs (every other one, longest first) and runs them in its claim, which holds the PR
    build, while its cap and the Run's deadline leave time; the late shard then runs what is left, and when siblings took
@@ -272,8 +274,12 @@ fixed split but re-balances from the last timings. The engine takes the first tw
 - **A pull.** The first pass seeds the queue with every spec and starts one command per pull in each shard's claim. A pull
   is one statement: the head of the queue is locked `FOR UPDATE SKIP LOCKED` and updated to `claimed` only while it is still
   `queued`, so **concurrent pulls never hand one spec to two shards** (integration spec, 10 shards pulling 60 specs at once).
-  It takes specs until their estimates add up to 60 s (a long spec goes alone, short ones ride together so the runner's
-  start is paid once), at most 5. Cypress and Playwright still get explicit spec files, so nothing changes in the command.
+  It takes specs until their estimates add up to the pull's size (a long spec goes alone). With a measured shard start the size is
+  the shard's share of the run (`pullSize` in `queue.ts`), in two pulls: the first pull's start holds the app's boot, a later one
+  only the runner's (Cypress under runc about 10 s, dev 2026-12-11), and one pull per shard let a slow host hold half its share
+  while its siblings sat idle. The later start is measured (`:pull-start` in the spec stats); a share whose later start costs more
+  than a quarter of it, or under 2 min, is taken in one pull (at least 180 s). Without a shard start: 180 s, at most 8.
+  Cypress and Playwright still get explicit spec files, so nothing changes in the command.
 - **Until empty.** A shard pulls again when its batch ends. With nothing queued and claims still held by siblings it waits
   (5 s) and looks again: that is how a sibling's expired claim is picked up. A shard whose claim is still booting when the
   queue empties is not waited for (the rule of 6.6, kept).
@@ -281,6 +287,10 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   to `queued` (any shard's pull checks first), at most twice per spec (`attempts`); past that it is `abandoned` and the
   engine reports it `infra`, for the fresh host of 9.2 as before. A shard whose runner crashed twice or whose host was lost
   gives its unfinished specs back at once (no wait for the lease) and stops pulling: a host that failed is not trusted with the rest.
+- **A spec the runner left out.** A pull whose command ended on its own, on a host that reported its other specs, but with no
+  result read for one spec, sends that spec back to the queue (`release`, spending an attempt) and keeps pulling: a living shard
+  runs it in about a minute, where the fresh host of 9.2 took a boot and a build (dev 2026-12-11: one such spec held a green
+  run 6 min past its shards). Past its attempts it stays `not_run`, for the fresh host as before (`giveBackUnreported`).
 - **Unrun specs keep their planned shard.** A spec no shard ever held (none could start) is recorded on the shard the plan gave it (`spreadOnto`, by stored durations, else size), not on shard 0, so the stored plan keeps the spread the run asked for.
 - **The spec cap** (`suite.timeout.spec`, recipe only; absent means no cap). A pull of n specs may run at most n times the cap
   (`batchCapMs`). It counts only when the command itself timed out at that cap (`DetachedOutcome` `timeout`): a runner that
@@ -425,7 +435,9 @@ unit-tested; not proven live.
   line matching `^//\s*@<tag>\s+(\S+)\s*$` (one token; `// @tier critical extra` is no value). `areas.tag` reads every line
   matching `^//\s*@<tag>\s+(.+?)\s*$`, split on whitespace.
 - **Areas.** `areas.file` is JSON at the PR head, relative to the repository root: `{ "<area>": ["<glob>", ...] }`. An area is
-  touched when a changed file of the PR matches one of its globs. Glob dialect: `**` as a whole segment is one or more
+  touched when a changed file of the PR matches one of its globs. Use `"*": ["app/router/**", "app/start.*"]` for shared
+  paths. A match reaches every spec with an area tag, even an area absent from the map. The `areas.when` filter still applies.
+  The selection records `*` among the matched keys. Glob dialect: `**` as a whole segment is one or more
   characters across `/`, `*` is any run without `/`, `?` stays a regex `?`, everything else is literal.
 - **Selected.** A spec whose first `always.tag` value is `always.value`, or (when its first `areas.when.tag` value is
   `areas.when.value`, if `when` is set) one of whose area tags is a touched area.
@@ -438,6 +450,9 @@ unit-tested; not proven live.
 - **Fail safe.** No rule, changed files unknown (a cut diff), a platform without a tree or batched read, a failed read, a
   missing or invalid map, a spec past `PR_SELECTION_LIMITS` (knobs.md), or nothing selected: no `prSelection`, logged with
   the reason, and the worker selects as without one. Never fewer specs.
+- **Strict gate.** In CI and Run mode, a PR selection containing any spec absent from the worker listing fails the check
+  as `list_failed` before execution. An explicit retry may run only its named specs. This guards a missing spec file,
+  not individual test cases inside a spec. Unit-tested only.
 - **Check.** The title says it, within the 140 characters of a commit status (areas cut first): `Passed · 26 of 74 specs (PR
   selection: always @tier critical + areas billing)`; the summary's selection line says the same.
 
@@ -455,6 +470,14 @@ SpecResult { spec, tests: [{ title, status: passed|failed|skipped|pending, attem
   because the command comes from CI and may not have one. Mochawesome JSON is a second adapter. Merging is the engine's
   own: it never needs a merged HTML report; the per-shard results go straight into one table (so Playwright blob
   merging, `npx playwright merge-reports`, is optional: only for the user's download).
+- The engine polls while the runner is writing. It validates XML before accepting a JUnit result and checks
+  the size of each chunk when a report exceeds the transport limit. A malformed, empty or short read stays
+  eligible for the next poll on the same host. With `gate: strict`, a suite or document declaring more tests,
+  failures or errors than its test cases account for also stays pending. Nested suites contribute to their parent.
+  A strict report must account for every test case with a matching document total or counts on the suites.
+  A retried case that eventually passes can explain one failure or error in a header while keeping its passing status.
+  Missing counts leave the report pending for recovery. Counts that match but omit the same cases as the XML
+  cannot be detected from that report alone. Permissive mode still accepts reports without counts.
 - `errorSignature` = the first error line with numbers, hashes, ports and selectors-with-generated-ids replaced, cut at
   200 chars. It decides "the same failure on both sides" in section 9.
 - **Runner-level retries** (Cypress `retries`, Playwright `retries`): kept as `attempts`. A test that failed and then
@@ -590,6 +613,16 @@ Notes:
   its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
   so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
   is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
+  hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
+  its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
+  stay within both the mass-failure threshold and the re-run budget. Individual reports count toward this bound
+  before a batch ends. The normal diagnosis step joins these re-runs and the publication policy is unchanged.
+- In standalone CI with `ci_result: tests`, when there is no full baseline and main is the merge base, a spec
+  already quarantined as `pre_existing` can reuse evidence from completed runs in the same organization, repository,
+  environment and suite digest at that commit. Every observation must agree on one failing test and signature.
+  The PR must report that same single failure, with a title recorded in quarantine. Ambiguous titles, hook failures
+  and timeouts follow the normal re-run path. This shortcut cannot detect a pass on retry for that failure.
 - A test that passes on the PR re-run is `flaky` even if main also failed; the first-pass failure is not reproducible.
   Its flake counter goes up (section 9.6).
 - One PR re-run and one main re-run is the decided minimum. `suite.retries.main` (default 1) may be raised to 2 when the
@@ -638,6 +671,20 @@ and a failure after a source change may be a real regression ([sources](#16-sour
 
 ### 10.1 The GitHub check
 
+Standalone CI defaults to `suite.ci_result: classified`. Set `suite.ci_result: tests` when the check must fail on
+a failed test even if the same failure occurs on the base or passes on retry. This mode enables the strict gate for
+standalone CI. Quarantined tests still run and report results. Only the known assertion signature on the same test
+can be excepted; a new title or signature in the same spec blocks. The early check and final verdict use the quarantine
+in effect at run start. Changes made during diagnosis apply to later runs. Infrastructure failures still count.
+Proofs, baselines and shadows keep their configured behavior. See [quarantine-refinements.md](quarantine-refinements.md)
+for identity, policies, migration behavior and evidence.
+
+The worker requests a failed check as soon as all planned specs have reported and the stored results confirm a failure.
+The Runtime page gets the diagnosis after the re-runs. The worker never sends an early success. Incomplete evidence
+waits for recovery. If the broker rejects the early message, the regular final publication retries with the same
+idempotency key. Removing the field restores the classified verdict. The early publication path has local test coverage.
+Live delivery to GitHub still needs verification.
+
 `libs/runtime-publish` already publishes a Run's check with its own key (`CheckPublisher`, `checkNameOf`,
 `publish-environment.ts:41`; the commit `awaiting_approval check with its own key` shows a second key per head).
 The suite gets **its own check slot**: `Kody Runtime e2e (<environment>)`, on the PR head, opened `in_progress` when
@@ -675,6 +722,20 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
 - Proof Flows (the e2e suite) runs on its own lifecycle, in CI mode (10.3): on the PR's own events where the environment's
   `suiteCi` switch (or `API_RUNTIME_SUITE_CI`) is on, and when a person asks with `@kody proof --all`. It publishes only its own
   check (10.1) and is never cut by a Run ending. It stops on a new head or the PR closed (`SuiteCanceller`).
+- Select automatic events in Flows or the environment settings. A null `suiteCiEvents` keeps opening, reopening, ready for review and pushes.
+  To skip pushes and check again on approval, set `["opened","reopened","ready_for_review","approved"]`. Choose only `["approved"]`
+  to wait for a GitHub approval. The integration needs pull request review events. GitHub must confirm that a human owner,
+  member or collaborator approved the current head. Each event works independently.
+  With approval enabled, automatic requests share an ID per environment, PR, head and base, including after failure. A new base
+  allows another request on a selected event. Manual requests retain their own IDs.
+- By default the PR side uses the head. Set `suiteCiPolicy.merge` to true for the test merge of a mergeable GitHub PR.
+  The suite ID uses that exact merge SHA. The command carries `mergeSha` for checkout and `prSha` for cancellation and publication.
+  Recovery skips heads with an existing CI suite even when the base changes. If GitHub is still preparing the merge,
+  the queue retries the verified approval within its retry budget. A merge conflict skips dispatch. The original revision is also used for retries and shadows.
+- Set `suiteCiPolicy.workflow` to a base branch file such as `.github/workflows/dashboard.yml` to read `on.pull_request.paths`,
+  or set `suiteCiPolicy.paths` to an array of filenames, directories ending in `/**`, or patterns with one segment wildcard.
+  The include filter applies to automatic events including approval. Renames check both names. Unsupported syntax, an unreadable
+  workflow, an empty file listing or a partial diff leaves the suite eligible. The manual command bypasses this filter.
 - `@kody proof --all` asks for both at once: a Proof Run and a Proof Flows run on the same PR, started together, never
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
@@ -965,7 +1026,7 @@ Dashboards and events: `runtime.suite.run{mode,outcome}`, `runtime.suite.shard_m
     stored; the key is found server side), `GET /runtime/environments/:id/suite` (Settings) and `POST
     /runtime/environments/:id/suite/selection/resume`; the usage report gains `suite`. **Where each setting lives.** The recipe owns the
     command, the specs, the results, the shard ceiling (`suite.shards`) and the gate (`suite.gate`, D4): Settings shows them read-only with
-    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "run on every push as a CI check" is a product column
+    "Edit .kodus/workspace.yaml", never a control. The environment owns two switches: "Run Flows automatically" is a product column
     (`runtime_environments.suite_ci`, null follows `API_RUNTIME_SUITE_CI`), and "run only the specs the change reaches" is the Runtime's state
     (`runtime_suite_selection_state`, which the shadow check also writes): the product asks through `runtime.suite.selection_changed` on
     the control lane and never writes it; a brake the shadow check set shows as "paused" with Resume selection, a person's off as the

@@ -32,6 +32,7 @@ import { ORGANIZATION_PURGE_STORE, PgOrganizationPurgeStore } from '../shared/pe
 import { applyRetention, ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { HttpLlmGateway } from './agent/http-llm-gateway';
 import { HttpRecipeAuthorClient } from './agent/http-recipe-author';
+import { HttpRunRepoTokensClient } from './agent/http-run-repo-tokens';
 import { HttpSetupRepoTokensClient } from './agent/http-setup-repo-tokens';
 import { HttpRunPlanClient } from './agent/http-run-plan';
 import { WorkerRunPlanClient } from './agent/worker-plan-client';
@@ -274,10 +275,12 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                             capacityWaitMaxMs: config.capacityWaitMaxMs,
                             queueTimeoutMs: config.queueTimeoutMs,
                             exercisedLinesThresholdPercent: config.exercisedLinesThresholdPercent,
+                            // A Run whose source ticket expired while it waited for room asks the product for new tokens once per side.
+                            ...(config.llmGatewayUrl ? { runRepoTokens: new HttpRunRepoTokensClient(config.llmGatewayUrl, { secrets }) } : {}),
                             // Run mode: the same suite service, as a stage of the Run (docs/runtime/e2e-suites.md section 10.2).
                             suite: (factory) => {
                                 const runs = new PgSuiteRuns(pool);
-                                return new SuiteRunStage(buildSuiteService({ pool, deps: factory, setups, runs, amqp, maxHosts: config.suiteMaxHosts, baselineCadenceHours: config.suiteBaselineCadenceHours, sharedPrImage: config.suiteSharedPrImage, ...(store ? { evidence: store } : {}) }), runs);
+                                return new SuiteRunStage(buildSuiteService({ pool, deps: factory, setups, runs, amqp, maxHosts: config.suiteMaxHosts, baselineCadenceHours: config.suiteBaselineCadenceHours, sharedPrImage: config.suiteSharedPrImage, shortCypressBatches: config.suiteShortCypressBatches, ...(store ? { evidence: store } : {}) }), runs);
                             },
                         });
                     },
@@ -337,7 +340,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                     provide: SUITE_SERVICE,
                     inject: [RUNTIME_PG_POOL, RUN_DEPS_FACTORY, ENVIRONMENT_SETUP_STORE, SUITE_RUNS, AmqpConnection, EVIDENCE_STORE],
                     useFactory: (pool: Pool, deps: RunDependenciesFactory, setups: EnvironmentSetupStore, runs: PgSuiteRuns, amqp: AmqpConnection, evidence: EvidenceStore) =>
-                        buildSuiteService({ pool, deps, setups, runs, amqp, maxHosts: config.suiteMaxHosts, baselineCadenceHours: config.suiteBaselineCadenceHours, sharedPrImage: config.suiteSharedPrImage, evidence }),
+                        buildSuiteService({ pool, deps, setups, runs, amqp, maxHosts: config.suiteMaxHosts, baselineCadenceHours: config.suiteBaselineCadenceHours, sharedPrImage: config.suiteSharedPrImage, shortCypressBatches: config.suiteShortCypressBatches, evidence }),
                 },
                 { provide: ORGANIZATION_PURGE_STORE, inject: [RUNTIME_PG_POOL], useFactory: (pool: Pool) => new PgOrganizationPurgeStore(pool) },
                 { provide: CLAIM_RELEASER, inject: [HUB_CLIENT], useFactory: (hub: HubClient) => new HubClaimReleaser(hub) },

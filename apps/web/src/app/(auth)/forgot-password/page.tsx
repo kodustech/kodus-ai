@@ -35,7 +35,18 @@ export default function ForgotPasswordPage() {
 
     const onSubmit = form.handleSubmit(async (data) => {
         try {
-            await sendForgotPasswordMail(data.email);
+            const { emailDeliveryConfigured } = await sendForgotPasswordMail(
+                data.email,
+            );
+            if (!emailDeliveryConfigured) {
+                toast({
+                    title: "No email sent",
+                    description:
+                        "Email is not set up on this install. Ask your administrator to help you get back into your account.",
+                    variant: "danger",
+                });
+                return;
+            }
             router.push("/forgot-password/email-sent");
         } catch (error) {
             toast({

@@ -23,7 +23,7 @@ export function environmentRecipeAt(setup: SuiteSetup, sha: string): string | un
 
 /**
  * The e2e suite the environment's recipe declares at `sha`, as far as the product needs it to mint the right number of download
- * tokens: the shard ceiling (the recipe's `shards` only for a committed recipe, the limit of the suite for an environment one), and whether a baseline is asked for. Undefined when the recipe at that commit declares no suite (or
+ * tokens: the shard ceiling (the recipe's `shards` for committed and submitted recipes, the suite limit for generated ones), and whether a baseline is asked for. Undefined when the recipe at that commit declares no suite (or
  * none can be read), so nothing is minted for a suite that cannot run. See suiteSourceAt for source precedence.
  */
 export async function suiteOfRecipeAt(
@@ -36,7 +36,7 @@ export async function suiteOfRecipeAt(
     const suite = found?.suite;
     return suite && found
         ? {
-              shards: suiteShardCeiling(suite.shards, found.source === 'repository'),
+              shards: suiteShardCeiling(suite.shards, found.source === 'repository' || setup?.recipe?.origin === 'submitted'),
               baseline: suite.baseline,
               specs: suite.specs,
               ...(suite.cwd !== undefined ? { cwd: suite.cwd } : {}),

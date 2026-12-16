@@ -51,6 +51,7 @@ export class GetIntegrationConfigsByIntegrationCategoryUseCase implements IUseCa
                     organizationAndTeamData,
                     params.connectionId,
                     params.readableConnectionIds,
+                    params.repositoryList,
                 );
             }
 
@@ -100,6 +101,7 @@ export class GetIntegrationConfigsByIntegrationCategoryUseCase implements IUseCa
         organizationAndTeamData: { organizationId: string; teamId: string },
         connectionId?: string,
         readableConnectionIds?: string[],
+        repositoryList = false,
     ) {
         const scope = {
             organization: { uuid: organizationAndTeamData.organizationId },
@@ -151,7 +153,14 @@ export class GetIntegrationConfigsByIntegrationCategoryUseCase implements IUseCa
                 ) {
                     const tagged = config.configValue.map(
                         (repository: Record<string, unknown>) => ({
-                            ...repository,
+                            ...(repositoryList
+                                ? {
+                                      id: repository.id,
+                                      name: repository.name,
+                                      organizationName:
+                                          repository.organizationName,
+                                  }
+                                : repository),
                             connectionId: connection.uuid,
                         }),
                     );
@@ -159,7 +168,7 @@ export class GetIntegrationConfigsByIntegrationCategoryUseCase implements IUseCa
                         ...((byKey.get(config.configKey) as unknown[]) ?? []),
                         ...tagged,
                     ]);
-                } else if (!byKey.has(config.configKey)) {
+                } else if (!repositoryList && !byKey.has(config.configKey)) {
                     byKey.set(config.configKey, config.configValue);
                 }
             }

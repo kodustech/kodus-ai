@@ -19,15 +19,6 @@ import {
 import NextLink from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-    Command,
-    CommandEmpty,
-    CommandGroup,
-    CommandInput,
-    CommandItem,
-    CommandList,
-    CommandSeparator,
-} from "@components/ui/command";
-import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -51,7 +42,7 @@ import {
 } from "@components/ui/tooltip";
 import {
     directoryScopeLabel,
-    useCodeReviewScopes,
+    useCodeReviewScopesQuery,
 } from "@services/parameters/use-code-review-scopes";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -61,7 +52,6 @@ import {
     BookOpenCheckIcon,
     Building2Icon,
     ChartColumnIcon,
-    CheckIcon,
     ChevronRightIcon,
     ChevronsUpDownIcon,
     CogIcon,
@@ -98,9 +88,7 @@ import {
     hasUnsavedChanges,
     triggerNavigationBlock,
 } from "src/core/utils/navigation-guard";
-import { isEnterprisePlan } from "src/features/ee/byok/_utils";
 import { useFeatureGates } from "src/features/ee/subscription/_hooks/use-feature-gates";
-import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
 
 import { CommandPalette } from "../navbar/_components/command-palette";
 import { GithubStars } from "../navbar/_components/github-stars";
@@ -109,6 +97,7 @@ import { UserNav } from "../navbar/_components/user-nav";
 import { useMainNavItems } from "../navbar/use-main-nav-items";
 import { SIDEBAR_COLLAPSED_COOKIE } from "./collapsed-cookie";
 import { SidebarPlanStatus } from "./plan-status";
+import { ScopeList } from "./scope-list";
 import { useScopeTools, type ScopeTarget } from "./scope-tools";
 
 /**
@@ -876,7 +865,12 @@ const ScopeSelector = ({
     const router = useRouter();
     const collapsed = useRail();
     const [open, setOpen] = useState(false);
-    const scopes = useCodeReviewScopes();
+    // A closed Global selector needs neither the catalog nor its menu rows.
+    const {
+        data: scopes,
+        isLoading,
+        isError,
+    } = useCodeReviewScopesQuery(open || scope.repositoryId !== "global");
     // Only while a settings page lends them: adding a directory scope
     // and counting overrides need the full config those pages
     // load.
@@ -894,19 +888,18 @@ const ScopeSelector = ({
     );
 
     // A repository that inherits Global is still an editable settings scope.
-    const repositories = useMemo(
-        () =>
-            [...scopes].sort((a, b) =>
-                (a.name ?? "").localeCompare(b.name ?? "", undefined, {
-                    sensitivity: "base",
-                }),
-            ),
-        [scopes],
-    );
+    const repositories = useMemo(() => {
+        if (!open || !scopes) return [];
+        const { compare } = new Intl.Collator(undefined, {
+            sensitivity: "base",
+        });
+        return [...scopes].sort((a, b) => compare(a.name ?? "", b.name ?? ""));
+    }, [open, scopes]);
 
-    const repository = repositories.find(
-        (item) => item.id === scope.repositoryId,
-    );
+    const repository =
+        scope.repositoryId === "global"
+            ? undefined
+            : scopes?.find((item) => item.id === scope.repositoryId);
     const directory = repository?.directories.find(
         (item) => item.id === scope.directoryId,
     );
@@ -1001,83 +994,18 @@ const ScopeSelector = ({
                 align="start"
                 side="right"
                 className="max-h-none w-[22rem] overflow-visible p-0">
-                <Command>
-                    <CommandInput placeholder="Search repositories and directories…" />
-                    <CommandList>
-                        <CommandEmpty>No repository matches.</CommandEmpty>
-                        <CommandGroup heading="Scope">
-                            <ScopeItem
-                                value="global"
-                                icon={GlobeIcon}
-                                label="Global"
-                                sublabel="applies to every repository"
-                                count={countFor({ repositoryId: "global" })}
-                                selected={isCurrent({ repositoryId: "global" })}
-                                onSelect={() =>
-                                    goToScope({ repositoryId: "global" })
-                                }
-                            />
-                        </CommandGroup>
-                        <CommandGroup heading="Repositories">
-                            {repositories.map((item) => (
-                                <div key={item.id}>
-                                    <ScopeItem
-                                        value={`repo-${item.id}`}
-                                        keywords={[item.name]}
-                                        icon={FolderIcon}
-                                        label={item.name}
-                                        sublabel={
-                                            item.isSelected
-                                                ? undefined
-                                                : "Inherits Global"
-                                        }
-                                        count={countFor({
-                                            repositoryId: item.id,
-                                        })}
-                                        selected={isCurrent({
-                                            repositoryId: item.id,
-                                        })}
-                                        onSelect={() =>
-                                            goToScope({
-                                                repositoryId: item.id,
-                                            })
-                                        }
-                                    />
-                                    {item.directories.map((dir) => (
-                                        <ScopeItem
-                                            key={dir.id}
-                                            value={`dir-${dir.id}`}
-                                            keywords={[
-                                                item.name,
-                                                ...(dir.paths ?? []),
-                                            ]}
-                                            icon={FolderTreeIcon}
-                                            label={item.name}
-                                            sublabel={directoryScopeLabel(dir)}
-                                            indent
-                                            count={countFor({
-                                                repositoryId: item.id,
-                                                directoryId: dir.id,
-                                            })}
-                                            selected={isCurrent({
-                                                repositoryId: item.id,
-                                                directoryId: dir.id,
-                                            })}
-                                            onSelect={() =>
-                                                goToScope({
-                                                    repositoryId: item.id,
-                                                    directoryId: dir.id,
-                                                })
-                                            }
-                                        />
-                                    ))}
-                                </div>
-                            ))}
-                        </CommandGroup>
-                    </CommandList>
+                <div className="bg-card-lv2 text-text-primary flex flex-col overflow-hidden rounded-xl">
+                    <ScopeList
+                        repositories={repositories}
+                        isLoading={isLoading}
+                        isError={isError && !scopes}
+                        countFor={countFor}
+                        isCurrent={isCurrent}
+                        onSelect={goToScope}
+                    />
                     {(addDirectory || canReadRepositories) && (
                         <>
-                            <CommandSeparator className="bg-card-lv3" />
+                            <div className="bg-card-lv3 h-px" />
                             <div className="p-1">
                                 {addDirectory && (
                                     <button
@@ -1109,67 +1037,15 @@ const ScopeSelector = ({
                             </div>
                         </>
                     )}
-                </Command>
+                </div>
             </PopoverContent>
         </Popover>
     );
 };
 
-const ScopeItem = ({
-    value,
-    keywords,
-    icon: Icon,
-    label,
-    sublabel,
-    indent,
-    count,
-    selected,
-    onSelect,
-}: {
-    value: string;
-    keywords?: string[];
-    icon: LucideIcon;
-    label: string;
-    sublabel?: string;
-    indent?: boolean;
-    count?: React.ReactNode;
-    selected: boolean;
-    onSelect: () => void;
-}) => (
-    <CommandItem
-        value={value}
-        keywords={keywords}
-        onSelect={onSelect}
-        aria-current={selected ? "true" : undefined}
-        className={cn("min-h-8 gap-2 py-1.5 text-[13px]", indent && "pl-8")}>
-        <Icon className="text-text-tertiary size-4 shrink-0" aria-hidden />
-        <span className="flex min-w-0 flex-1 items-baseline gap-2">
-            {/* The 70% cap only makes room for a path beside it. */}
-            <span
-                title={label}
-                className={cn("truncate", sublabel && "max-w-[70%] shrink-0")}>
-                {middleEllipsis(label, sublabel ? 24 : 40)}
-            </span>
-            {sublabel && (
-                <span className="text-text-tertiary min-w-0 truncate font-mono text-[11px]">
-                    {sublabel}
-                </span>
-            )}
-        </span>
-        {count}
-        {selected && (
-            <CheckIcon
-                className="text-primary-light size-4 shrink-0"
-                aria-hidden
-            />
-        )}
-    </CommandItem>
-);
-
 const OrganizationGroup = () => {
     const featureFlags = useFeatureFlags();
     const pathname = usePathname();
-    const { license } = useSubscriptionContext();
     const gates = useFeatureGates();
     const canEditOrg = usePermission(
         Action.Update,
@@ -1187,9 +1063,7 @@ const OrganizationGroup = () => {
     );
     // Same rule as the organization sub-sidebar: listed on every plan, the
     // page shows the locked preview.
-    const ssoLocked = !(
-        isEnterprisePlan(license) || license.subscriptionStatus === "trial"
-    );
+    const ssoLocked = !gates.sso;
 
     const items: Array<{
         href: string;

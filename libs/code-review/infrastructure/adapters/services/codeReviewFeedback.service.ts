@@ -56,6 +56,13 @@ export class CodeReviewFeedbackService implements ICodeReviewFeedbackService {
         );
     }
 
+    findReactionCounts(organizationId: string, suggestionIds: string[]) {
+        return this.codeReviewFeedbackRepository.findReactionCounts(
+            organizationId,
+            suggestionIds,
+        );
+    }
+
     getByOrganizationId(
         organizationId: string,
     ): Promise<CodeReviewFeedbackEntity[]> {

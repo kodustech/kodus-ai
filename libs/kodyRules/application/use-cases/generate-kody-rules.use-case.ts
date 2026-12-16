@@ -26,6 +26,7 @@ import {
 } from '@libs/code-review/infrastructure/adapters/services/commentAnalysis.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { resolveKodyRulesModelPolicy } from '@libs/kodyRules/application/services/kody-rules-model-policy';
+import { LLM_TASK } from '@libs/llm/byok-config';
 import { generateDateFilter } from '@libs/common/utils/transforms/date';
 import { IntegrationConfigKey, ParametersKey } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -147,6 +148,10 @@ export function countSubstantiveComments(entry: {
     ).length;
 }
 
+export interface GenerateKodyRulesOptions {
+    onlyWhereLearningEnabled?: boolean;
+}
+
 @Injectable()
 export class GenerateKodyRulesUseCase {
     private readonly logger = createLogger(GenerateKodyRulesUseCase.name);
@@ -200,7 +205,17 @@ export class GenerateKodyRulesUseCase {
         }
     }
 
-    async execute(body: GenerateKodyRulesDTO, organizationId: string) {
+    /**
+     * `onlyWhereLearningEnabled` keeps only the repositories whose
+     * `kodyRulesGeneratorEnabled` resolves on, for callers that run without
+     * asking (onboarding). The cron and the manual endpoint pick their
+     * repositories themselves.
+     */
+    async execute(
+        body: GenerateKodyRulesDTO,
+        organizationId: string,
+        options: GenerateKodyRulesOptions = {},
+    ) {
         let platformConfig: ParametersEntity<ParametersKey.PLATFORM_CONFIGS>;
         let organizationAndTeamData: OrganizationAndTeamData;
 
@@ -235,6 +250,26 @@ export class GenerateKodyRulesUseCase {
                 modelOverride: modelPolicy.modelOverride,
             };
 
+            this.logger.log({
+                message: 'Kody Rules learning model resolved',
+                context: GenerateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId,
+                    teamId,
+                    task: LLM_TASK.ruleGeneration,
+                    source: modelPolicy.byokConfig
+                        ? 'byok'
+                        : modelPolicy.modelOverride
+                          ? 'trial'
+                          : 'env',
+                    provider: modelPolicy.byokConfig?.provider,
+                    model:
+                        modelPolicy.byokConfig?.model ??
+                        modelPolicy.modelOverride,
+                    byokModelId: modelPolicy.byokConfig?.byokModelId,
+                },
+            });
+
             const dateFilter = generateDateFilter({ months, weeks, days });
 
             const repositories = await this.getRepositories(
@@ -262,6 +297,28 @@ export class GenerateKodyRulesUseCase {
                     message: 'No repositories found after filtering',
                     context: GenerateKodyRulesUseCase.name,
                     metadata: { body, organizationAndTeamData },
+                });
+                return [];
+            }
+
+            const repositoriesToLearn = options.onlyWhereLearningEnabled
+                ? await this.keepRepositoriesWithLearningOn(
+                      organizationAndTeamData,
+                      filteredRepositories,
+                  )
+                : filteredRepositories;
+
+            if (repositoriesToLearn.length === 0) {
+                this.logger.log({
+                    message:
+                        'Kody Rules generation skipped: learning is off for every repository',
+                    context: GenerateKodyRulesUseCase.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryIds: filteredRepositories.map(
+                            (repo) => repo.id,
+                        ),
+                    },
                 });
                 return [];
             }
@@ -329,7 +386,7 @@ export class GenerateKodyRulesUseCase {
                     organizationAndTeamData,
                 );
 
-            for (const repository of filteredRepositories) {
+            for (const repository of repositoriesToLearn) {
                 // Preferred path: ask the provider for the repo's recent
                 // comments directly, newest first, and stop once we have
                 // enough. Bounded by the sample we want rather than by how
@@ -892,6 +949,22 @@ export class GenerateKodyRulesUseCase {
         });
 
         return [];
+    }
+
+    private async keepRepositoriesWithLearningOn<T extends { id: string }>(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositories: T[],
+    ): Promise<T[]> {
+        const codeReviewConfig = await this.parametersService.findByKey(
+            ParametersKey.CODE_REVIEW_CONFIG,
+            organizationAndTeamData,
+        );
+        const resolveSettings = createKodyLearningSettingsResolver(
+            codeReviewConfig?.configValue,
+        );
+        return repositories.filter(
+            (repo) => resolveSettings(repo.id).kodyRulesGeneratorEnabled,
+        );
     }
 
     /**

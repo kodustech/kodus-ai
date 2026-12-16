@@ -232,3 +232,64 @@ describe('CreateSandboxStage when the Git host refused the shared network', () =
         expect(out.sandboxUnavailableDetail).toBeUndefined();
     });
 });
+
+describe('CreateSandboxStage records why the review has no sandbox (#2947)', () => {
+    const exitError = (stderr: string) =>
+        Object.assign(new Error('exit status 128'), { stderr });
+
+    it('says the Git host refused Kodus when it refused the shared network', async () => {
+        const { stage, context, leaseManager } = build({ sandboxType: 'e2b' });
+        leaseManager.acquire.mockRejectedValueOnce(
+            new FixedEgressIpUnavailableError('ip_allow_list', 'turned_off'),
+        );
+        const out = await stage.execute(context);
+        expect(out.sandboxUnavailableCause).toBe('git_host_blocked');
+    });
+
+    it.each([
+        "fatal: could not read Username for 'https://git.example/acme/app.git': No such device or address",
+        "remote: TF401019: The Git repository with name or identifier app does not exist or you do not have permissions for the operation you are attempting.\nfatal: repository 'https://dev.azure.com/acme/project/_git/app/' not found",
+    ])(
+        'says the host refused the credentials, in words the team can act on: %s',
+        async (stderr) => {
+            const { stage, context, leaseManager } = build({
+                sandboxType: 'e2b',
+            });
+            leaseManager.acquire.mockRejectedValueOnce(exitError(stderr));
+            const out = await stage.execute(context);
+            expect(out.sandboxHandle).toBeUndefined();
+            expect(out.sandboxUnavailableCause).toBe('repository_access');
+            expect(out.sandboxUnavailableDetail).toContain(
+                'can read this repository',
+            );
+        },
+    );
+
+    it("keeps the host's own words out of what the team sees: no URL, owner or user name", async () => {
+        const { stage, context, leaseManager } = build({ sandboxType: 'e2b' });
+        leaseManager.acquire.mockRejectedValueOnce(
+            exitError(
+                "remote: Repository not found.\nfatal: could not read Username for 'https://jdoe-bot@git.example/acme-corp/billing.git': No such device or address",
+            ),
+        );
+        const out = await stage.execute(context);
+        expect(out.sandboxUnavailableCause).toBe('repository_access');
+        for (const leaked of ['git.example', 'acme-corp', 'billing', 'jdoe']) {
+            expect(out.sandboxUnavailableDetail).not.toContain(leaked);
+        }
+    });
+
+    it('records no cause for a ref the host no longer has, or an outage', async () => {
+        for (const err of [
+            exitError("fatal: couldn't find remote ref refs/pull/7/head"),
+            new Error('e2b down'),
+        ]) {
+            const { stage, context, leaseManager } = build({
+                sandboxType: 'e2b',
+            });
+            leaseManager.acquire.mockRejectedValueOnce(err);
+            const out = await stage.execute(context);
+            expect(out.sandboxUnavailableCause).toBeUndefined();
+        }
+    });
+});

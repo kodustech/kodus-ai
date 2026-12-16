@@ -29,6 +29,38 @@ describe('InitialCommentStage GitLab status note reuse (#1721)', () => {
             lastExecution,
         } as CodeReviewPipelineContext);
 
+    it("logs where the previous comment is, never the run's eligibility text", async () => {
+        const log = jest
+            .spyOn((stage as any).logger, 'log')
+            .mockImplementation(() => undefined);
+        const context = {
+            organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
+            pullRequest: { number: 42 },
+            repository: { id: 'repo-1', name: 'repo' },
+            changedFiles: [],
+            platformType: PlatformType.GITHUB,
+            lastExecution: {
+                commentId: 5,
+                lastAnalyzedCommit: 'abc',
+                approvalPolicyEligibility: {
+                    k: { status: 'unavailable', rationale: 'MODEL-TEXT' },
+                },
+            },
+        } as unknown as CodeReviewPipelineContext;
+        (stage as any).commentManagerService.minimizeLastReviewComment =
+            jest.fn();
+
+        await (stage as any).executeStage(context);
+
+        expect(log).toHaveBeenCalledTimes(1);
+        expect((log.mock.calls[0][0] as any).metadata.lastExecution).toEqual({
+            commentId: 5,
+            lastAnalyzedCommit: 'abc',
+        });
+        expect(JSON.stringify(log.mock.calls)).not.toContain('MODEL-TEXT');
+        log.mockRestore();
+    });
+
     it('reuses a numeric plain note from the preceding review', async () => {
         const result = await run({ commentId: 11, noteId: 11 });
 

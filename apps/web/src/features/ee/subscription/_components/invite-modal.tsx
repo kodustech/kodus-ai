@@ -41,6 +41,7 @@ interface InviteResult {
     status: string;
     uuid?: string;
     message: string;
+    emailDeliveryConfigured?: boolean;
 }
 
 interface InviteResponse {
@@ -146,6 +147,11 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                         const successEmails = successResults.map(
                             (r) => r.email,
                         );
+                        // An install without email sends no invitation: the
+                        // admin shares the link from the member list.
+                        const noEmailSent = successResults.some(
+                            (r) => r.emailDeliveryConfigured === false,
+                        );
                         const registeredEmails = errorResults
                             .filter(
                                 (r) =>
@@ -153,6 +159,12 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                                     "user_already_registered_in_other_organization",
                             )
                             .map((r) => r.email);
+                        // Any other refusal carries its own reason.
+                        const otherRefusals = errorResults.filter(
+                            (r) =>
+                                r.status !==
+                                "user_already_registered_in_other_organization",
+                        );
 
                         if (allMessages.length > 0) {
                             toast({
@@ -166,11 +178,21 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                                                     <Check className="h-4 w-4" />
                                                     <span>
                                                         <strong>
-                                                            Invite sent
-                                                            successfully
+                                                            {noEmailSent
+                                                                ? "Invited, no email sent"
+                                                                : "Invite sent successfully"}
                                                         </strong>
                                                     </span>
                                                 </div>
+                                                {noEmailSent && (
+                                                    <p className="text-sm">
+                                                        Email is not set up on
+                                                        this install. Use “Copy
+                                                        invite link” in the
+                                                        member list to share
+                                                        each invitation.
+                                                    </p>
+                                                )}
                                                 <ul className="ml-5 list-disc">
                                                     {successEmails.map(
                                                         (email) => (
@@ -207,6 +229,29 @@ export const InviteModal = ({ teamId }: { teamId: string }) => {
                                                             </li>
                                                         ),
                                                     )}
+                                                </ul>
+                                            </div>
+                                        )}
+
+                                        {otherRefusals.length > 0 && (
+                                            <div>
+                                                <div className="flex items-center gap-1">
+                                                    <X className="h-4 w-4" />
+                                                    <span>
+                                                        <strong>
+                                                            Not invited
+                                                        </strong>
+                                                    </span>
+                                                </div>
+                                                <ul className="ml-5 list-disc">
+                                                    {otherRefusals.map((r) => (
+                                                        <li
+                                                            key={r.email}
+                                                            className="text-sm">
+                                                            {r.email}:{" "}
+                                                            {r.message}
+                                                        </li>
+                                                    ))}
                                                 </ul>
                                             </div>
                                         )}

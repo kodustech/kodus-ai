@@ -32,7 +32,14 @@ import { GetRuntimeEnvironmentSuiteUseCase, ResumeSuiteSelectionUseCase } from '
 
 import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
 import {
-    CreateFlowDto, UpdateFlowDto, VersionedFlowDto, SetFlowSpecsDto, ToggleSuiteSpecDto,
+    CreateFlowDto,
+    UpdateFlowDto,
+    VersionedFlowDto,
+    SetFlowSpecsDto,
+    ToggleSuiteSpecDto,
+    ToggleSuiteTestDto,
+    SetSuiteTestPolicyDto,
+    SetSuiteQuarantinePolicyDto,
     AddEnvironmentRepositoryDto,
     ApplyBlockerFixDto,
     CreateRuntimeEnvironmentDto,
@@ -153,7 +160,7 @@ export class RuntimeEnvironmentsController {
     @CheckPolicies(checkPermissions({ action: Action.Update, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({
         summary: 'Save environment recipe',
-        description: 'Validates and saves the environment recipe YAML directly in Kodus DB and triggers a rebuild unless rebuild is false.',
+        description: 'Validate a Cloud recipe or Git source. Set validateOnly to skip persistence and setup. Saving requests setup unless rebuild is false.',
     })
     updateRecipe(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentRecipeDto) {
         return this.updateEnvironmentRecipeUseCase.execute({
@@ -161,6 +168,9 @@ export class RuntimeEnvironmentsController {
             environmentId: id,
             content: body.content,
             files: body.files,
+            followDefaultBranch: body.followDefaultBranch,
+            gitSource: body.gitSource,
+            validateOnly: body.validateOnly,
             rebuild: body.rebuild,
         });
     }
@@ -243,12 +253,12 @@ export class RuntimeEnvironmentsController {
     @CheckPolicies(checkPermissions({ action: Action.Manage, resource: ResourceType.RuntimeEnvironment }))
     @ApiOperation({
         summary: 'Update environment settings',
-        description: "The diagnostic hold (a failed default-branch setup kept alive until its hard TTL, never a PR), the machine size (a preset, null for the cell's default), what a PR from a fork does (skip, require_approval, run) and the warm pool size (up to the plan's ceiling, null for its default). The e2e suite: suiteCi (run on every push as a CI check; null follows the deployment's default) and suiteSelection (run only the specs the change reaches; the Runtime applies it).",
+        description: "The diagnostic hold (a failed default-branch setup kept alive until its hard TTL, never a PR), the machine size (a preset, null for the cell's default), what a PR from a fork does (skip, require_approval, run) and the warm pool size (up to the plan's ceiling, null for its default). The e2e suite: suiteCi (enable automatic checks on suiteCiEvents, defaulting to open, reopen, ready and push; null follows the deployment's default) and suiteSelection (run only the specs the change reaches; the Runtime applies it).",
     })
     updateEnvironmentSettings(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentSettingsDto) {
         // Only the fields sent: an absent field is left as it is, a null pool size is the plan's default.
         // The validated DTO carries every declared field, undefined when not sent: those are absent.
-        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
         return this.updateEnvironmentSettingsUseCase.execute({ user: req.user, environmentId: id, body: fields });
     }
 
@@ -461,5 +471,62 @@ export class RuntimeEnvironmentsController {
         @Body() body: ToggleSuiteSpecDto,
     ) {
         return this.catalog.change(req.user, id, 'toggle', { ...body });
+    }
+    @Get(':id/suite/quarantine-policy')
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.RuntimeEnvironment,
+}),
+    )
+    getSuiteQuarantinePolicy(@Req() req: UserRequest, @Param('id') id: string) {
+        return this.catalog.list(req.user, id, 'policy', {});
+}
+    @Put(':id/suite/quarantine-policy')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    setSuiteQuarantinePolicy(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: SetSuiteQuarantinePolicyDto,
+    ) {
+        return this.catalog.change(req.user, id, 'quarantinePolicy', {
+            ...body,
+        });
+    }
+    @Post(':id/suite/tests/quarantine')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    toggleSuiteTestQuarantine(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: ToggleSuiteTestDto,
+    ) {
+        return this.catalog.change(req.user, id, 'toggleTest', { ...body });
+    }
+    @Put(':id/suite/tests/policy')
+    @HttpCode(202)
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Manage,
+            resource: ResourceType.RuntimeEnvironment,
+        }),
+    )
+    setSuiteTestPolicy(
+        @Req() req: UserRequest,
+        @Param('id') id: string,
+        @Body() body: SetSuiteTestPolicyDto,
+    ) {
+        return this.catalog.change(req.user, id, 'testPolicy', { ...body });
     }
 }

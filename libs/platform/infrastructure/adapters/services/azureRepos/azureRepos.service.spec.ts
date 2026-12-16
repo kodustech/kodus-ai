@@ -15,7 +15,9 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
  */
 describe('AzureReposService.getPullRequestByNumber — body/description normalization (issue #1045)', () => {
     let service: AzureReposService;
-    let azureReposRequestHelper: { getPullRequestDetails: jest.Mock };
+    let azureReposRequestHelper: {
+        getPullRequestDetails: jest.Mock;
+    };
 
     const stubRepository = {
         id: 'repo-uuid-123',
@@ -164,6 +166,47 @@ describe('AzureReposService.getPullRequestByNumber — body/description normaliz
         expect(result?.base?.sha).toBe('target-commit');
         // The ref keeps its existing shape (the `refs/heads/` prefix stripped).
         expect(result?.head?.ref).toBe('feature/anchors');
+    });
+
+    it('keeps the PR snapshot usable when Azure labels are unavailable', async () => {
+        const details = {
+            pullRequestId: 248,
+            title: 'Change',
+            repository: stubRepository,
+        };
+        azureReposRequestHelper.getPullRequestDetails
+            .mockResolvedValueOnce(details)
+            .mockResolvedValueOnce({ ...details, agentLabels: ['bug'] })
+            .mockResolvedValueOnce(details);
+        const params = {
+            organizationAndTeamData: stubOrg,
+            repository: stubRepository,
+            prNumber: 248,
+        };
+        const approval = await service.getPullRequest({
+            ...params,
+            includeLabels: true,
+        });
+        expect(approval?.labels).toBeUndefined();
+        const request = {
+            orgName: 'fake-org',
+            token: 'fake-token',
+            projectId: stubRepository.project.id,
+            repositoryId: stubRepository.id,
+            prId: 248,
+        };
+        const agentRequest = { ...params, includeAgentLabels: true };
+        const labeled = await service.getPullRequest(agentRequest);
+        expect(labeled?.labels).toEqual(['bug']);
+        expect(
+            azureReposRequestHelper.getPullRequestDetails.mock.calls,
+        ).toStrictEqual([
+            [request],
+            [{ ...request, includeAgentLabels: true }],
+        ]);
+        const snapshot = await service.getPullRequest(agentRequest);
+        expect(snapshot?.title).toBe('Change');
+        expect(snapshot?.labels).toBeUndefined();
     });
 
     it('normalizes a missing source commit to an empty sha, not an invented one', async () => {

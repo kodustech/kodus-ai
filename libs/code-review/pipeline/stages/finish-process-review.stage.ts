@@ -1,5 +1,9 @@
 import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
-import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
+import {
+    REVIEW_FINDINGS_UNVERIFIED,
+    deliveredReviewFindingsHoldReason,
+} from '@libs/code-review/domain/approval/verify-delivered-review-findings';
+import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import {
     PULL_REQUESTS_SERVICE_TOKEN,
     IPullRequestsService,
@@ -9,7 +13,12 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { BasePipelineStage } from '@libs/core/infrastructure/pipeline/abstracts/base-stage.abstract';
 import { StageVisibility } from '@libs/core/infrastructure/pipeline/enums/stage-visibility.enum';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import {
+    AUTOMATION_EXECUTION_SERVICE_TOKEN,
+    IAutomationExecutionService,
+} from '@libs/automation/domain/automationExecution/contracts/automation-execution.service';
+import { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -37,6 +46,10 @@ import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
+import {
+    currentApprovalDecision,
+    newestDecidedRun,
+} from '@libs/code-review/domain/approval/pr-decision-view';
 import { Inject } from '@nestjs/common';
 
 type ApprovalAttempt = {
@@ -62,8 +75,106 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         private readonly ownChangeRequest: OwnChangeRequestService,
         @Inject(PULL_REQUESTS_SERVICE_TOKEN)
         private readonly pullRequests?: IPullRequestsService,
+        @Optional()
+        @Inject(AUTOMATION_EXECUTION_SERVICE_TOKEN)
+        private readonly executions?: IAutomationExecutionService,
     ) {
         super();
+    }
+
+    /**
+     * Kody's own earlier decision on this PR was an approval, so its comment
+     * says approved and the approval on the PR is the one it made. An approval
+     * that a person gave, or that outlived a later hold note, is not Kody's to
+     * claim.
+     *
+     * `'standing'`: the newest decision was an out-of-scope run that left
+     * Kody's approval on the PR (`approvalStands`). The approval is still
+     * Kody's, but the comment now says "held", so the caller brings it back.
+     *
+     * The decision is the newest finished run's that recorded one, whatever its
+     * status: a partial run approves and edits the note too, while
+     * `lastExecution` is only the newest SUCCESS. A skipped run with no decision
+     * is passed over. Falls back to `lastExecution` when the lookup fails.
+     */
+    private async previousApproval(
+        context: CodeReviewPipelineContext,
+    ): Promise<'approved' | 'standing' | undefined> {
+        const kindOf = (data: Record<string, any> | null | undefined) => {
+            const decision = currentApprovalDecision(data);
+            if (decision?.approvalStands === true) return 'standing' as const;
+            return decision?.kind === 'approve'
+                ? ('approved' as const)
+                : undefined;
+        };
+        const fromLastExecution = () =>
+            kindOf(context.pipelineMetadata?.lastExecution);
+        if (!this.executions) return fromLastExecution();
+        try {
+            const { data } =
+                await this.executions.findPullRequestExecutionsByOrganizationAndTeam(
+                    {
+                        organizationAndTeamData: {
+                            organizationId:
+                                context.organizationAndTeamData.organizationId,
+                            teamId: context.organizationAndTeamData.teamId,
+                        },
+                        repositoryIds: [context.repository.id],
+                        automationType: AutomationType.AUTOMATION_CODE_REVIEW,
+                        pullRequestNumber: context.pullRequest.number,
+                        order: 'DESC',
+                        skip: 0,
+                        take: 10,
+                    },
+                );
+            const previous = newestDecidedRun(data);
+            return previous
+                ? kindOf(previous.dataExecution)
+                : fromLastExecution();
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read the previous approval decision; using the last successful run',
+                context: this.stageName,
+                error,
+            });
+            return fromLastExecution();
+        }
+    }
+
+    /**
+     * An out-of-scope run under named policies does not dismiss the approval
+     * on the PR. When that approval is Kody's (the run before approved or kept
+     * it), the decision says so, so a later review that finds the approval
+     * still there knows it is Kody's and not a person's.
+     */
+    private async markStandingApproval(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        try {
+            if (!(await this.previousApproval(context))) return context;
+            const status =
+                await this.codeManagementService.getReviewStatusByPullRequest({
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    repository: context.repository,
+                    prNumber: context.pullRequest.number,
+                });
+            if (status !== PullRequestReviewState.APPROVED) return context;
+            return this.updateContext(context, (draft) => {
+                draft.approvalDecision = {
+                    ...context.approvalDecision!,
+                    approvalStands: true as const,
+                };
+            });
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not tell whether Kody’s approval still stands; leaving the decision as it is',
+                context: this.stageName,
+                error,
+            });
+            return context;
+        }
     }
 
     protected async executeStage(
@@ -83,6 +194,23 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             repositoryId: repository.id,
             prNumber,
         };
+
+        // This run judged only its own findings; earlier reviews of the PR
+        // may have left threads open. A policy approval becomes a hold, which
+        // the branch below dismisses and explains; plain approval just skips.
+        const findingsHold = this.approvalWouldBeAttempted(context)
+            ? await this.earlierFindingsHoldReason(context, approvalMetadata)
+            : undefined;
+        if (findingsHold && context.approvalDecision) {
+            const decision = context.approvalDecision;
+            context = this.updateContext(context, (draft) => {
+                draft.approvalDecision = {
+                    ...decision,
+                    kind: 'hold',
+                    reason: findingsHold,
+                };
+            });
+        }
 
         if (
             codeReviewConfig?.pullRequestApprovalActive &&
@@ -116,6 +244,9 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 // one that never had a reason note keeps not getting one, but
                 // an earlier note (an old hold reason) is brought up to date.
                 if (context.approvalDecision.kind === 'out-of-scope') {
+                    if (policyNoMatch) {
+                        context = await this.markStandingApproval(context);
+                    }
                     try {
                         await this.commentManagerService.postApprovalReason(
                             organizationAndTeamData,
@@ -210,34 +341,26 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         // `@kody -v <agent>` runs one custom agent and none of the built-in
         // ones (#2172): finding nothing there says nothing about the PR as a
         // whole, so it never approves.
-        const approvalPolicy = approvalPolicyForPlatform(
-            approvalPolicyFromConfig(codeReviewConfig),
-            context.platformType,
-        );
-        const requiresConditionalDecision = !!(
-            usesNamedApprovalPolicies(codeReviewConfig) ||
-            !!codeReviewConfig.reviewSettingsError ||
-            approvalPolicy.labels?.length ||
-            approvalPolicy.authors?.length ||
-            approvalPolicy.assessRisk ||
-            approvalPolicy.sensitivePaths?.length
-        );
+        const requiresConditionalDecision =
+            this.requiresConditionalDecision(context);
         const approvalAttemptAt = new Date().toISOString();
-        const { approved, unconfirmed } = await this.approvePullRequest(
-            codeReviewConfig.pullRequestApprovalActive &&
-                !context.onlyCustomAgent &&
-                !reviewsOnlyIgnoredFiles(context),
-            lineComments.length +
-                (requiresConditionalDecision
-                    ? (context.prLevelCommentResults?.length ?? 0)
-                    : 0),
-            organizationAndTeamData,
-            pullRequest.number,
-            repository,
-            reviewHasFailures,
-            context.approvalDecision,
-            requiresConditionalDecision,
-        );
+        const { approved, unconfirmed } = findingsHold
+            ? { approved: false, unconfirmed: undefined }
+            : await this.approvePullRequest(
+                  codeReviewConfig.pullRequestApprovalActive &&
+                      !context.onlyCustomAgent &&
+                      !reviewsOnlyIgnoredFiles(context),
+                  lineComments.length +
+                      (requiresConditionalDecision
+                          ? (context.prLevelCommentResults?.length ?? 0)
+                          : 0),
+                  organizationAndTeamData,
+                  pullRequest.number,
+                  repository,
+                  reviewHasFailures,
+                  context.approvalDecision,
+                  requiresConditionalDecision,
+              );
 
         if (approved) {
             if (
@@ -290,11 +413,18 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
         if (!approved && context.approvalDecision?.kind === 'approve') {
             const reason =
                 UNCONFIRMED_APPROVAL_REASON[unconfirmed ?? 'unknown'];
+            const previous =
+                unconfirmed === 'already-approved'
+                    ? await this.previousApproval(context)
+                    : undefined;
+            const alreadyApproved = previous !== undefined;
+            const approveReason = context.approvalDecision.reason;
             context = this.updateContext(context, (draft) => {
                 draft.approvalDecision = {
                     ...context.approvalDecision,
                     kind: 'hold',
                     reason,
+                    ...(alreadyApproved && { alreadyApproved: true as const }),
                 };
             });
             try {
@@ -312,6 +442,16 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         reason,
                         'hold',
                     );
+                // The last run left the approval and said "held": the PR is
+                // approved again for the policies, so the comment says so too.
+                else if (previous === 'standing')
+                    await this.commentManagerService.postApprovalReason(
+                        organizationAndTeamData,
+                        prNumber,
+                        repository,
+                        approveReason,
+                        'approve',
+                    );
             } catch (error) {
                 context = this.updateContext(context, (draft) => {
                     draft.errors ??= [];
@@ -321,6 +461,10 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                         severity: 'partial',
                         error,
                     });
+                    // The note still says "held": keep the mark so the next
+                    // review rewrites it, nothing else would.
+                    if (previous === 'standing' && draft.approvalDecision)
+                        draft.approvalDecision.approvalStands = true;
                 });
             }
         }
@@ -365,16 +509,7 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
                 pending,
                 { lineFindings: 0 },
                 context.platformType,
-                () =>
-                    context.platformType === PlatformType.GITHUB
-                        ? this.codeManagementService.getPullRequestReviewThreads(
-                              request,
-                              context.platformType,
-                          )
-                        : this.codeManagementService.getPullRequestReviewComments(
-                              request,
-                              context.platformType,
-                          ),
+                () => this.loadReviewComments(context),
             );
             if (hold && hold !== 'Review findings remain unresolved.')
                 return context;
@@ -417,6 +552,138 @@ export class RequestChangesOrApproveStage extends BasePipelineStage<CodeReviewPi
             });
             return context;
         }
+    }
+
+    private requiresConditionalDecision(
+        context: CodeReviewPipelineContext,
+    ): boolean {
+        const config = context.codeReviewConfig;
+        const approvalPolicy = approvalPolicyForPlatform(
+            approvalPolicyFromConfig(config),
+            context.platformType,
+        );
+        return !!(
+            usesNamedApprovalPolicies(config) ||
+            !!config.reviewSettingsError ||
+            approvalPolicy.labels?.length ||
+            approvalPolicy.authors?.length ||
+            approvalPolicy.assessRisk ||
+            approvalPolicy.sensitivePaths?.length
+        );
+    }
+
+    /** Whether this run, judged on its own, goes on to approve the PR. */
+    private approvalWouldBeAttempted(
+        context: CodeReviewPipelineContext,
+    ): boolean {
+        const config = context.codeReviewConfig;
+        if (
+            !config?.pullRequestApprovalActive ||
+            context.onlyCustomAgent ||
+            reviewsOnlyIgnoredFiles(context) ||
+            !Array.isArray(context.lineComments) ||
+            reviewErrorsBlockApproval(context.errors)
+        )
+            return false;
+        const requiresConditionalDecision =
+            this.requiresConditionalDecision(context);
+        const findings =
+            context.lineComments.length +
+            (requiresConditionalDecision
+                ? (context.prLevelCommentResults?.length ?? 0)
+                : 0);
+        if (findings > 0) return false;
+        return context.approvalDecision
+            ? context.approvalDecision.kind === 'approve'
+            : !requiresConditionalDecision;
+    }
+
+    /**
+     * Why findings Kody delivered on earlier reviews of this PR hold approval,
+     * by the same rule as the approval check. A failed read holds.
+     */
+    private async earlierFindingsHoldReason(
+        context: CodeReviewPipelineContext,
+        approvalMetadata: Record<string, unknown>,
+    ): Promise<string | undefined> {
+        const { organizationAndTeamData, repository, pullRequest } = context;
+        try {
+            // Every PR state: a stale stored state must not hide a finding.
+            const stored =
+                await this.pullRequests?.findPullRequestsWithDeliveredSuggestions(
+                    organizationAndTeamData.organizationId,
+                    [pullRequest.number],
+                    [
+                        PullRequestState.OPENED,
+                        PullRequestState.CLOSED,
+                        PullRequestState.MERGED,
+                    ],
+                    [
+                        {
+                            repositoryId: repository.id,
+                            number: pullRequest.number,
+                        },
+                    ],
+                );
+            // A read that returns no list says nothing about the findings.
+            const listed =
+                Array.isArray(stored) &&
+                stored.every((pr) => Array.isArray(pr?.suggestions));
+            const delivered = listed
+                ? stored.flatMap((pr) => pr.suggestions)
+                : [];
+            const reason = listed
+                ? await deliveredReviewFindingsHoldReason(
+                      delivered,
+                      { lineFindings: 0, lineCommentIds: [] },
+                      context.platformType,
+                      () => this.loadReviewComments(context),
+                  )
+                : REVIEW_FINDINGS_UNVERIFIED;
+            this.logger.log({
+                message: reason
+                    ? `Holding auto-approval for PR#${pullRequest.number}: ${reason}`
+                    : `No open findings from earlier reviews of PR#${pullRequest.number}`,
+                context: this.stageName,
+                metadata: {
+                    ...approvalMetadata,
+                    platformType: context.platformType,
+                    deliveredFindings: delivered.length,
+                    findingsListed: listed,
+                    decision: context.approvalDecision?.kind ?? 'none',
+                    reason,
+                },
+            });
+            return reason;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not verify earlier review findings for PR#${pullRequest.number}; holding auto-approval`,
+                context: this.stageName,
+                error,
+                metadata: {
+                    ...approvalMetadata,
+                    platformType: context.platformType,
+                },
+            });
+            return REVIEW_FINDINGS_UNVERIFIED;
+        }
+    }
+
+    private loadReviewComments(context: CodeReviewPipelineContext) {
+        const request = {
+            organizationAndTeamData: context.organizationAndTeamData,
+            repository: context.repository,
+            prNumber: context.pullRequest.number,
+        };
+        return context.platformType === PlatformType.GITHUB
+            ? this.codeManagementService.getPullRequestReviewThreads(
+                  request,
+                  context.platformType,
+              )
+            : this.codeManagementService.getPullRequestReviewComments(
+                  request,
+                  context.platformType,
+              );
     }
 
     /**

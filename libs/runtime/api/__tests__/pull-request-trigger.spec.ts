@@ -173,6 +173,23 @@ function fakePlatform(noConnection = false) {
 const stripType = ({ workflowType: _t, ...rest }: any) => rest;
 
 describe('the suite CI trigger on a PR event', () => {
+    it('retries a verified approval while GitHub computes the merge, without retrying a conflict', async () => {
+        const suiteCi = { onPullRequest: jest.fn()
+            .mockResolvedValueOnce({ status: 'skipped', reason: 'merge_pending' })
+            .mockResolvedValueOnce({ status: 'skipped', reason: 'merge_unavailable' }) };
+        const s = await setup({ suiteCi });
+        const approval = event({ event: 'approved' });
+        await expect(s.useCase.execute(approval)).rejects.toThrow(new Error('GitHub is still preparing the approved merge commit'));
+        expect(await s.useCase.execute(approval)).toEqual({ action: 'skipped', reason: 'suite_only' });
+    });
+
+    it('passes approval only to Flows and skips the Proof decision', async () => {
+        const suiteCi = { onPullRequest: jest.fn() };
+        const s = await setup({ suiteCi });
+        expect(await s.useCase.execute(event({ event: 'approved' }))).toEqual({ action: 'skipped', reason: 'suite_only' });
+        expect(suiteCi.onPullRequest).toHaveBeenCalledWith(expect.objectContaining({ event: 'approved' }));
+    });
+
     it.each(['opened', 'synchronize', 'ready_for_review'])('is asked on %s, after the Run decision, with the event as the Git API read it later', async (name) => {
         const suiteCi = { onPullRequest: jest.fn(async () => ({ status: 'skipped', reason: 'disabled' })) };
         const s = await setup({ suiteCi });

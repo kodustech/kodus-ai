@@ -25,7 +25,9 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -367,6 +369,8 @@ func requestFailureClass(err error) string {
 	var hostname x509.HostnameError
 	var tlsRecord tls.RecordHeaderError
 	var netErr net.Error
+	var tlsAlert tls.AlertError
+	var opErr *net.OpError
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
@@ -386,8 +390,68 @@ func requestFailureClass(err error) string {
 		return "eof"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
+	case errors.As(err, &tlsAlert), tlsAlertCode(err) >= 0:
+		return "tls_alert"
+	case errors.Is(err, syscall.EPIPE):
+		return "broken_pipe"
+	case errors.As(err, &opErr) && opErr.Op == "proxyconnect":
+		return "proxy"
 	}
 	return "other"
+}
+
+// failureFacts reads, with errors.As only, the few closed-set facts that tell an "other" apart on a host no one can open:
+// the network operation, the errno and the TLS alert. Each value is checked against a fixed list; no message, address or
+// URL of the error is ever read, since the messages above the dial carry the grant's signed URL.
+func failureFacts(err error) string {
+	var facts []string
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && knownNetOps[opErr.Op] {
+		facts = append(facts, "op="+opErr.Op)
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		if name, ok := knownErrnos[errno]; ok {
+			facts = append(facts, "errno="+name)
+		} else {
+			facts = append(facts, "errno="+strconv.Itoa(int(errno)))
+		}
+	}
+	if code := tlsAlertCode(err); code >= 0 {
+		facts = append(facts, "tls_alert="+strconv.Itoa(code))
+	}
+	if len(facts) == 0 {
+		return "no_facts"
+	}
+	return strings.Join(facts, " ")
+}
+
+// tlsAlertCode is the TLS alert a request failed on, or -1. Over TCP, crypto/tls reports a peer's alert as a *net.OpError with
+// Op "remote error" (its own as "local error") whose Err is the unexported alert byte, which never unwraps to tls.AlertError
+// (that one is QUIC's): the code is read from the byte's value, the only thing it holds.
+func tlsAlertCode(err error) int {
+	var alert tls.AlertError
+	if errors.As(err, &alert) {
+		return int(alert)
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && (opErr.Op == "remote error" || opErr.Op == "local error") && opErr.Err != nil {
+		if v := reflect.ValueOf(opErr.Err); v.Kind() == reflect.Uint8 {
+			// Converted to a byte first: widening a byte to int cannot overflow.
+			if b, ok := v.Convert(reflect.TypeFor[uint8]()).Interface().(uint8); ok {
+				return int(b)
+			}
+		}
+	}
+	return -1
+}
+
+var knownNetOps = map[string]bool{"dial": true, "read": true, "write": true, "proxyconnect": true, "close": true}
+
+var knownErrnos = map[syscall.Errno]string{
+	syscall.ECONNREFUSED: "ECONNREFUSED", syscall.ECONNRESET: "ECONNRESET", syscall.EPIPE: "EPIPE",
+	syscall.ETIMEDOUT: "ETIMEDOUT", syscall.EHOSTUNREACH: "EHOSTUNREACH", syscall.ENETUNREACH: "ENETUNREACH",
+	syscall.ECONNABORTED: "ECONNABORTED",
 }
 
 // uploadRequest is the grant's request: a PUT of the body, or with a form a
@@ -463,7 +527,7 @@ func (e *Collector) put(ctx context.Context, g *protocol.UploadGrant, ct protoco
 	resp, err := nc.Do(hreq)
 	if err != nil {
 		// The error names the URL, which carries the grant's signature: only its class is kept.
-		return fmt.Errorf("%w: request failed (%s)", errUpload, requestFailureClass(err))
+		return fmt.Errorf("%w: request failed (%s; %s)", errUpload, requestFailureClass(err), failureFacts(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {

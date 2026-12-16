@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
@@ -12,15 +13,18 @@ import { Link } from "@components/ui/link";
 import { Page } from "@components/ui/page";
 import { PhoneInput } from "@components/ui/phone-input";
 import { Switch } from "@components/ui/switch";
+import { toast } from "@components/ui/toaster/use-toast";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffectOnce } from "@hooks/use-effect-once";
 import { createOrUpdateOrganizationParameter } from "@services/organizationParameters/fetch";
 import { useUpdateOrganizationInfos } from "@services/organizations/hooks";
 import { OrganizationParametersConfigKey } from "@services/parameters/types";
+import { getUserInfo } from "@services/users/fetch";
 import { ArrowRight } from "lucide-react";
 import { Controller, useForm } from "react-hook-form";
 import { isValidPhoneNumber } from "react-phone-number-input";
 import { useAuth } from "src/core/providers/auth.provider";
+import { apiErrorMessage } from "src/core/utils/api-error";
 import { publicDomainsSet } from "src/core/utils/email";
 import { useOrganizationContext } from "src/features/organization/_providers/organization-context";
 import { z } from "zod";
@@ -104,10 +108,22 @@ export default function App() {
     const router = useRouter();
     const { organizationName } = useOrganizationContext();
     const { mutateAsync } = useUpdateOrganizationInfos();
-    const { email } = useAuth();
+    const { email, emailVerified, emailVerificationRequired } = useAuth();
+    const [isEmailVerified, setIsEmailVerified] = useState(
+        emailVerified === true,
+    );
+    const [isEmailVerificationRequired, setIsEmailVerificationRequired] =
+        useState(emailVerificationRequired !== false);
 
-    const domain = email?.split("@")[1] || "";
-    const isUserDomainPublic = publicDomainsSet.has(domain.toLowerCase());
+    const emailParts = email ? email.trim().split("@") : [];
+    const domain = emailParts.length === 2 ? emailParts[1] : "";
+    const isUserDomainPublic =
+        !domain || publicDomainsSet.has(domain.toLowerCase());
+    const needsEmailVerification =
+        !isEmailVerified && isEmailVerificationRequired;
+    const canDefaultAutoJoin =
+        !isUserDomainPublic &&
+        !(emailVerified !== true && emailVerificationRequired !== false);
 
     const formSchema = createFormSchema(domain);
     const form = useForm<z.infer<typeof formSchema>>({
@@ -116,8 +132,8 @@ export default function App() {
         defaultValues: {
             phone: "",
             organizationName,
-            autoJoin: !isUserDomainPublic,
-            autoJoinDomains: isUserDomainPublic ? [] : [domain],
+            autoJoin: canDefaultAutoJoin,
+            autoJoinDomains: canDefaultAutoJoin ? [domain] : [],
         },
     });
 
@@ -128,25 +144,55 @@ export default function App() {
         trigger();
     });
 
+    useEffect(() => {
+        let cancelled = false;
+        getUserInfo()
+            .then((user) => {
+                if (!cancelled && user) {
+                    setIsEmailVerified(Boolean(user.emailVerifiedAt));
+                    setIsEmailVerificationRequired(
+                        user.emailVerificationRequired !== false,
+                    );
+                }
+            })
+            .catch(() => {
+                // Keep defaults when user info cannot be loaded.
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
     const onSubmit = form.handleSubmit(async (data) => {
-        await mutateAsync({
-            name: data.organizationName,
-            phone: data.phone,
-        });
+        try {
+            await mutateAsync({
+                name: data.organizationName,
+                phone: data.phone,
+            });
 
-        const uniqueDomains = data.autoJoin
-            ? [...new Set(data.autoJoinDomains?.filter((d) => d) ?? [])]
-            : [];
+            const uniqueDomains = data.autoJoin
+                ? [...new Set(data.autoJoinDomains?.filter((d) => d) ?? [])]
+                : [];
 
-        await createOrUpdateOrganizationParameter(
-            OrganizationParametersConfigKey.AUTO_JOIN_CONFIG,
-            {
-                enabled: data.autoJoin,
-                domains: uniqueDomains,
-            },
-        );
+            await createOrUpdateOrganizationParameter(
+                OrganizationParametersConfigKey.AUTO_JOIN_CONFIG,
+                {
+                    enabled: Boolean(data.autoJoin),
+                    domains: uniqueDomains,
+                },
+            );
 
-        router.push("/setup/marketing-survey");
+            router.push("/setup/marketing-survey");
+        } catch (error) {
+            toast({
+                title: "Error",
+                description:
+                    apiErrorMessage(error) ??
+                    "Could not save workspace settings. Please try again.",
+                variant: "danger",
+            });
+        }
     });
 
     const { isSubmitting, isValid } = form.formState;
@@ -268,9 +314,27 @@ export default function App() {
                                             size="md"
                                             variant="helper"
                                             className="p-0"
-                                            onClick={() =>
-                                                field.onChange(!field.value)
-                                            }>
+                                            disabled={needsEmailVerification}
+                                            onClick={() => {
+                                                if (needsEmailVerification) {
+                                                    return;
+                                                }
+                                                const nextEnabled = !field.value;
+                                                field.onChange(nextEnabled);
+                                                if (
+                                                    nextEnabled &&
+                                                    !isUserDomainPublic &&
+                                                    (form.getValues(
+                                                        "autoJoinDomains",
+                                                    )?.length ?? 0) === 0
+                                                ) {
+                                                    form.setValue(
+                                                        "autoJoinDomains",
+                                                        [domain],
+                                                        { shouldValidate: true },
+                                                    );
+                                                }
+                                            }}>
                                             <CardHeader className="flex flex-row gap-10">
                                                 <div className="flex flex-col">
                                                     <FormControl.Label className="mb-0">
@@ -278,14 +342,17 @@ export default function App() {
                                                     </FormControl.Label>
 
                                                     <FormControl.Helper className="mt-0">
-                                                        Allow anyone with an
-                                                        approved email domain to
-                                                        join.
+                                                        {needsEmailVerification
+                                                            ? "Auto-join can be enabled in Organization Settings after confirming your email."
+                                                            : "Allow anyone with an approved email domain to join."}
                                                     </FormControl.Helper>
                                                 </div>
 
                                                 <Switch
                                                     decorative
+                                                    disabled={
+                                                        needsEmailVerification
+                                                    }
                                                     checked={field.value}
                                                 />
                                             </CardHeader>

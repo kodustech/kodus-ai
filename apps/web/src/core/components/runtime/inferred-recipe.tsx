@@ -120,7 +120,7 @@ export const InferredRecipe = ({
     setupAction,
 }: {
     env: Pick<RuntimeEnvironment, "environmentId" | "setup"> &
-        Partial<Pick<RuntimeEnvironment, "repositoryName">>;
+        Partial<Pick<RuntimeEnvironment, "repositoryName" | "recipe">>;
     /** The viewer can update the environment (the API checks it again). */
     canPropose: boolean;
     /** The "Set up again" button, for the second clean boot. */
@@ -131,6 +131,7 @@ export const InferredRecipe = ({
     const setup = env.setup;
     const recipe = setup?.recipe;
 
+    if (env.recipe?.followDefaultBranch || env.recipe?.gitSource) return null;
     if (recipe?.inference) {
         const name = env.repositoryName ?? "this repository";
         const copyPrompt = async () => {
@@ -267,7 +268,7 @@ export const InferredRecipe = ({
             }
             description={
                 submitted
-                    ? "The default branch has no setup file, so this one, which a coding agent wrote and sent with kodus env recipe submit, is what every setup and Run boots. Commit it in a pull request: a committed setup file always wins."
+                    ? "Kodus uses the saved recipe and its build files for setup. If you keep a copy in Git, update the saved recipe after merging changes."
                     : authored
                       ? "The default branch has no setup file and Kodus could not infer one from the compose file, Dockerfile or package.json, so Kody read the repository and wrote this one. It passed the same checks as a setup file you write."
                       : "The default branch has no setup file, so Kodus wrote this one from the repository files (compose, Dockerfile, package.json), without an LLM."

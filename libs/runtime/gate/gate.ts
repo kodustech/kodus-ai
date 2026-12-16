@@ -46,11 +46,13 @@ export interface GateStep {
      */
     given?: string;
     /** A service the cell found exited when this round got no answer (name, exit code, end of its already redacted log). */
-    exited?: { name: string; exitCode: number; logTail: string[] };
+    exited?: { name: string; exitCode: number; logTail: string[]; /** It is the service the probe calls (the ready check's), not a sidecar. */ public?: boolean };
     /** A browser round the cell could not play, and why (a closed category the cell named, never the page's URL). Shown only: no verdict reads it. */
     browserRefusal?: BrowserRefusal;
     /** The round got past its machine.reset: a round whose reset failed never asked whether the app answered. */
     afterReset?: boolean;
+    /** The app was found exited by the ready check, before this round's probe was sent: the request did not cause it. */
+    exitedBeforeProbe?: boolean;
     /** The round got no answer because the cell could not be reached (cell_unavailable): the platform's fault, never the app not answering. */
     cellFault?: boolean;
 }
@@ -138,6 +140,10 @@ export const GIVEN_FAILED_ON_MAIN = 'the given requests failed on main, so the p
 
 /** The start of the reason of a probe both sides refused before its handler ran (report.ts reads it for the uncovered reason). */
 export const HANDLER_NOT_REACHED = 'the request was refused before the handler on both sides';
+const HANDLER_NOT_REACHED_STATUS = /^\(status (40[1345])\)/;
+/** The status of a reason that starts with {@link HANDLER_NOT_REACHED} (`401`, `403`, `404` or `405`), else undefined. */
+export const handlerNotReachedStatus = (reason: string): string | undefined =>
+    reason.startsWith(`${HANDLER_NOT_REACHED} `) ? HANDLER_NOT_REACHED_STATUS.exec(reason.slice(HANDLER_NOT_REACHED.length + 1))?.[1] : undefined;
 /** A browser probe whose first step failed on every round of both sides: the runner never reached the page it tests. */
 export const BROWSER_NOT_REACHED = 'the browser never reached the page on either side (its first step failed on every round): the probe tested nothing of the app';
 const REFUSED_BEFORE_HANDLER = new Set(['401', '403', '404', '405']);
