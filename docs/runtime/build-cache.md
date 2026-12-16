@@ -241,10 +241,14 @@ one line each), and every part between the claim asking to boot and the app answ
 **Builds of one claim run side by side** (`build_lanes.go`). A claim's services used to build one after the other, so a
 cold boot of a repo with four built services took the sum of their builds. They now run in lanes: each build holds a
 pair of addresses on the claim network (its registry's and its builder's: hosts 8 and 9 for the first, then 6 and 7, 4
-and 5, 2 and 3, all below the services, and all named in the claim's policy from the start) and an equal part of the
-claim's memory. The bound is the least of `-gvisor-claim-builds` (at most 4, the addresses there are), the builds that
-need the builder, and the claim's memory in blocks of 2 GB (a 4 GB claim builds two at once, not four smaller ones);
-the cell's build slots (`-gvisor-max-builds`) still bound every claim together. What stays one at a time: a setup that
+and 5, 2 and 3, all below the services, and all named in the claim's policy from the start) and its memory. With no
+claim cgroup parent (`-gvisor-claim-limits off`, the fleet's hosts) each builder's `--memory` is an equal part of the
+claim's, and the bound is the least of `-gvisor-claim-builds` (at most 4, the addresses there are), the builds that
+need the builder, and the claim's memory in blocks of 4 GB (`minSplitBuilderMB`: an 8 GB claim builds two at once at
+4096m each, a 4 GB claim one at a time; at 2 GB blocks three builds of an 8 GB claim got 2730m each and a bundler's
+was killed, prod 2026-12-16). Under a claim cgroup parent (`-gvisor-claim-limits required`), which holds every builder
+of the claim to the claim's memory together, each builder gets the claim's memory (capped at the parent's) and the
+blocks are 2 GB (`minBuilderMB`); the kernel bounds the sum. The cell's build slots (`-gvisor-max-builds`) still bound every claim together. What stays one at a time: a setup that
 seeds (the default branch's build writes the environment's one BuildKit state and registry seed), and services that
 name the same build, which make one image and tag it for the others. A build that fails stops the builds after it in
 the project's order at once and leaves the earlier ones running, and the boot reports the first failing service in
@@ -259,7 +263,10 @@ phases of `claim.progress` (which read one build's steps after another's) skip t
   output says a process of it segfaulted (`Segmentation fault`, `exit status 139`: `buildprogress.Failure.Segfaulted`)
   though the step exited otherwise, as `update-ca-certificates` inside `apt-get install` did on dev (dpkg failed, the RUN
   exited 100). Any other failure is the code's, and so is a second segfault.
-- A builder killed at its memory limit (exit 137, `driver.ErrOutOfMemory`) in a claim that builds in more than one lane
+- A builder killed at its memory limit (exit 137), or a build whose failed RUN step printed that a process of its
+  command was SIGKILLed (a shell's `Killed`, `signal SIGKILL`, or the step exiting 137, while the builder lived on:
+  `stepKilledForMemory`), is out of memory (`driver.BuildOOMError`, which is `driver.ErrOutOfMemory`); the claim's
+  blocker is `resources` / `build_out_of_memory` and its message says `passed <memory each build got>`. In a claim that builds in more than one lane
   gets one more try with the claim to itself (`reason=oom_in_lane`): the build leaves its lane, waits until no other
   build of the claim runs (`buildLanes.takeAll`), and runs with the claim's whole memory instead of a lane's share.
   Killed again, or killed in a claim with one lane, it fails as out of memory. The first try shows in the build's

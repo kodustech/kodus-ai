@@ -175,7 +175,12 @@ func upBlocker(err error) error {
 	// (docker-gvisor's golden data): its failure is the seed's.
 	var step *driver.RecipeStepError
 	var refused *sandbox.RefusedError
+	var buildOOM *driver.BuildOOMError
 	switch {
+	case errors.As(err, &buildOOM):
+		// The image build, not a running service: the message says the memory
+		// each build got ("passed 2730m").
+		return blockerErr(protocol.BlockerKindResources, "build_out_of_memory", err)
 	case errors.Is(err, driver.ErrOutOfMemory):
 		return blockerErr(protocol.BlockerKindResources, "out_of_memory", err)
 	case errors.Is(err, driver.ErrServiceOOM):
