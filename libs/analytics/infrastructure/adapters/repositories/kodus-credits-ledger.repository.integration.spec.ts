@@ -2,6 +2,15 @@
  * The ledger's state writes against a real MongoDB, in a throwaway database:
  * a charge moves only while pending and only within its organization.
  */
+import { KodusChargeSpanIndex2026121600000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026121600000000-KodusChargeSpanIndex';
+import { mongoMigrationClient } from '@libs/core/infrastructure/database/mongo/mongo-migration-client';
+jest.mock(
+    '@libs/core/infrastructure/database/mongo/mongo-migration-client',
+    () => ({
+        mongoMigrationsSkipped: () => false,
+        mongoMigrationClient: jest.fn(),
+    }),
+);
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { KodusCreditsLedgerRepository } from './kodus-credits-ledger.repository';
@@ -50,6 +59,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
             connection = await mongoose
                 .createConnection(gate.mongoUri, {
                     dbName: TEST_DB,
+                    autoIndex: false,
                     serverSelectionTimeoutMS: 5000,
                 })
                 .asPromise();
@@ -82,6 +92,27 @@ const TEST_DB = 'kodus_credits_ledger_it';
         afterAll(async () => {
             await connection?.dropDatabase();
             await connection?.close();
+        });
+
+        it('builds the unique lookup index twice safely without autoIndex', async () => {
+            const close = jest.fn();
+            (mongoMigrationClient as jest.Mock).mockResolvedValue({
+                db: connection.db,
+                close,
+            });
+            const migration = new KodusChargeSpanIndex2026121600000000();
+            await migration.up();
+            await migration.up();
+            expect(close).toHaveBeenCalledTimes(2);
+            const indexes = await model.collection.indexes();
+            expect(
+                indexes.find((index) => index.name === 'spanId_1'),
+            ).toMatchObject({ key: { spanId: 1 }, unique: true });
+            await expect(
+                model.collection.insertOne(
+                    charge('pending-1', 'org-1', 'pending') as any,
+                ),
+            ).rejects.toMatchObject({ code: 11000 });
         });
 
         it('keeps a full overlap from hiding new and late spans', async () => {
