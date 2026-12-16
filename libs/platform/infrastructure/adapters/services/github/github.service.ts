@@ -1139,6 +1139,13 @@ export class GithubService
                 accountType: accountType as 'organization' | 'user',
             };
 
+            await this.assertTokenIsNotConnected({
+                organizationAndTeamData: params.organizationAndTeamData,
+                integrationId: integration?.uuid,
+                token,
+                host: normalizedHost,
+            });
+
             const repoPermissions = await this.checkRepositoryPermissions({
                 organizationAndTeamData: params.organizationAndTeamData,
                 org: accountLogin,
@@ -1160,6 +1167,51 @@ export class GithubService
             };
         } catch (err) {
             throw toIntegrationLinkError(err, 'GitHub');
+        }
+    }
+
+    /**
+     * Refuses a token another active GitHub connection of this workspace
+     * already holds. Tokens are encrypted with a random IV, so equality is
+     * compared after decryption; reconnecting the connection that holds it is
+     * allowed.
+     */
+    private async assertTokenIsNotConnected(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        integrationId?: string;
+        token: string;
+        host?: string;
+    }): Promise<void> {
+        const serverOf = (host?: string) =>
+            this.normalizeGithubHost(host) ?? 'https://github.com';
+        const connections =
+            (await this.integrationService.find({
+                organization: {
+                    uuid: params.organizationAndTeamData.organizationId,
+                },
+                team: { uuid: params.organizationAndTeamData.teamId },
+                platform: PlatformType.GITHUB,
+                status: true,
+            })) ?? [];
+
+        const heldByAnother = connections.some((connection) => {
+            if (connection?.uuid === params.integrationId) return false;
+            const details = connection?.authIntegration?.authDetails;
+            if (details?.authMode !== AuthMode.TOKEN || !details.authToken) {
+                return false;
+            }
+            if (serverOf(details.host) !== serverOf(params.host)) return false;
+            try {
+                return decrypt(details.authToken) === params.token;
+            } catch {
+                return false;
+            }
+        });
+
+        if (heldByAnother) {
+            throw new BadRequestException(
+                'This GitHub token is already connected in this workspace. Reconnect that connection instead.',
+            );
         }
     }
 
@@ -1831,7 +1883,15 @@ export class GithubService
 
             let repos;
 
-            if (isOrgAccount) {
+            if (authDetails.authMode === AuthMode.TOKEN) {
+                // A token lists every repository it can read, including one
+                // where its user is only a collaborator outside this
+                // organization; `listForOrg` returned only the org's own.
+                repos = await octokit.paginate(
+                    octokit.rest.repos.listForAuthenticatedUser,
+                    { type: 'all' },
+                );
+            } else if (isOrgAccount) {
                 repos = await octokit.paginate(octokit.rest.repos.listForOrg, {
                     org,
                 });
@@ -3162,7 +3222,15 @@ export class GithubService
 
             let repos;
 
-            if (isOrgAccount) {
+            if (githubAuthDetail.authMode === AuthMode.TOKEN) {
+                // A token lists every repository it can read, including one
+                // where its user is only a collaborator outside this
+                // organization; `listForOrg` returned only the org's own.
+                repos = await octokit.paginate(
+                    octokit.rest.repos.listForAuthenticatedUser,
+                    { type: 'all' },
+                );
+            } else if (isOrgAccount) {
                 repos = await octokit.paginate(octokit.rest.repos.listForOrg, {
                     org: githubAuthDetail?.org,
                 });
