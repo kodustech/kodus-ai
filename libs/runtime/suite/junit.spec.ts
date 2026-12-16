@@ -185,9 +185,15 @@ it('distinguishes two assertions with the same Playwright JUnit message', () => 
     // Playwright 1.60 JUnit reporter, Chrome, same test, different failing locator.
     const xml = (name: string) => readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
     const signature = (input: string) => parseJUnit(input)[0].errorSignature;
-    expect(signature(xml('total'))).toMatch(/^\[pw:.+\] Error: expect\(locator\)\.toHaveText\(expected\) failed$/);
-    expect(signature(xml('total').replace('> 4 |', '> 144 |'))).toEqual(signature(xml('total')));
+    expect(signature(xml('total'))).toMatch(/^\[pw:relative:.+\] Error: expect\(locator\)\.toHaveText\(expected\) failed$/);
+    const moved = xml('total').replace('.js:2:1 ›', '.js:142:1 ›').replace('> 4 |', '> 144 |');
+    expect(signature(moved)).toEqual(signature(xml('total')));
+    expect(signature(xml('total').replace('> 4 |', '> 5 |'))).not.toEqual(signature(xml('total')));
     expect(signature(xml('total'))).not.toEqual(signature(xml('tax')));
+    const inline = ['cart-paid', 'order-sent'].map(name => signature(xml(name)));
+    expect(inline[0]).toMatch(/^\[pw:relative:/);
+    expect(inline[1]).toMatch(/^\[pw:relative:/);
+    expect(inline[0]).not.toEqual(inline[1]);
     expect(signature(xml('total').replace(/message="[^"]+"/, 'message="assertions.spec.js:2:1 checkout"')))
         .toEqual(signature(xml('total')));
 });

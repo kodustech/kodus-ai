@@ -503,6 +503,12 @@ function SpecRow({
                                         </span>
                                         <span>{t.state}</span>
                                         <span>{t.policy}</span>
+                                        {t.signature?.startsWith("[pw:") &&
+                                            !t.signature.startsWith("[pw:relative:") && (
+                                                <span className="text-warning">
+                                                    Older Playwright signature. Enroll the current failure again.
+                                                </span>
+                                            )}
                                         <select
                                             aria-label={`Policy for ${t.title}`}
                                             value={t.policy}

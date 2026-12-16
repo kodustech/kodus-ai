@@ -4,7 +4,7 @@
 
 ## Release note for environment owners
 
-Spec-wide exceptions stop applying with migration 83. Before enabling the new worker for required checks, review existing exceptions. The catalog marks them **Legacy spec quarantine**. Enroll individual tests with their exact title and current failure signature. Until then, those failures can turn a tests-mode check red. Playwright signatures now include an assertion fingerprint, so verify any older manually recorded signatures.
+Spec-wide exceptions stop applying with migration 83. Before enabling the new worker for required checks, review existing exceptions. The catalog marks them **Legacy spec quarantine**. Enroll individual tests with their exact title and current failure signature. Until then, those failures can turn a tests-mode check red. Playwright signatures use the `[pw:relative:…]` format. The fingerprint includes the line offset from the test declaration. Moving the entire test preserves it. Inserting lines inside the test can change it. Preview signatures without this version are marked in Manage tests and require re-enrollment because their hashes cannot recover that offset.
 
 ## Rollout
 

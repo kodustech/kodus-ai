@@ -52,10 +52,17 @@ function errorOf(el: unknown): { error: string; ambiguous: boolean } {
     }
     const expected = lines.find(line => /^Expected(?:\s|:)/.test(line));
     const source = sources[0]?.replace(/^>\s*\d+\s*\|\s*/, '');
-    const identity = [errors[0], locators[0], expected, source].join('\n');
+    // The same assertion can occur twice. Anchor its position to the test declaration
+    // so moving the entire test does not change its identity.
+    const declaration = lines[0].match(/:(\d+):\d+ › /);
+    const assertion = sources[0]?.match(/^>\s*(\d+)\s*\|/);
+    const caret = lines.find(line => /^\|\s*\^+$/.test(line));
+    if (!declaration || !assertion || !caret) return { error: fallback, ambiguous: true };
+    const offset = Number(assertion[1]) - Number(declaration[1]);
+    const identity = [errors[0], locators[0], expected, source, offset, caret.indexOf('^')].join('\n');
     const digest = createHash('sha256').update(identity).digest('base64url').slice(0, 22);
     const summary = errors[0] ?? locators[0] ?? source;
-    return { error: truncateError(`[pw:${digest}] ${summary}\n${text}`, MAX_ERROR_CHARS), ambiguous: false };
+    return { error: truncateError(`[pw:relative:${digest}] ${summary}\n${text}`, MAX_ERROR_CHARS), ambiguous: false };
 }
 
 function attemptsOf(c: Node): Omit<TestResult, 'title'> {

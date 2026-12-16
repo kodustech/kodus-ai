@@ -59,7 +59,7 @@ it("shows a quarantined test and requests its release", async () => {
                             {
                                 title: "coupon",
                                 state: released ? "active" : "quarantined",
-                                signature: released ? null : "known",
+                                signature: released ? null : "[pw:old] known",
                                 policy: "automatic",
                                 reason: "unstable",
                                 version: 4,
@@ -110,6 +110,7 @@ it("shows a quarantined test and requests its release", async () => {
     expect(await screen.findByText("owner")).toBeInTheDocument();
     expect(await screen.findByText(/active → quarantined/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Manage tests" }));
+    expect(screen.getByText(/Older Playwright signature/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
     await waitFor(() =>
         expect(request).toHaveBeenCalledWith(
