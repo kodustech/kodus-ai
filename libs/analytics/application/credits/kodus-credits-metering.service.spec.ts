@@ -67,7 +67,8 @@ function harness(opts: {
     const chargeModel = {
         collection: {
             name: 'kodus_credit_charges',
-            indexes: async () => [{ key: { spanId: 1 }, unique: true }],
+            indexes: async () => [{ key: { spanId: 1 }, unique: true, name: 'spanId_1' }],
+            findOne: jest.fn(async () => null),
         },
         updateOne: jest.fn(async (filter: any, update: any) => {
             const exists = charges.some((c) => c.spanId === filter.spanId);
@@ -305,6 +306,19 @@ describe('sweepOrganization — journaling', () => {
         await expect(service.sweepOrganization('org-1', NOW)).rejects.toThrow(
             new Error('Kodus credits require a unique spanId index'),
         );
+        expect(sweepState.cursor).toBeUndefined();
+        expect(chargeModel.bulkWrite).not.toHaveBeenCalled();
+        expect(debit).not.toHaveBeenCalled();
+    });
+
+    it('blocks a listed index that is still building', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        const building = new Error('hint provided does not correspond to an existing index');
+        chargeModel.collection.findOne.mockRejectedValueOnce(building);
+        await expect(service.sweepOrganization('org-1', NOW)).rejects.toBe(building);
+        expect(chargeModel.collection.findOne.mock.calls).toEqual([
+            [{ spanId: '__index_readiness__' }, { hint: 'spanId_1', projection: { _id: 1 } }],
+        ]);
         expect(sweepState.cursor).toBeUndefined();
         expect(chargeModel.bulkWrite).not.toHaveBeenCalled();
         expect(debit).not.toHaveBeenCalled();

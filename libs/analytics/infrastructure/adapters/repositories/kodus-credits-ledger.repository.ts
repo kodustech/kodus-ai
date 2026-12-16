@@ -50,19 +50,25 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
     // a dropped index must suspend billing until operators restore uniqueness.
     private async requireSpanIndex(): Promise<void> {
         const indexes = await this.chargeModel.collection.indexes();
-        if (
-            !indexes.some(
-                (index) =>
-                    index.unique === true &&
-                    !index.partialFilterExpression &&
-                    !index.sparse &&
-                    !index.buildUUID &&
-                    Object.keys(index.key).length === 1 &&
-                    index.key.spanId === 1,
-            )
-        ) {
+        const index = indexes.find(
+            (candidate) =>
+                candidate.unique === true &&
+                !candidate.partialFilterExpression &&
+                !candidate.sparse &&
+                !candidate.hidden &&
+                !candidate.buildUUID &&
+                Object.keys(candidate.key).length === 1 &&
+                candidate.key.spanId === 1,
+        );
+        if (!index?.name) {
             throw new Error('Kodus credits require a unique spanId index');
         }
+        // MongoDB can list a unique index before the build commits. A
+        // point read with an explicit hint fails until it is usable.
+        await this.chargeModel.collection.findOne(
+            { spanId: '__index_readiness__' },
+            { hint: index.name, projection: { _id: 1 } },
+        );
     }
 
     async getSweepCursor(organizationId: string): Promise<Date | undefined> {
