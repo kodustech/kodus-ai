@@ -152,6 +152,9 @@ const TIER0 = {
     'amazon-ergo-1.0': { provider: 'amazon_bedrock', doModel: 'global.amazon.ergo-1.0', region: 'us-east-1', keyEnvs: ['AWS_BEARER_TOKEN_BEDROCK'] },
     'claude-opus-5-5': { provider: 'anthropic', keyEnvs: ['API_ANTHROPIC_API_KEY', 'ANTHROPIC_API_KEY', 'BYOK_ANTHROPIC_API_KEY'] },
     'qwen3.8-max-0902': { provider: 'openai_compatible', keyEnvs: ['QWEN_API_KEY'], baseURL: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1' },
+    // Qwen 4 (Alibaba Model Studio, Singapore workspace, OpenAI-compatible). Trial credit until 2026-12-19.
+    'qwen4-max': { provider: 'openai_compatible', doModel: 'qwen4-max', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
+    'qwen4-35b-a3b': { provider: 'openai_compatible', doModel: 'qwen4-35b-a3b', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
     'glm-5.3@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/glm-5p3', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
     'glm-5.3-flash@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/glm-5p3-flash', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
     'minimax-m3@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/minimax-m3', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
