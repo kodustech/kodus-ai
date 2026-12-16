@@ -183,6 +183,7 @@ export class SandboxLeaseRepository {
         baseBranch?: string,
         privilegesDropped?: boolean,
         checkoutSha?: string,
+        diffDigest?: string,
     ): Promise<void> {
         await this.leaseModel.updateOne(
             { _id: prKey, state: 'CREATING' },
@@ -193,6 +194,7 @@ export class SandboxLeaseRepository {
                     ...(baseBranch ? { baseBranch } : {}),
                     privilegesDropped: privilegesDropped === true,
                     ...(checkoutSha ? { checkoutSha } : {}),
+                    ...(diffDigest ? { diffDigest } : {}),
                 },
             },
         );

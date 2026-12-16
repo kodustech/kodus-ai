@@ -76,6 +76,14 @@ export class SandboxLeaseModel extends CoreDocument<string> {
     checkoutSha?: string;
 
     /**
+     * Digest of the unifiedDiff applied on top of the checkout, when the
+     * creator asked for one. A joiner asking for the same commit with a
+     * different (or no) diff must not read the patched directory.
+     */
+    @Prop({ type: String, required: false })
+    diffDigest?: string;
+
+    /**
      * The review user lost every root path before the repository arrived
      * (see SandboxInstance.privilegesDropped). Recorded at creation, where it
      * is known, so a consumer that reconnects later gets the same answer.

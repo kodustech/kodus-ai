@@ -29,7 +29,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Sandbox } from 'e2b';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 
 import { SandboxLeaseRepository } from '../repositories/sandbox-lease.repository';
@@ -1440,6 +1440,11 @@ export class SandboxLeaseManager
                 sandbox?.baseBranch,
                 sandbox?.privilegesDropped,
                 cloneParams?.checkoutSha,
+                cloneParams?.checkoutSha && cloneParams?.unifiedDiff
+                    ? createHash('sha256')
+                          .update(cloneParams.unifiedDiff)
+                          .digest('hex')
+                    : undefined,
             );
 
             // Check for mid-create invalidation (Pitfall 5)
@@ -1839,9 +1844,16 @@ export class SandboxLeaseManager
             // lease that did not record it or recorded another does not match.
             const requestedCheckoutSha = cloneParams?.checkoutSha;
             const leaseCheckoutSha = leaseDoc?.checkoutSha;
+            const requestedDiffDigest =
+                requestedCheckoutSha !== undefined && cloneParams?.unifiedDiff
+                    ? createHash('sha256')
+                          .update(cloneParams.unifiedDiff)
+                          .digest('hex')
+                    : undefined;
             const checkoutDiffers =
                 requestedCheckoutSha !== undefined &&
-                leaseCheckoutSha !== requestedCheckoutSha;
+                (leaseCheckoutSha !== requestedCheckoutSha ||
+                    leaseDoc?.diffDigest !== requestedDiffDigest);
             if (checkoutDiffers) {
                 this.logger.warn({
                     message: `SandboxLeaseManager: local checkout commit does not match the requested one; creating an isolated sandbox prKey="${prKey}" consumer="${consumer}" leaseId="${leaseId}"`,
