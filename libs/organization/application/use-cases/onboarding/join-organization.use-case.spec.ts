@@ -278,5 +278,24 @@ describe('JoinOrganizationUseCase', () => {
                 email: 'dev@acme.dev',
             });
         });
+
+        it.each([
+            ['an invalid email format', 'not-an-email'],
+            ['an email with quotes', '"dev"@acme.dev'],
+            ['an email with extra @', 'dev@a@b.dev'],
+        ])('refuses to join when actor has %s', async (_label, email) => {
+            const deps = createDeps();
+            setupDefaultFlow(deps);
+            const joinable = joinableOrganizations([{ uuid: 'org-new' }]);
+
+            await expect(
+                build(deps, joinable).execute(
+                    { userId: 'user-1', organizationId: 'org-new' },
+                    { uuid: 'user-1', email },
+                ),
+            ).rejects.toBeInstanceOf(ForbiddenException);
+            expect(joinable.execute).not.toHaveBeenCalled();
+            expect(deps.userService.update).not.toHaveBeenCalled();
+        });
     });
 });

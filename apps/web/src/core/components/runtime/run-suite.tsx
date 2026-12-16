@@ -591,15 +591,12 @@ const QuarantineBanner = ({
                     {executed} quarantined specs executed · {suppressed}{" "}
                     failures suppressed
                 </span>
-                <span className="text-text-tertiary">
-                    Did not block this PR
-                </span>
             </div>
             {withNew.map((decision) => (
                 <p
                     key={decision.spec}
-                    className="text-danger font-medium">
-                    New failures in {decision.spec}:{" "}
+                    className="text-text-secondary">
+                    Other failures in {decision.spec}:{" "}
                     {decision.newTitles.join(", ")}
                 </p>
             ))}

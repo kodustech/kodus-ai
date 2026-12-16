@@ -77,9 +77,32 @@ describe('GetOrganizationsByDomainUseCase', () => {
         ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
     });
 
+    it('ignores stored auto-join entries whose domains field is not a list', async () => {
+        const { useCase, organizationParametersService } = build();
+        organizationParametersService.findByKeyAndValue.mockResolvedValue([
+            {
+                configKey: OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                configValue: { enabled: true, domains: 'acme.dev' },
+                organization: { uuid: 'org-bad' },
+            },
+            {
+                configKey: OrganizationParametersKey.AUTO_JOIN_CONFIG,
+                configValue: { enabled: true, domains: ['acme.dev'] },
+                organization: { uuid: 'org-1' },
+            },
+        ]);
+
+        await expect(
+            useCase.execute('acme.dev', verified('dev@acme.dev')),
+        ).resolves.toStrictEqual([{ uuid: 'org-1', name: 'Acme' }]);
+    });
+
     it.each([
         ['another domain', 'dev@other.dev'],
         ['no requester email', undefined],
+        ['malformed email', 'not-an-email'],
+        ['email with quotes', '"dev"@acme.dev'],
+        ['email with extra @', 'dev@a@b.dev'],
     ])(
         'answers a lookup for %s with an empty list',
         async (_label, requesterEmail) => {

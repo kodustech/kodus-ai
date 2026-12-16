@@ -29,7 +29,10 @@ const classification = { tests: [{ spec: 'a.cy.ts', title: 'works', class: 'regr
 describe('publishing the suite check', () => {
     it('uses one stable final key for a complete red CI pass and its replay while diagnosis runs', async () => {
         const w = await world({ running: true, results: [failing] });
-        for (let i = 0; i < 2; i++) expect(await w.publisher.testsFailed(cmd(), ['a.cy.ts'], new Set())).toBe(true);
+        for (let i = 0; i < 2; i++)
+            expect(
+                await w.publisher.testsFailed(cmd(), ['a.cy.ts'], new Map()),
+            ).toBe(true);
         for (const m of w.sent) {
             expect(RuntimeSuitePublishRequestedSchema.parse(m)).toMatchObject({
                 key: suitePublishKey(ID, 'final'),
@@ -42,27 +45,95 @@ describe('publishing the suite check', () => {
     });
 
     it('requires a stored failure outside quarantine and still checks the complete plan', async () => {
-        const held = new Set(['a.cy.ts']);
+        const held = new Map([
+            ['a.cy.ts', [{ title: 'works', signature: 'boom' }]],
+        ]);
         const w = await world({ running: true, results: [failing] });
         expect(await w.publisher.testsFailed(cmd(), ['a.cy.ts'], held)).toBe(false);
         expect(w.sent).toEqual([]);
         const mixed = await world({ running: true, results: [failing, { ...failing, spec: 'active.cy.ts' }] });
         expect(await mixed.publisher.testsFailed(cmd(), ['active.cy.ts'], held)).toBe(false);
         expect(mixed.sent).toEqual([]);
-        expect(await mixed.publisher.testsFailed(cmd(), ['a.cy.ts', 'active.cy.ts'], held)).toBe(true);
-        expect(mixed.sent.map(m => m.check)).toEqual([{ status: 'completed', conclusion: 'failure' }]);
+        expect(
+            await mixed.publisher.testsFailed(
+                cmd(),
+                ['a.cy.ts', 'active.cy.ts'],
+                held,
+            ),
+        ).toBe(true);
+        expect(mixed.sent.map((m) => m.check)).toEqual([
+            { status: 'completed', conclusion: 'failure' },
+        ]);
+    });
+    it('closes the tests-mode check for a new title or error in a quarantined spec', async () => {
+        const held = new Map([
+            ['a.cy.ts', [{ title: 'works', signature: 'boom' }]],
+        ]);
+        for (const changed of [
+            { ...failing, tests: [...failing.tests, ...failing.tests] },
+            { ...failing, tests: [{ ...failing.tests[0], attempts: [
+                { status: 'failed', ms: 5, error: 'different assertion' }, ...failing.tests[0].attempts,
+            ] }] },
+            { ...failing, tests: [{ ...failing.tests[0], title: 'payment' }] },
+            {
+                ...failing,
+                tests: [
+                    {
+                        ...failing.tests[0],
+                        attempts: [
+                            {
+                                status: 'failed',
+                                ms: 5,
+                                error: 'payment declined',
+                            },
+                        ],
+                    },
+                ],
+            },
+        ]) {
+            const w = await world({ running: true, results: [changed] });
+            expect(
+                await w.publisher.testsFailed(cmd(), ['a.cy.ts'], held),
+            ).toBe(true);
+            expect(w.sent[0].check).toEqual({
+                status: 'completed',
+                conclusion: 'failure',
+            });
+        }
     });
 
     it('never closes early with missing, duplicate, invalid or unrelated evidence', async () => {
         const w = await world({ running: true, results: [failing] });
-        for (const paths of [[], ['a.cy.ts', 'b.cy.ts'], ['a.cy.ts', 'a.cy.ts'], ['b.cy.ts']]) {
-            expect(await w.publisher.testsFailed(cmd(), paths, new Set())).toBe(false);
+        for (const paths of [
+            [],
+            ['a.cy.ts', 'b.cy.ts'],
+            ['a.cy.ts', 'a.cy.ts'],
+            ['b.cy.ts'],
+        ]) {
+            expect(await w.publisher.testsFailed(cmd(), paths, new Map())).toBe(
+                false,
+            );
         }
-        expect(await w.publisher.testsFailed(cmd({ mode: 'shadow' }), ['a.cy.ts'], new Set())).toBe(false);
+        expect(
+            await w.publisher.testsFailed(
+                cmd({ mode: 'shadow' }),
+                ['a.cy.ts'],
+                new Map(),
+            ),
+        ).toBe(false);
         expect(w.sent).toEqual([]);
         for (const status of ['passed', 'failed', 'infra', 'not_run']) {
-            const invalid = await world({ running: true, results: [{ ...failing, status, tests: [] }] });
-            expect(await invalid.publisher.testsFailed(cmd(), ['a.cy.ts'], new Set())).toBe(false);
+            const invalid = await world({
+                running: true,
+                results: [{ ...failing, status, tests: [] }],
+            });
+            expect(
+                await invalid.publisher.testsFailed(
+                    cmd(),
+                    ['a.cy.ts'],
+                    new Map(),
+                ),
+            ).toBe(false);
             expect(invalid.sent).toEqual([]);
         }
     });

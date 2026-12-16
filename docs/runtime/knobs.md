@@ -506,6 +506,7 @@ Read by the product API and worker (`libs/runtime/api`, `libs/runtime-publish`, 
 | `API_RUNTIME_POOL_MAX_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:89` | API | int >= 0, 4 | ceiling of warm pool machines an admin may ask | no |
 | `API_RUNTIME_POOL_DEFAULT_SIZE` | `libs/runtime/api/infrastructure/runtime-api.config.ts:90` | API | int >= 0, 0 (capped by max) | default warm pool size per environment; 0: off | if warm pools wanted |
 | `API_RUNTIME_MACHINE_SIZE_MAX` | `libs/runtime/api/infrastructure/runtime-api.config.ts:93` | API | small\|medium\|large, large | highest machine-size preset an org may pick | no |
+| `API_RUNTIME_REVISION_COMMANDS` | `libs/runtime/api/infrastructure/runtime-api.config.ts` | API and product worker | true, off | enable Git recipes, merge checkouts and manual CI metadata after all Runtime workers have upgraded | no |
 | `API_RUNTIME_SUITE_CI` | `libs/runtime/api/infrastructure/runtime-api.config.ts:94` | API | true, unset | the PR own events ask for the repository e2e suite (CI mode); per-environment suiteCi overrides it | no |
 | `API_RUNTIME_ONCALL_USER_IDS` | `libs/runtime/api/infrastructure/runtime-api.config.ts:95` | API | csv, empty | Kodus on-call users: may use global stop and managed-cell routes | no |
 | `API_RUNTIME_EGRESS_DENYLIST` | `libs/runtime/api/infrastructure/runtime-api.config.ts:99` | API | csv, empty | extra denylist entries on top of the Kodus default; refused for secret hosts and egress approvals | no |
@@ -643,6 +644,8 @@ Stored in the product Postgres, written through the API (`apps/api/src/controlle
 | env `poolSize` | same | int >= 0 or null; null = API_RUNTIME_POOL_DEFAULT_SIZE (0), capped by API_RUNTIME_POOL_MAX_SIZE (4) | warm pool machines kept ready | tune |
 | env `poolPolicy` | same | JSON (schedule, onPullRequest.idleMinutes, monthlyBudgetUsd) or null; null = ready all the time | when warm machines are kept (`domain/pool.ts`) | no |
 | env `previewSecrets` | same | none, run; `none` | org secrets in this environment previews (owner only; never on fork PRs) | no |
+| env `suiteCiPolicy` | PATCH environment settings | optional object or null | `merge: true` checks out GitHub's test merge. `workflow` reads positive pull request paths on the base or `paths` supplies an include list. Omit both to accept all files. | no |
+| env `suiteCiEvents` | PATCH environment settings | nonempty unique array or null | null runs on `opened`, `reopened`, `ready_for_review`, `synchronize`. Add `approved` for GitHub approvals. Any selected event suffices. | no |
 | env `suiteCi` | same | bool or null; null = API_RUNTIME_SUITE_CI | run the e2e suite on PR events as a CI check | no |
 | env `diagnosticHold` | same | bool | keep a failed default-branch setup alive until its hard TTL for the dev agent | no |
 | egress `recommendedEnabled` | PUT `/runtime/egress/settings`, `runtime-org-admin.controller.ts:81` (owner), dto `runtime.dto.ts:84`; defaults `domain/ports.ts:1091` | bool, true | Kodus recommended egress list; off: installs from registries fail | no |
@@ -736,3 +739,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `registryStartTimeout` | `apps/runtime-cell/internal/drivers/dockergvisor/registry/registry.go:694` | 20 s | cell: per-build registry container start |
 | `DefaultDiskWatchEvery` | `apps/runtime-cell/internal/agent/disk_watch.go:115` | 15 s | cell: disk watchdog period |
 | `pool DefaultMax / DefaultTTL` | `apps/runtime-cell/internal/agent/pool/pool.go:28` | 4 / 4 h | cell: warm pool size and TTL defaults |
+
+## Suite quarantine policy (migrations 83 and 84)
+
+These are per-environment database settings, not process environment variables. `runtime_suite_quarantine_policy` defaults to `auto_entry=true`, `entry_flaky_count=1`, and `recovery_target=3`. The product's `GET/PUT /runtime/environments/:id/suite/quarantine-policy` exposes them; `PUT` is audited and versioned. A test's `automatic | always | never` override lives in `runtime_suite_test_quarantine` and is managed through the suite tests policy route. Entry counts distinct commits with the same failure signature on unaffected specs with complete diff reach. Confirmed regressions always block, even for a known title and signature.

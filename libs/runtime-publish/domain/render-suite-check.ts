@@ -154,7 +154,7 @@ export function renderSuiteCheckOutput(r: SuiteReport, links: RuntimeLinks): Sui
         const suppressed = r.quarantineDecisions.reduce((n, d) => n + d.suppressedTitles.length, 0);
         lines.push('', `Quarantined specs executed: ${executed}. Suppressed failures: ${suppressed}. Effective check: ${suiteConclusionOf(r.state, r.neutralReason)}.`);
         for (const d of r.quarantineDecisions) {
-            for (const title of d.newTitles) lines.push(`- Newly failing in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`);
+            for (const title of d.newTitles) lines.push(`- Other failures in ${codeExcerpt(d.spec)}: ${codeExcerpt(title)}`);
         }
     }
     if (r.infraFailures && !open) {

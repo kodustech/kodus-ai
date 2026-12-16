@@ -1,6 +1,5 @@
+import { byTestTitle, eligibleTitle, fullyQuarantined, MOCHA_HOOK_TITLE as HOOK_TITLE, quarantineSignature } from '@libs/runtime/suite/quarantine';
 import { createHash } from 'crypto';
-
-import { cleanMainExecution } from './pg-suite-main-results';
 import type { PgSuiteQuarantine } from './pg-suite-quarantine';
 import { SUITE_ARTIFACT_BUDGET_BYTES } from '@libs/runtime/contracts/evidence';
 import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
@@ -21,7 +20,11 @@ import {
     failFast,
     isEnvironmentFailure,
     hostsToAsk,
+    MASS_FAILURE_RATIO,
+    RERUN_BUDGET,
+    consistentFailureAt,
     mainOutcomeAt,
+    singleFailure,
     mainSpecHistory,
     needsMainRerun,
     orderBin,
@@ -118,7 +121,14 @@ export interface SuiteConfig {
 }
 
 export interface SuiteInputs {
-    onTestsFailed?: (planned: readonly string[], quarantined: ReadonlySet<string>) => Promise<void>;
+    quarantineSnapshot?: Map<string, import('@libs/runtime/suite').QuarantinedTest[]>;
+    onTestsFailed?: (
+        planned: readonly string[],
+        quarantined: ReadonlyMap<
+            string,
+            ReadonlyArray<{ title: string; signature: string }>
+        >,
+    ) => Promise<void>;
     config: SuiteConfig;
     /** The spec files this run executes, relative to `config.cwd` (the whole suite, or the selection). */
     specs: readonly SuiteSpecFile[];
@@ -126,6 +136,8 @@ export interface SuiteInputs {
     baseDrift?: number;
     /** Specs the PR's diff reaches (the coverage map, entry points): a pass on a main that is ahead only confirms a regression for these. */
     diffReachedSpecs?: readonly string[];
+    /** Partial reach still proves a regression, but cannot prove a spec was unaffected. */
+    diffReachComplete?: boolean;
     /**
      * The main branch's commits, its head first (`mainSha`), newest to oldest, at least as far back as the PR's merge base
      * and the baseline window: how far main is ahead of the merge base (8.2) and how old a baseline is are counted in it.
@@ -146,7 +158,10 @@ export interface SuiteInputs {
      */
     signal?: AbortSignal;
     /** The risk-first order inside a shard (6.1): the specs red on the previous push first, then those that cover the diff. The balance is untouched. */
-    order?: { failedBefore: readonly string[]; diffCoverage: Readonly<Record<string, number>> };
+    order?: {
+        failedBefore: readonly string[];
+        diffCoverage: Readonly<Record<string, number>>;
+    };
     /**
      * A baseline collects the files each spec exercises (6.1, D10): each spec runs as a command of its own, alone against the
      * service, with `NODE_V8_COVERAGE` set, and the map is recorded with the baseline. Ignored in a PR run, which never pays for it.
@@ -178,7 +193,26 @@ export interface SuiteHostDemand {
 
 export interface SuiteEngineDeps {
     env: Pick<EnvironmentRuntime, 'acquire' | 'exec' | 'release'>;
-    runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts'> & Partial<Pick<PgSuiteRuns, 'markRunning' | 'markShard' | 'results' | 'closeShards' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
+    runs: Pick<
+        PgSuiteRuns,
+        | 'create'
+        | 'get'
+        | 'finish'
+        | 'savePlan'
+        | 'recordResults'
+        | 'recordArtifacts'
+    > &
+        Partial<
+            Pick<
+                PgSuiteRuns,
+                | 'markRunning'
+                | 'markShard'
+                | 'results'
+                | 'closeShards'
+                | 'recordShardDiagnostics'
+                | 'recordShardBlocker'
+            >
+        >;
     /**
      * The claims the hub still holds for the run (`runtime_claims` by run id, the suite run id): what the run gives back when it
      * ends, beyond the ones this engine knows. A restarted process lost its list, and an acquire in flight when the run ended has
@@ -190,7 +224,18 @@ export interface SuiteEngineDeps {
      * ones until it is empty, so a slow shard never becomes the tail and a lost shard's claims go back to the others after a lease.
      * Absent: the plan is fixed per shard as before (the specs' own engine tests).
      */
-    queue?: Pick<PgSuiteQueue, 'seed' | 'claimNext' | 'renew' | 'complete' | 'release' | 'giveBack' | 'requeueExpired' | 'counts' | 'leftovers'>;
+    queue?: Pick<
+        PgSuiteQueue,
+        | 'seed'
+        | 'claimNext'
+        | 'renew'
+        | 'complete'
+        | 'release'
+        | 'giveBack'
+        | 'requeueExpired'
+        | 'counts'
+        | 'leftovers'
+    >;
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     demand: SuiteHostDemand;
     clock: { now(): number; sleep(ms: number): Promise<void> };
@@ -210,7 +255,10 @@ export interface SuiteEngineDeps {
      * What main said of each spec (7.2): a baseline and the main re-run of a PR record there; the main re-run reuses a stored result for the
      * same (environment, main sha, spec, suite digest) instead of starting a host, and the classifier reads the spec's history. Absent: main is re-run every time.
      */
-    quarantine?: Pick<PgSuiteQuarantine, 'observe' | 'quarantined' | 'registerSpecs'>;
+    quarantine?: Pick<
+        PgSuiteQuarantine,
+        'observeTest' | 'observeMain' | 'quarantinedTests' | 'registerSpecs'
+    >;
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** Where a baseline's coverage map is kept; absent: none is kept. */
     maps?: { record(m: CoverageMapRecord): Promise<{ stored: boolean }> };
@@ -432,6 +480,8 @@ interface ShardRun {
     planned: string[];
     claimId?: string;
     releaseWhenIdle?: boolean;
+    /** This clean shard left the queue to re-run a spec from a different PR host. */
+    retrySpec?: string;
     done: Map<string, SpecResult>;
     /** Specs that ended without a result, and why. */
     missing: Map<string, 'not_run' | 'infra'>;
@@ -457,9 +507,12 @@ interface RunCtx {
     /** How much one pull takes (`pullSize`): the shard's share of the run, in two pulls when a later pull's start is cheap. Absent: the queue's defaults. */
     pull?: { targetMs: number; maxSpecs: number };
     /** First queue request in the short-batch policy, measured on the worker clock. */
-    shortBatches?: { firstPullAt?: number; reserve?: number };
+    shortBatches?: { firstPullAt?: number };
+    reserve?: number;
+    earlyRetries: Map<string, Promise<Ran>>;
+    knownOnMain?: Map<string, { title: string; signature: string }>;
     pulling?: Set<number>;
-    quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantined']>>;
+    quarantined?: Awaited<ReturnType<PgSuiteQuarantine['quarantinedTests']>>;
     /** The last moment the run waits in the fleet's queue, set by its first host wait: one bound for the whole run, not one per wait. */
     queueUntil?: number;
     req: RuntimeSuiteRequested;
@@ -537,8 +590,43 @@ interface RunCtx {
 /** The test's last failed attempt as a signature: what makes two failures "the same". */
 const signatureOf = (t: TestResult) => errorSignature([...t.attempts].reverse().find((a) => a.status === 'failed')?.error);
 
-/** A Mocha hook's report title (`… "before each" hook for "…"`, `"after all" hook: name for "…"`): the runner names a hook only when it fails. */
-const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
+export function reusableMainTest(t: TestResult): boolean {
+    // Mochawesome represents pending tests with a skipped attempt.
+    const expected = t.status === 'pending' ? 'skipped' : t.status;
+    return !t.quarantineIneligible && t.attempts.length === 1 && t.attempts[0].status === expected;
+}
+
+export function indexRerun(tests: readonly TestResult[]) {
+    const byTitle = new Map<string, TestResult | null>();
+    let hook: TestResult | undefined;
+    for (const test of tests) {
+        byTitle.set(test.title, byTitle.has(test.title) ? null : test);
+        if (!hook && test.status === 'failed' && HOOK_TITLE.test(test.title)) hook = test;
+    }
+    return { byTitle, hook };
+}
+
+export function testRerun(title: string, index: ReturnType<typeof indexRerun>, firstSignature?: string): Rerun {
+    const test = index.byTitle.get(title);
+    if (test === undefined) {
+        // A failing hook explains the missing test but cannot inherit its exception.
+        const fallback = missingTestRerun(title, index.hook);
+        return fallback.result === 'failed' ? { ...fallback, quarantineMismatch: true } : fallback;
+    }
+    if (!test || (test.status !== 'passed' && test.status !== 'failed'))
+        return { result: 'not_run', missingTitle: true };
+    if (test.status === 'passed') {
+        // A runner can report failed native attempts before the successful retry.
+        const retried = test.attempts.some((attempt) => attempt.status === 'failed');
+        const mismatch = test.quarantineIneligible ||
+            (retried && (!firstSignature || quarantineSignature(test.attempts) !== firstSignature));
+        return mismatch ? { result: 'passed', quarantineMismatch: true } : { result: 'passed' };
+    }
+    return {
+        result: 'failed', errorSignature: signatureOf(test), timedOut: false,
+        ...(test.quarantineIneligible || !quarantineSignature(test.attempts) ? { quarantineMismatch: true } : {}),
+    };
+}
 
 /**
  * What a re-run says of a failed test its spec reported without it. The runner names a hook only when it fails, and a failed hook
@@ -546,10 +634,9 @@ const HOOK_TITLE = /"(?:before|after) (?:each|all)" hook/;
  * 2026-12-09: main's `"before each" hook: … for "<test>"` against the PR's `<test>`); with none, a hook from the first pass
  * passed this time, and a test is genuinely missing (`not_run`).
  */
-export function missingTestRerun(title: string, tests: readonly TestResult[]): Rerun {
-    const hook = tests.find((x) => x.status === 'failed' && HOOK_TITLE.test(x.title));
+export function missingTestRerun(title: string, hook?: TestResult): Rerun {
     if (hook) return { result: 'failed', errorSignature: signatureOf(hook), timedOut: false };
-    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run' };
+    return HOOK_TITLE.test(title) ? { result: 'passed' } : { result: 'not_run', missingTitle: true };
 }
 
 /** Reasons that are no loss of evidence: a passed spec's files are never kept, and a file of no spec is no spec's. */
@@ -582,6 +669,8 @@ export class SuiteEngine {
             mode: req.mode,
             ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
             ...(req.prSha ? { prSha: req.prSha } : {}),
+            ...(req.mergeSha ? { mergeSha: req.mergeSha } : {}),
+            ...(req.manualCi ? { manualCi: true } : {}),
             ...(req.mergeBase ? { mergeBase: req.mergeBase } : {}),
             mainSha: req.mainSha,
             requestedAt: new Date(req.requestedAt),
@@ -612,9 +701,25 @@ export class SuiteEngine {
             req,
             inputs,
             side,
-            sha: side === 'base' ? req.mainSha : (req.prSha as string),
-            ...(this.d.quarantine ? { quarantined: await this.d.quarantine.quarantined(req) } : {}),
-            stats: await this.d.stats.read({ organizationId: req.organizationId, environmentId: req.environmentId }, [...inputs.specs.map((s) => s.path), SHARD_START_KEY, SHARD_CLAIM_KEY, PULL_START_KEY]),
+            sha:
+                side === 'base'
+                    ? req.mainSha
+                    : (req.mergeSha ?? (req.prSha as string)),
+            ...(this.d.quarantine
+                ? { quarantined: inputs.quarantineSnapshot ?? await this.d.quarantine.quarantinedTests(req) }
+                : {}),
+            stats: await this.d.stats.read(
+                {
+                    organizationId: req.organizationId,
+                    environmentId: req.environmentId,
+                },
+                [
+                    ...inputs.specs.map((s) => s.path),
+                    SHARD_START_KEY,
+                    SHARD_CLAIM_KEY,
+                    PULL_START_KEY,
+                ],
+            ),
             shards: new Map(),
             claims: [],
             demandShards: new Set(),
@@ -630,6 +735,7 @@ export class SuiteEngine {
             coverage: new Map(),
             artifactBytes: 0,
             artifactChain: Promise.resolve(),
+            earlyRetries: new Map(),
             leaked: false,
             pending: new Map(),
             drained: new Map(),
@@ -647,6 +753,7 @@ export class SuiteEngine {
     private async drive(ctx: RunCtx): Promise<SuiteOutcome> {
         const { req } = ctx;
         if (req.mode !== 'baseline') ctx.baselineLookup = await this.baselineOf(ctx);
+        ctx.knownOnMain = await this.knownQuarantinedFailures(ctx);
         await this.firstPass(ctx);
         const firstPass = this.firstPassOf(ctx);
         // A canary in an artifact halts the suite: nothing is re-run or judged.
@@ -654,13 +761,23 @@ export class SuiteEngine {
         // Cancelled: what ran is stored as it ran; nothing is re-run or judged.
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
         // Only publish a definitive failure here. Missing reports still get the normal recovery pass.
-        if (req.mode === 'ci' && ctx.inputs.config.ciTests && ctx.inputs.onTestsFailed &&
-            this.hasActiveFailure(ctx, firstPass) && firstPass.every(s => s.result)) {
-            await ctx.inputs.onTestsFailed(ctx.inputs.specs.map(s => s.path), new Set(ctx.quarantined?.keys()));
-            if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
+        if (
+            req.mode === 'ci' &&
+            ctx.inputs.config.ciTests &&
+            ctx.inputs.onTestsFailed &&
+            this.hasActiveFailure(ctx, firstPass) &&
+            firstPass.every((s) => s.result)
+        ) {
+            await ctx.inputs.onTestsFailed(
+                ctx.inputs.specs.map((s) => s.path),
+                ctx.quarantined ?? new Map(),
+            );
+            if (this.cancelled(ctx))
+                return await this.concludeCancelled(ctx, firstPass);
         }
         if (req.mode === 'baseline') await this.retryBaselineLoss(ctx, firstPass);
         const classification = req.mode === 'baseline' ? undefined : await this.rerunPhase(ctx, firstPass);
+        if (ctx.leaked) return await this.concludeLeaked(ctx, firstPass);
         if (this.cancelled(ctx)) return await this.concludeCancelled(ctx, firstPass);
         return await this.conclude(ctx, firstPass, classification);
     }
@@ -1107,7 +1224,7 @@ export class SuiteEngine {
                     await this.pullLoop(ctx, shard, claim.claimId);
                 } finally {
                     ctx.pulling.delete(shard.shard);
-                    if (ctx.shortBatches?.reserve === shard.shard) delete ctx.shortBatches.reserve;
+                    if (ctx.reserve === shard.shard) delete ctx.reserve;
                 }
             } else {
                 if (runnable.length > 0) await this.runShard(ctx, shard, claim.claimId, runnable);
@@ -1181,12 +1298,7 @@ export class SuiteEngine {
         }
         await q.seed(req.organizationId, req.suiteRunId, queueEntries({ specs: safe, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} }));
         await Promise.all([
-            ...runs.map((r) =>
-                this.held(ctx, 'firstPass', async () => {
-                    await this.driveShard(ctx, r);
-                    await this.keepArtifacts(ctx, r);
-                }),
-            ),
+            ...runs.map((r) => this.queuedShard(ctx, r)),
             ...late.map((shard) => this.joinLate(ctx, shard)),
         ]);
         const allBlocked = runs.every((r) => r.blocked);
@@ -1221,10 +1333,7 @@ export class SuiteEngine {
                     const run: ShardRun = { shard, planned: [], done: new Map(), missing: new Map() };
                     ctx.shards.set(shard, run);
                     this.d.log?.({ msg: 'suite.shard_joined_late', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, shard });
-                    await this.held(ctx, 'firstPass', async () => {
-                        await this.driveShard(ctx, run);
-                        await this.keepArtifacts(ctx, run);
-                    });
+                    await this.queuedShard(ctx, run);
                     return;
                 }
                 if (state !== undefined && !waitingHost(state)) return;
@@ -1309,12 +1418,25 @@ export class SuiteEngine {
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
                 if (c.queued === 0) for (const resolve of ctx.drained.values()) resolve();
                 if (c.queued === 0 && c.claimed === 0) return;
-                // Keep one healthy runner polling for abandoned work. Hosts with failures stay for artifacts and retries.
-                if (c.queued === 0 && ctx.shortBatches && !shard.missing.size && [...shard.done.values()].every((r) => r.status === 'passed')) {
-                    ctx.shortBatches.reserve ??= shard.shard;
-                    if (ctx.shortBatches.reserve !== shard.shard) {
-                        shard.releaseWhenIdle = true;
-                        return;
+                // One runner stays available for abandoned work. A mixed host can retry its own
+                // single failure after saving artifacts, but must never take another host's failure.
+                if (c.queued === 0 && req.mode === 'ci' && !shard.missing.size) {
+                    const reports = [...shard.done.values()];
+                    const clean = reports.every((r) => r.status === 'passed');
+                    if (clean || reports.some((r) => r.status === 'passed')) {
+                        ctx.reserve ??= shard.shard;
+                        if (ctx.reserve !== shard.shard) {
+                            const failures = reports.filter((r) => r.status === 'failed');
+                            const spec = clean ? this.idleRetry(ctx) : failures.length === 1 ? this.idleRetry(ctx, failures[0].spec) : undefined;
+                            if (spec) {
+                                shard.retrySpec = spec;
+                                return;
+                            }
+                            if (clean && ctx.shortBatches) {
+                                shard.releaseWhenIdle = true;
+                                return;
+                            }
+                        }
                     }
                 }
                 await clock.sleep(QUEUE_IDLE_POLL_MS);
@@ -1709,7 +1831,20 @@ export class SuiteEngine {
                 if (this.failsFast(ctx, col)) {
                     // Not judged: a red that only says a local service did not answer (the app may still be warming up, or the PR took it down).
                     const environment = isEnvironmentFailure(result);
-                    ctx.finished.push({ spec, failed: result.status === 'failed', ...(environment ? { ignored: true, environment: true } : {}) });
+                    const known = ctx.quarantined?.get(spec);
+                    const quarantinedFailure =
+                        result.status === 'failed' &&
+                        fullyQuarantined(result.tests, known) &&
+                        !ctx.specTimedOut.has(spec);
+                    ctx.finished.push({
+                        spec,
+                        failed: result.status === 'failed',
+                        ...(environment
+                            ? { ignored: true, environment: true }
+                            : quarantinedFailure
+                              ? { ignored: true }
+                              : {}),
+                    });
                 }
             }
         }
@@ -1894,7 +2029,7 @@ export class SuiteEngine {
         if (!this.failsFast(ctx, col) || ctx.stop.signal.aborted) return;
         // The ratio stop counts only evidence against the PR: it needs a main baseline, and a spec red on main is not the PR's.
         const found = ctx.baselineLookup?.baseline;
-        const ratio = ctx.inputs.config.failFast !== false && found ? { failingOnMain: new Set([...Object.entries(found.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec), ...(ctx.quarantined?.keys() ?? [])]) } : undefined;
+        const ratio = ctx.inputs.config.failFast !== false && found ? { failingOnMain: new Set(Object.entries(found.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) } : undefined;
         const decision = failFast({ allSpecs: ctx.inputs.specs.map((s) => s.path), finished: ctx.finished, ...(ratio ? { ratio } : {}) });
         if (!decision.stop) return;
         if (decision.cause === 'environment_down') {
@@ -1936,6 +2071,105 @@ export class SuiteEngine {
 
     // ---- the re-run phase (section 9)
 
+    /** Only a pre-existing quarantine with unanimous evidence at this exact base can save a PR retry. */
+    private async knownQuarantinedFailures(ctx: RunCtx) {
+        const { req, inputs, quarantined } = ctx;
+        const store = this.d.mainResults;
+        if (!store || req.mode !== 'ci' || !inputs.config.ciTests || !quarantined?.size ||
+            !req.mergeBase || req.mergeBase !== req.mainSha || ctx.baselineLookup?.baseDrift || ctx.baselineLookup?.baseline) return;
+        const specs = inputs.specs
+            .map((s) => s.path)
+            .filter((s) =>
+                quarantined.get(s)?.some((k) => k.reason === 'pre_existing'),
+            );
+        if (!specs.length) return;
+        const found = await settled(store.at(req.organizationId, req.environmentId, this.digestOf(ctx), [req.mergeBase], specs, req.repositoryId), 'suite_baseline');
+        const known = new Map<string, { title: string; signature: string }>();
+        for (const [spec, { mainSha, observations }] of found ?? []) {
+            if (mainSha !== req.mergeBase) continue;
+            if (observations.some(o => o.tests.some(t => t.status === 'failed' && t.reusable !== true))) continue;
+            const match = consistentFailureAt(observations);
+            if (
+                match &&
+                !HOOK_TITLE.test(match.title) &&
+                quarantined
+                    .get(spec)
+                    ?.some(
+                        (k) =>
+                            k.reason === 'pre_existing' &&
+                            k.title === match.title &&
+                            k.signature === match.signature,
+                    )
+            )
+                known.set(spec, match);
+        }
+        return known;
+    }
+
+    private retryPlan(ctx: RunCtx, firstPass: readonly FirstPassSpec[], baseline?: BaselineEvidence) {
+        // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
+        const failures: SuiteFailure[] = [];
+        for (const entry of firstPass) {
+            if (entry.status === 'failed') {
+                for (const t of entry.result!.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
+            }
+        }
+        const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
+        const usableBaseline = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
+        // What main already fails (the usable baseline) is not this PR's mass failure.
+        const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
+        // A spec red on main with the error the PR shows is pre_existing without a re-run on either side (classifier `redOnMain`).
+        const mainSignatures = usableBaseline ? Object.fromEntries(Object.entries(baseline!.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
+        const confirmedOnMain = new Set<string>();
+        for (const entry of firstPass) {
+            const known = ctx.knownOnMain?.get(entry.spec);
+            if (!known || entry.status !== 'failed' || !entry.result || ctx.specTimedOut.has(entry.spec)) continue;
+            const failed = singleFailure(entry.result.tests);
+            if (failed?.title === known.title && !failed.quarantineIneligible &&
+                quarantineSignature(failed.attempts) === known.signature) {
+                confirmedOnMain.add(entry.spec);
+            }
+        }
+        // A spec counts toward mass failure unless every failed assertion matches.
+        const fullyQuarantinedSpecs = new Set(firstPass.filter((entry) =>
+            entry.status === 'failed' && !this.hasActiveFailure(ctx, [entry]),
+        ).map((entry) => entry.spec));
+        const plan = planReruns({ specsRun: ran, failures, confirmedOnMain, fullyQuarantinedSpecs, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
+        return { failures, plan, usableBaseline };
+    }
+
+    /** Only take a retry guaranteed to be in the final plan even if every outstanding spec fails. */
+    private idleRetry(ctx: RunCtx, ownFailure?: string): string | undefined {
+        if (ctx.cleaned || ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
+        const shards = [...ctx.shards.values()];
+        if (!shards.some((s) => [...s.done.values()].some((r) => r.status === 'failed'))) return;
+        const complete = this.firstPassOf(ctx).filter((s) => s.result);
+        // A running batch can already have reported green specs. Only retry reds from settled batches.
+        const green = new Set(ctx.finished.filter((s) => !s.failed).map((s) => s.spec));
+        for (const s of ctx.finished) if (s.failed) green.delete(s.spec);
+        const total = ctx.inputs.specs.length;
+        if (total - green.size > Math.min(RERUN_BUDGET, total * MASS_FAILURE_RATIO)) return;
+        const { plan } = this.retryPlan(ctx, complete, ctx.baselineLookup?.baseline);
+        const taken = new Set(shards.map((s) => s.retrySpec));
+        if (ownFailure) return !taken.has(ownFailure) && plan.rerunSpecs.includes(ownFailure) ? ownFailure : undefined;
+        const durations = new Map(complete.map((s) => [s.spec, s.result!.durationMs]));
+        return plan.rerunSpecs.filter((s) => !taken.has(s)).sort((a, b) => durations.get(b)! - durations.get(a)!)[0];
+    }
+
+    private async queuedShard(ctx: RunCtx, shard: ShardRun): Promise<void> {
+        await this.held(ctx, 'firstPass', async () => {
+            await this.driveShard(ctx, shard);
+            await this.keepArtifacts(ctx, shard);
+        });
+        const spec = shard.retrySpec;
+        if (!spec || !shard.claimId || ctx.cleaned || ctx.leaked || ctx.stop.signal.aborted || this.cancelled(ctx)) return;
+        // Never wait for diagnosis at the first-pass barrier. The normal PR retry phase joins it.
+        this.d.log?.({ msg: 'suite.retry_overlapped', suiteRunId: ctx.req.suiteRunId, 'kodus.organization.id': ctx.req.organizationId, shard: shard.shard });
+        const job = this.retryOnHost(ctx, shard.shard, shard.claimId, [spec]);
+        ctx.earlyRetries.set(spec, job);
+        void observed(job);
+    }
+
     private async rerunPhase(ctx: RunCtx, firstPass: FirstPassSpec[]): Promise<Classification> {
         const { req, inputs } = ctx;
 
@@ -1953,33 +2187,21 @@ export class SuiteEngine {
         // Awaited after the re-runs; a throw meanwhile is not an unhandled rejection.
         freshRun?.catch((e: unknown) => degrade('suite_fresh_host', e));
 
-        // The failures of the first pass: tests that failed. The re-runs are planned from these alone.
-        const failures: SuiteFailure[] = [];
-        for (const entry of firstPass) {
-            if (entry.status === 'failed') {
-                for (const t of entry.result!.tests.filter((x) => x.status === 'failed')) failures.push({ spec: entry.spec, title: t.title, kind: 'test', timedOut: false, errorSignature: signatureOf(t) });
-            }
-        }
-        const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
-        const testFailures = failures.filter((f) => f.kind === 'test');
         const { baseline, baseDrift } = ctx.baselineLookup ?? (await this.baselineOf(ctx));
-        const usableBaseline = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
-        // What main already fails (the usable baseline) is not this PR's mass failure.
-        const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
-        // A spec red on main with the error the PR shows is pre_existing without a re-run on either side (classifier `redOnMain`).
-        const mainSignatures = usableBaseline ? Object.fromEntries(Object.entries(baseline!.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
-        const plan = planReruns({ specsRun: ran, failures: testFailures, ...(failingOnMain ? { failingOnMain } : {}), ...(mainSignatures ? { mainSignatures } : {}) });
+        const { failures, plan, usableBaseline } = this.retryPlan(ctx, firstPass, baseline);
+        if (ctx.knownOnMain?.size && plan.redOnMainSpecs?.length) {
+            this.d.log?.({ msg: 'suite.quarantined_retries_saved', suiteRunId: req.suiteRunId, 'kodus.organization.id': req.organizationId, count: plan.redOnMainSpecs.length });
+        }
         const rerunSpecs = new Set(plan.rerunSpecs);
         ctx.judged = { ...(usableBaseline ? { baselineSha: baseline!.sha } : {}), baseDrift };
 
         let prRerun: Record<string, Rerun> = {};
         let main: Parameters<typeof classifyFailures>[0]['main'] = { state: 'ran', results: {} };
         if (rerunSpecs.size > 0) {
-            const wanted = testFailures.filter((f) => rerunSpecs.has(f.spec));
-            const usable = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
+            const wanted = failures.filter((f) => rerunSpecs.has(f.spec));
             let mainSide: Awaited<ReturnType<SuiteEngine['mainRerun']>>;
             let mainWanted = wanted;
-            if (usable) {
+            if (usableBaseline) {
                 // A baseline that already says what the PR says saves the main run: the PR goes first, main only for the rest (8.1).
                 prRerun = this.rerunsOf(wanted, (await this.prRerun(ctx, firstPass, [...rerunSpecs])).ran);
                 mainWanted = wanted.filter((f) => prRerun[testKey(f.spec, f.title)]?.result === 'failed' && needsMainRerun(f, prRerun[testKey(f.spec, f.title)], baseline));
@@ -2092,9 +2314,10 @@ export class SuiteEngine {
         const byShard = new Map<number, string[]>();
         // A host that failed everything it ran the same way is not asked again: its specs go to the healthy shard hosts in turn.
         const sick = sickShards(firstPass.filter((s) => s.result && s.shard !== FRESH_HOST_SHARD).map((s) => ({ shard: s.shard, status: s.status, ...(s.result!.errorSignature ? { errorSignature: s.result!.errorSignature } : {}) })));
-        const healthy = [...ctx.shards.values()].filter((sh) => sh.claimId && sh.shard !== FRESH_HOST_SHARD && !sick.has(sh.shard)).map((sh) => sh.shard);
+        const healthy = [...ctx.shards.values()].filter((sh) => sh.claimId && !sh.retrySpec && sh.shard !== FRESH_HOST_SHARD && !sick.has(sh.shard)).map((sh) => sh.shard);
         let turn = 0;
         for (const spec of specs) {
+            if (ctx.earlyRetries.has(spec)) continue;
             const first = firstPass.find((s) => s.spec === spec)?.shard;
             if (first === undefined) continue;
             const shard = sick.has(first) && healthy.length > 0 ? healthy[turn++ % healthy.length] : first;
@@ -2104,19 +2327,25 @@ export class SuiteEngine {
         // and each other one once its re-run ends, instead of all of them idling until main's re-run ends (dev 2026-12-09: 20 hosts
         // held 8 min past their last spec).
         await ctx.artifactChain;
-        for (const sh of [...ctx.shards.values()]) if (sh.shard !== FRESH_HOST_SHARD && !byShard.has(sh.shard)) this.freeShardHost(ctx, sh.shard);
-        await Promise.all(
-            [...byShard].map(async ([shard, list]) => {
-                const claimId = ctx.shards.get(shard)?.claimId;
-                if (!claimId) return void list.forEach((s) => missing.set(s, 'infra'));
-                const ran = await this.held(ctx, 'rerun', () => this.runSpecs(ctx, { claimId, shard }, 'rerun_pr', list, `${ctx.req.suiteRunId}-${shard}-rerun`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: true }));
-                this.freeShardHost(ctx, shard);
-                for (const [k, v] of ran.done) done.set(k, v);
-                for (const [k, v] of ran.missing) missing.set(k, v);
-                await this.recordMissing(ctx, 'rerun_pr', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
-            }),
-        );
+        for (const sh of ctx.shards.values()) if (!sh.retrySpec && sh.shard !== FRESH_HOST_SHARD && !byShard.has(sh.shard)) this.freeShardHost(ctx, sh.shard);
+        const jobs = [...ctx.earlyRetries.values()];
+        for (const [shard, list] of byShard) {
+            const claimId = ctx.shards.get(shard)?.claimId;
+            if (claimId) jobs.push(this.retryOnHost(ctx, shard, claimId, list));
+            else for (const spec of list) missing.set(spec, 'infra');
+        }
+        for (const ran of await Promise.all(jobs)) {
+            for (const [k, v] of ran.done) done.set(k, v);
+            for (const [k, v] of ran.missing) missing.set(k, v);
+        }
         return { ran: { done, missing } };
+    }
+
+    private async retryOnHost(ctx: RunCtx, shard: number, claimId: string, specs: string[]): Promise<Ran> {
+        const ran = await this.held(ctx, 'rerun', () => this.runSpecs(ctx, { claimId, shard }, 'rerun_pr', specs, `${ctx.req.suiteRunId}-${shard}-rerun`, { timeoutMs: RERUN_TIMEOUT_MS, crashRetries: 0, clear: true }));
+        this.freeShardHost(ctx, shard);
+        await this.recordMissing(ctx, 'rerun_pr', [{ shard, missing: ran.missing, ...(ran.cause ? { cause: ran.cause } : {}) }]);
+        return ran;
     }
 
     /** Gives a first-pass shard's host back before the run ends: its claim is released and its host no longer asked for. */
@@ -2183,6 +2412,8 @@ export class SuiteEngine {
             const outcome = mainOutcomeAt(f.observations);
             if (outcome !== 'passed' && outcome !== 'failed') continue;
             const last = f.observations[f.observations.length - 1];
+            // A synthesized attempt would erase native retries or duplicate titles.
+            if (last.tests.some(t => t.reusable !== true)) continue;
             out.set(spec, {
                 spec,
                 status: outcome,
@@ -2198,15 +2429,28 @@ export class SuiteEngine {
     private async recordMain(ctx: RunCtx, source: 'baseline' | 'rerun', mainSha: string, results: readonly SpecResult[], planned: readonly string[], retried: ReadonlySet<string> = new Set()): Promise<void> {
         const store = this.d.mainResults;
         if (this.d.quarantine) {
-            const bySpec = new Map(results.map(r => [r.spec,r]));
-            for (const spec of planned) {
-                const health = ctx.quarantined?.get(spec);
-                if (!health) continue;
-                const cleanFullSpec = !retried.has(spec) && cleanMainExecution(bySpec.get(spec),health.expected);
-                await this.d.quarantine.observe(ctx.req,spec,`main:${ctx.req.suiteRunId}`,{kind:'main',sha:mainSha,currentSha:null,runId:ctx.req.suiteRunId,observedAt:Date.parse(ctx.req.requestedAt),cleanFullSpec});
+            const bySpec = new Map(results.map((result) => [result.spec, result]));
+            const observations = [];
+            for (const spec of new Set(planned)) {
+                const known = ctx.quarantined?.get(spec);
+                if (!known?.length) continue;
+                const result = bySpec.get(spec);
+                const tests = Map.groupBy(result?.tests ?? [], (test) => test.title);
+                for (const { title } of known) {
+                    const matches = tests.get(title);
+                    const clean = !retried.has(spec) && !!result &&
+                        (result.status === 'passed' || result.status === 'failed') &&
+                        matches?.length === 1 && !matches[0].quarantineIneligible &&
+                        matches[0].status === 'passed' && matches[0].attempts.length > 0 &&
+                        matches[0].attempts.every((a) => a.status === 'passed');
+                    observations.push({ spec, title, clean });
+                }
             }
+            await this.d.quarantine.observeMain(ctx.req, {
+                runId: ctx.req.suiteRunId, sha: mainSha, observedAt: Date.parse(ctx.req.requestedAt),
+            }, observations);
         }
-        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
+        const rows = results.filter((r) => r.status === 'passed' || r.status === 'failed').map((r) => ({ spec: r.spec, status: r.status as 'passed' | 'failed', ...(r.errorSignature ? { errorSignature: r.errorSignature } : {}), tests: r.tests.map((t) => ({ title: t.title, status: t.status, reusable: reusableMainTest(t), ...(t.status === 'failed' ? { errorSignature: signatureOf(t) } : {}) })) }));
         if (!store || rows.length === 0) return;
         await settled(store.record({ organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId, suiteRunId: ctx.req.suiteRunId, mainSha, suiteDigest: this.digestOf(ctx), source, observedAt: new Date(this.d.clock.now()), rows }), 'suite_baseline');
     }
@@ -2225,6 +2469,7 @@ export class SuiteEngine {
     /** What a re-run said of each failed test: its test in the re-run spec result, else why the spec has none. */
     private rerunsOf(failures: readonly SuiteFailure[], ran: Ran, hostLost = false): Record<string, Rerun> {
         const out: Record<string, Rerun> = {};
+        const indexes = new Map<string, ReturnType<typeof indexRerun>>();
         for (const f of failures) {
             const spec = ran.done.get(f.spec);
             if (!spec) {
@@ -2232,10 +2477,12 @@ export class SuiteEngine {
                 out[testKey(f.spec, f.title)] = hostLost || why === 'infra' ? { result: 'infra' } : { result: 'not_run' };
                 continue;
             }
-            const t = spec.tests.find((x) => x.title === f.title);
-            if (!t) out[testKey(f.spec, f.title)] = missingTestRerun(f.title, spec.tests);
-            else if (t.status === 'failed') out[testKey(f.spec, f.title)] = { result: 'failed', errorSignature: signatureOf(t), timedOut: false };
-            else out[testKey(f.spec, f.title)] = { result: 'passed' };
+            let index = indexes.get(f.spec);
+            if (!index) {
+                index = indexRerun(spec.tests);
+                indexes.set(f.spec, index);
+            }
+            out[testKey(f.spec, f.title)] = testRerun(f.title, index, f.errorSignature);
         }
         return out;
     }
@@ -2243,6 +2490,26 @@ export class SuiteEngine {
     // ---- the end
 
     private async conclude(ctx: RunCtx, firstPass: FirstPassSpec[], classification: Classification | undefined): Promise<SuiteOutcome> {
+        if (classification) {
+            // Keep the classifier's retry evidence, but only exempt an unambiguous first-pass failure.
+            const observed = new Map<string, string | undefined>();
+            for (const entry of firstPass) {
+                for (const test of entry.result?.tests ?? []) {
+                    const key = testKey(entry.spec, test.title);
+                    observed.set(key, observed.has(key) || test.quarantineIneligible || !eligibleTitle(test.title) || test.status !== 'failed' ? undefined : quarantineSignature(test.attempts));
+                }
+            }
+            classification = {
+                ...classification,
+                tests: classification.tests.map((test) => {
+                    const signature = observed.get(testKey(test.spec, test.title));
+                    if (!test.title || !observed.has(testKey(test.spec, test.title))) return test;
+                    if (!signature || (test.prSignature !== undefined && test.prSignature !== signature))
+                        return { ...test, quarantineMismatch: true };
+                    return { ...test, prSignature: signature };
+                }),
+            };
+        }
         await this.d.stats.record(
             { organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId },
             ctx.sha,
@@ -2255,39 +2522,63 @@ export class SuiteEngine {
         let quarantineDecisions: QuarantineDecision[] | undefined;
         if (this.d.quarantine && classification) {
             const classified = Map.groupBy(classification.tests, test => test.spec);
+            // A PR must not seed an environment exception for a spec its diff reaches.
+            const reached = new Set(ctx.inputs.diffReachedSpecs);
             for (const result of firstPass) {
-                const triggers = classified.get(result.spec)?.filter(test => test.class === 'flaky' || test.class === 'pre_existing');
+                if (!ctx.inputs.diffReachComplete || ctx.req.mode === 'shadow' || !ctx.req.changedFiles || !ctx.inputs.diffReachedSpecs || reached.has(result.spec)) continue;
+                const triggers = classified
+                    .get(result.spec)
+                    ?.filter((test) => test.class === 'flaky' && !test.flakyOnMain && !test.quarantineMismatch && !!test.prSignature);
                 if (!triggers?.length) continue;
-                const test = triggers[0];
-                const tests = result.result?.tests ?? [];
-                const raw = tests.find(t => t.title === test.title);
-                await this.d.quarantine.observe(ctx.req, result.spec, `classification:${ctx.req.suiteRunId}`, {
-                    kind: 'classification',
-                    expectedTitles: tests.map(t => t.title),
-                    failingTitles: triggers.map(t => t.title),
-                    test: { ...test, prSignature: test.prSignature ?? (raw ? signatureOf(raw) : undefined) },
-                    sha: ctx.sha,
-                    currentSha: null,
-                    runId: ctx.req.suiteRunId,
-                    observedAt: Date.parse(ctx.req.requestedAt),
-                });
+                for (const test of triggers) {
+                    await this.d.quarantine.observeTest(
+                        ctx.req,
+                        result.spec,
+                        test.title,
+                        `classification:${ctx.req.suiteRunId}`,
+                        {
+                            kind: 'classification',
+                            test,
+                            // The journal checks the PR head even when the cell tested a merge.
+                            sha: ctx.req.prSha ?? ctx.sha,
+                            currentSha: null,
+                            runId: ctx.req.suiteRunId,
+                            observedAt: Date.parse(ctx.req.requestedAt),
+                        },
+                    );
+                }
             }
             // Tests mode can already have closed the check. Use the same quarantine snapshot for the
             // persisted verdict and decisions. Observations above still apply to subsequent runs.
-            if (ctx.req.mode !== 'ci' || !ctx.inputs.config.ciTests) ctx.quarantined = await this.d.quarantine.quarantined(ctx.req);
-            quarantineDecisions = firstPass.flatMap(result => {
-                const health = ctx.quarantined?.get(result.spec);
-                if (!health) return [];
-                const suppressedTitles = (classified.get(result.spec) ?? [])
-                    .filter(test => suppressibleAssertion(test, result.status)).map(test => test.title);
-                return [{
-                    spec: result.spec,
-                    version: Number(health.version),
-                    reason: health.reason,
-                    executed: ['passed', 'failed', 'skipped'].includes(result.status),
-                    suppressedTitles,
-                    newTitles: suppressedTitles.filter(title => !health.failing.includes(title)),
-                }];
+            if (ctx.req.mode !== 'ci' || !ctx.inputs.config.ciTests)
+                ctx.quarantined = await this.d.quarantine.quarantinedTests(
+                    ctx.req,
+                );
+            quarantineDecisions = firstPass.flatMap((result) => {
+                const known = ctx.quarantined?.get(result.spec);
+                if (!known?.length) return [];
+                const indexed = byTestTitle(known);
+                const suppressed: Array<{ title: string; signature: string }> = [];
+                const newTitles: string[] = [];
+                for (const test of classified.get(result.spec) ?? []) {
+                    const match = indexed.get(test.title);
+                    if (match && suppressibleAssertion(test, result.status, match))
+                        suppressed.push({ title: test.title, signature: match.signature });
+                    else if (test.title && test.class !== 'infra') newTitles.push(test.title);
+                }
+                return [
+                    {
+                        spec: result.spec,
+                        version: Math.max(...known.map((t) => t.version)),
+                        reason: known[0].reason,
+                        executed: ['passed', 'failed', 'skipped'].includes(
+                            result.status,
+                        ),
+                        suppressedTitles: suppressed.map((test) => test.title),
+                        newTitles,
+                        suppressed,
+                    },
+                ];
             });
         }
         this.diagnose(ctx, firstPass, classification);
@@ -2416,7 +2707,13 @@ export class SuiteEngine {
     }
 
     private hasActiveFailure(ctx: RunCtx, firstPass: readonly FirstPassSpec[]): boolean {
-        return firstPass.some(s => s.status === 'failed' && !ctx.quarantined?.has(s.spec));
+        return firstPass.some(
+            (s) =>
+                s.status === 'failed' &&
+                (ctx.specTimedOut.has(s.spec) ||
+                    !s.result ||
+                    !fullyQuarantined(s.result.tests, ctx.quarantined?.get(s.spec))),
+        );
     }
 
     /**
@@ -2427,7 +2724,7 @@ export class SuiteEngine {
         if (!classification) return firstPass.some((s) => s.status === 'failed') ? 'failed' : firstPass.some((s) => s.status === 'not_run' || s.status === 'infra') ? 'neutral' : 'passed';
         if (ctx.req.mode === 'ci' && ctx.inputs.config.ciTests && this.hasActiveFailure(ctx, firstPass)) return 'failed';
         return suiteVerdictOf({
-            quarantinedSpecs: new Set(ctx.quarantined?.keys()),
+            quarantinedTests: ctx.quarantined,
             classification,
             firstPass: firstPass.map((s) => ({ spec: s.spec, status: s.status, ...(s.result?.errorSignature ? { errorSignature: s.result.errorSignature } : {}) })),
             ...(ctx.inputs.config.gate ? { gate: ctx.inputs.config.gate } : {}),
@@ -2443,7 +2740,11 @@ export class SuiteEngine {
      * the run, so none outlives it for want of an entry here; each release is tried on its own.
      */
     private async cleanup(req: RuntimeSuiteRequested, ctx: RunCtx | undefined): Promise<void> {
-        if (ctx) ctx.cleaned = true;
+        if (ctx) {
+            ctx.cleaned = true;
+            ctx.halted.abort();
+            await Promise.allSettled(ctx.earlyRetries.values());
+        }
         const heldRows = this.d.claims?.forRun(req.organizationId, req.suiteRunId);
         const held = heldRows ? (await settledCleanup(heldRows, 'suite_cleanup', undefined, []))?.map((r) => r.claimId) : undefined;
         // The claims no shard's end read yet (a re-run, the fresh or the main host) are read before they are released.

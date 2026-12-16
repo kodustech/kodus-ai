@@ -88,6 +88,45 @@ export class SuiteCatalogChangedHandler implements CommandHandler {
                         },
                     );
                     break;
+                case 'toggleTest':
+                    await this.store.toggleTest(
+                        { ...c, repositoryId: m.repositoryId },
+                        m.spec,
+                        m.title,
+                        c.requestId,
+                        {
+                            state: m.state,
+                            reason: m.reason,
+                            expectedVersion: m.expectedVersion,
+                            actor: c.actor,
+                            ...(m.signature ? { signature: m.signature } : {}),
+                        },
+                    );
+                    break;
+                case 'testPolicy':
+                    await this.store.setTestPolicy(
+                        { ...c, repositoryId: m.repositoryId },
+                        m.spec,
+                        m.title,
+                        c.requestId,
+                        {
+                            policy: m.policy,
+                            reason: m.reason,
+                            expectedVersion: m.expectedVersion,
+                            actor: c.actor,
+                        },
+                    );
+                    break;
+                case 'quarantinePolicy':
+                    await this.store.setPolicy(c, c.requestId, {
+                        autoEntry: m.autoEntry,
+                        recoveryTarget: m.recoveryTarget,
+                        entryFlakyCount: m.entryFlakyCount,
+                        expectedVersion: m.expectedVersion,
+                        actor: c.actor,
+                        reason: m.reason,
+                    });
+                    break;
             }
         } catch (error) {
             if (
@@ -95,6 +134,7 @@ export class SuiteCatalogChangedHandler implements CommandHandler {
                 [
                     'Flow version conflict',
                     'Quarantine version conflict',
+                    'Known failure signature required',
                 ].includes(error.message)
             )
                 return {

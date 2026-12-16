@@ -1,3 +1,4 @@
+import { DEFAULT_SUITE_CI_EVENTS, SUITE_CI_EVENTS, type SuiteCiEvent } from '@libs/runtime/contracts/suite-ci-events';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -6,8 +7,8 @@ import type { RuntimePullRequestObserved } from '@libs/runtime/run';
 import { RUNTIME_API_CONFIG, RUNTIME_PRODUCT_ENVIRONMENT_STORE, type ProductEnvironmentStore, type RuntimeApiConfig } from '../domain/ports';
 import { RuntimeSuiteRequester, type SuiteCiOutcome } from './suite-requester.service';
 
-/** The pull request events that ask for the suite: a new head, or a pull request that just became reviewable. */
-const CI_EVENTS: ReadonlySet<RuntimePullRequestObserved['event']> = new Set(['opened', 'reopened', 'ready_for_review', 'synchronize']);
+/** Candidate events. The environment chooses which ones start Flows. */
+const CI_EVENTS: ReadonlySet<RuntimePullRequestObserved['event']> = new Set(SUITE_CI_EVENTS);
 
 /**
  * CI mode's trigger (docs/runtime/e2e-suites.md section 11): the PR's own events, read by the Run trigger, ask for the suite of
@@ -39,7 +40,18 @@ export class RuntimeSuiteCiTrigger {
             if (!environment) return { status: 'skipped', reason: 'no_environment' };
             // The environment's own switch (Settings, e2e suite) wins; where it is not set the deployment's default decides.
             if (!asked && !(environment.suiteCi ?? this.config.suiteCi)) return { status: 'skipped', reason: 'disabled' };
-            return await this.requester.requestCi({ environment, prNumber: ev.prNumber, ...(recovery ? { expectedHead: recovery.headSha } : {}), ...(asked ? { askedBy: ev.commentId ?? ev.observedAt } : {}) });
+            const events: readonly SuiteCiEvent[] = environment.suiteCiEvents ?? DEFAULT_SUITE_CI_EVENTS;
+            if (!asked && !events.some((event) => event === ev.event)) return { status: 'skipped', reason: 'event' };
+            // A push arriving before the webhook is processed must not bypass the event selection.
+            const pinHead = !asked && !!environment.suiteCiEvents && !recovery;
+            if (pinHead && !ev.headSha) return { status: 'skipped', reason: 'head_changed' };
+            return await this.requester.requestCi({
+                environment,
+                prNumber: ev.prNumber,
+                ...(pinHead ? { eventHead: ev.headSha } : {}),
+                ...(recovery ? { expectedHead: recovery.headSha } : {}),
+                ...(asked ? { askedBy: ev.commentId ?? ev.observedAt } : {}),
+            });
         } catch (error) {
             this.logger.warn({ message: 'Runtime suite CI trigger failed', context: RuntimeSuiteCiTrigger.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber } });
             return { status: 'skipped', reason: 'failed' };

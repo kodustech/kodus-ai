@@ -15,7 +15,12 @@ import type {
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v4 as uuidv4 } from 'uuid';
 import { isAxiosError } from 'axios';
@@ -1372,6 +1377,7 @@ export class ForgejoService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<any> {
         try {
             const integration = await this.integrationService.findOne({
@@ -1383,6 +1389,11 @@ export class ForgejoService implements Omit<
                 platform: PlatformType.FORGEJO,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -1393,6 +1404,9 @@ export class ForgejoService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Skipped for an intermediate chunk of a chunked save: the
@@ -1407,6 +1421,7 @@ export class ForgejoService implements Omit<
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }

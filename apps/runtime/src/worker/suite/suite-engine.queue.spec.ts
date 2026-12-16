@@ -527,3 +527,78 @@ describe('the dynamic spec queue in the first pass', () => {
         });
     });
 });
+
+describe('overlapping diagnosis with the tail of a CI queue', () => {
+    const paths = Array.from({ length: 24 }, (_, i) => `case-${String(i).padStart(2, '0')}.cy.ts`);
+    const red = paths[5];
+    const slow = paths[0];
+    async function scenario(mode: 'ci' | 'shadow', flaky: boolean, cancelRetry = false) {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p) => [p, { ms: p === slow ? 8 * MIN : 12_000 }]));
+        specs[red].pr = flaky ? [{ fail: 'bad' }, 'pass'] : [{ fail: 'bad' }];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 5 } });
+        await wrongStats(w, paths);
+        const stop = new AbortController();
+        const sleep = w.clock.sleep.bind(w.clock);
+        if (cancelRetry) w.clock.sleep = async (ms) => {
+            await sleep(ms);
+            if (w.cell.starts.filter((s) => s.specs.includes(red)).length === 2) stop.abort();
+        };
+        const result = await w.engine.run(request({ mode }), { ...w.inputs(paths), signal: stop.signal });
+        const at = (phase: 'shard' | 'rerun_pr', spec: string) => w.runs.recordedAt('sr-1', phase, spec)!;
+        return { ...w, result, retry: at('rerun_pr', red), last: at('shard', slow) };
+    }
+    it.each([true, false])('uses an idle PR host once, before the straggler, flaky=%s', async (flaky) => {
+        const w = await scenario('ci', flaky);
+        expect(w.retry).toBeLessThan(w.last);
+        expect(w.result.firstPass).toHaveLength(paths.length);
+        expect(w.result.classification?.tests[0].class).toBe(flaky ? 'flaky' : 'regression');
+        expect(w.result.state).toBe(flaky ? 'passed' : 'failed');
+        expect(w.cell.starts.filter((s) => s.specs.includes(red) && w.cell.claims.get(s.claimId)?.side === 'pr')).toHaveLength(2);
+        expect([...w.cell.claims.values()].every((c) => c.releasedAt !== undefined)).toBe(true);
+    });
+    it('counts streamed reports from an unfinished batch before giving a clean host back', async () => {
+        // Four batches of six. The slow batch has already reported five green specs.
+        // Only 17 greens are in finished batches, below the required 18.
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p, i) => [p, { ms: i === 23 ? 8 * MIN : i >= 18 ? 5_000 : 15_000 }]));
+        specs[red].pr = [{ fail: 'bad' }, 'pass'];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 4 } });
+        await wrongStats(w, paths);
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = (q) => claim({ ...q, targetMs: 30 * MIN, maxSpecs: 6 });
+        const result = await w.engine.run(request(), w.inputs(paths));
+        expect(result.classification?.tests[0].class).toBe('flaky');
+        expect(w.runs.recordedAt('sr-1', 'rerun_pr', red)).toBeLessThan(w.runs.recordedAt('sr-1', 'shard', paths[23])!);
+    });
+
+    it('uses a mixed host for its own failure when the only clean host is still busy', async () => {
+        const specs: FakeSuiteWorld['specs'] = Object.fromEntries(paths.map((p, i) => [p, { ms: i === 23 ? 8 * MIN : i >= 18 ? 5_000 : 15_000 }]));
+        const reds = [paths[1], paths[7], paths[13]];
+        for (const path of reds) specs[path].pr = [{ fail: 'bad' }, 'pass'];
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 4 } });
+        await wrongStats(w, paths);
+        const claim = w.queue.claimNext.bind(w.queue);
+        w.queue.claimNext = (q) => claim({ ...q, targetMs: 30 * MIN, maxSpecs: 6 });
+        const result = await w.engine.run(request(), w.inputs(paths));
+        expect(result.classification?.tests.map((t) => t.class)).toEqual(['flaky', 'flaky', 'flaky']);
+        const last = w.runs.recordedAt('sr-1', 'shard', paths[23])!;
+        expect(reds.filter((p) => w.runs.recordedAt('sr-1', 'rerun_pr', p)! < last)).toHaveLength(2);
+        for (const path of reds) {
+            const starts = w.cell.starts.filter((s) => s.specs.includes(path) && w.cell.claims.get(s.claimId)?.side === 'pr');
+            expect(starts).toHaveLength(2);
+            expect(starts[1].claimId).toBe(starts[0].claimId);
+        }
+    });
+
+    it('cancels a running retry with the first pass, releases all claims and publishes no diagnosis', async () => {
+        const w = await scenario('ci', false, true);
+        expect(w.result.state).toBe('cancelled');
+        expect(w.result.classification).toBeUndefined();
+        expect(w.result.firstPass.find((s) => s.spec === slow)?.status).toBe('not_run');
+        expect([...w.cell.claims.values()].every((c) => c.released)).toBe(true);
+        expect(w.demand.ended).toBe(1);
+    });
+    it('leaves shadow runs sequential', async () => {
+        const w = await scenario('shadow', false);
+        expect(w.retry).toBeGreaterThanOrEqual(w.last);
+    });
+});

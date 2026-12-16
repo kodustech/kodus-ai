@@ -11,6 +11,30 @@ describe('GithubService', () => {
         teamId: 'team-1',
     };
 
+    it('verifies the approval, repository, PR and current head with GitHub', async () => {
+        const headSha = 'a'.repeat(40);
+        const input = { organizationAndTeamData, repository: { id: '1', name: 'repo' }, prNumber: 7, reviewNodeId: 'id', headSha };
+        const pr = { number: 7, headRefOid: headSha, repository: { databaseId: 1 } };
+        const node = { author: { __typename: 'User' }, authorAssociation: 'MEMBER', state: 'APPROVED', commit: { oid: headSha }, pullRequest: pr };
+        const graphql = jest.fn().mockResolvedValue({ node });
+        jest.spyOn(service as any, 'instanceGraphQL').mockResolvedValue(graphql);
+        expect(await service.hasCurrentApproval(input)).toBe(true);
+        for (const patch of [
+            { author: { __typename: 'Bot' } }, { author: null }, { authorAssociation: 'CONTRIBUTOR' },
+            { state: 'DISMISSED' }, { commit: { oid: 'old' } },
+            { pullRequest: { ...pr, number: 8 } }, { pullRequest: { ...pr, headRefOid: 'new' } },
+            { pullRequest: { ...pr, repository: { databaseId: 2 } } },
+        ]) {
+            graphql.mockResolvedValueOnce({ node: { ...node, ...patch } });
+            expect(await service.hasCurrentApproval(input)).toBe(false);
+        }
+        graphql.mockRejectedValueOnce(new Error('unavailable'));
+        expect(await service.hasCurrentApproval(input)).toBeNull();
+        const throttled = Object.assign(new Error('rate limited'), { status: 429 });
+        graphql.mockRejectedValueOnce(throttled);
+        await expect(service.hasCurrentApproval(input)).rejects.toBe(throttled);
+    });
+
     const previousRepositories = [
         { id: '1', name: 'repo-one' },
         { id: '2', name: 'repo-two' },

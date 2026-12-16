@@ -17,6 +17,7 @@ import type {
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/approvalTeamMembership.type';
 import {
     BadRequestException,
+    ConflictException,
     Inject,
     Injectable,
     InternalServerErrorException,
@@ -602,6 +603,11 @@ export class GithubService
                 platform: PlatformType.GITHUB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -638,6 +644,9 @@ export class GithubService
                     integration?.uuid,
                     params.organizationAndTeamData,
                     params.type,
+                    ...(params.expectedRepositories
+                        ? [params.expectedRepositories]
+                        : []),
                 );
 
             if (params.configKey === IntegrationConfigKey.REPOSITORIES) {
@@ -680,6 +689,7 @@ export class GithubService
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -9514,6 +9524,55 @@ This is an experimental feature that generates committable changes. Review the d
         }
     }
 
+    async hasCurrentApproval(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }): Promise<boolean | null> {
+        try {
+            const graphql = await this.instanceGraphQL(params.organizationAndTeamData);
+            const result = await graphql<{
+                node?: {
+                    state?: string;
+                    authorAssociation?: string;
+                    author?: { __typename: string };
+                    commit?: { oid: string };
+                    pullRequest?: { number: number; headRefOid: string; repository: { databaseId: number } };
+                };
+            }>(`query RuntimeApproval($id: ID!) {
+                node(id: $id) {
+                    ... on PullRequestReview {
+                        state
+                        authorAssociation
+                        author { __typename }
+                        commit { oid }
+                        pullRequest { number headRefOid repository { databaseId } }
+                    }
+                }
+            }`, { id: params.reviewNodeId });
+            const review = result.node;
+            const pr = review?.pullRequest;
+            return review?.state === 'APPROVED' &&
+                review.author?.__typename === 'User' &&
+                ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(review.authorAssociation ?? '') &&
+                review.commit?.oid === params.headSha &&
+                pr?.number === params.prNumber &&
+                pr.headRefOid === params.headSha &&
+                String(pr.repository.databaseId) === params.repository.id;
+        } catch (error) {
+            const classified = classifyGitHubError(error);
+            if (isRateLimitError(classified) || this.isRateLimitError(error)) throw classified;
+            this.logger.warn({
+                message: 'Could not verify the GitHub review',
+                context: GithubService.name,
+                metadata: { prNumber: params.prNumber, reason: error instanceof Error ? error.name : 'unknown' },
+            });
+            return null;
+        }
+    }
+
     async getListOfValidReviews(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
@@ -9796,6 +9855,7 @@ This is an experimental feature that generates committable changes. Review the d
      * cache: the Runtime setup boots exactly this commit). Null on 404.
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null> {
@@ -9813,11 +9873,7 @@ This is an experimental feature that generates committable changes. Review the d
         );
         const repo = params.repository.name;
         try {
-            const { data: info } = await octokit.rest.repos.get({
-                owner,
-                repo,
-            });
-            const branch = info?.default_branch;
+            const branch = params.branch ?? (await octokit.rest.repos.get({ owner, repo })).data?.default_branch;
             if (!branch) return null;
             const { data } = await octokit.rest.repos.getBranch({
                 owner,
@@ -10874,6 +10930,10 @@ This is an experimental feature that generates committable changes. Review the d
             organizationId: organizationAndTeamData?.organizationId ?? '',
             title: pullRequest?.title ?? '',
             body: pullRequest?.body ?? '',
+            ...('mergeable' in pullRequest && pullRequest.mergeable === true && pullRequest.merge_commit_sha
+                ? { testMergeSha: pullRequest.merge_commit_sha }
+                : {}),
+            ...('mergeable' in pullRequest && pullRequest.mergeable === null ? { mergePending: true } : {}),
             ...('changed_files' in pullRequest &&
             typeof pullRequest.changed_files === 'number'
                 ? { changedFilesCount: pullRequest.changed_files }

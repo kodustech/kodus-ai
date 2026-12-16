@@ -14,6 +14,8 @@ export interface TestAttempt {
 export interface TestResult {
     /** The full title, as the reporter gives it; with the spec it identifies a test. */
     title: string;
+    /** The stored result lost identity or attempt evidence during sanitization. */
+    quarantineIneligible?: true;
     status: TestStatus;
     /** Every try inside the run, in order; the last one decides `status`. */
     attempts: TestAttempt[];

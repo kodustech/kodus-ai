@@ -89,7 +89,7 @@ export interface SuiteSelectionReport {
 }
 
 export interface SuiteReport {
-    quarantineDecisions?: QuarantineDecision[];
+    quarantineDecisions?: Array<Omit<QuarantineDecision, 'suppressed'>>;
     state: SuiteReportState;
     mode: 'run' | 'ci';
     mainSha: string;
@@ -146,6 +146,16 @@ const lastError = (tests: unknown[], title: string): string | undefined => {
 };
 
 export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
+    const suppressed = new Set(
+        (i.quarantineDecisions ?? []).flatMap((d) =>
+            (d.suppressed ?? []).map(
+                (t) => `${d.spec}\0${t.title}\0${t.signature}`,
+            ),
+        ),
+    );
+    const isSuppressed = (t: ClassifiedTest) =>
+        !!t.prSignature &&
+        suppressed.has(`${t.spec}\0${t.title}\0${t.prSignature}`);
     const first = new Map(i.results.filter((r) => r.phase === 'shard').map((r) => [r.spec, r]));
     const totals = { passed: 0, failed: 0, skipped: 0, notRun: 0 };
     for (const r of first.values()) {
@@ -165,13 +175,25 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
         else if (CONFIRMED_NOT.has(t.class)) classes.unclassified++;
     }
     // Regressions first: they are what the author must read, and what survives the cap.
-    const annotated = [...tests.filter((t) => t.class === 'regression'), ...tests.filter((t) => t.class !== 'regression' && CONFIRMED_NOT.has(t.class) && t.title !== '')];
+    const annotated = [
+        ...tests.filter((t) => t.class === 'regression' && !isSuppressed(t)),
+        ...tests.filter((t) => t.class === 'regression' && isSuppressed(t)),
+        ...tests.filter(
+            (t) =>
+                t.class !== 'regression' &&
+                CONFIRMED_NOT.has(t.class) &&
+                t.title !== '',
+        ),
+    ];
     const all = annotated.map((t): SuiteAnnotation => {
         const error = lastError(first.get(t.spec)?.tests ?? [], t.title);
         return {
             path: i.cwd ? `${i.cwd.replace(/\/$/, '')}/${t.spec}` : t.spec,
             line: failingLineOf(error, t.spec) ?? 1,
-            level: t.class === 'regression' ? 'failure' : 'warning',
+            level:
+                t.class === 'regression' && !isSuppressed(t)
+                    ? 'failure'
+                    : 'warning',
             title: t.title.slice(0, ANNOTATION_TITLE_MAX),
             message: (error ?? '').slice(0, ANNOTATION_MESSAGE_MAX),
         };
@@ -184,7 +206,12 @@ export function buildSuiteReport(i: SuiteReportInput): SuiteReport {
     const neutralReason = i.unavailable ? neutralReasonOfUnavailable(i.run.state, i.unavailable) : neutralReasonOf({ state: i.run.state, ...(i.classification ? { classification: i.classification } : {}), ...(i.gate ? { gate: i.gate } : {}), selectionMode: i.selection.mode });
     const finished = i.run.finishedAt ? Date.parse(i.run.finishedAt) - Date.parse(i.run.requestedAt) : undefined;
     return {
-        ...(i.quarantineDecisions ? { quarantineDecisions: i.quarantineDecisions } : {}),
+        // The worker uses signatures to classify annotations. Older consumers accept only these fields.
+        ...(i.quarantineDecisions ? {
+            quarantineDecisions: i.quarantineDecisions.map(({ spec, version, reason, executed, suppressedTitles, newTitles }) => ({
+                spec, version, reason, executed, suppressedTitles, newTitles,
+            })),
+        } : {}),
         state: i.run.state,
         mode: i.run.mode,
         mainSha: i.run.mainSha,
