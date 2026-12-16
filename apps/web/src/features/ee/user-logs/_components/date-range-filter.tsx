@@ -10,7 +10,7 @@ import {
 } from "@components/ui/popover";
 import { Separator } from "@components/ui/separator";
 import { formatDate, isEqual, parseISO, subMonths, subWeeks } from "date-fns";
-import { enUS, ptBR } from "date-fns/locale";
+import { enUS } from "date-fns/locale";
 import { CalendarIcon } from "lucide-react";
 import { type PropsRange } from "react-day-picker";
 
@@ -150,7 +150,6 @@ export const DateRangeFilter = ({
                 <Calendar
                     {...props}
                     mode="range"
-                    locale={ptBR}
                     disabled={{ after: today }}
                     selected={{
                         from: selectedRange?.from
