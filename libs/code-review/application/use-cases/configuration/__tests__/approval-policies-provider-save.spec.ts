@@ -185,12 +185,12 @@ describe('approval policies with provider conditions (#3098)', () => {
         expect(save).toHaveBeenCalledTimes(1);
         expect(resolved().approvalPolicies).toEqual(policies);
         const view = await reload();
-        expect(
-            JSON.stringify(view.configValue.configs.approvalPolicies),
-        ).toContain('"platform-team"');
-        expect(
-            JSON.stringify(view.configValue.configs.approvalPolicies),
-        ).toContain('"docs-only"');
+        expect(view.configValue.configs.approvalPolicies).toMatchObject({
+            level: 'global',
+        });
+        expect(view.configValue.configs.approvalPolicies.value).toEqual(
+            policies,
+        );
     });
 
     it('saves a disabled policy with author teams', async () => {
