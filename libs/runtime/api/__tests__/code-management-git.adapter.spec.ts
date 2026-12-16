@@ -4,7 +4,7 @@ import { CodeManagementRuntimeGitAdapter, IntegrationConfigOrgRepositories } fro
 
 it('keeps repositories and cached recipe reads scoped to the connected Git server', async () => {
     const catalog = new IntegrationConfigOrgRepositories(
-        { findOneByOrganizationId: async () => ({ uuid: 'team' }) } as any,
+        { findFirstCreatedTeam: async () => ({ uuid: 'team' }) } as any,
         { findAllOfTeamByConfigKey: async () => ['first', 'second'].map(uuid => ({
             integration: { uuid }, configValue: [{ id: 7, full_name: 'owner/app' }],
         })) } as any,
@@ -20,6 +20,21 @@ it('keeps repositories and cached recipe reads scoped to the connected Git serve
     expect(await read(0)).toBe('team/first');
     expect(await read(1)).toBe('team/second');
     expect(await read(0, 'other')).toBe('other/first');
+});
+
+it("lists the repositories of the org's active team, not of a removed one", async () => {
+    const catalog = new IntegrationConfigOrgRepositories(
+        {
+            findOneByOrganizationId: async () => ({ uuid: 'removed', status: 'removed' }),
+            findFirstCreatedTeam: async () => ({ uuid: 'active', status: 'active' }),
+        } as any,
+        { findAllOfTeamByConfigKey: async (_key: unknown, { teamId }: { teamId: string }) => teamId === 'active'
+            ? [{ integration: { uuid: 'gh' }, configValue: [{ id: 7, full_name: 'owner/app' }] }]
+            : [] } as any,
+    );
+    const { teamId, repositories } = await catalog.list('org');
+    expect(teamId).toBe('active');
+    expect(repositories.map(r => r.repositoryName)).toEqual(['owner/app']);
 });
 
 // Environments store the repository as owner/repo (the integration's
