@@ -433,7 +433,9 @@ function errorCodeFromBody(body: unknown): string | undefined {
 /** Read the provider's structured error code through the error tree, including
  *  the AI SDK's `responseBody` / `data` envelopes. Never read wording. */
 function providerErrorCodeOf(err: unknown): string | undefined {
-    for (const node of errorTree(err)) {
+    // Only the attempt that ended the retries, plus its causes: an earlier
+    // RetryError attempt may carry a code the final answer never repeated.
+    for (const node of errorTree(err, 0, [], { attempts: false })) {
         const direct = errorCodeFromBody(node);
         if (direct) return direct;
 

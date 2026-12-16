@@ -321,7 +321,7 @@ export const ByokAdvancedSettings = ({
                             <p className="text-text-tertiary text-xs">
                                 This model always reasons, so it can&apos;t be
                                 turned off. With no level picked, it runs at the
-                                model&apos;s own default.
+                                default level the app picks.
                             </p>
                         )}
 
@@ -330,7 +330,7 @@ export const ByokAdvancedSettings = ({
                                 <p className="text-text-tertiary text-xs">
                                     This model always reasons. Its level
                                     can&apos;t be set on this endpoint, so it
-                                    runs at the model&apos;s own default.
+                                    runs at the default level the app picks.
                                 </p>
                             ) : (
                                 <p className="text-text-tertiary text-xs">
