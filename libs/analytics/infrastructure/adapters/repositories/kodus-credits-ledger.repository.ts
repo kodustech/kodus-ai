@@ -94,6 +94,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
     async findKodusRoutedSpans(params: {
         organizationId: string;
         after: Date;
+        publishedAfter?: Date;
         upTo: Date;
         limit: number;
     }): Promise<KodusRoutedSpan[]> {
@@ -111,6 +112,29 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                         '$expr': KODUS_ROUTED_SPAN_EXPR,
                     },
                 },
+                // The exporter stamps createdAt on completion. Filter before
+                // the join, preserving the event-time index and legacy spans.
+                ...(params.publishedAfter
+                    ? [
+                          {
+                              $match: {
+                                  $or: [
+                                      {
+                                          createdAt: {
+                                              $gt: params.publishedAfter,
+                                          },
+                                      },
+                                      { createdAt: null },
+                                      {
+                                          timestamp: {
+                                              $gt: params.publishedAfter,
+                                          },
+                                      },
+                                  ],
+                              },
+                          },
+                      ]
+                    : []),
                 { $sort: { timestamp: 1 } },
                 // An overlap can contain a full page of already journaled
                 // spans. Apply the cap only after the unique spanId lookup.

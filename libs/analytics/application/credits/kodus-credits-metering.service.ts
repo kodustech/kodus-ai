@@ -55,6 +55,9 @@ export const SWEEP_SETTLE_MS = 2 * 60 * 1000;
 /** Usage is stamped at agent start and published at completion. Cover the
  *  full loop and ten minutes of flush lag even when earlier sweeps ran. */
 export const SWEEP_OVERLAP_MS = AGENT_TIMEOUT_MS + 10 * 60 * 1000;
+// Recheck recent publications for delayed inserts without joining every
+// previously settled short run in the wider event-time range.
+const PUBLICATION_OVERLAP_MS = 15 * 60 * 1000;
 /** First sweep for an org looks back this far (older usage is never billed). */
 export const SWEEP_INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 /** Max spans journaled per org per tick, and max entries per debit call. */
@@ -152,6 +155,9 @@ export class KodusCreditsMeteringService {
         const spans = await this.ledger.findKodusRoutedSpans({
             organizationId,
             after: cursor,
+            publishedAfter: stoppedAt
+                ? new Date(stoppedAt.getTime() - PUBLICATION_OVERLAP_MS)
+                : undefined,
             upTo: upper,
             limit: SWEEP_SPAN_CAP,
         });

@@ -324,9 +324,9 @@ describe('Kodus pre-dispatch waits', () => {
                 return call();
             });
             if (recovers) {
-                await expect(run).resolves.toMatchObject({
-                    content: [{ type: 'text', text: 'ok' }],
-                });
+                expect((await run).content).toEqual([
+                    { type: 'text', text: 'ok' },
+                ]);
                 expect(reporter).not.toHaveBeenCalled();
             } else {
                 await expect(run).rejects.toBeInstanceOf(KodusRouteCooling);

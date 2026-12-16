@@ -167,6 +167,50 @@ const TEST_DB = 'kodus_credits_ledger_it';
             }
         });
 
+        it('filters old exports before journal lookup but retains long runs and legacy rows', async () => {
+            await model.collection.createIndex({ spanId: 1 }, { unique: true });
+            const telemetry = connection.model(
+                'LateSpan',
+                new mongoose.Schema({}, { strict: false }),
+            );
+            const repo = new KodusCreditsLedgerRepository(
+                telemetry as any,
+                model,
+                {} as any,
+            );
+            const ago = (minutes: number) =>
+                new Date(settledAt.getTime() - minutes * 60000);
+            const row = (start: number, published?: number) => ({
+                _id: new mongoose.Types.ObjectId(),
+                timestamp: ago(start),
+                ...(published === undefined
+                    ? {}
+                    : { createdAt: ago(published) }),
+                attributes: {
+                    'organizationId': 'org-1',
+                    'gen_ai.response.model': 'kodus:model',
+                    'tu': { total: 1 },
+                },
+            });
+            const old = row(85, 84);
+            const long = row(80, 1);
+            const legacy = row(70);
+            const recent = row(10, 9);
+            await telemetry.collection.insertMany([old, long, legacy, recent]);
+            const spans = await repo.findKodusRoutedSpans({
+                organizationId: 'org-1',
+                after: ago(90),
+                publishedAfter: ago(15),
+                upTo: settledAt,
+                limit: 10,
+            });
+            expect(spans.map((s) => s._id)).toEqual([
+                long._id,
+                legacy._id,
+                recent._id,
+            ]);
+        });
+
         it('keeps a full overlap from hiding new and late spans', async () => {
             await model.collection.createIndex({ spanId: 1 }, { unique: true });
             const telemetry = connection.model(

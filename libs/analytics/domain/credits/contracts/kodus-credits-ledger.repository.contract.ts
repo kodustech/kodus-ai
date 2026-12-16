@@ -85,6 +85,7 @@ export interface IKodusCreditsLedgerRepository {
     findKodusRoutedSpans(params: {
         organizationId: string;
         after: Date;
+        publishedAfter?: Date;
         upTo: Date;
         limit: number;
     }): Promise<KodusRoutedSpan[]>;
