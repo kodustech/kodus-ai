@@ -336,7 +336,6 @@ export function gatewayFetch(
                     const started = Date.now();
                     let reply: Response;
                     try {
-                        if (attempt) attempt.dispatched = true;
                         const pending = fetch(
                             endpoints[upstream] + '/chat/completions',
                             {
@@ -362,6 +361,9 @@ export function gatewayFetch(
                             'Unconfirmed Kodus completion',
                         );
                     }
+                    // A connection refusal can fall through to a cooling
+                    // alternate without ever reaching a provider.
+                    if (attempt) attempt.dispatched = true;
                     progress?.();
                     if (reply.status === 429) {
                         fail('rate limited');

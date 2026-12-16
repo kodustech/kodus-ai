@@ -1,3 +1,4 @@
+import { kodusAttempt } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
 import { RateLimitPausedClock } from '../../rate-limit-window';
@@ -1099,4 +1100,34 @@ it('refunds a synthetic 429 lease but keeps an identical upstream 429 charged', 
         ['failed', 1],
         ['completed', 2],
     ]);
+});
+
+it('does not mark dispatch on a refused connection followed by a cooling alternate', async () => {
+    mockProvider(200);
+    const routes = offer.routes.map((route) => ({ ...route }));
+    const alternate = gatewayFetch(
+        { ...offer, routes: [routes[1]] },
+        () => 'k',
+    );
+    const transport = global.fetch;
+    global.fetch = (url, init) => {
+        if (String(url).endsWith('/models')) return transport(url, init);
+        if (String(url).includes('silkcompute'))
+            return Promise.reject(
+                new TypeError('fetch failed', {
+                    cause: { code: 'ECONNREFUSED' },
+                }),
+            );
+        return Promise.resolve(new Response(null, { status: 503 }));
+    };
+    for (let i = 0; i < 5; i++)
+        await expect(alternate('', payload)).rejects.toThrow(
+            new Error('Unconfirmed Kodus completion HTTP 503'),
+        );
+    const attempt = { dispatched: false, localThrottle: false };
+    const request = gatewayFetch({ ...offer, routes }, () => 'k');
+    await expect(
+        kodusAttempt.run(attempt, () => request('', payload)),
+    ).rejects.toThrow(new Error('Kodus route cooling down'));
+    expect(attempt.dispatched).toBe(false);
 });
