@@ -190,7 +190,7 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         if (change === 'extra') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, { ...match, title: 'another failure' }] }] });
         if (change === 'mixed') await store.record({ ...record, suiteRunId: 'other', rows: [{ spec, status: 'passed', tests: [{ title, status: 'passed' }] }] });
         if (change === 'duplicate') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, match] }] });
-        const cell = new FakeSuiteCell(clock, { specs: { ...oks, [spec]: { pr: [{ fail: change === 'error' ? 'different' : ERR }] } } });
+        const cell = new FakeSuiteCell(clock, { specs: { ...oks, [spec]: { pr: [{ fail: change === 'error' ? 'different' : ERR, junitError: change === 'runtime-error' }] } } });
         const engine = new SuiteEngine({
             env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store,
             quarantine: {
@@ -247,6 +247,7 @@ describe('diagnosing a quarantined failure from exact main evidence', () => {
         'flaky',
         'classified',
         'ambiguous',
+        'runtime-error',
     ])('keeps the PR retry for %s', async (change) => {
         expect((await scenario(change)).starts).toHaveLength(2);
     });

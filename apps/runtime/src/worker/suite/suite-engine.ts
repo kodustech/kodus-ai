@@ -2125,7 +2125,10 @@ export class SuiteEngine {
             const known = ctx.knownOnMain?.get(entry.spec);
             if (!known || entry.status !== 'failed' || !entry.result || ctx.specTimedOut.has(entry.spec)) continue;
             const failed = singleFailure(entry.result.tests);
-            if (failed?.title === known.title && quarantineSignature(failed.attempts) === known.signature) confirmedOnMain.add(entry.spec);
+            if (failed?.title === known.title && !failed.quarantineIneligible &&
+                quarantineSignature(failed.attempts) === known.signature) {
+                confirmedOnMain.add(entry.spec);
+            }
         }
         // A spec counts toward mass failure unless every failed assertion matches.
         const fullyQuarantinedSpecs = new Set(firstPass.filter((entry) =>
