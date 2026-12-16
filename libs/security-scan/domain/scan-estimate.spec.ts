@@ -23,9 +23,12 @@ it('prices source bytes per file without a prior run, excluding directories, dep
     expect(quote.full).toMatchObject({
         files: 2,
         unknownSizes: 0,
-        tokens: 8120,
+        tokens: 660 + 140 + 12 * (3500 + 4000 + 2 * 384),
     });
-    expect(quote.full?.usd).toBeCloseTo((4096 + 3000 + 2 * 1024) / 1e6, 8);
+    expect(quote.full?.usd).toBeCloseTo(
+        (660 + 280 + 12 * (3500 + 4000 + 4 * 384)) / 1e6,
+        8,
+    );
     expect(quote.incremental).toEqual(quote.full);
     expect(JSON.stringify(quote)).not.toContain(file.path);
 });
@@ -50,8 +53,8 @@ it('discounts only unchanged files whose evidence also matches', () => {
 });
 it('handles absent sizes and unknown rates without claiming a free scan', () => {
     const quote = estimateScan([{ ...file, size: undefined }], [], null);
-    expect(quote.full).toEqual({
-        tokens: 3584,
+    expect(quote.full).toMatchObject({
+        tokens: 594 + 120 + 12 * (3512 + 384),
         unknownSizes: 1,
         files: 1,
         usd: undefined,
@@ -71,5 +74,55 @@ it('applies context tiers per request and bounds large plans', () => {
         },
     );
     expect(quote.full?.files).toBe(SCAN_MAX_UNITS);
-    expect(quote.full?.usd).toBeCloseTo(0.004072 * SCAN_MAX_UNITS);
+    // Only the planner crosses the 4K threshold (10,440 input, 3,100 output).
+    const planner = 10440 * 0.1 + 3100 * 2e-6;
+    expect(quote.full?.usd).toBeCloseTo(
+        planner + 12 * (3500 + 2 * 384) * 1e-6 * SCAN_MAX_UNITS,
+        6,
+    );
+});
+
+it('keeps the planner cost even when no file needs another pass', () => {
+    const quote = estimateScan(
+        [file],
+        [
+            {
+                filePath: file.path,
+                vulnerabilityClass: 'authz',
+                blob: sha,
+                evidence: [],
+            },
+        ],
+        rates,
+    );
+    expect(quote.incremental?.files).toBe(0);
+    expect(quote.incremental?.tokens).toBe(644);
+    expect(quote.incremental?.usd).toBeGreaterThan(0);
+    expect(quote.full?.tokens).toBeGreaterThan(644);
+});
+it("prices cached reads for the sampled model only, keeping the customer's rates", () => {
+    const model = 'opencode_go/deepseek-v4.1-flash';
+    const withCache = estimateScan(tree, [], rates, model).full!;
+    const noDiscount = estimateScan(
+        tree,
+        [],
+        { ...rates, cacheRead: rates.input },
+        model,
+    ).full!;
+    expect(withCache.usd).toBeLessThan(noDiscount.usd!);
+    expect(withCache.tokens).toEqual(noDiscount.tokens);
+    expect(withCache.low.usd).toBeLessThan(withCache.usd!);
+    expect(withCache.high.usd).toBeGreaterThan(withCache.usd!);
+    expect(
+        estimateScan(tree, [], rates, 'different-model').full?.tokens,
+    ).not.toBe(withCache.tokens);
+    expect(estimateScan(tree, [], null, model).full?.high.usd).toBeUndefined();
+});
+it('adds independent verification in the high scenario and bills one shared inventory review', () => {
+    const q = estimateScan([file], [], rates);
+    expect(q.full?.high.tokens).toBe(
+        714 + 7 * 6 * (3500 + 512) + 2 * (4000 + 512),
+    );
+    expect(q.inventory.tokens).toBe(1168);
+    expect(q.inventory.high.tokens).toBe(6144);
 });

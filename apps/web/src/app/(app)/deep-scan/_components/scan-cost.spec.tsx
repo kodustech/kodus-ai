@@ -88,3 +88,53 @@ it("quotes the first run and adds one inventory request across sections", () => 
     expect(screen.getByText("$0.45")).toBeTruthy();
     expect(screen.getByText(/3 files/)).toBeTruthy();
 });
+
+it("adds the inventory range once and warns when only the high scenario exceeds the limit", () => {
+    const quote = {
+        inventory: {
+            tokens: 1000,
+            usd: 0.15,
+            low: { tokens: 500, usd: 0.1 },
+            high: { tokens: 2000, usd: 0.2 },
+        },
+        full: {
+            tokens: 4000,
+            usd: 1,
+            files: 1,
+            unknownSizes: 0,
+            low: { tokens: 2000, usd: 0.5 },
+            high: { tokens: 6000, usd: 2 },
+        },
+    };
+    const { rerender } = render(
+        <ScanCost
+            history={[]}
+            quote={quote}
+            scope={{
+                ...scope,
+                mode: "full",
+                analyses: ["code", "supply", "infrastructure"],
+            }}
+            cap={{ unit: "usd", value: 2 }}
+        />,
+    );
+    expect(screen.getByText("$1.15")).toBeTruthy();
+    expect(screen.getByText("$0.60–$2.20")).toBeTruthy();
+    expect(screen.getByText("May exceed limit of $2.00")).toBeTruthy();
+    rerender(
+        <ScanCost
+            history={[]}
+            quote={{
+                inventory: {
+                    tokens: 1000,
+                    low: { tokens: 500 },
+                    high: { tokens: 2000 },
+                },
+            }}
+            scope={{ ...scope, analyses: ["supply"] }}
+            cap={{ unit: "tokens", value: 1500 }}
+        />,
+    );
+    expect(screen.getByText("500–2K tokens")).toBeTruthy();
+    expect(screen.getByText("May exceed limit of 1.5K tokens")).toBeTruthy();
+});

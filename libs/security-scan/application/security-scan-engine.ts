@@ -54,7 +54,12 @@ import {
     withRevisits,
 } from '../domain/scan-units';
 import { admitFindingPath } from '../domain/finding-path';
-import { boundedEnvInt } from '../domain/env-limits';
+import {
+    boundedEnvInt,
+    LENS_PASSES,
+    MAP_LISTING_SAMPLE,
+    MAP_CANDIDATE_SAMPLE,
+} from '../domain/env-limits';
 import {
     coverageEntryOf,
     parseStagedListing,
@@ -91,12 +96,7 @@ const logger = createLogger('SecurityScanEngine');
 
 export const SCAN_RUN_NAME = 'security-scan';
 const LENS_MAX_STEPS = 30;
-/**
- * How many times each lens reads a unit. A second reading, told what the
- * first reported, finds more in a file with many bugs (RealVuln dev slice:
- * F3 50.0 -> 55.3) at twice the lens cost; one until that cost is decided.
- */
-const LENS_PASSES = 1;
+
 /**
  * Units audited at once. Each holds one lens loop, so this is also how many
  * model requests can be in flight; the budget reserve scales with it.
@@ -107,8 +107,6 @@ export const UNIT_CONCURRENCY = boundedEnvInt(
     1,
     16,
 );
-
-const MAP_LISTING_SAMPLE = 600;
 
 /**
  * Units in a row, in plan order, whose every lens failed before the scan
@@ -1341,7 +1339,7 @@ export class SecurityScanEngine {
                 user: buildMapUserPrompt({
                     repositoryFullName: params.repositoryFullName,
                     languages,
-                    candidates: candidates.slice(0, 150),
+                    candidates: candidates.slice(0, MAP_CANDIDATE_SAMPLE),
                     listing: sampleListing(listing, MAP_LISTING_SAMPLE),
                     maxUnits: params.maxUnits,
                 }),

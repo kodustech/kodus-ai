@@ -1,6 +1,7 @@
 import type {
     Analysis,
     ScanEstimate,
+    ScanUsage,
     SecurityScan,
     SecurityScanMode,
 } from "@services/security-scans/types";
@@ -63,6 +64,19 @@ export function estimateCost(history: SecurityScan[], scope: Scope) {
     };
 }
 
+function combine(parts: ScanUsage[]): ScanUsage {
+    return {
+        tokens: parts.reduce((sum, p) => sum + p.tokens, 0),
+        usd: parts.every((p) => p.usd !== undefined)
+            ? parts.reduce((sum, p) => sum + (p.usd ?? 0), 0)
+            : undefined,
+    };
+}
+
+function range(start: string, end: string) {
+    return start === end ? start : start + "–" + end;
+}
+
 export function fileEstimate(quote: ScanEstimate, scope: Scope) {
     const code = scope.analyses.includes("code");
     const inventory = scope.analyses.some((a) => a !== "code");
@@ -72,12 +86,10 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
         ...(plan ? [plan] : []),
         ...(inventory ? [quote.inventory] : []),
     ];
-    const usd = parts.every((p) => p.usd !== undefined)
-        ? parts.reduce((sum, p) => sum + (p.usd ?? 0), 0)
-        : undefined;
     return {
-        tokens: parts.reduce((sum, p) => sum + p.tokens, 0),
-        usd,
+        ...combine(parts),
+        low: combine(parts.map((p) => p.low ?? p)),
+        high: combine(parts.map((p) => p.high ?? p)),
         basis: [
             plan &&
                 plan.files.toLocaleString("en-US") +
@@ -112,21 +124,36 @@ export function ScanCost({
         (prior?.count === 1
             ? "1 similar scan"
             : "Median of " + prior?.count + " similar scans");
-    const hasPrice = estimate?.usd !== undefined;
-    const above =
-        cap &&
+    const low = byFile?.low ?? prior;
+    const high = byFile?.high ?? prior;
+    const price =
+        low?.usd !== undefined && high?.usd !== undefined
+            ? range(dollars(low.usd), dollars(high.usd))
+            : undefined;
+    const usage =
+        low && high
+            ? range(
+                  formatTokenCount(low.tokens),
+                  formatTokenCount(high.tokens),
+              ) + " tokens"
+            : undefined;
+    const typical =
         estimate &&
-        (cap.unit === "usd" ? (estimate.usd ?? 0) : estimate.tokens) >
-            cap.value;
+        (estimate.usd !== undefined
+            ? dollars(estimate.usd)
+            : formatTokenCount(estimate.tokens) + " tokens");
+    const spread = price ?? usage;
+    const above = cap && (low?.[cap.unit] ?? 0) > cap.value;
+    const mayExceed = cap && (high?.[cap.unit] ?? 0) > cap.value;
     return (
         <div
             className="bg-card-lv1 border-t px-6 pt-3 text-xs"
             aria-live="polite"
             aria-atomic="true">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                 <span className="text-text-primary font-medium">
                     {estimate
-                        ? hasPrice
+                        ? price
                             ? "Estimated AI cost"
                             : "Estimated usage"
                         : "AI usage"}
@@ -138,19 +165,23 @@ export function ScanCost({
                             : "text-text-primary font-medium"
                     }>
                     {estimate
-                        ? estimate.usd !== undefined
-                            ? dollars(estimate.usd)
-                            : formatTokenCount(estimate.tokens) + " tokens"
+                        ? typical
                         : loading
                           ? "Estimating…"
                           : "Billed by your provider"}
                 </span>
             </div>
+            {spread && spread !== typical && (
+                <div className="text-text-secondary flex flex-wrap items-center justify-between gap-x-2">
+                    <span>Estimated range</span>
+                    <span className="tabular-nums">{spread}</span>
+                </div>
+            )}
             <div className="text-text-secondary mt-1 flex flex-wrap justify-between gap-x-2 gap-y-1">
                 <span>
                     {estimate
                         ? [
-                              hasPrice
+                              price
                                   ? formatTokenCount(estimate.tokens) +
                                     " tokens"
                                   : "USD price unavailable",
@@ -162,9 +193,13 @@ export function ScanCost({
                               : "Estimate unavailable"
                           : "Input and output tokens"}
                 </span>
-                <span className={above ? "text-warning" : undefined}>
+                <span className={mayExceed ? "text-warning" : undefined}>
                     {cap
-                        ? (above ? "Above limit of " : "Limit ") +
+                        ? (above
+                              ? "Above limit of "
+                              : mayExceed
+                                ? "May exceed limit of "
+                                : "Limit ") +
                           (cap.unit === "usd"
                               ? dollars(cap.value)
                               : formatTokenCount(cap.value) + " tokens")

@@ -191,7 +191,8 @@ export type SaveScanSchedulePayload = {
 export const isSecurityScanActive = (scan: Pick<SecurityScan, "status">) =>
     scan.status === "queued" || scan.status === "running";
 
-type UsageEstimate = { tokens: number; usd?: number };
+export type ScanUsage = { tokens: number; usd?: number };
+type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
 export type ScanEstimate = {
     inventory: UsageEstimate;
 } & Partial<

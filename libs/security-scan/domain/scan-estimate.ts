@@ -3,7 +3,13 @@ import type { ModelTokenRates } from '@libs/analytics/domain/token-usage/types/p
 import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import { unchangedFiles, type CoverageEntry } from './coverage-ledger';
 import { isSourceFile } from './scan-units';
-import { SCAN_MAX_UNITS } from './env-limits';
+import { VULN_CLASSES } from './scan-prompts';
+import {
+    LENS_PASSES,
+    MAP_LISTING_SAMPLE,
+    MAP_CANDIDATE_SAMPLE,
+    SCAN_MAX_UNITS,
+} from './env-limits';
 
 type FileMetadata = {
     path: string;
@@ -12,21 +18,60 @@ type FileMetadata = {
     sha?: string;
     id?: string;
 };
+type Usage = { tokens: number; usd?: number };
 
-// Planning assumptions, not billing rules. Only the worker knows the actual
-// number of model turns, evidence reads and cache hits.
-const typicalBytes = 4096;
-const bytesPerToken = 4;
-const contextTokens = 2048;
-const responseTokens = 512;
-const maxSourceTokens = 32_768;
+// Scenarios, not confidence bounds. A provider's volume profile and the
+// customer's prices are independent. See APPLICATION_CONTEXT.md for the sample.
+function workload(model: string) {
+    const measured = model === 'opencode_go/deepseek-v4.1-flash';
+    const classes = VULN_CLASSES.length;
+    return {
+        low: {
+            classes: 1,
+            turns: 2,
+            output: 160,
+            cache: measured ? 0.7 : 0,
+            verify: 0,
+        },
+        typical: measured
+            ? { classes, turns: 4.5, output: 230, cache: 0.6, verify: 0 }
+            : {
+                  classes: Math.ceil(classes / 2),
+                  turns: 3,
+                  output: 384,
+                  cache: 0,
+                  verify: 0,
+              },
+        high: { classes, turns: 6, output: 512, cache: 0, verify: 1 },
+    };
+}
+
+function range(typical: Usage, a: Usage, b: Usage) {
+    const uses = [typical, a, b];
+    const usd = uses.flatMap((u) => (u.usd === undefined ? [] : [u.usd]));
+    const tokens = uses.map((u) => u.tokens);
+    return {
+        ...typical,
+        low: {
+            tokens: Math.min(...tokens),
+            usd: usd.length ? Math.min(...usd) : undefined,
+        },
+        high: {
+            tokens: Math.max(...tokens),
+            usd: usd.length ? Math.max(...usd) : undefined,
+        },
+    };
+}
 
 export function estimateScan(
     tree: FileMetadata[],
     coverage: CoverageEntry[],
     rates: ModelTokenRates | null,
+    model = '',
 ) {
-    function request(input: number, output: number) {
+    const scenarios = workload(model);
+    // Tiering is per request, before multiplying by turns or scaling a large plan.
+    function request(input: number, output: number, cache = 0): Usage {
         const bracket = (rates?.input.tiers ?? []).filter(
             (t) => input > t.threshold,
         ).length;
@@ -37,7 +82,7 @@ export function estimateScan(
                       input,
                       output,
                       total: tokens,
-                      cacheRead: 0,
+                      cacheRead: Math.round(input * cache),
                       cacheWrite: 0,
                       outputReasoning: 0,
                   },
@@ -47,8 +92,11 @@ export function estimateScan(
             : undefined;
         return { tokens, usd };
     }
-    // Inventory reviews one bounded sample shared by all inventory sections.
-    const inventory = request(2048, 1024);
+    const inventory = range(
+        request(400, 768),
+        request(300, 300),
+        request(2048, 4096),
+    );
     if (!tree.length) return { inventory };
     const blobs = new Map<string, string>();
     const sources = new Map<string, number | undefined>();
@@ -61,11 +109,16 @@ export function estimateScan(
         if (isSourceFile(path) && item.size !== 0) sources.set(path, item.size);
     }
     const held = unchangedFiles(coverage, blobs);
+    const recorded = new Map<string, Set<string>>();
+    for (const entry of coverage) {
+        const path = normalizeScanPath(entry.filePath);
+        const classes = recorded.get(path) ?? new Set<string>();
+        classes.add(entry.vulnerabilityClass);
+        recorded.set(path, classes);
+    }
     function code(incremental: boolean) {
-        let tokens = 0,
-            usd = 0,
-            files = 0,
-            unknownSizes = 0;
+        let unknownSizes = 0;
+        const candidates: { source: number; classes?: number }[] = [];
         for (const [path, size] of sources) {
             if (incremental && held.has(path)) continue;
             const bytes =
@@ -73,24 +126,51 @@ export function estimateScan(
                     ? size
                     : undefined;
             if (bytes === undefined) unknownSizes++;
-            const source = Math.min(
-                maxSourceTokens,
-                Math.ceil((bytes ?? typicalBytes) / bytesPerToken),
-            );
-            const cost = request(contextTokens + source, responseTokens);
-            tokens += cost.tokens;
-            usd += cost.usd ?? 0;
-            files++;
+            const source = Math.min(32768, Math.ceil((bytes ?? 4096) / 4));
+            candidates.push({ source, classes: recorded.get(path)?.size });
         }
-        // The actual planner ranks candidates after checkout. Use the mean
-        // across all candidates instead of taking the first paths in Git order.
-        const planned = Math.min(files, SCAN_MAX_UNITS);
-        const fraction = planned / Math.max(files, 1);
+        const files = Math.min(candidates.length, SCAN_MAX_UNITS);
+        const fraction = files / Math.max(candidates.length, 1);
+        // Even a fully unchanged checkout goes through the planner once.
+        const plan = request(
+            540 +
+                4 * Math.min(tree.length, MAP_LISTING_SAMPLE) +
+                50 * Math.min(files, MAP_CANDIDATE_SAMPLE),
+            100 + 20 * Math.min(files, MAP_CANDIDATE_SAMPLE),
+        );
+        function scenario(kind: keyof typeof scenarios) {
+            const profile = scenarios[kind];
+            let tokens = 0,
+                usd = 0;
+            for (const candidate of candidates) {
+                const classes =
+                    kind === 'typical'
+                        ? (candidate.classes ?? profile.classes)
+                        : profile.classes;
+                const calls = classes * LENS_PASSES * profile.turns;
+                // The source is progressively read into the model context.
+                const turn = request(
+                    3000 + Math.ceil(candidate.source / 2),
+                    profile.output,
+                    profile.cache,
+                );
+                tokens += turn.tokens * calls;
+                usd += (turn.usd ?? 0) * calls;
+                if (profile.verify) {
+                    const check = request(3000 + candidate.source, 512);
+                    tokens += 2 * check.tokens;
+                    usd += 2 * (check.usd ?? 0);
+                }
+            }
+            return {
+                tokens: plan.tokens + Math.round(tokens * fraction),
+                usd: rates ? (plan.usd ?? 0) + usd * fraction : undefined,
+            };
+        }
         return {
-            files: planned,
+            files,
             unknownSizes,
-            tokens: Math.round(tokens * fraction),
-            usd: rates ? usd * fraction : undefined,
+            ...range(scenario('typical'), scenario('low'), scenario('high')),
         };
     }
     return { inventory, full: code(false), incremental: code(true) };

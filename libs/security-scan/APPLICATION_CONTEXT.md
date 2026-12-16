@@ -15,9 +15,28 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 
 The run dialog requests an estimate with the same repository permission and model pricing used to start a scan. It reads default-branch Git metadata only, without checking out source, calling a model or contacting cloud accounts. The browser receives aggregate counts and cost for both modes. An unavailable tree falls back to comparable recent runs when possible. Missing model rates yield a token estimate.
 
-The initial heuristic uses one request per eligible source file, four bytes per token, 4 KiB for missing sizes, up to 32,768 source tokens, 2,048 context tokens and 512 output tokens. Above the plan limit, it uses the mean across candidates. Incremental estimates discount matching Git blobs only when their recorded evidence also matches. Selected inventory sections share one allowance of 2,048 input and 1,024 output tokens.
+The preview counts one planner request per scan. For source files it uses four bytes per token, 4 KiB for missing sizes and a cap of 32,768 source tokens. Each turn includes context and half the estimated source. Above the plan limit it uses the mean across candidates. Incremental estimates discount matching Git blobs only when their recorded evidence also matches. The most recent recorded classes for each file inform the central estimate. New files use a model-specific assumption.
 
-These assumptions are not calibrated against production scans. The worker can select different files and perform extra reads, verification or repeated model calls. Actual charges also depend on caching and model pricing. Only the configured spend limit constrains execution.
+The range illustrates light and intensive workloads. The low scenario uses one class and two turns. The high scenario uses all classes, six turns each and two further calls for one independent verification per file. Actual usage can fall outside this range. The configured spend limit controls execution. Inventory sections share a single review with a central allowance of 400 input and 768 output tokens.
+
+Only the `opencode_go/deepseek-v4.1-flash` route has a measured profile. Its initial assumptions are seven classes for unseen files, 4.5 turns per class, 230 output tokens per turn and a 60% cached input share. Other routes use four classes, three turns, 384 output tokens and no assumed cache hits. These remain heuristics. All routes use the selected model’s configured rates and context tiers.
+
+### Cost calibration, December 16, 2026
+
+The local production scan engine ran small synthetic TypeScript and Python arithmetic modules with DeepSeek V4.1 Flash through Kodus LiteLLM. The baseline is the one-call estimate from `505a902e9`. The comparison uses the worker’s spend meter, with USD per million tokens of 0.220935 input, 0.88374 output and 0.0044187 cached input. Values are metered estimates, not provider invoices. All eight recorded runs finished every unit, with seven classes per file and no findings or provider failures. Verification cost is an assumption in the intensive scenario. Large repositories, linked repositories and other models remain uncalibrated.
+
+| Split       | Source bytes per file | Requests | Input  | Output | Previous USD | Estimated USD | Metered USD | Absolute error |
+| ----------- | --------------------- | -------- | ------ | ------ | ------------ | ------------- | ----------- | -------------- |
+| Calibration | 2186                  | 29       | 99972  | 7028   | 0.001026     | 0.016030      | 0.016714    | 4.1%           |
+| Calibration | 911, 911              | 65       | 200038 | 14935  | 0.001911     | 0.030935      | 0.027518    | 12.4%          |
+| Holdout     | 1407                  | 26       | 75371  | 5989   | 0.000983     | 0.015744      | 0.013658    | 15.3%          |
+| Holdout     | 188                   | 31       | 87388  | 7274   | 0.000915     | 0.015313      | 0.011767    | 30.1%          |
+| Holdout     | 3081                  | 29       | 100835 | 7314   | 0.001075     | 0.016346      | 0.014607    | 11.9%          |
+| Holdout     | 423, 423              | 66       | 206170 | 14460  | 0.001857     | 0.030577      | 0.026541    | 15.2%          |
+| Additional  | 120                   | 27       | 74486  | 4994   | 0.000912     | 0.015285      | 0.007318    | 108.9%         |
+| Additional  | 618                   | 27       | 81003  | 7093   | 0.000939     | 0.015464      | 0.011278    | 37.1%          |
+
+The four planned holdouts reduced median absolute percentage error from 92.7% to 15.2%. Two later runs originally reserved for calibration arrived after coefficients were fixed. Including both gives six unseen cases and a more conservative 92.4% to 22.7% result. The largest miss was a 120-byte file. The model predicted about twice its metered spend. Two initial pilots lacked completion counters and are excluded. Two separate planner-only runs informed the fixed planning allowance.
 
 ## Cloud plugins
 
