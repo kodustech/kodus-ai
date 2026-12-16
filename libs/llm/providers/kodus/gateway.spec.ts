@@ -280,7 +280,9 @@ it.each([false, true])(
         );
         mockProvider(503);
         for (let i = 0; i < 5; i++)
-            await expect(request('', payload)).rejects.toThrow(/503/);
+            await expect(request('', payload)).rejects.toThrow(
+                new Error('Unconfirmed Kodus completion HTTP 503'),
+            );
         jest.advanceTimersByTime(61000);
         mockProvider(200);
         const provider = global.fetch;
@@ -805,7 +807,10 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
         for (let i = 0; i < 5; i++)
             if (door === 'concurrent429')
                 expect((await single('', payload)).status).toBe(429);
-            else await expect(single('', payload)).rejects.toThrow(/503/);
+            else
+                await expect(single('', payload)).rejects.toThrow(
+                    new Error('Unconfirmed Kodus completion HTTP 503'),
+                );
         await jest.advanceTimersByTimeAsync(3000);
         const calls = mockProvider(200);
         const provider = global.fetch;
