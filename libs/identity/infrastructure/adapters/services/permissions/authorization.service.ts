@@ -10,51 +10,55 @@ import {
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { IAuthorizationService } from '@libs/identity/domain/permissions/contracts/authorization.service.contract';
 
+type AccessRequest = {
+    user: Partial<IUser>;
+    action: Action;
+    resource: ResourceType;
+    status?: STATUS[];
+};
+
 @Injectable()
 export class AuthorizationService implements IAuthorizationService {
     constructor(
         private readonly permissionsAbilityFactory: PermissionsAbilityFactory,
     ) {}
 
-    async check(params: {
-        user: Partial<IUser>;
-        action: Action;
-        resource: ResourceType;
-        repoIds?: string[];
-        status?: STATUS[];
-    }): Promise<boolean> {
-        const {
-            user,
-            action,
-            resource,
-            repoIds = [undefined],
-            status = [STATUS.ACTIVE],
-        } = params;
-
-        if (!user || !user.uuid || !user.organization?.uuid) {
-            return false;
-        }
-
-        if (!status.includes(user.status)) {
-            return false;
-        }
-
+    // One ability per read. Never share permissions across users or requests.
+    private async repositoryCheck({
+        user,
+        action,
+        resource,
+        status = [STATUS.ACTIVE],
+    }: AccessRequest) {
+        const organizationId = user?.organization?.uuid;
+        if (!user?.uuid || !organizationId || !status.includes(user.status))
+            return undefined;
         const ability = await this.permissionsAbilityFactory.createForUser(
             user as IUser,
         );
-
-        for (const repoId of repoIds) {
+        return (repoId?: string) => {
             const subject = caslSubject(resource, {
-                organizationId: user.organization.uuid,
+                organizationId,
                 ...(repoId ? { repoId } : {}),
             });
+            return ability.can(action, subject as any);
+        };
+    }
 
-            if (!ability.can(action, subject as any)) {
-                return false;
-            }
-        }
+    async check(
+        params: AccessRequest & { repoIds?: string[] },
+    ): Promise<boolean> {
+        const allowed = await this.repositoryCheck(params);
+        return allowed ? (params.repoIds ?? [undefined]).every(allowed) : false;
+    }
 
-        return true;
+    async filterRepositories<T extends { id: string }>(
+        params: AccessRequest,
+        repositories: readonly T[],
+    ): Promise<T[]> {
+        if (!repositories.length) return [];
+        const allowed = await this.repositoryCheck(params);
+        return allowed ? repositories.filter((repo) => allowed(repo.id)) : [];
     }
 
     async ensure(params: {

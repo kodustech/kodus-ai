@@ -131,7 +131,7 @@ export const InferredRecipe = ({
     const setup = env.setup;
     const recipe = setup?.recipe;
 
-    if (env.recipe?.followDefaultBranch) return null;
+    if (env.recipe?.followDefaultBranch || env.recipe?.gitSource) return null;
     if (recipe?.inference) {
         const name = env.repositoryName ?? "this repository";
         const copyPrompt = async () => {

@@ -1,5 +1,5 @@
 import { planRepush, type PreviousSuiteRun } from './repush';
-import { type CoverageMapInput, type FullReason, select, type SelectInput, type Selection } from './select';
+import { coverageMapIssue, type CoverageMapInput, type FullReason, select, type SelectInput, type Selection } from './select';
 import type { SuiteSelectionReport } from './report';
 
 // The specs one suite run executes (docs/runtime/e2e-suites.md section 6.1), on the request path: a normal run selects from the
@@ -84,8 +84,9 @@ export function diffReach(i: SuitePlanInput): DiffReach {
     if (i.changed === undefined) return { specs: own, unknown: i.map ? 'changes_unknown' : 'map_missing' };
     const s = select({ allSpecs: all, changed: i.changed, ...(i.map ? { map: i.map } : {}), suiteDigest: i.suiteDigest, ...(i.ignore ? { ignore: i.ignore } : {}), ...(i.importersOf ? { importersOf: i.importersOf } : {}), ...(i.workspaceSpecsOf ? { workspaceSpecsOf: i.workspaceSpecsOf } : {}), ...(i.fullRunFiles !== undefined ? { fullRunFiles: i.fullRunFiles } : {}) });
     if (s.mode === 'full') return EVERYTHING.has(s.reason) ? { specs: all } : { specs: own, unknown: s.reason as ReachUnknownReason };
-    // Without a map nothing proves what the change reaches, not even an ignored-only one.
-    if (!i.map) return { specs: own, unknown: 'map_missing' };
+    // Selection can return early for empty or ignored diffs. A retry still needs a usable map for enrollment.
+    const unknown = i.map ? coverageMapIssue(i.map, i.suiteDigest) : 'map_missing';
+    if (unknown) return { specs: own, unknown };
     const reached = new Set([...s.specs, ...own]);
     return { specs: all.filter((x) => reached.has(x)) };
 }

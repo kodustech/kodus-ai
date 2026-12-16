@@ -24,12 +24,16 @@ export const getTeamParameters = async <
 
 export const getTeamParametersNoCache = async <
     T extends { configValue: unknown },
->(params: {
-    key: ParametersConfigKey;
-    teamId: string;
-}) =>
+>(
+    params: {
+        key: ParametersConfigKey;
+        teamId: string;
+    },
+    options?: { signal?: AbortSignal },
+) =>
     authorizedFetch<T>(PARAMETERS_PATHS.GET_BY_KEY, {
         params,
+        signal: options?.signal,
         cache: "no-store",
     });
 

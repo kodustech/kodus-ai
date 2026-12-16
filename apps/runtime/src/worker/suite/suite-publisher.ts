@@ -1,6 +1,7 @@
 import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 import { type RuntimeSuitePublishRequested, suitePublishKey } from '@libs/runtime/run';
 import { buildSuiteReport, type SuiteReport, suiteConclusionOf } from '@libs/runtime/suite';
+import { fullyQuarantined } from '@libs/runtime/suite/quarantine';
 
 import type { PgSuiteRuns } from './pg-suite-runs';
 import type { SuiteServiceResult } from './suite-service';
@@ -51,7 +52,15 @@ export class SuitePublisher {
     }
 
     /** Fail the CI check before diagnosis, using the same idempotency key as the final fallback. */
-    async testsFailed(cmd: RuntimeSuiteRequested, planned: readonly string[], quarantined: ReadonlySet<string>, cwd?: string): Promise<boolean> {
+    async testsFailed(
+        cmd: RuntimeSuiteRequested,
+        planned: readonly string[],
+        quarantined: ReadonlyMap<
+            string,
+            ReadonlyArray<{ title: string; signature: string }>
+        >,
+        cwd?: string,
+    ): Promise<boolean> {
         if (cmd.mode !== 'ci' || !planned.length) return false;
         const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
         if (!run || run.mode !== 'ci' || run.state !== 'running') return false;
@@ -63,7 +72,7 @@ export class SuitePublisher {
             if (!pending.delete(r.spec) || !['passed', 'failed', 'skipped'].includes(r.status) || !r.tests.length) return false;
             const hasFailure = r.tests.some(t => typeof t === 'object' && t !== null && 'status' in t && t.status === 'failed');
             if (hasFailure !== (r.status === 'failed')) return false;
-            failed ||= hasFailure && !quarantined.has(r.spec);
+            failed ||= hasFailure && !fullyQuarantined(r.tests, quarantined.get(r.spec));
         }
         if (!failed) return false;
         const report = buildSuiteReport({

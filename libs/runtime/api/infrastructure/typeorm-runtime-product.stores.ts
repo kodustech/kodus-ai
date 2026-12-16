@@ -73,6 +73,8 @@ const toEnvironment = (m: RuntimeEnvironmentModel): ProductEnvironment => ({
     // A value no policy names any more reads as the safe default.
     forkPullRequests: forkPolicyOf(m.forkPullRequests),
     previewSecrets: m.previewSecrets === 'run' ? 'run' : 'none',
+    suiteCiPolicy: m.suiteCiPolicy ?? null,
+    suiteCiEvents: m.suiteCiEvents ?? null,
     suiteCi: typeof m.suiteCi === 'boolean' ? m.suiteCi : null,
     submittedRecipe: m.submittedRecipe ?? null,
     poolPolicy: m.poolPolicy ?? null,
@@ -89,6 +91,14 @@ export class TypeOrmProductEnvironmentStore implements ProductEnvironmentStore {
         @InjectRepository(RuntimeEnvironmentModel)
         private readonly repo: Repository<RuntimeEnvironmentModel>,
     ) {}
+
+    async listByRecipeRepository(organizationId: string, repositoryId: string) {
+        const rows = await this.repo.createQueryBuilder('env')
+            .where('env.organizationId = :organizationId', { organizationId })
+            .andWhere("env.submitted_recipe -> 'gitSource' ->> 'repositoryId' = :repositoryId", { repositoryId })
+            .getMany();
+        return rows.map(toEnvironment);
+    }
 
     async listByOrganization(organizationId: string) {
         return (await this.repo.find({ where: { organizationId }, order: { createdAt: 'DESC' }, take: 500 })).map(toEnvironment);

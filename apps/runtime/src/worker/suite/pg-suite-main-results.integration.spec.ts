@@ -34,6 +34,20 @@ const row = (spec: string, status: 'passed' | 'failed', sig?: string): MainObser
         await pool.query('DELETE FROM runtime.runtime_suite_main_observations');
     });
 
+    it('scopes confirmation to completed runs of the same repository in a shared environment', async () => {
+        for (const [id, repo, state] of [['finished', 'first', 'failed'], ['other', 'second', 'passed'], ['live', 'first', 'running']]) {
+            await pool.query(
+                `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, state, main_sha, requested_at)
+                 VALUES ($1, $2, $3, $4, 'ci', $5, 'sha1', now())`,
+                [id, ORG, ENV, repo, state],
+            );
+            await rec(id, 'sha1', 'd1', 'rerun', 0, [row('a', 'failed', id)]);
+        }
+        const hit = await store.at(ORG, ENV, 'd1', ['sha1'], ['a'], 'first');
+        expect(hit.get('a')?.observations.map((o) => o.errorSignature)).toEqual(['finished']);
+        expect((await store.at(ORG, ENV, 'd1', ['sha1'], ['a'], 'third')).size).toBe(0);
+    });
+
     // A result is reused only for the same suite digest: a changed suite never reuses an old main result.
     it('answers a stored result only for the same environment, commit, spec and suite digest', async () => {
         await rec('r1', 'sha1', 'd1', 'baseline', 0, [row('a', 'passed'), row('b', 'failed', 'boom')]);

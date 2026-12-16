@@ -1,14 +1,15 @@
+import { stripVTControlCharacters } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../services/cockpit.service.js', async (importOriginal) => ({
     ...(await importOriginal<
         typeof import('../../../services/cockpit.service.js')
     >()),
-    cockpitService: { getTab: vi.fn() },
+    cockpitService: { getTab: vi.fn(), getSuggestions: vi.fn() },
 }));
 
 import { cockpitService } from '../../../services/cockpit.service.js';
-import { cockpitTabAction } from '../command.js';
+import { cockpitSuggestionsAction, cockpitTabAction } from '../command.js';
 
 const base = {
     team: { id: 'team-1', name: 'Core' },
@@ -19,6 +20,12 @@ const base = {
 
 function output(spy: ReturnType<typeof vi.spyOn>): string {
     return spy.mock.calls.map((call) => call.join(' ')).join('\n');
+}
+
+function outputLines(spy: ReturnType<typeof vi.spyOn>): string[] {
+    return spy.mock.calls.map((call) =>
+        stripVTControlCharacters(call.join(' ')),
+    );
 }
 
 function suggestionsLine(spy: ReturnType<typeof vi.spyOn>): string | undefined {
@@ -149,6 +156,42 @@ describe('cockpit terminal output', () => {
         );
     });
 
+    it('collapses repeated same-day timeline markers in terminal output', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getTab).mockResolvedValue({
+            ...base,
+            tab: 'kodus-review' as const,
+            metrics: {
+                implementationRateWeekly: [],
+                timelineMarkers: [
+                    ...Array.from({ length: 5 }, (_, i) => ({
+                        date: `2026-10-08T10:0${i}:00.000Z`,
+                        kind: 'config',
+                        title: 'Kody Rule Created (kodus-ai)',
+                        details: [`Created "Rule ${i}"`],
+                    })),
+                    {
+                        date: '2026-10-15T09:00:00.000Z',
+                        kind: 'method',
+                        title: 'Implementation check v2',
+                        details: [],
+                    },
+                ],
+            },
+            errors: {},
+        });
+
+        await cockpitTabAction('kodus-review', {});
+
+        const lines = outputLines(log);
+        const start = lines.indexOf('Changes in this period:');
+        expect(lines.slice(start, start + 3)).toEqual([
+            'Changes in this period:',
+            '  2026-10-08 [config] Kody Rule Created (kodus-ai) (×5)',
+            '  2026-10-15 [method] Implementation check v2',
+        ]);
+    });
+
     it('says when no custom agent sent a suggestion, or when the read failed', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         vi.mocked(cockpitService.getTab).mockResolvedValueOnce({
@@ -205,5 +248,146 @@ describe('cockpit terminal output', () => {
         expect(output(log)).not.toContain('No pull requests were checked');
         // A non-array payload does not crash or print character by character.
         expect(output(log)).toContain('No code areas mapped');
+    });
+
+    it('prints paginated suggestions in terminal and raw JSON with --json', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const payload = {
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: { status: 'not_implemented' as const },
+            total: 25,
+            page: 1,
+            pageSize: 20,
+            items: [
+                {
+                    suggestionId: 's-1',
+                    repository: 'acme/api',
+                    repositoryId: 'repo-1',
+                    filePath: 'src/billing.ts',
+                    category: 'security',
+                    severity: 'critical',
+                    implementationStatus: 'not_implemented',
+                    notMeasured: false,
+                    summary: 'Check idempotency key before charging',
+                    existingCode: null,
+                    improvedCode: null,
+                    language: 'ts',
+                    pullRequestId: 'pr-1',
+                    prNumber: 412,
+                    commentId: 88,
+                    createdAt: '2026-10-12T10:00:00Z',
+                    customAgentId: 'a-1',
+                    customAgentName: 'Security reviewer',
+                    singleCommentId: null,
+                },
+            ],
+        };
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue(payload);
+
+        await cockpitSuggestionsAction({ status: 'not_implemented' });
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Showing 1-1 of 25 suggestions (page 1/2):',
+            '  [critical] not_implemented · acme/api#412 · src/billing.ts (security) · agent: Security reviewer',
+            '      Check idempotency key before charging',
+            'Next page: --page 2. Use --json for full code diffs, IDs and metadata.',
+        ]);
+
+        log.mockClear();
+        await cockpitSuggestionsAction({
+            status: 'not_implemented',
+            json: true,
+        });
+        expect(JSON.parse(output(log))).toEqual(payload);
+    });
+
+    it('displays unverified when implementationStatus is absent', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 1,
+            page: 1,
+            pageSize: 20,
+            items: [
+                {
+                    suggestionId: 's-2',
+                    repository: 'acme/api',
+                    repositoryId: 'repo-1',
+                    filePath: 'src/index.ts',
+                    category: 'bug',
+                    severity: 'medium',
+                    implementationStatus: null,
+                    notMeasured: false,
+                    summary: null,
+                    existingCode: null,
+                    improvedCode: null,
+                    language: 'ts',
+                    pullRequestId: 'pr-2',
+                    prNumber: 12,
+                    commentId: null,
+                    createdAt: '2026-10-12T10:00:00Z',
+                    customAgentId: null,
+                    customAgentName: null,
+                    singleCommentId: null,
+                },
+            ],
+        });
+
+        await cockpitSuggestionsAction({});
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Showing 1-1 of 1 suggestions (page 1/1):',
+            '  [medium] unverified · acme/api#12 · src/index.ts (bug)',
+            'Use --json for full code diffs, IDs and metadata.',
+        ]);
+    });
+
+    it('reports out-of-range pages separately from zero matching suggestions', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 25,
+            page: 9,
+            pageSize: 20,
+            items: [],
+        });
+
+        await cockpitSuggestionsAction({ page: '9' });
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'Page 9 is out of range (25 matching suggestions across 2 pages).',
+        ]);
+    });
+
+    it('prints an empty-state message when no suggestions match', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.mocked(cockpitService.getSuggestions).mockResolvedValue({
+            team: { id: 'team-1', name: 'Core' },
+            range: { startDate: '2026-10-01', endDate: '2026-10-31' },
+            repository: null,
+            filters: {},
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            items: [],
+        });
+
+        await cockpitSuggestionsAction({});
+
+        expect(outputLines(log)).toEqual([
+            'Cockpit · suggestions · Core · all repositories · 2026-10-01 → 2026-10-31',
+            'No suggestions match these filters.',
+        ]);
     });
 });

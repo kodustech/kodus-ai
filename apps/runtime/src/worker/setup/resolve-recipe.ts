@@ -89,6 +89,7 @@ export function adoptRecipe(run: SetupRun, a: AdoptedRecipe, parsed: RecipeSumma
         ...(original !== content ? { baseContent: original } : {}),
         path,
         sha: run.sha,
+        ...(origin === 'submitted' && run.cmd.recipe?.configurationSha ? { configurationSha: run.cmd.recipe.configurationSha } : {}),
         state: 'found',
         digest: recipeDigest(content, files),
         content,

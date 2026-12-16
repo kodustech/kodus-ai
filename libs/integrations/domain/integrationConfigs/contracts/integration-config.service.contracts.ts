@@ -16,6 +16,7 @@ export interface IIntegrationConfigService extends IIntegrationConfigRepository 
         integrationId: any,
         organizationAndTeamData: OrganizationAndTeamData,
         type?: 'replace' | 'append',
+        expectedRepositories?: unknown[],
     ): Promise<IntegrationConfigEntity>;
     findIntegrationConfigFormatted<T>(
         configKey: IntegrationConfigKey,

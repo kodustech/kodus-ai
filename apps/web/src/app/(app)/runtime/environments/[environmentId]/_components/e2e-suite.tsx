@@ -8,6 +8,7 @@ import { Button } from "@components/ui/button";
 import { Label } from "@components/ui/label";
 import { Switch } from "@components/ui/switch";
 import { toast } from "@components/ui/toaster/use-toast";
+import type { SuiteCiEvent, SuiteCiPolicy } from "@libs/runtime/contracts/suite-ci-events";
 import {
     ENVIRONMENT_SECTION,
     environmentHref,
@@ -23,6 +24,8 @@ import {
     useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
 import { TriangleAlertIcon } from "lucide-react";
+
+import { SuiteCiEvents } from "../../../_components/suite-ci-events";
 
 // Settings, e2e suite (docs/runtime/e2e-suites.md section 13). The recipe owns what the command is, the shard ceiling and the gate: they are
 // shown here and edited in `.kodus/workspace.yaml`. The environment owns two switches. Selection is the Runtime's state (the shadow check can
@@ -104,7 +107,13 @@ const Switches = ({
 }: {
     environmentId: string;
     selection: boolean;
-    ci: { enabled: boolean; source: "environment" | "deployment" };
+    ci: {
+        github?: boolean;
+        events?: SuiteCiEvent[];
+        policy?: SuiteCiPolicy;
+        enabled: boolean;
+        source: "environment" | "deployment";
+    };
     canManage: boolean;
 }) => {
     const [selectionOn, setSelectionOn] = useState(selection);
@@ -112,7 +121,12 @@ const Switches = ({
     const update = useUpdateEnvironmentSettings();
 
     const savePatch = (
-        patch: { suiteSelection?: boolean; suiteCi?: boolean },
+        patch: {
+            suiteSelection?: boolean;
+            suiteCi?: boolean;
+            suiteCiEvents?: SuiteCiEvent[];
+            suiteCiPolicy?: SuiteCiPolicy | null;
+        },
         rollback: () => void,
     ) => {
         update.mutate(
@@ -159,11 +173,11 @@ const Switches = ({
             <div className="flex items-start justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
                     <Label htmlFor="suite-ci" className="text-sm">
-                        Run on every push, as a CI check
+                        Run Flows automatically
                     </Label>
                     <p className="text-text-secondary max-w-xl text-xs">
-                        Publish Flow results as a GitHub check on every PR push.
-                        When off, Flows run only inside a Proof run.
+                        Publish Flow results as a check on selected PR events.
+                        You can still request Flows with <code>@kody proof --all</code> when off.
                         {ci.source === "deployment" &&
                             ` Default: ${ci.enabled ? "on" : "off"}.`}
                     </p>
@@ -176,6 +190,16 @@ const Switches = ({
                     disabled={!canManage || update.isPending}
                 />
             </div>
+            {ciOn && (
+                <SuiteCiEvents
+                    key={JSON.stringify([environmentId, ci.events, ci.policy])}
+                    github={ci.github}
+                    events={ci.events}
+                    policy={ci.policy}
+                    disabled={!canManage || update.isPending}
+                    savePatch={savePatch}
+                />
+            )}
             <div className="flex items-start justify-between gap-4">
                 <div className="flex flex-col gap-0.5">
                     <Label htmlFor="suite-selection" className="text-sm">

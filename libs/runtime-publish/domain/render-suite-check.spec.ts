@@ -213,7 +213,7 @@ it('publishes the effective conclusion and highlights a new quarantined failure'
     const result = renderSuiteCheckOutput(report({quarantineDecisions:[{spec:'a',version:1,reason:'flaky',executed:true,suppressedTitles:['checkout'],newTitles:['checkout']}]}),{});
     expect(result.conclusion).toBe('success');
     expect(result.summary).toContain('Suppressed failures: 1');
-    expect(result.summary).toContain('Newly failing');
+    expect(result.summary).toContain('Other failures');
     expect(result.summary).toContain('checkout');
 });
 

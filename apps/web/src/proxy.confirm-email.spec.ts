@@ -15,13 +15,17 @@ jest.mock("./core/utils/permissions", () => ({
     ) => next,
 }));
 
-const run = async (path: string, status: string) => {
+const run = async (
+    path: string,
+    status: string,
+    extra: Record<string, unknown> = {},
+) => {
     const req = new NextRequest(
         `https://app.example.test${path}`,
     ) as NextRequest & {
         auth: unknown;
     };
-    req.auth = { user: { status, accessToken: "t" } };
+    req.auth = { user: { status, accessToken: "t", ...extra } };
     return (await (proxy as any)(req)) as Response;
 };
 
@@ -47,6 +51,14 @@ describe("proxy — confirming an email from a signed-in session", () => {
     it("lets an active session open a confirmation link", async () => {
         expect(
             location(await run("/confirm-email?token=abc", "active")),
+        ).toBeNull();
+    });
+
+    it("lets an active session with unverified email reach the confirm page", async () => {
+        expect(
+            location(
+                await run("/confirm-email", "active", { emailVerified: false }),
+            ),
         ).toBeNull();
     });
 

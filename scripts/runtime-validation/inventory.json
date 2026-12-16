@@ -582,6 +582,7 @@
             "libs/runtime/api/__tests__/source-tarball-cap.spec.ts",
             "libs/runtime/api/__tests__/suite-baseline-requests.spec.ts",
             "libs/runtime/api/__tests__/suite-catalog.use-cases.spec.ts",
+            "libs/runtime/api/__tests__/suite-ci-paths.spec.ts",
             "libs/runtime/api/__tests__/suite-ci-trigger.spec.ts",
             "libs/runtime/api/__tests__/suite-recipe.spec.ts",
             "libs/runtime/api/__tests__/suite-requester.spec.ts",

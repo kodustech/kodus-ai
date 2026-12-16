@@ -148,6 +148,7 @@ import {
     RUNTIME_TEMPLATE_READER,
     RUNTIME_LESSON_READER,
     RUNTIME_ORG_REPOSITORIES,
+    RUNTIME_MERGE_UNAVAILABLE_CHECK,
     type RuntimeApiConfig,
     RUNTIME_EGRESS_READER,
     RUNTIME_CLAIM_USAGE_READER,
@@ -234,6 +235,7 @@ import { PgTemplateSetupReader } from './infrastructure/pg-template-setup.reader
 import { RuntimeSuiteBaselineRequests } from './application/suite-baseline-requests.service';
 import { RuntimeSuiteCiTrigger } from './application/suite-ci-trigger.service';
 import { RuntimeSuiteInputs } from './application/suite-inputs.service';
+import { MergeUnavailableCheck } from './infrastructure/merge-unavailable-check';
 import { RuntimeSuiteRequester } from './application/suite-requester.service';
 import { RuntimeTemplateSetupRequests } from './application/template-setup-requests.service';
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
@@ -454,6 +456,7 @@ const useCases = [
         RuntimeSuiteSelection,
         RuntimeSuiteInputs,
         EnvironmentBindingInputs,
+        { provide: RUNTIME_MERGE_UNAVAILABLE_CHECK, useClass: MergeUnavailableCheck },
         RuntimeSuiteRequester,
         RuntimeSuiteCiTrigger,
         {

@@ -18,25 +18,41 @@ import { isBYOKSubscriptionPlan } from "./_utils";
 
 const COST_SUMMARY_TIMEOUT_MS = 3_000;
 
+async function costLicense(teamId: string) {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+            resolve(null);
+            controller.abort();
+        }, 2000);
+    });
+    return Promise.race([
+        validateOrganizationLicense({
+            teamId,
+            signal: controller.signal,
+        }).catch(() => null),
+        timeout,
+    ]).finally(() => clearTimeout(timer));
+}
+
 export default async function ByokPage({
     searchParams,
 }: { searchParams?: Promise<{ tab?: string }> } = {}) {
     const params = await searchParams;
     if (params?.tab === "routing") return <LegacyRoutingRedirect />;
+    const selectedTeam = getGlobalSelectedTeamId().catch(() => undefined);
+    const license = selectedTeam.then((teamId) =>
+        teamId ? costLicense(teamId) : null,
+    );
     const [byokConfig, llmConfigStatus, teamId, dateRange] = await Promise.all([
         getBYOK().catch(() => null),
         getLLMConfigStatus().catch(() => null),
-        getGlobalSelectedTeamId().catch(() => undefined),
+        selectedTeam,
         getSelectedDateRange(),
     ]);
 
-    // Per-model cost for the configured models. Scoped to the SAME date range +
-    // BYOK flag the Costs screen uses, so the chip value matches the Costs
-    // screen it deep-links to (the chip==Costs invariant). Best-effort: a
-    // failed fetch just renders the models without a cost chip.
-    // The catalog only needs `byokConfig`, so it must not queue behind the
-    // license → usage chain. Kicked off here and awaited at the end, it
-    // overlaps the two requests below instead of adding a fourth round-trip.
+    // Resolve the catalog independently of billing.
     const hasKodus = (byokConfig?.credentials ?? []).some(
         (c) => c.provider === "kodus",
     );
@@ -53,22 +69,22 @@ export default async function ByokPage({
               .catch(() => undefined)
         : Promise.resolve(undefined);
 
-    const subscription = teamId
-        ? await validateOrganizationLicense({ teamId }).catch(() => null)
-        : null;
+    const subscription = await license;
     const isBYOK = subscription ? isBYOKSubscriptionPlan(subscription) : false;
 
     // Bounded: the whole page waits on this, and for a high-volume org the
     // summary aggregation can run for minutes. Past the deadline the page
     // renders without cost chips instead of streaming a skeleton forever.
-    const summary = await getSummaryTokenUsage(
-        {
-            startDate: dateRange.startDate,
-            endDate: dateRange.endDate,
-            byok: isBYOK,
-        },
-        { signal: AbortSignal.timeout(COST_SUMMARY_TIMEOUT_MS) },
-    ).catch(() => null);
+    const summary = subscription
+        ? await getSummaryTokenUsage(
+              {
+                  startDate: dateRange.startDate,
+                  endDate: dateRange.endDate,
+                  byok: isBYOK,
+              },
+              { signal: AbortSignal.timeout(COST_SUMMARY_TIMEOUT_MS) },
+          ).catch(() => null)
+        : null;
 
     // Per-model cost keyed by BYOKModelConfig.id — the v2 replacement for the
     // removed main/fallback cost pair. Resolved per models[].model.

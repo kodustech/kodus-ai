@@ -17,6 +17,16 @@ const command = (recipe: Record<string, unknown>) => ({
 const accepted = (recipe: Record<string, unknown>) => RuntimeEnvironmentSetupRequestedSchema.safeParse(command(recipe)).success;
 
 describe('the setup command recipe buildFiles', () => {
+    it('keeps the Git configuration revision separate from the application checkout', () => {
+        const configurationSha = 'a'.repeat(40);
+        const parsed = RuntimeEnvironmentSetupRequestedSchema.parse(command({ origin: 'submitted', configurationSha, files: FILES }));
+        expect(parsed.recipe).toMatchObject({ configurationSha, sha: SHA });
+        expect(parsed.ref?.sha).toBe(SHA);
+        expect(accepted({ configurationSha })).toBe(false);
+        expect(accepted({ origin: 'submitted', configurationSha: 'main' })).toBe(false);
+        expect(accepted({ origin: 'submitted', files: FILES })).toBe(true);
+    });
+
     it('are taken with a committed recipe, bounded like the authored files', () => {
         expect(accepted({ buildFiles: FILES })).toBe(true);
         expect(accepted({ buildFiles: [] })).toBe(false);

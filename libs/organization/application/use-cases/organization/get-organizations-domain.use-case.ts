@@ -13,6 +13,7 @@ import {
 import { OrganizationParametersAutoJoinConfig } from '@libs/organization/domain/organizationParameters/types/organizationParameters.types';
 import { Inject, Injectable } from '@nestjs/common';
 import { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
 import { isInviteOnlyInstance } from '@libs/identity/domain/user/account-admission';
 import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 
@@ -60,11 +61,8 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
                 return [];
             }
 
-            const requesterDomain = requesterEmail?.split('@')[1];
-            if (
-                !requesterDomain ||
-                domain.toLowerCase() !== requesterDomain.toLowerCase()
-            ) {
+            const requesterDomain = extractEmailDomain(requesterEmail);
+            if (!requesterDomain || domain.toLowerCase() !== requesterDomain) {
                 return [];
             }
 
@@ -89,8 +87,13 @@ export class GetOrganizationsByDomainUseCase implements IUseCase {
             const matchingDomains = autoJoinOrgs.filter((org) => {
                 const config =
                     org.configValue as OrganizationParametersAutoJoinConfig;
-                return config?.domains?.some(
-                    (d) => String(d).trim().toLowerCase() === lowercaseDomain,
+                return (
+                    Array.isArray(config?.domains) &&
+                    config.domains.some(
+                        (d) =>
+                            typeof d === 'string' &&
+                            d.trim().toLowerCase() === lowercaseDomain,
+                    )
                 );
             });
 

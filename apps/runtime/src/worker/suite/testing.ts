@@ -468,7 +468,7 @@ export class FakeSuiteDemand implements SuiteHostDemand {
 // ---- a fake cell that runs a suite command in fake time
 
 /** What one attempt of a spec does: passes, fails with an error line, or kills the runner process before it reports. */
-export type FakeAttempt = 'pass' | { fail: string } | 'crash' | 'omit';
+export type FakeAttempt = 'pass' | { fail: string; junitError?: boolean } | 'crash' | 'omit';
 export interface FakeSpec {
     /** How long the spec takes (default 20 s). */
     ms?: number;
@@ -682,11 +682,12 @@ export class FakeSuiteCell {
             if (outcome === 'omit') continue;
             const failed = typeof outcome === 'object';
             if (failed) proc.exitCode = 1;
+            const tag = failed && outcome.junitError ? 'error' : 'failure';
             const path = fileOf(spec);
             const seconds = ((plan.ms ?? 20_000) / 1000).toFixed(3);
             this.xml.set(
                 `${claim.claimId}|${path}`,
-                `<testsuites><testsuite name="${XML_ESC(spec)}" file="${XML_ESC(spec)}" tests="1" time="${seconds}"><testcase name="${XML_ESC(spec)} works" classname="works" time="${seconds}">${failed ? `<failure message="${XML_ESC(outcome.fail)}">${XML_ESC(outcome.fail)}</failure>` : ''}</testcase></testsuite></testsuites>`,
+                `<testsuites><testsuite name="${XML_ESC(spec)}" file="${XML_ESC(spec)}" tests="1" time="${seconds}"><testcase name="${XML_ESC(spec)} works" classname="works" time="${seconds}">${failed ? `<${tag} message="${XML_ESC(outcome.fail)}">${XML_ESC(outcome.fail)}</${tag}>` : ''}</testcase></testsuite></testsuites>`,
             );
             proc.files.push({ path, doneAt: t });
         }
