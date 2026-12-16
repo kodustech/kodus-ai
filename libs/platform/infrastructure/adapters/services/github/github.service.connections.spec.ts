@@ -465,6 +465,34 @@ describe('GitHub connections in one workspace', () => {
         expect(svc.updateAuthIntegration).toHaveBeenCalled();
         expect(reconnected.integrationId).toBe('existing-gh');
     });
+
+    it('refuses a new token when a stored token of the workspace cannot be read', async () => {
+        const svc = tokenService([]);
+        svc.integrationService.find = jest.fn().mockResolvedValue([
+            {
+                uuid: 'corrupted-gh',
+                authIntegration: {
+                    uuid: 'auth-1',
+                    authDetails: {
+                        authToken: 'not-a-valid-cipher',
+                        authMode: AuthMode.TOKEN,
+                        org: 'first',
+                        accountType: 'organization',
+                        host: undefined,
+                    },
+                },
+            },
+        ]);
+
+        await expect(
+            svc.authenticateWithToken({
+                token: 'ghp_new',
+                newConnection: true,
+                organizationAndTeamData: team,
+            }),
+        ).rejects.toThrow(BadRequestException);
+        expect(svc.addAccessToken).not.toHaveBeenCalled();
+    });
 });
 
 describe('GitHub Reset of one connection', () => {

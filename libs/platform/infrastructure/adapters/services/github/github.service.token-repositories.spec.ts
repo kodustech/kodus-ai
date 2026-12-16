@@ -91,6 +91,32 @@ describe('GitHub token connections list every repository the token can read', ()
         ]);
     });
 
+    it('marks as selected the configured repository with the same id, not a same-named one', async () => {
+        const orgRepo = repo(acme, 'api', 11);
+        const otherRepo = repo(other, 'api', 22);
+        const { service } = makeService(tokenAuthDetails, {
+            orgRepos: [orgRepo],
+            accessibleRepos: [orgRepo, otherRepo],
+        });
+        service.integrationConfigService.findOne.mockResolvedValue({
+            configValue: [{ id: '11', name: 'api' }],
+        });
+
+        const result = await service.getRepositories({
+            organizationAndTeamData: orgTeam,
+        });
+
+        expect(
+            result.map((repository: any) => [
+                repository.full_name,
+                repository.selected,
+            ]),
+        ).toEqual([
+            ['acme/api', true],
+            ['other/api', false],
+        ]);
+    });
+
     it('accepts a token connection whose repositories are all collaborator repositories', async () => {
         const collaboratorRepo = repo(other, 'shared-lib', 22);
         const { service } = makeService(tokenAuthDetails, {

@@ -1142,7 +1142,7 @@ export class GithubService
             await this.assertTokenIsNotConnected({
                 organizationAndTeamData: params.organizationAndTeamData,
                 integrationId: integration?.uuid,
-                token,
+                tokenDigest: createHash('sha256').update(token).digest('hex'),
                 host: normalizedHost,
             });
 
@@ -1179,7 +1179,7 @@ export class GithubService
     private async assertTokenIsNotConnected(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         integrationId?: string;
-        token: string;
+        tokenDigest: string;
         host?: string;
     }): Promise<void> {
         const serverOf = (host?: string) =>
@@ -1194,19 +1194,32 @@ export class GithubService
                 status: true,
             })) ?? [];
 
-        const heldByAnother = connections.some((connection) => {
-            if (connection?.uuid === params.integrationId) return false;
+        let heldByAnother = false;
+        for (const connection of connections) {
+            if (connection?.uuid === params.integrationId) continue;
             const details = connection?.authIntegration?.authDetails;
             if (details?.authMode !== AuthMode.TOKEN || !details.authToken) {
-                return false;
+                continue;
             }
-            if (serverOf(details.host) !== serverOf(params.host)) return false;
+            if (serverOf(details.host) !== serverOf(params.host)) continue;
+            let storedToken: string;
             try {
-                return decrypt(details.authToken) === params.token;
+                storedToken = decrypt(details.authToken);
             } catch {
-                return false;
+                // An unreadable stored token cannot prove the new token is
+                // different, so refuse instead of letting a duplicate through.
+                throw new BadRequestException(
+                    'Could not verify an existing GitHub token connection in this workspace.',
+                );
             }
-        });
+            if (
+                createHash('sha256').update(storedToken).digest('hex') ===
+                params.tokenDigest
+            ) {
+                heldByAnother = true;
+                break;
+            }
+        }
 
         if (heldByAnother) {
             throw new BadRequestException(
@@ -3283,8 +3296,15 @@ export class GithubService
                 language: repo?.language,
                 visibility: repo.private ? 'private' : 'public',
                 selected: integrationConfig?.configValue?.some(
-                    (repository: { name: string }) =>
-                        repository?.name === repo?.name,
+                    (repository: {
+                        id?: string | number;
+                        full_name?: string;
+                        name?: string;
+                    }) =>
+                        repository?.id != null || repository?.full_name != null
+                            ? String(repository.id) === String(repo.id) ||
+                              repository.full_name === repo.full_name
+                            : repository?.name === repo?.name,
                 ),
                 lastActivityAt: (repo as any)?.pushed_at || repo.updated_at,
                 archived: Boolean(repo?.archived),
