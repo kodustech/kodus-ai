@@ -1439,6 +1439,7 @@ export class SandboxLeaseManager
                 sandboxId,
                 sandbox?.baseBranch,
                 sandbox?.privilegesDropped,
+                cloneParams?.checkoutSha,
             );
 
             // Check for mid-create invalidation (Pitfall 5)
@@ -1829,12 +1830,48 @@ export class SandboxLeaseManager
         // null sandbox of the old "no E2B key" fallback (chat during a
         // review, overlapping reviews, #2418).
         if (isLocalSandboxPath(sandboxId)) {
+            const leaseDoc = await this.leaseRepo
+                .findByPrKey(prKey)
+                .catch(() => null);
+            // A joiner that asks for a commit can only share a local checkout
+            // holding that commit. Without a requested commit (a conversation,
+            // a branch review) it takes whatever the lease holds; with one, a
+            // lease that did not record it or recorded another does not match.
+            const requestedCheckoutSha = cloneParams?.checkoutSha;
+            const leaseCheckoutSha = leaseDoc?.checkoutSha;
+            const checkoutDiffers =
+                requestedCheckoutSha !== undefined &&
+                leaseCheckoutSha !== requestedCheckoutSha;
+            if (checkoutDiffers) {
+                this.logger.warn({
+                    message: `SandboxLeaseManager: local checkout commit does not match the requested one; creating an isolated sandbox prKey="${prKey}" consumer="${consumer}" leaseId="${leaseId}"`,
+                    context: SandboxLeaseManager.name,
+                    metadata: {
+                        prKey,
+                        consumer,
+                        leaseId,
+                        sandboxId,
+                        requestedCheckoutSha,
+                        leaseCheckoutSha,
+                    },
+                });
+                // Detach this lease from the old checkout without deleting it
+                // under a co-holder: the retry cold-creates a fresh local
+                // sandbox, and the retired one ends on its lease terms.
+                this.leaseIdToPrKey.delete(leaseId);
+                this.leaseIdToSandboxId.delete(leaseId);
+                await this.leaseRepo
+                    .retire(prKey, sandboxId, {
+                        idleKillAt: new Date(Date.now() + INVALIDATE_DRAIN_MS),
+                        busyKillAt: new Date(Date.now() + DEFAULT_LEASE_TTL_MS),
+                        ownHolds: 1,
+                    })
+                    .catch(() => {});
+                throw new SandboxStaleConnectionError(prKey, sandboxId);
+            }
             const localSandbox =
                 await this.sandboxProvider.reconnectSandbox?.(sandboxId);
             if (localSandbox) {
-                const leaseDoc = await this.leaseRepo
-                    .findByPrKey(prKey)
-                    .catch(() => null);
                 const baseBranch =
                     cloneParams?.baseBranch ?? leaseDoc?.baseBranch;
                 const sandbox: SandboxInstance = {

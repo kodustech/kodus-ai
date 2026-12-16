@@ -67,6 +67,15 @@ export class SandboxLeaseModel extends CoreDocument<string> {
     baseBranch?: string;
 
     /**
+     * Commit the local checkout was created from, when the creator asked for
+     * one (a CLI review on an unpushed branch). A joiner asking for a commit
+     * reuses a local checkout only when it matches this, so overlapping
+     * reviews after a push never read the previous head.
+     */
+    @Prop({ type: String, required: false })
+    checkoutSha?: string;
+
+    /**
      * The review user lost every root path before the repository arrived
      * (see SandboxInstance.privilegesDropped). Recorded at creation, where it
      * is known, so a consumer that reconnects later gets the same answer.
