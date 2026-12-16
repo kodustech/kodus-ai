@@ -246,6 +246,16 @@ export class DeleteIntegrationUseCase {
             );
         }
 
+        // Done before the integration row goes, and not swallowed: a
+        // transient failure aborts the reset while the connection still
+        // exists, so a retry removes its auto-license entries instead of
+        // returning early.
+        await this.removeAutoLicenseConnection(
+            integration.uuid,
+            params.organizationId,
+            params.teamId,
+        );
+
         this.eventEmitter.emit(AuditLogEvents.INTEGRATION, {
             organizationAndTeamData: {
                 organizationId: params.organizationId,
@@ -263,12 +273,6 @@ export class DeleteIntegrationUseCase {
 
         await this.authIntegrationService.delete(
             integration.authIntegration.uuid,
-        );
-
-        await this.removeAutoLicenseConnection(
-            integration.uuid,
-            params.organizationId,
-            params.teamId,
         );
 
         // Hands the plan over now that the connection is gone. Billing never
@@ -301,7 +305,9 @@ export class DeleteIntegrationUseCase {
 
     /**
      * Drops the PR author lists and seeded bots of the reset connection from
-     * the organization's auto-license settings; other connections stay.
+     * the organization's auto-license settings; other connections stay. Only
+     * that map key is removed, in one statement, so a concurrent author-filter
+     * or bot-seeding write to another connection is not overwritten.
      */
     private async removeAutoLicenseConnection(
         connectionId: string,
@@ -310,20 +316,10 @@ export class DeleteIntegrationUseCase {
     ): Promise<void> {
         if (!this.organizationParametersService) return;
         try {
-            const stored = await this.organizationParametersService.findByKey(
-                OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
-                { organizationId, teamId },
-            );
-            const connections = stored?.configValue?.connections;
-            if (!connections || !(connectionId in connections)) return;
-
-            const remaining = { ...connections };
-            delete remaining[connectionId];
-
-            await this.organizationParametersService.mergeConfigValue(
+            await this.organizationParametersService.removeConfigValueConnection(
                 OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
                 organizationId,
-                { connections: remaining },
+                connectionId,
             );
         } catch (error) {
             this.logger.error({
@@ -333,6 +329,7 @@ export class DeleteIntegrationUseCase {
                 error,
                 metadata: { organizationId, teamId, connectionId },
             });
+            throw error;
         }
     }
 

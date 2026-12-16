@@ -29,7 +29,6 @@ type Conn = {
 const build = (opts: {
     connections: Conn[];
     centralizedRepositoryId?: string;
-    autoLicenseConnections?: Record<string, unknown>;
 }) => {
     const entity = (c: Conn) => ({
         uuid: c.uuid,
@@ -68,17 +67,7 @@ const build = (opts: {
     const mcpManagerService = { deleteConnectionByIntegrationId: jest.fn() };
     const createOrUpdateParametersUseCase = { execute: jest.fn() };
     const organizationParametersService = {
-        findByKey: jest.fn(async () =>
-            opts.autoLicenseConnections
-                ? {
-                      configValue: {
-                          enabled: true,
-                          connections: opts.autoLicenseConnections,
-                      },
-                  }
-                : null,
-        ),
-        mergeConfigValue: jest.fn(async () => undefined),
+        removeConfigValueConnection: jest.fn(async () => undefined),
     };
     const parametersService = {
         findByKey: jest.fn(async () =>
@@ -101,11 +90,12 @@ const build = (opts: {
             primaryConnectionId: 'gl-b',
         })),
     };
+    const authIntegrationService = { delete: jest.fn() };
 
     const useCase = new (DeleteIntegrationUseCase as any)(
         codeManagementService,
         integrationService,
-        { delete: jest.fn() },
+        authIntegrationService,
         integrationConfigService,
         createOrUpdateParametersUseCase,
         { emit: jest.fn() },
@@ -119,6 +109,7 @@ const build = (opts: {
     return {
         useCase,
         integrationService,
+        authIntegrationService,
         codeManagementService,
         mcpManagerService,
         createOrUpdateParametersUseCase,
@@ -423,18 +414,10 @@ describe('DeleteIntegrationUseCase — billing', () => {
     });
 
     it('drops the auto-license entries of the reset connection and keeps the others', async () => {
-        const ghB = {
-            ignoredUsers: ['bot-1'],
-            allowedUsers: ['user-1'],
-            seededBotIds: ['bot-1'],
-        };
-        const { useCase, organizationParametersService } = build({
-            connections: [{ uuid: 'gh-a' }, { uuid: 'gh-b' }],
-            autoLicenseConnections: {
-                'gh-a': { ignoredUsers: ['bot-a'] },
-                'gh-b': ghB,
-            },
-        });
+        const { useCase, organizationParametersService, integrationService } =
+            build({
+                connections: [{ uuid: 'gh-a' }, { uuid: 'gh-b' }],
+            });
 
         await useCase.execute({
             organizationId: ORG,
@@ -443,11 +426,43 @@ describe('DeleteIntegrationUseCase — billing', () => {
         });
 
         expect(
-            organizationParametersService.mergeConfigValue,
+            organizationParametersService.removeConfigValueConnection,
+        ).toHaveBeenCalledTimes(1);
+        expect(
+            organizationParametersService.removeConfigValueConnection,
         ).toHaveBeenCalledWith(
             OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
             ORG,
-            { connections: { 'gh-a': { ignoredUsers: ['bot-a'] } } },
+            'gh-b',
         );
+        expect(
+            organizationParametersService.removeConfigValueConnection.mock
+                .invocationCallOrder[0],
+        ).toBeLessThan(integrationService.delete.mock.invocationCallOrder[0]);
+    });
+
+    it('does not delete the connection when its auto-license entries cannot be removed', async () => {
+        const {
+            useCase,
+            organizationParametersService,
+            integrationService,
+            authIntegrationService,
+        } = build({
+            connections: [{ uuid: 'gh-a' }],
+        });
+        organizationParametersService.removeConfigValueConnection.mockRejectedValue(
+            new Error('db unavailable'),
+        );
+
+        await expect(
+            useCase.execute({
+                organizationId: ORG,
+                teamId: TEAM,
+                connectionId: 'gh-a',
+            }),
+        ).rejects.toThrow('db unavailable');
+
+        expect(integrationService.delete).not.toHaveBeenCalled();
+        expect(authIntegrationService.delete).not.toHaveBeenCalled();
     });
 });

@@ -26,6 +26,16 @@ export interface IOrganizationParametersRepository {
         options?: ConfigValueMerge,
     ): Promise<void>;
     /**
+     * Removes `connections[connectionId]` from the stored value in one
+     * statement, leaving every other key and connection as concurrent writers
+     * left it. Does nothing when the row or that connection entry is absent.
+     */
+    removeConfigValueConnection(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        connectionId: string,
+    ): Promise<void>;
+    /**
      * Adds the bots found on a connection to the PR author lists (the
      * connection's own, or the organization's when none is named) in one
      * statement: only bots never seeded before are ignored, and the allow
