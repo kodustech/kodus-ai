@@ -93,6 +93,7 @@ export function loadRuntimeApiConfig(env: NodeJS.ProcessEnv = process.env): Runt
         // Every preset unless the deployment's plan lowers it, as the pool's ceiling (4) is open by default.
         machineSize: { maxPreset: isMachineSizePreset(env.API_RUNTIME_MACHINE_SIZE_MAX) ? env.API_RUNTIME_MACHINE_SIZE_MAX : 'xlarge' },
         suiteCi: env.API_RUNTIME_SUITE_CI === 'true',
+        revisionCommands: env.API_RUNTIME_REVISION_COMMANDS === 'true',
         askedRunsPerPrDay: askedRunsPerDayOf(env.API_RUNTIME_ASKED_RUNS_PER_PR_DAY),
         oncallUserIds: (env.API_RUNTIME_ONCALL_USER_IDS ?? '')
             .split(',')

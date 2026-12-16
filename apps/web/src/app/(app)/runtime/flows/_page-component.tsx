@@ -44,6 +44,7 @@ import {
     TableRow,
 } from "@components/ui/table";
 import { toast } from "@components/ui/toaster/use-toast";
+import type { SuiteCiEvent, SuiteCiPolicy } from "@libs/runtime/contracts/suite-ci-events";
 import type {
     CatalogPage,
     SuiteRunHistoryItem,
@@ -84,6 +85,7 @@ import { parseAsStringLiteral, useQueryState } from "nuqs";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { cn } from "src/core/utils/components";
 
+import { SuiteCiEvents } from "../_components/suite-ci-events";
 import {
     ProofFlows,
     SyncFromRepo,
@@ -520,7 +522,12 @@ const ProofSettingsTab = ({
     }, [suite]);
 
     const savePatch = (
-        patch: { suiteSelection?: boolean; suiteCi?: boolean },
+        patch: {
+            suiteSelection?: boolean;
+            suiteCi?: boolean;
+            suiteCiEvents?: SuiteCiEvent[];
+            suiteCiPolicy?: SuiteCiPolicy | null;
+        },
         rollback: () => void,
     ) => {
         update.mutate(
@@ -605,7 +612,7 @@ const ProofSettingsTab = ({
                                 <Label
                                     htmlFor="flows-settings-ci"
                                     className="cursor-pointer text-sm font-medium">
-                                    Run Flows on every PR
+                                    Run Flows automatically
                                 </Label>
                                 <span className="text-text-tertiary text-xs">
                                     Automatically run specs as a GitHub check on
@@ -620,6 +627,19 @@ const ProofSettingsTab = ({
                                 disabled={!canManage || update.isPending}
                             />
                         </div>
+                        {ciOn && (
+                            <SuiteCiEvents
+                                key={JSON.stringify([
+                                    environmentId,
+                                    suite.ci.events, suite.ci.policy,
+                                ])}
+                                events={suite.ci.events}
+                                github={suite.ci.github}
+                                policy={suite.ci.policy}
+                                disabled={!canManage || update.isPending}
+                                savePatch={savePatch}
+                            />
+                        )}
                         <div className="flex items-center justify-between gap-4 py-3">
                             <div className="flex flex-col gap-0.5">
                                 <Label

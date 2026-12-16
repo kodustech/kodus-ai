@@ -8,6 +8,7 @@ import {
 } from 'class-validator';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import { IsSimpleEmailFormat } from '@libs/identity/dtos/simple-email-format';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateUserOrganizationOAuthDto {
@@ -18,6 +19,7 @@ export class CreateUserOrganizationOAuthDto {
 
     @IsString()
     @IsEmail()
+    @IsSimpleEmailFormat()
     @MaxLength(320)
     @ApiProperty({ format: 'email', example: 'jane.doe@example.com' })
     public email: string;

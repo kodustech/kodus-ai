@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { fetchEventSource } from "@microsoft/fetch-event-source";
+import {
+    EventStreamContentType,
+    fetchEventSource,
+} from "@microsoft/fetch-event-source";
 import {
     noop,
     useInfiniteQuery,
@@ -383,28 +386,39 @@ export const usePullRequestFiles = (
     prNumber: number | undefined,
     teamId: string | undefined,
     repositoryName?: string,
+    enabled = true,
 ) => {
-    return useQuery({
-        queryKey: [
-            "pull-request-files",
-            repositoryId,
-            prNumber,
-            teamId,
-            repositoryName,
-        ],
-        queryFn: () =>
+    const ready = enabled && !!repositoryId && !!prNumber && !!teamId;
+    const options = (name: string | undefined) => ({
+        queryKey: ["pull-request-files", repositoryId, prNumber, teamId, name],
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
             axiosAuthorized.fetcher<PullRequestFilesResponse>(
                 PULL_REQUEST_API.GET_FILES({
                     repositoryId: repositoryId!,
                     prNumber: prNumber!,
                     teamId: teamId!,
-                    repositoryName,
+                    repositoryName: name,
                 }),
+                { signal, timeout: 20_000 },
             ),
-        enabled: !!repositoryId && !!prNumber && !!teamId,
-        retry: 1,
+        retry: false,
         staleTime: 5 * 60 * 1000,
     });
+    // Stay subscribed while the fallback settles. Dropping the observer
+    // aborts the browser fetch but leaves the Git provider doing work.
+    const fallback = useQuery({
+        ...options(undefined),
+        enabled: ready && !repositoryName,
+    });
+    const named = useQuery({
+        ...options(repositoryName),
+        enabled: ready && !!repositoryName && !fallback.isFetching,
+    });
+    if (!repositoryName) return fallback;
+    if (ready && fallback.isFetching && !named.data) {
+        return { ...named, isLoading: true };
+    }
+    return named;
 };
 
 /** The approval decision, policy results and risk of the PR's latest run. */
@@ -475,6 +489,8 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
 
             if (cancelled) return;
 
+            let failures = 0;
+            let retryAfter = 0;
             await fetchEventSource(PULL_REQUEST_SSE.EXECUTION_EVENTS, {
                 // The /api/proxy route injects the Bearer from the httpOnly
                 // session cookie server-side (and ignores any client-sent
@@ -483,6 +499,29 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 signal: controller.signal,
                 openWhenHidden: false,
 
+                async onopen(response) {
+                    if (
+                        !response.ok ||
+                        !response.headers
+                            .get("content-type")
+                            ?.startsWith(EventStreamContentType)
+                    ) {
+                        const hint = response.headers.get("retry-after");
+                        if (hint) {
+                            const delay = /^\d+(?:\.\d+)?$/.test(hint.trim())
+                                ? Math.ceil(Number(hint) * 1000)
+                                : Date.parse(hint) - Date.now();
+                            if (Number.isFinite(delay))
+                                retryAfter = Math.max(0, delay);
+                        }
+                        // The proxy can race a token refresh. Keep the stream alive
+                        // without repeatedly hitting a denied endpoint.
+                        if ([401, 403].includes(response.status))
+                            retryAfter = Math.max(retryAfter, 60_000);
+                        throw new Error("Execution stream unavailable");
+                    }
+                    failures = 0;
+                },
                 onmessage(event) {
                     if (!event.data) return;
 
@@ -497,13 +536,19 @@ export const usePullRequestExecutionSSE = (enabled = true) => {
                 },
 
                 onerror() {
-                    // fetchEventSource will auto-retry; return nothing to keep default behavior
+                    const backoff = Math.min(
+                        60_000,
+                        1000 * 2 ** Math.min(failures++, 6),
+                    );
+                    const delay = Math.max(backoff, retryAfter);
+                    retryAfter = 0;
+                    return Math.min(delay, 2_147_483_647);
                 },
             });
         };
 
         connect().catch(() => {
-            // Silently handle fatal SSE connection errors (e.g., 401, 500)
+            // Silently handle unexpected fatal SSE errors
         });
 
         return () => {

@@ -13,6 +13,14 @@ describe('a push that moved the default branch', () => {
         expect(defaultBranchPushOf('push', payload())).toEqual({ branch: 'main', after: SHA });
     });
 
+    it('can forward branch candidates to the configuration gate while still excluding tags, forks and deletions', () => {
+        const ref = 'refs/heads/releases/shop';
+        expect(defaultBranchPushOf('push', payload({ ref }), true)).toEqual({ branch: 'releases/shop', after: SHA });
+        expect(defaultBranchPushOf('push', payload({ ref: 'refs/tags/releases/shop' }), true)).toBeNull();
+        expect(defaultBranchPushOf('push', payload({ ref, deleted: true }), true)).toBeNull();
+        expect(defaultBranchPushOf('push', payload({ ref, repository: { fork: true } }), true)).toBeNull();
+    });
+
     it.each([
         ['another branch', payload({ ref: 'refs/heads/feature' })],
         ['a tag of the same name', payload({ ref: 'refs/tags/main' })],

@@ -1637,6 +1637,18 @@ export class CodeManagementService implements ICodeManagementService {
         );
     }
 
+    async hasCurrentApproval(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; fullName?: string };
+        prNumber: number;
+        reviewNodeId: string;
+        headSha: string;
+    }, type?: PlatformType): Promise<boolean | null> {
+        const routed = await this.route(params, type);
+        const provider = this.platformIntegrationFactory.getCodeManagementService(routed.type);
+        return (await provider.hasCurrentApproval?.(routed.params)) ?? null;
+    }
+
     async getListOfValidReviews(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
@@ -1748,6 +1760,7 @@ export class CodeManagementService implements ICodeManagementService {
      * read it here (the caller reports that as unsupported, not as missing).
      */
     async getDefaultBranchHead(params: {
+        branch?: string;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string; owner?: string };
     }): Promise<{ branch: string; sha: string } | null | undefined> {

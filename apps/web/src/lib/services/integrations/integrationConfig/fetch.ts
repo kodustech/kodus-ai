@@ -5,11 +5,13 @@ import { INTEGRATION_CONFIG } from ".";
 import type { IntegrationConfig } from "./types";
 import { selectedRepositoriesFrom } from "./utils";
 
-export const getIntegrationConfig = ({
+const readConfig = ({
+    view,
     teamId,
     integrationCategory = IntegrationCategory.CODE_MANAGEMENT,
     connectionId,
 }: {
+    view?: "repository-list";
     teamId: string;
     integrationCategory?: IntegrationCategory;
     /** A Git connection of the workspace; every connection when absent. */
@@ -19,6 +21,7 @@ export const getIntegrationConfig = ({
         INTEGRATION_CONFIG.GET_INTEGRATION_CONFIG_BY_CATEGORY,
         {
             params: {
+                ...(view ? { view } : {}),
                 teamId,
                 integrationCategory,
                 ...(connectionId ? { connectionId } : {}),
@@ -26,3 +29,13 @@ export const getIntegrationConfig = ({
         },
     ).then(selectedRepositoriesFrom);
 };
+
+export const getIntegrationConfig = (
+    options: Omit<Parameters<typeof readConfig>[0], "view">,
+) => readConfig(options);
+export type RepositoryRow = Pick<
+    import("@services/codeManagement/types").Repository,
+    "id" | "organizationName" | "name"
+> & { connectionId?: string };
+export const getRepositoryRows = (teamId: string): Promise<RepositoryRow[]> =>
+    readConfig({ teamId, view: "repository-list" });

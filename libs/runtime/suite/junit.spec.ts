@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseJUnit } from './junit';
 
 // Invented fixture in the shape of mocha-junit-reporter (Cypress) and of the
@@ -177,4 +179,51 @@ describe('streamed JUnit reports', () => {
         const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);
     });
+});
+
+it('distinguishes two assertions with the same Playwright JUnit message', () => {
+    // Playwright 1.60 JUnit reporter, Chrome, same test, different failing locator.
+    const xml = (name: string) => readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const signature = (input: string) => parseJUnit(input)[0].errorSignature;
+    // Pin the persisted identities: changing them requires a quarantine rollout plan.
+    expect(signature(xml('total'))).toBe('[pw:relative:cnohdndcapolimcajpjddilgocolhedd] Error: expect(locator).toHaveText(expected) failed');
+    expect(signature(xml('tax'))).toBe('[pw:relative:gohkggjejbpmmbgdndidfikpjdgpefkj] Error: expect(locator).toHaveText(expected) failed');
+    const moved = xml('total').replace('.js:2:1 ›', '.js:142:1 ›').replace('> 4 |', '> 144 |');
+    expect(signature(moved)).toEqual(signature(xml('total')));
+    expect(signature(xml('total').replace('> 4 |', '> 5 |'))).not.toEqual(signature(xml('total')));
+    expect(signature(xml('total'))).not.toEqual(signature(xml('tax')));
+    const inline = ['cart-paid', 'order-sent'].map(name => signature(xml(name)));
+    expect(inline).toEqual([
+        '[pw:relative:eamcgiokimleejimmpdejdcadkhioekn] Error: expect(received).toBe(expected) // Object.is equality',
+        '[pw:relative:aibnmbgbakojoljbdenghpmdnhcanlnb] Error: expect(received).toBe(expected) // Object.is equality',
+    ]);
+    expect(signature(xml('total').replace(/message="[^"]+"/, 'message="assertions.spec.js:2:1 checkout"')))
+        .toEqual(signature(xml('total')));
+});
+
+it.each(['retry', 'soft'])('rejects combined Playwright %s failures before truncation', name => {
+    const xml = readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const padded = xml.replace('Call log:', 'x'.repeat(5000));
+    expect(parseJUnit(padded)[0].tests[0]).toMatchObject({ status: 'failed', quarantineIneligible: true });
+});
+
+it.each(['error', 'rerunError', 'flakyError'])('keeps %s visible but ineligible for quarantine', tag => {
+    const failure = tag === 'rerunError' ? '<failure message="initial"/>' : '';
+    const xml = `<testsuite name="cart.spec.js" tests="1"><testcase name="cart">${failure}<${tag} type="TimeoutError" message="page.goto: Timeout"/></testcase></testsuite>`;
+    const test = parseJUnit(xml)[0].tests[0];
+    expect(test.quarantineIneligible).toBe(true);
+    const timeout = { status: 'failed', ms: 0, error: 'page.goto: Timeout' };
+    expect(test.attempts).toEqual({
+        error: [timeout],
+        rerunError: [{ status: 'failed', ms: 0, error: 'initial' }, timeout],
+        flakyError: [timeout, { status: 'passed', ms: 0 }],
+    }[tag]);
+});
+
+it.each([199, 3999])('preserves Unicode at the signature and report boundaries (%i)', length => {
+    const prefix = 'x'.repeat(length);
+    const xml = `<testsuite name="cart.spec.js"><testcase name="cart"><failure message="${prefix}😀"/></testcase></testsuite>`;
+    const result = parseJUnit(xml)[0];
+    expect(result.errorSignature).toBe(prefix.slice(0, 200));
+    expect(result.tests[0].attempts[0].error).toBe(length === 199 ? prefix + '😀' : prefix);
 });

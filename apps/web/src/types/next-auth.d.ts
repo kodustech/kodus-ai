@@ -14,6 +14,8 @@ import type { DefaultSession } from "next-auth";
 interface KodusAuthFields {
     userId: string;
     email: string;
+    emailVerified?: boolean;
+    emailVerificationRequired?: boolean;
     /** Account status claim (e.g. "active", "pending"). */
     status: string;
     organizationId: string;

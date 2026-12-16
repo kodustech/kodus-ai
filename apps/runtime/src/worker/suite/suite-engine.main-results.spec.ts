@@ -2,7 +2,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { errorSignature } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteMainResults, InMemorySuiteRuns, InMemorySuiteSpecStats, SuiteClock, type FakeSuiteWorld } from './testing';
-import { MAIN_HOST_SHARD, mainRerunGroups, type SuiteConfig, SuiteEngine } from './suite-engine';
+import { MAIN_HOST_SHARD, mainRerunGroups, reusableMainTest, type SuiteConfig, SuiteEngine } from './suite-engine';
 import { SUITE_MAIN_RERUN_HOSTS } from '@libs/runtime/protocol/recipe';
 
 // docs/runtime/e2e-suites.md 7.2, lazy baseline: main is run only for the specs a PR failed, a stored per-spec result of the
@@ -82,6 +82,28 @@ describe('main results kept per spec', () => {
         expect(classOf(second.out)).toEqual({ 'reg.cy.ts': 'regression' });
     });
 
+    it('reuses pending tests with a skipped attempt but never drops retry evidence', () => {
+        const skipped = { status: 'skipped' as const, ms: 0 };
+        const pending = { title: 'future case', status: 'pending' as const, attempts: [skipped] };
+        expect(reusableMainTest(pending)).toBe(true);
+        expect(reusableMainTest({ ...pending, attempts: [{ status: 'failed', ms: 1 }, skipped] })).toBe(false);
+        expect(reusableMainTest({ ...pending, quarantineIneligible: true })).toBe(false);
+    });
+
+    it.each([false, undefined])('reruns main when the stored attempt evidence is ambiguous or legacy (%s)', async (reusable) => {
+        const store = new InMemorySuiteMainResults();
+        const scenario = { specs: { ...oks, 'reg.cy.ts': { pr: [{ fail: ERR }] } } };
+        await run(scenario, store);
+        const [stored] = store.records;
+        const [row] = stored.rows;
+        expect(row.tests[0].reusable).toBe(true);
+        const seeded = new InMemorySuiteMainResults();
+        await seeded.record({ ...stored, rows: [{ ...row, tests: row.tests.map(t => ({ ...t, reusable })) }] });
+        const second = await run(scenario, seeded, { suiteRunId: 'sr-2', key: 'sr-2' });
+        expect(usedMainHost(second.cell)).toBe(true);
+        expect(classOf(second.out)).toEqual({ 'reg.cy.ts': 'regression' });
+    });
+
     // A stored failure is reused too: a spec red on main stays pre-existing for the next PR without a host.
     it('reuses a stored failure on main as pre-existing, with no main host', async () => {
         const store = new InMemorySuiteMainResults();
@@ -150,5 +172,83 @@ describe('a baseline records main per spec', () => {
         expect(out.state).toBe('failed');
         expect(store.records[0]).toMatchObject({ source: 'baseline', mainSha: MAIN });
         expect(store.records[0].rows.map((r) => [r.spec, r.status]).sort()).toEqual([...Object.keys(oks).map((s) => [s, 'passed']), ['old.cy.ts', 'failed']].sort());
+    });
+});
+
+describe('diagnosing a quarantined failure from exact main evidence', () => {
+    const spec = 'known.cy.ts';
+    const title = spec + ' works';
+    const signature = errorSignature(ERR);
+    async function scenario(change = '') {
+        const clock = new SuiteClock();
+        const store = new InMemorySuiteMainResults();
+        const match = { title, reusable: change !== 'ambiguous', status: 'failed' as const, errorSignature: signature };
+        const record = { organizationId: ORG, environmentId: ENV, suiteRunId: 'prior-run', mainSha: MAIN, suiteDigest: 'digest', source: 'rerun' as const, observedAt: new Date(clock.now()) };
+        const row = { spec, status: 'failed' as const, errorSignature: signature, tests: [match] };
+        await store.record({ ...record, rows: [row] });
+        if (change === 'missing') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [{ ...match, errorSignature: undefined }] }] });
+        if (change === 'extra') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, { ...match, title: 'another failure' }] }] });
+        if (change === 'mixed') await store.record({ ...record, suiteRunId: 'other', rows: [{ spec, status: 'passed', tests: [{ title, status: 'passed' }] }] });
+        if (change === 'duplicate') await store.record({ ...record, suiteRunId: 'other', rows: [{ ...row, tests: [match, match] }] });
+        const cell = new FakeSuiteCell(clock, { specs: { ...oks, [spec]: { pr: [{ fail: change === 'error' ? 'different' : ERR, junitError: change === 'runtime-error' }] } } });
+        const engine = new SuiteEngine({
+            env: cell, runs: new InMemorySuiteRuns(clock), stats: new InMemorySuiteSpecStats(), demand: new FakeSuiteDemand(clock), clock, mainResults: store,
+            quarantine: {
+                registerSpecs: async () => {},
+                observeTest: async () => {},
+                observeMain: async () => {}, quarantinedTests: async () =>
+                    new Map([
+                        [
+                            spec,
+                            [
+                                {
+                                    title:
+                                        change === 'unknown'
+                                            ? 'another'
+                                            : title,
+                                    signature:
+                                        change === 'signature'
+                                            ? 'another error'
+                                            : signature,
+                                    version: 1,
+                                    reason:
+                                        change === 'flaky'
+                                            ? 'flaky'
+                                            : 'pre_existing',
+                                },
+                            ],
+                        ],
+                    ]),
+            },
+        });
+        const out = await engine.run(request(change === 'drift' ? { mergeBase: 'd'.repeat(40) } : {}), {
+            config: { ...config, ciTests: change !== 'classified' }, specs: [...Object.keys(oks), spec].map(path => ({ path, sizeBytes: 100 })),
+            suiteDigest: change === 'digest' ? 'other' : 'digest',
+        });
+        return { out, starts: cell.starts.filter(s => s.specs.includes(spec) && cell.claims.get(s.claimId)?.side === 'pr') };
+    }
+
+    it('always executes the first pass and reuses only a matching pre-existing failure', async () => {
+        const { out, starts } = await scenario();
+        expect(starts).toHaveLength(1);
+        expect(out.classification?.tests[0]).toMatchObject({ class: 'pre_existing', title, prSignature: signature, mainSignature: signature });
+        expect(out.state).toBe('passed');
+    });
+    it.each([
+        'missing',
+        'extra',
+        'mixed',
+        'duplicate',
+        'drift',
+        'digest',
+        'unknown',
+        'signature',
+        'error',
+        'flaky',
+        'classified',
+        'ambiguous',
+        'runtime-error',
+    ])('keeps the PR retry for %s', async (change) => {
+        expect((await scenario(change)).starts).toHaveLength(2);
     });
 });

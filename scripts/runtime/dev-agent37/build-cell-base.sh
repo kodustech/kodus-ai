@@ -6,6 +6,8 @@
 # is deleted.
 #
 #   build-cell-base.sh --name NAME [--dev] [--installer DIR] [--installer-ref REF] [--disk-gb N] [--keep] [--dry-run]
+#   build-cell-base.sh --pack-only DIR [--version V] [--installer DIR] [--installer-ref REF]
+#   build-cell-base.sh --from-package DIR --name NAME [--new-only] [--disk-gb N] [--keep]
 #
 #   --name NAME        the template (a name used before gets its next revision)
 #   --dev              the cell runs with -dev (the dev mirror's personal token, images by tag); never for production
@@ -15,9 +17,16 @@
 #   --disk-gb N        the data disk (default 100, agent37's largest for a VM): images, build state, the mirror
 #   --keep             keep the build VM (its id is printed) instead of deleting it
 #   --dry-run          build and pack, print what it would do, create nothing
+#   --pack-only DIR    steps 1-2 only: write DIR/pkg.tgz and DIR/pkg.env (version, commits, sha256), create nothing.
+#                      Refuses a dirty tree: a package that leaves this machine is built from a commit
+#   --version V        the cell's version stamp (default dev-a37-<commit>)
+#   --from-package DIR steps 3-7 from a package --pack-only wrote (its sha256 checked first): no go, git or installer
+#                      needed. The Cloud build task runs this way (docker/runtime-cell-base)
+#   --new-only         refuse a NAME agent37 already holds, instead of saving its next revision
 #
 # The agent37 key is read from AGENT37_KEY_FILE (default ~/.agent37/key) into curl through a file descriptor: it is
-# never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, shasum.
+# never on a command line, in the environment of a child, or printed. Needs go, git, curl, python3, tar, rsync and
+# sha256sum or shasum; --from-package needs only curl, python3 and sha256sum or shasum.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -26,7 +35,7 @@ API=https://api.agent37.com
 SANDBOX=https://sandbox.agent37.app
 KEY_FILE=${AGENT37_KEY_FILE:-$HOME/.agent37/key}
 RECV_PORT=8090
-NAME='' DEV=0 KEEP=0 DRY=0 DISK=100
+NAME='' DEV=0 KEEP=0 DRY=0 DISK=100 PACK_ONLY='' FROM_PKG='' VERSION_ARG='' NEW_ONLY=0
 INSTALLER="$ROOT/../kodus-installer" INSTALLER_REF=HEAD
 
 while [ $# -gt 0 ]; do
@@ -38,6 +47,10 @@ while [ $# -gt 0 ]; do
     --disk-gb) DISK=${2:-}; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --dry-run) DRY=1; shift ;;
+    --pack-only) PACK_ONLY=${2:-}; shift 2 ;;
+    --from-package) FROM_PKG=${2:-}; shift 2 ;;
+    --version) VERSION_ARG=${2:-}; shift 2 ;;
+    --new-only) NEW_ONLY=1; shift ;;
     *) echo "unknown argument $1 (see the header of $0)" >&2; exit 2 ;;
   esac
 done
@@ -48,17 +61,47 @@ die() {
   exit 1
 }
 
-[[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || die "--name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"
+[ -z "$PACK_ONLY" ] || [ -z "$FROM_PKG" ] || die "--pack-only and --from-package are two halves of one build: pass one"
+[ -z "$PACK_ONLY" ] || { [ "$DEV$KEEP$DRY$NEW_ONLY" = 0000 ] && [ -z "$NAME" ]; } || die "--pack-only creates nothing: no --name, --dev, --keep, --dry-run or --new-only"
+[ -z "$FROM_PKG" ] || [ -z "$VERSION_ARG" ] || die "--version is the package's (--pack-only)"
+[ -n "$PACK_ONLY" ] || [[ $NAME =~ ^[a-z][a-z0-9-]{1,62}$ ]] || die "--name: 2 to 63 lowercase letters, digits and hyphens, starting with a letter"
 [[ $DISK =~ ^[0-9]+$ ]] && [ "$DISK" -ge 20 ] && [ "$DISK" -le 100 ] || die "--disk-gb: 20 to 100"
-for c in go git curl python3 tar shasum; do command -v "$c" >/dev/null || die "$c is not installed"; done
-[ "$DRY" = 1 ] || [ -r "$KEY_FILE" ] || die "no agent37 key at $KEY_FILE"
-git -C "$INSTALLER" rev-parse --verify -q "$INSTALLER_REF^{commit}" >/dev/null || die "$INSTALLER has no commit $INSTALLER_REF"
+[ -z "$VERSION_ARG" ] || [[ $VERSION_ARG =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "--version: 1 to 64 letters, digits, dots, underscores and hyphens"
+TOOLS=(curl python3)
+[ -n "$FROM_PKG" ] || TOOLS+=(go git tar rsync)
+for c in "${TOOLS[@]}"; do command -v "$c" >/dev/null || die "$c is not installed"; done
+command -v sha256sum >/dev/null || command -v shasum >/dev/null || die "neither sha256sum nor shasum is installed"
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+[ "$DRY" = 1 ] || [ -n "$PACK_ONLY" ] || [ -r "$KEY_FILE" ] || die "no agent37 key at $KEY_FILE"
 
-SHA=$(git -C "$ROOT" rev-parse --short=9 HEAD)
-[ -z "$(git -C "$ROOT" status --porcelain -- apps/runtime-cell scripts/runtime/dev-agent37)" ] || SHA="$SHA-dirty" # new files count
-INSTALLER_SHA=$(git -C "$INSTALLER" rev-parse --short=9 "$INSTALLER_REF^{commit}")
-VERSION="dev-a37-$SHA"
+if [ -n "$FROM_PKG" ]; then
+  # pkg.env is data, never sourced: four known keys, each checked.
+  [ -r "$FROM_PKG/pkg.tgz" ] && [ -r "$FROM_PKG/pkg.env" ] || die "$FROM_PKG has no pkg.tgz and pkg.env (--pack-only writes them)"
+  VERSION='' SHA='' INSTALLER_SHA='' SUM=''
+  while IFS='=' read -r k v; do
+    case "$k" in
+      VERSION) [[ $v =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] && VERSION=$v ;;
+      SHA) [[ $v =~ ^[0-9a-f]{9}$ ]] && SHA=$v ;;
+      INSTALLER_SHA) [[ $v =~ ^[0-9a-f]{9}$ ]] && INSTALLER_SHA=$v ;;
+      SUM) [[ $v =~ ^[0-9a-f]{64}$ ]] && SUM=$v ;;
+      *) die "pkg.env: unknown key $k" ;;
+    esac
+  done <"$FROM_PKG/pkg.env"
+  [ -n "$VERSION" ] && [ -n "$SHA" ] && [ -n "$INSTALLER_SHA" ] && [ -n "$SUM" ] || die "pkg.env: VERSION, SHA, INSTALLER_SHA and SUM, each well formed"
+  [ "$(sha256 "$FROM_PKG/pkg.tgz")" = "$SUM" ] || die "pkg.tgz does not match the sha256 in pkg.env"
+else
+  git -C "$INSTALLER" rev-parse --verify -q "$INSTALLER_REF^{commit}" >/dev/null || die "$INSTALLER has no commit $INSTALLER_REF"
+  SHA=$(git -C "$ROOT" rev-parse --short=9 HEAD)
+  if [ -n "$(git -C "$ROOT" status --porcelain -- apps/runtime-cell scripts/runtime/dev-agent37)" ]; then # new files count
+    [ -z "$PACK_ONLY" ] || die "apps/runtime-cell or scripts/runtime/dev-agent37 has changes: --pack-only packs a commit"
+    SHA="$SHA-dirty"
+  fi
+  INSTALLER_SHA=$(git -C "$INSTALLER" rev-parse --short=9 "$INSTALLER_REF^{commit}")
+  VERSION=${VERSION_ARG:-dev-a37-$SHA}
+fi
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/kodus-cell-base.XXXXXX")
+PKG="$STAGE/pkg.tgz"
+[ -z "$FROM_PKG" ] || PKG="$FROM_PKG/pkg.tgz"
 ID=''
 
 # a37 and sbx: the control plane (Bearer) and the sandbox plane (X-Agent37-Key), the key through a descriptor.
@@ -98,6 +141,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [ -z "$FROM_PKG" ]; then
 log "1/7 binaries from $SHA (linux/amd64, release flags), version $VERSION"
 MOD=github.com/kodustech/kodus-ai/apps/runtime-cell
 mkdir -p "$STAGE/pkg/bin"
@@ -118,14 +162,39 @@ cp -R "$ROOT/apps/runtime-cell/builder-image" "$STAGE/pkg/builder-image"
 # The browser runner (ADR-071): without it the cell runs no browser probe, so a Run records no screen and no video.
 rsync -a --exclude node_modules "$ROOT/apps/runtime-cell/browser-runner/" "$STAGE/pkg/browser-runner/"
 cp "$HERE/entrypoint.sh" "$HERE/base-setup.sh" "$STAGE/pkg/"
-# No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about).
-COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
-SUM=$(shasum -a 256 "$STAGE/pkg.tgz" | cut -d' ' -f1)
+# No macOS metadata in the package (bsdtar would add xattr headers GNU tar warns about). GNU tar (a Linux runner,
+# the Cloud package, .github/workflows/runtime-cell-base-image.yml) has no --no-mac-metadata and adds none.
+TAR_FLAGS=(--no-xattrs)
+grep -q bsdtar <<<"$(tar --version 2>/dev/null)" && TAR_FLAGS+=(--no-mac-metadata)
+COPYFILE_DISABLE=1 tar "${TAR_FLAGS[@]}" -C "$STAGE" -czf "$STAGE/pkg.tgz" pkg
+SUM=$(sha256 "$STAGE/pkg.tgz")
 log "   pkg.tgz $(du -h "$STAGE/pkg.tgz" | cut -f1) sha256 $SUM"
+
+if [ -n "$PACK_ONLY" ]; then
+  mkdir -p "$PACK_ONLY"
+  cp "$STAGE/pkg.tgz" "$PACK_ONLY/pkg.tgz"
+  printf 'VERSION=%s\nSHA=%s\nINSTALLER_SHA=%s\nSUM=%s\n' "$VERSION" "$SHA" "$INSTALLER_SHA" "$SUM" >"$PACK_ONLY/pkg.env"
+  log "packed: $PACK_ONLY/pkg.tgz and pkg.env (version $VERSION, installer $INSTALLER_SHA)"
+  exit 0
+fi
+else
+  log "1-2/7 package $VERSION from $FROM_PKG (cell $SHA, installer $INSTALLER_SHA, sha256 $SUM)"
+fi
 
 if [ "$DRY" = 1 ]; then
   log "dry run: would create a VM (agent37-ubuntu, vm, 4 vCPU, 16 GB, ${DISK} GB), push pkg.tgz, run base-setup.sh$([ "$DEV" = 1 ] && echo ' --dev'), snapshot it as $NAME, delete the VM"
   exit 0
+fi
+
+if [ "$NEW_ONLY" = 1 ]; then
+  # 404: agent37 holds no template by that name (the fleet's agent37 provider reads it the same way).
+  code=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$KEY_FILE")") \
+    "$API/v1/templates/$NAME") || die "could not ask agent37 for the template $NAME"
+  case "$code" in
+    404) ;;
+    200) die "agent37 already holds a template $NAME: a new base gets a new name (--new-only)" ;;
+    *) die "agent37 answered $code for the template $NAME" ;;
+  esac
 fi
 
 log "3/7 the build VM (agent37-ubuntu, vm, 4 vCPU / 16 GB / ${DISK} GB)"
@@ -164,7 +233,7 @@ http.server.ThreadingHTTPServer(('0.0.0.0', int(sys.argv[1])), H).serve_forever(
 PY
 (setsid python3 /root/recv.py $RECV_PORT >/dev/null 2>&1 </dev/null &); sleep 1; echo receiver up" >/dev/null
 for i in 1 2 3 4 5; do
-  sbx -m 600 -o /dev/null -T "$STAGE/pkg.tgz" "https://$ID-$RECV_PORT.agent37.app/pkg.tgz" && break
+  sbx -m 600 -o /dev/null -T "$PKG" "https://$ID-$RECV_PORT.agent37.app/pkg.tgz" && break
   [ "$i" -lt 5 ] || die "could not push pkg.tgz"
   sleep 3
 done
@@ -176,10 +245,13 @@ log "5/7 base-setup.sh on the VM (the builder image compiles BuildKit: several m
 vm_bg "bash /root/stage/pkg/base-setup.sh /root/stage/pkg $([ "$DEV" = 1 ] && echo --dev) >/root/base-setup.log 2>&1 </dev/null; echo \"exit=\$?\" >>/root/base-setup.log" ||
   die "could not start base-setup.sh"
 for _ in $(seq 1 12); do
-  vm_exec 590 'for i in $(seq 1 110); do grep -q "^exit=" /root/base-setup.log && break; sleep 5; done; grep -q "^exit=" /root/base-setup.log && echo done' | grep -q done && break
+  # shellcheck disable=SC2016 # expands on the VM
+  poll=$(vm_exec 590 'for i in $(seq 1 110); do grep -q "^exit=" /root/base-setup.log && break; sleep 5; done; grep -q "^exit=" /root/base-setup.log && echo finished') || true
+  grep -qx finished <<<"$poll" && break
 done
 vm_exec 60 'cat /root/base-setup.log' | sed 's/^/   /'
-vm_exec 30 'tail -1 /root/base-setup.log' | grep -qx 'exit=0' || die "base-setup.sh failed (its log is above)"
+last=$(vm_exec 30 'tail -1 /root/base-setup.log') || true
+grep -qx 'exit=0' <<<"$last" || die "base-setup.sh failed (its log is above)"
 vm_exec 60 'rm -rf /root/stage /root/in /root/base-setup.log; sync' >/dev/null
 
 log "6/7 snapshot as $NAME"

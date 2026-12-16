@@ -152,21 +152,17 @@ export class GetCodeReviewParameterUseCase {
 
             const parameters = parametersEntity.toObject();
 
-            const filteredRepositories = [];
-            for (const repo of parameters.configValue.repositories || []) {
-                const hasPermission = options.skipAuthorization
-                    ? true
-                    : await this.authorizationService.check({
+            const repositories = parameters.configValue.repositories || [];
+            const filteredRepositories = options.skipAuthorization
+                ? repositories
+                : await this.authorizationService.filterRepositories(
+                      {
                           user,
                           action: Action.Read,
                           resource: ResourceType.CodeReviewSettings,
-                          repoIds: [repo.id],
-                      });
-
-                if (hasPermission) {
-                    filteredRepositories.push(repo);
-                }
-            }
+                      },
+                      repositories,
+                  );
 
             // CLI secrets of custom agents are write-only: mask them before
             // any formatting, so no level of the response carries ciphertext.

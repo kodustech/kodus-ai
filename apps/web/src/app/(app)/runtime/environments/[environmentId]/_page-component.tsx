@@ -338,7 +338,7 @@ export const EnvironmentDetailPage = ({
     // The other systems a repository is part of, and the repositories that
     // can join: the same two lists the environments page reads, once each.
     const environments = useRuntimeEnvironments();
-    // The connected repositories serve only "Add repository": the owner's.
+    // The owner may add workspace members or select a Git configuration source.
     const settings = useRuntimeSettings(canManageRuntime);
     const healthHref = `/runtime/environments/${encodeURIComponent(environmentId)}/health`;
     const loaded = !!env;
@@ -559,16 +559,18 @@ export const EnvironmentDetailPage = ({
                                     )}
                                     <EnvironmentConfigurationPanels id={env.environmentId} canEdit={canUpdateEnvironment} />
                                     <details className="bg-card-lv1 rounded-xl p-4">
-                                        <summary className="cursor-pointer font-medium">Build &amp; topology recipe</summary>
-                                    <EnvironmentRecipeEditor
-                                        key={
-                                            env.recipe?.updatedAt ??
-                                            env.setup?.recipe?.digest ??
-                                            "empty"
-                                        }
-                                        env={env}
-                                        canEdit={canUpdateEnvironment}
-                                    />
+                                        <summary className="cursor-pointer font-medium">Environment configuration source</summary>
+                                        <EnvironmentRecipeEditor
+                                            key={
+                                                env.recipe?.updatedAt ??
+                                                env.setup?.recipe?.digest ??
+                                                "empty"
+                                            }
+                                            env={env}
+                                            canEdit={canUpdateEnvironment}
+                                            canManage={canManageRuntime}
+                                            connected={settings.data?.repositories}
+                                        />
                                     </details>
                                 </div>
                                 {env.machineSize !== undefined && (

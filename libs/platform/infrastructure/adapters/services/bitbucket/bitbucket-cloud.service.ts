@@ -109,6 +109,7 @@ import { AuthorContribution } from '@libs/platformData/domain/pullRequests/inter
 import { IRepository } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 import {
     BadRequestException,
+    ConflictException,
     HttpException,
     HttpStatus,
     Inject,
@@ -3505,6 +3506,7 @@ export class BitbucketCloudService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<void> {
         try {
             const integration = await this.integrationService.findOne({
@@ -3516,6 +3518,11 @@ export class BitbucketCloudService implements Omit<
                 platform: PlatformType.BITBUCKET,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -3526,6 +3533,9 @@ export class BitbucketCloudService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -3547,6 +3557,7 @@ export class BitbucketCloudService implements Omit<
                 ).catch(() => undefined);
             }
         } catch (error) {
+            if (error instanceof ConflictException) throw error;
             this.logger.error({
                 message: 'Error to create or update integration config',
                 context: BitbucketCloudService.name,

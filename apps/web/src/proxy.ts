@@ -163,9 +163,12 @@ export const proxy = auth(async (req) => {
         );
     }
 
-    // A signed-in ACTIVE account may still hold an unproven email (a
-    // self-hosted password sign-up): let the link it opens be submitted.
-    if (isConfirmEmailPath && req.nextUrl.searchParams.has("token")) {
+    // A signed-in ACTIVE account may still have an unverified email:
+    // allow opening the confirmation link or confirm-email page.
+    if (
+        isConfirmEmailPath &&
+        (req.nextUrl.searchParams.has("token") || user?.emailVerified === false)
+    ) {
         return next;
     }
 

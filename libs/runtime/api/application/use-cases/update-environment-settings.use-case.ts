@@ -1,3 +1,4 @@
+import { validSuitePolicy, validSuiteCiEvents, type SuiteCiEvent, type SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
@@ -12,12 +13,14 @@ import { InvalidPoolPolicyError, InvalidPoolSizeError, parsePoolPolicy, parsePoo
 import {
     RUNTIME_API_CONFIG,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
+    RUNTIME_ORG_REPOSITORIES,
+    type RuntimeOrgRepositories,
     type ProductEnvironment,
     type ProductEnvironmentSettings,
     type ProductEnvironmentStore,
     type RuntimeApiConfig,
 } from '../../domain/ports';
-import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
+import { environmentRepositoryIds, RuntimeEnvironmentMembers, supportsGitHubCi } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimePoolController } from '../pool-controller.service';
 import { RuntimeSuiteSelection } from '../suite-selection.service';
@@ -33,14 +36,14 @@ import { orgOf, validId } from './environment-view';
  * A pool change goes to the Runtime through the outbox: the worker asks the
  * environment's cell.
  *
- * The e2e suite (docs/runtime/e2e-suites.md section 13): `suiteCi` (run on every
- * push as a CI check; null follows the deployment's default) is this
+ * The e2e suite (docs/runtime/e2e-suites.md section 13): `suiteCi` (run on the events
+ * selected by suiteCiEvents; null follows the deployment's default) is this
  * environment's own setting. `suiteSelection` (run only the specs the change
  * reaches) is the Runtime's state, so it goes through the outbox and is never a
  * product column. The suite's gate and shard ceiling are the recipe's
  * (`suite.gate`, `suite.shards`): read-only in Settings, edited in the file.
  */
-const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteSelection'];
+const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'];
 
 @Injectable()
 export class UpdateEnvironmentSettingsUseCase {
@@ -50,7 +53,7 @@ export class UpdateEnvironmentSettingsUseCase {
         @Inject(AuthorizationService)
         private readonly authorization: RuntimeAuthorization & Partial<Pick<AuthorizationService, 'check'>>,
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config: Pick<RuntimeApiConfig, 'pool' | 'machineSize'>,
+        private readonly config: Pick<RuntimeApiConfig, 'pool' | 'machineSize' | 'revisionCommands'>,
         private readonly pool: RuntimePoolController,
         // Required by Nest; made without it (the older tests), only the environment's own repository is checked.
         @Inject(RuntimeEnvironmentMembers)
@@ -58,6 +61,7 @@ export class UpdateEnvironmentSettingsUseCase {
         // Without it (the older tests) the selection switch is refused.
         @Optional() @Inject(RuntimeSuiteSelection)
         private readonly suiteSelection?: RuntimeSuiteSelection,
+        @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string; body: unknown }): Promise<ProductEnvironment> {
@@ -75,6 +79,8 @@ export class UpdateEnvironmentSettingsUseCase {
             poolPolicy?: unknown;
             previewSecrets?: unknown;
             suiteCi?: unknown;
+            suiteCiEvents?: unknown;
+            suiteCiPolicy?: unknown;
             suiteSelection?: unknown;
         } | null;
         const keys = body ? Object.keys(body) : [];
@@ -86,11 +92,13 @@ export class UpdateEnvironmentSettingsUseCase {
             ('machineSize' in body! && body!.machineSize !== null && !isMachineSizePreset(body!.machineSize)) ||
             ('forkPullRequests' in body! && !isForkPullRequestPolicy(body!.forkPullRequests)) ||
             ('previewSecrets' in body! && !(PREVIEW_SECRETS as readonly unknown[]).includes(body!.previewSecrets)) ||
+            ('suiteCiPolicy' in body! && body!.suiteCiPolicy !== null && !validSuitePolicy(body!.suiteCiPolicy)) ||
+            ('suiteCiEvents' in body! && body!.suiteCiEvents !== null && !validSuiteCiEvents(body!.suiteCiEvents)) ||
             ('suiteCi' in body! && body!.suiteCi !== null && typeof body!.suiteCi !== 'boolean') ||
             ('suiteSelection' in body! && typeof body!.suiteSelection !== 'boolean')
         ) {
             throw new BadRequestException(
-                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteSelection?: boolean }",
+                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiPolicy?: { merge?: boolean, paths?: string[] or workflow?: string } | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean }",
             );
         }
         let poolPolicy: PoolPolicy | null | undefined;
@@ -122,9 +130,17 @@ export class UpdateEnvironmentSettingsUseCase {
             }
         }
         await this.authorization.ensure({ user: input.user, action: Action.Manage, resource: ResourceType.RuntimeEnvironment, repoIds: await environmentRepositoryIds(this.members, env) });
+        const needsGitHub = (body!.suiteCiPolicy as SuiteCiPolicy | null | undefined)?.merge ||
+            (body!.suiteCiEvents as SuiteCiEvent[] | null | undefined)?.includes('approved');
+        if (needsGitHub && (!this.repositories || !(await supportsGitHubCi(env, this.repositories)))) {
+            throw new BadRequestException('Approval events and merge commits require a GitHub repository.');
+        }
         // The org's secrets in previews: an owner's call (Manage on RuntimePreview), never a repo admin's (decision 4).
         if ('previewSecrets' in body! && !(await this.authorization.check?.({ user: input.user, action: Action.Manage, resource: ResourceType.RuntimePreview }))) {
             throw new ForbiddenException("Only an owner can let this environment's previews use the organization's secrets.");
+        }
+        if ((body!.suiteCiPolicy as SuiteCiPolicy | null | undefined)?.merge && !this.config.revisionCommands) {
+            throw new BadRequestException('Merge checkout requires an upgraded Runtime worker.');
         }
         const settings: ProductEnvironmentSettings = {
             ...(typeof body!.name === 'string' ? { name: body!.name.trim() } : {}),
@@ -134,6 +150,8 @@ export class UpdateEnvironmentSettingsUseCase {
             ...(poolSize !== undefined ? { poolSize } : {}),
             ...(poolPolicy !== undefined ? { poolPolicy } : {}),
             ...(body!.previewSecrets === 'none' || body!.previewSecrets === 'run' ? { previewSecrets: body!.previewSecrets } : {}),
+            ...('suiteCiPolicy' in body! ? { suiteCiPolicy: body!.suiteCiPolicy as SuiteCiPolicy | null } : {}),
+            ...('suiteCiEvents' in body! ? { suiteCiEvents: body!.suiteCiEvents as SuiteCiEvent[] | null } : {}),
             ...('suiteCi' in body! ? { suiteCi: body!.suiteCi as boolean | null } : {}),
         };
         if (typeof body!.suiteSelection === 'boolean' && !this.suiteSelection) throw new BadRequestException('Spec selection cannot be changed here');

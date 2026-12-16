@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { ChevronRight, History } from "lucide-react";
 import {
     Area,
     AreaChart,
@@ -25,11 +27,15 @@ import { ChartTooltip } from "./chart-tooltip";
 import {
     collapseMarkersByWeek,
     MARKER_STYLES,
+    summarizeWeekForTooltip,
     type WeekMarkers,
 } from "./timeline-markers";
+import { TimelineMarkersSheet } from "./timeline-markers-sheet";
 import { TogglePills } from "./toggle-pills";
 
 type Mode = "overall" | "severity";
+
+const MAX_INLINE_DETAIL_LINES = 2;
 
 const axisProps = {
     stroke: "transparent",
@@ -47,7 +53,7 @@ const formatMarkerDate = (date: string) =>
 const notImplementedOf = (w: ImplementationRateWeeklyRow) =>
     Math.max(0, w.sent - w.implemented);
 
-/** Per-week lines under the series: the 👎 cut and the changes that week. */
+/** Per-week lines under the series: the 👎 cut and a bounded summary of that week's changes. */
 const WeekDetails = ({
     week,
     marked,
@@ -58,9 +64,10 @@ const WeekDetails = ({
     if (!week && !marked) return null;
     const notImplemented = week ? notImplementedOf(week) : 0;
     const thumbsDown = week?.notImplementedThumbsDown;
+    const summary = marked ? summarizeWeekForTooltip(marked) : null;
 
     return (
-        <div className="border-card-lv3 mt-1.5 flex max-w-72 flex-col gap-1.5 border-t pt-1.5 text-xs">
+        <div className="border-card-lv3 mt-1.5 flex w-72 flex-col gap-1.5 border-t pt-1.5 text-xs">
             {week && (
                 <span className="text-text-secondary">
                     {notImplemented} not implemented
@@ -74,26 +81,88 @@ const WeekDetails = ({
                     )}
                 </span>
             )}
-            {marked?.markers.map((m, i) => (
-                <div key={i} className="flex gap-2">
-                    <span
-                        className="mt-0.5 h-3 w-0.5 shrink-0 rounded-full"
-                        style={{
-                            backgroundColor: MARKER_STYLES[m.kind].stroke,
-                        }}
-                    />
-                    <div className="flex flex-col">
-                        <span className="text-text-primary font-semibold">
-                            {formatMarkerDate(m.date)} · {m.title}
+            {summary && (
+                <div className="border-card-lv3/70 flex flex-col gap-1.5 border-t pt-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-text-secondary font-medium">
+                            {summary.totalCount === 1
+                                ? "1 change"
+                                : `${summary.totalCount} changes`}
                         </span>
-                        {m.details.map((d, j) => (
-                            <span key={j} className="text-text-tertiary">
-                                {d}
-                            </span>
-                        ))}
+                        <span className="text-text-tertiary">
+                            Click week for details
+                        </span>
                     </div>
+
+                    {summary.visible.map((group) => {
+                        const accent = MARKER_STYLES[group.kind].stroke;
+                        const singleEntry =
+                            group.count === 1 ? group.markers[0] : null;
+                        const details =
+                            summary.showInlineDetails && singleEntry
+                                ? singleEntry.details.slice(
+                                      0,
+                                      MAX_INLINE_DETAIL_LINES,
+                                  )
+                                : [];
+                        const hiddenDetails =
+                            summary.showInlineDetails && singleEntry
+                                ? Math.max(
+                                      0,
+                                      singleEntry.details.length -
+                                          details.length,
+                                  )
+                                : 0;
+
+                        return (
+                            <div
+                                key={`${group.kind}\0${group.title}`}
+                                className="flex items-start gap-2">
+                                <span
+                                    className="mt-1 h-3 w-0.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: accent }}
+                                />
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex items-start justify-between gap-2">
+                                        <span className="text-text-primary line-clamp-2 leading-snug font-medium">
+                                            {group.count === 1
+                                                ? `${formatMarkerDate(group.firstDate)} · ${group.title}`
+                                                : group.title}
+                                        </span>
+                                        {group.count > 1 && (
+                                            <span className="bg-card-lv2 text-text-secondary shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium">
+                                                ×{group.count}
+                                            </span>
+                                        )}
+                                    </div>
+                                    {details.map((line, idx) => (
+                                        <span
+                                            key={idx}
+                                            className="text-text-tertiary line-clamp-2 block leading-snug">
+                                            {line}
+                                        </span>
+                                    ))}
+                                    {hiddenDetails > 0 && (
+                                        <span className="text-text-tertiary block text-[11px]">
+                                            +{hiddenDetails} more
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+
+                    {summary.hiddenEvents > 0 && (
+                        <span className="text-text-tertiary pl-2.5 text-[11px]">
+                            +{summary.hiddenEvents} more{" "}
+                            {summary.hiddenEvents === 1 ? "change" : "changes"}
+                            {summary.hiddenGroups > 1
+                                ? ` across ${summary.hiddenGroups} types`
+                                : ""}
+                        </span>
+                    )}
                 </div>
-            ))}
+            )}
         </div>
     );
 };
@@ -135,6 +204,8 @@ export const WeeklyImplementationChart = ({
         "overall",
         ["overall", "severity"],
     );
+    const [sheetOpen, setSheetOpen] = useState(false);
+    const [selectedWeek, setSelectedWeek] = useState<string | null>(null);
 
     if (!data.length) return <CockpitNoDataPlaceholder />;
 
@@ -164,6 +235,23 @@ export const WeeklyImplementationChart = ({
     const markerKinds = (["method", "config"] as const).filter((kind) =>
         markers.some((m) => m.kind === kind),
     );
+    const methodMarkers = [...markers]
+        .filter((m) => m.kind === "method")
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+    const openChangesSheet = (week: string | null) => {
+        setSelectedWeek(week);
+        setSheetOpen(true);
+    };
+
+    const handleChartClick = (state: { activeLabel?: string | number }) => {
+        if (state?.activeLabel == null) return;
+        const week = String(state.activeLabel);
+        if (markedByWeek.has(week)) {
+            openChangesSheet(week);
+        }
+    };
+
     const tooltipFooter = (week: string) => (
         <WeekDetails
             week={weekByStart.get(week)}
@@ -206,7 +294,10 @@ export const WeeklyImplementationChart = ({
 
             <ResponsiveContainer width="100%" height={288}>
                 {mode === "overall" ? (
-                    <AreaChart data={chartData} margin={margin}>
+                    <AreaChart
+                        data={chartData}
+                        margin={margin}
+                        onClick={handleChartClick}>
                         <defs>
                             <linearGradient
                                 id="fillRate"
@@ -264,7 +355,10 @@ export const WeeklyImplementationChart = ({
                         />
                     </AreaChart>
                 ) : (
-                    <LineChart data={chartData} margin={margin}>
+                    <LineChart
+                        data={chartData}
+                        margin={margin}
+                        onClick={handleChartClick}>
                         <CartesianGrid
                             vertical={false}
                             strokeDasharray="3 3"
@@ -302,6 +396,86 @@ export const WeeklyImplementationChart = ({
                 )}
             </ResponsiveContainer>
 
+            {(mode === "severity" || markers.length > 0) && (
+                <div className="text-text-secondary flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-xs">
+                    {mode === "severity" &&
+                        severities.map((severity) => (
+                            <span
+                                key={severity}
+                                className="flex items-center gap-1.5 capitalize">
+                                <span
+                                    className="size-2 rounded-xs"
+                                    style={{
+                                        backgroundColor:
+                                            SEVERITY_COLORS[severity],
+                                    }}
+                                />
+                                {severity}
+                            </span>
+                        ))}
+
+                    {markerKinds.map((kind) => (
+                        <span key={kind} className="flex items-center gap-1.5">
+                            <svg width="14" height="10" aria-hidden>
+                                <line
+                                    x1="7"
+                                    x2="7"
+                                    y1="0"
+                                    y2="10"
+                                    stroke={MARKER_STYLES[kind].stroke}
+                                    strokeWidth={2}
+                                    strokeDasharray={
+                                        MARKER_STYLES[kind].dash
+                                            ? "3 2"
+                                            : undefined
+                                    }
+                                />
+                            </svg>
+                            {MARKER_STYLES[kind].label}
+                        </span>
+                    ))}
+
+                    {markers.length > 0 && (
+                        <button
+                            type="button"
+                            onClick={() => openChangesSheet(null)}
+                            className="bg-card-lv2 hover:bg-card-lv3 border-card-lv3 text-text-secondary hover:text-text-primary inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors">
+                            <History className="size-3" />
+                            <span>
+                                {markers.length === 1
+                                    ? "1 change"
+                                    : `${markers.length} changes`}
+                            </span>
+                            <ChevronRight className="size-3 opacity-60" />
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {methodMarkers.length > 0 && (
+                <div className="text-text-tertiary flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
+                    {methodMarkers.map((m, i) => (
+                        <span
+                            key={i}
+                            className="inline-flex items-center gap-1.5">
+                            <span
+                                className="size-1.5 shrink-0 rounded-full"
+                                style={{
+                                    backgroundColor:
+                                        MARKER_STYLES.method.stroke,
+                                }}
+                            />
+                            <span
+                                className="font-medium"
+                                style={{ color: MARKER_STYLES.method.stroke }}>
+                                {formatMarkerDate(m.date)}
+                            </span>
+                            <span>{m.title}</span>
+                        </span>
+                    ))}
+                </div>
+            )}
+
             {notMeasured > 0 && (
                 <p className="text-text-tertiary text-center text-xs">
                     {notMeasured === 1
@@ -319,67 +493,18 @@ export const WeeklyImplementationChart = ({
             )}
 
             {markers.length > 0 && (
-                <div className="text-text-secondary flex flex-col gap-1.5 text-xs">
-                    <div className="flex flex-wrap justify-center gap-4">
-                        {markerKinds.map((kind) => (
-                            <span
-                                key={kind}
-                                className="flex items-center gap-1.5">
-                                <svg width="14" height="10" aria-hidden>
-                                    <line
-                                        x1="7"
-                                        x2="7"
-                                        y1="0"
-                                        y2="10"
-                                        stroke={MARKER_STYLES[kind].stroke}
-                                        strokeWidth={2}
-                                        strokeDasharray={
-                                            MARKER_STYLES[kind].dash
-                                                ? "3 2"
-                                                : undefined
-                                        }
-                                    />
-                                </svg>
-                                {MARKER_STYLES[kind].label}
-                            </span>
-                        ))}
-                    </div>
-                    <ul className="text-text-tertiary flex flex-wrap justify-center gap-x-4 gap-y-1">
-                        {[...markers]
-                            .sort((a, b) => a.date.localeCompare(b.date))
-                            .map((m, i) => (
-                                <li
-                                    key={i}
-                                    title={m.details.join("\n") || undefined}>
-                                    <span
-                                        style={{
-                                            color: MARKER_STYLES[m.kind].stroke,
-                                        }}>
-                                        {formatMarkerDate(m.date)}
-                                    </span>{" "}
-                                    {m.title}
-                                </li>
-                            ))}
-                    </ul>
-                </div>
-            )}
-
-            {mode === "severity" && (
-                <div className="text-text-secondary flex justify-center gap-4 text-xs">
-                    {severities.map((severity) => (
-                        <span
-                            key={severity}
-                            className="flex items-center gap-1.5 capitalize">
-                            <span
-                                className="size-2 rounded-xs"
-                                style={{
-                                    backgroundColor: SEVERITY_COLORS[severity],
-                                }}
-                            />
-                            {severity}
-                        </span>
-                    ))}
-                </div>
+                <TimelineMarkersSheet
+                    open={sheetOpen}
+                    onOpenChange={setSheetOpen}
+                    allMarkers={markers}
+                    selectedWeek={selectedWeek}
+                    selectedWeekMarkers={
+                        selectedWeek
+                            ? markedByWeek.get(selectedWeek)?.markers
+                            : undefined
+                    }
+                    onClearWeek={() => setSelectedWeek(null)}
+                />
             )}
         </div>
     );

@@ -1,7 +1,8 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { InMemoryRunTargetStore } from '@libs/runtime-publish/testing';
 
-import { RuntimeSuiteRequester } from '../application/suite-requester.service';
+import { MergeUnavailableCheck } from '../infrastructure/merge-unavailable-check';
+import { RuntimeSuiteRequester, suiteCiId } from '../application/suite-requester.service';
 import type { ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import { FakeOutbox, NOW, ORG, REPO, SHA, TEAM, clock, config, openSealed, runtimeReleaseGate } from './fixtures';
 
@@ -17,7 +18,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
+function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisionCommands?: boolean; exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -32,12 +33,120 @@ function world(o: { exists?: (org: string, id: string) => Promise<boolean>; head
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
     const setups = { get: async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) }) };
     const store = { get: async () => env() };
-    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config(), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true), undefined, undefined, o.exists ? { exists: o.exists } : undefined);
+    const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config({ revisionCommands: o.revisionCommands ?? true }), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true), undefined, undefined, o.exists ? { exists: o.exists } : undefined, o.mergeCheck);
     return { step, outbox, targets, issued, compared };
 }
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('asking for the suite of a pull request (CI mode)', () => {
+    it.each([true, false])('reports a missing merge on the head without issuing a token (checks API %s)', async available => {
+        const checks = {
+            isChecksApiAvailable: jest.fn().mockResolvedValue(available),
+            findCheckRun: jest.fn().mockResolvedValue(null),
+            createCheckRun: jest.fn().mockResolvedValue(23),
+            updateCheckRun: jest.fn().mockResolvedValue(true),
+            createCommitStatus: jest.fn().mockResolvedValue('posted'),
+        };
+        const catalog = { list: async () => ({ teamId: TEAM, repositories: [
+            { repositoryId: REPO, repositoryName: 'acme/shop', integrationId: 'conn', github: true },
+        ] }) };
+        const w = world({ mergeCheck: new MergeUnavailableCheck(catalog, checks) });
+        expect(await w.step.requestCi({ environment: env({ suiteCiPolicy: { merge: true } }), prNumber: 42, ...(available ? { expectedHead: HEAD } : {}) }))
+            .toEqual({ status: 'skipped', reason: 'merge_unavailable' });
+        expect(commands(w.outbox)).toEqual([]);
+        expect(w.issued).toEqual([]);
+        if (available) {
+            expect(checks.createCheckRun.mock.calls[0][0].headSha).toBe(HEAD);
+            expect(checks.updateCheckRun.mock.calls[0][0].conclusion).toBe('FAILURE');
+        } else {
+            expect(checks.createCommitStatus.mock.calls[0][0].sha).toBe(HEAD);
+            expect(checks.createCommitStatus.mock.calls[0][0].conclusion).toBe('FAILURE');
+        }
+    });
+
+    it('keeps legacy manual commands valid and refuses a merge checkout during rollout', async () => {
+        const w = world({ revisionCommands: false, head: { mergeSha: 'f'.repeat(40) } });
+        const request = { environment: env(), prNumber: 42, askedBy: '4' };
+        await w.step.requestCi(request);
+        expect(commands(w.outbox)[0]).not.toHaveProperty('manualCi');
+        expect(await w.step.requestCi({ ...request, environment: env({ suiteCiPolicy: { merge: true } }) }))
+            .toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
+        expect(commands(w.outbox)).toHaveLength(1);
+    });
+
+    it('keys a manual merge request by both the comment and the tested merge', () => {
+        const id = (merge: string) => suiteCiId(env(), 42, HEAD, '4', undefined, merge);
+        expect(id(BASE)).not.toBe(id(MAIN));
+        expect(id(BASE)).toBe(id(BASE));
+    });
+
+    it('checks out the exact test merge while retaining the current head and deduplicates only the same merge', async () => {
+        const head = { mergeSha: 'e'.repeat(40) };
+        const stored = new Set<string>();
+        const w = world({ head, exists: async (_, id) => stored.has(id) });
+        const request = { environment: { ...env(), suiteCiPolicy: { merge: true, paths: ['src/**'] } }, prNumber: 42 };
+        await w.step.requestCi(request);
+        const first = commands(w.outbox)[0];
+        expect(first).toMatchObject({ mergeSha: head.mergeSha, prSha: HEAD });
+        stored.add(first.suiteRunId);
+        expect(await w.step.requestCi(request)).toMatchObject({ reason: 'already_requested' });
+        head.mergeSha = 'f'.repeat(40);
+        await w.step.requestCi(request);
+        expect(commands(w.outbox)[1].suiteRunId).not.toBe(first.suiteRunId);
+        expect(await world().step.requestCi(request)).toMatchObject({ reason: 'merge_unavailable' });
+    });
+
+    it('distinguishes a pending GitHub merge from a conflict after the short retry window', async () => {
+        jest.useFakeTimers();
+        try {
+            const w = world({ head: { mergePending: true } });
+            const result = w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { merge: true } }, prNumber: 42 });
+            await jest.advanceTimersByTimeAsync(5000);
+            expect(await result).toEqual({ status: 'skipped', reason: 'merge_pending' });
+            expect(w.issued).toHaveLength(0);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('runs when the base workflow cannot be read', async () => {
+        const workflow = '.github/workflows/e2e.yml';
+        const readFileAtCommit = jest.fn(async ({ path }: { path: string }) => {
+            if (path === workflow) throw new Error('Git unavailable');
+            return recipe;
+        });
+        const w = world({ git: { readFileAtCommit } });
+        expect(await w.step.requestCi({ environment: { ...env(), suiteCiPolicy: { workflow } }, prNumber: 42 })).toEqual({ status: 'requested', suiteRunId: suiteCiId(env(), 42, HEAD) });
+        expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ path: workflow, sha: BASE }));
+    });
+
+    it('filters before issuing tokens but never skips uncertain diffs, renames, removals or manual requests', async () => {
+        const request = { environment: { ...env(), suiteCiPolicy: { paths: ['dashboard/**'] } }, prNumber: 42 };
+        const w = world({ head: { changedFilesCount: 2 } });
+        expect(await w.step.requestCi(request)).toMatchObject({ reason: 'outside_paths' });
+        expect(w.issued).toHaveLength(0);
+        expect(await w.step.requestCi({ ...request, askedBy: '22' })).toMatchObject({ status: 'requested' });
+        expect(commands(w.outbox)[0].manualCi).toBe(true);
+        for (const fixture of [{}, { truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
+            expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
+        }
+    });
+
+    it('pins the approved revision, deduplicates repeated reviews and reruns after a base change', async () => {
+        const head = { baseSha: BASE };
+        const stored = new Set<string>();
+        const w = world({ head, exists: async (_, id) => stored.has(id) });
+        const input = { environment: { ...env(), suiteCiEvents: ['approved'] as ProductEnvironment['suiteCiEvents'] }, prNumber: 42, eventHead: HEAD };
+        expect(await w.step.requestCi({ ...input, eventHead: MAIN })).toMatchObject({ reason: 'head_changed' });
+        expect(await w.step.requestCi(input)).toMatchObject({ status: 'requested' });
+        stored.add(commands(w.outbox)[0].suiteRunId);
+        expect(await w.step.requestCi(input)).toMatchObject({ reason: 'already_requested' });
+        head.baseSha = MAIN;
+        expect(await w.step.requestCi(input)).toMatchObject({ status: 'requested' });
+        expect(commands(w.outbox)).toHaveLength(2);
+        expect(stored.has(commands(w.outbox)[1].suiteRunId)).toBe(false);
+    });
+
     it('a webhook arriving after recovery does not issue more tokens or queue the same suite again', async () => {
         const stored = new Set<string>();
         const exists = jest.fn(async (org: string, id: string) => org === ORG && stored.has(id));

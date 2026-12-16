@@ -14,10 +14,19 @@ const catalog = `WITH observations AS (
  UNION ALL SELECT repository_id,o.spec,o.status,o.observed_at FROM runtime.runtime_suite_main_observations o
  JOIN runtime.runtime_suite_runs u USING (organization_id,suite_run_id) WHERE o.organization_id=$1 AND o.environment_id=$2 AND u.environment_id=$2
 ), latest AS (SELECT DISTINCT ON(repository_id,spec) * FROM observations ORDER BY repository_id,spec,at DESC,status),
-health AS (SELECT repository_id,spec,coalesce(s.state,'active') AS state,s.reason,coalesce(s.version,0)::int AS version,
- coalesce(s.green_streak,0) AS "greenStreak",3 AS "recoveryTarget",s.verification_sha AS "verificationSha",s.changed_at AS "changedAt",
+quarantines AS (
+ SELECT DISTINCT ON(repository_id,spec) repository_id,spec,state,reason,green_streak,verification_sha,changed_at
+ FROM runtime.runtime_suite_test_quarantine
+ WHERE organization_id=$1 AND environment_id=$2 AND state='quarantined' AND signature IS NOT NULL
+ ORDER BY repository_id,spec,green_streak,title
+),
+health AS (SELECT repository_id,spec,coalesce(q.state,'active') AS state,q.reason,coalesce(s.version,0)::int AS version,
+ coalesce(s.state='quarantined',false) AS "legacySpecQuarantine",
+ coalesce(q.green_streak,0) AS "greenStreak",
+ coalesce((SELECT recovery_target FROM runtime.runtime_suite_quarantine_policy WHERE organization_id=$1 AND environment_id=$2),3) AS "recoveryTarget",
+ q.verification_sha AS "verificationSha",q.changed_at AS "changedAt",
  l.at AS "lastObservedAt",l.status AS "lastStatus" FROM
- (SELECT * FROM runtime.runtime_suite_specs WHERE organization_id=$1 AND environment_id=$2) s FULL JOIN latest l USING(repository_id,spec)),
+ (SELECT * FROM runtime.runtime_suite_specs WHERE organization_id=$1 AND environment_id=$2) s FULL JOIN latest l USING(repository_id,spec) LEFT JOIN quarantines q USING(repository_id,spec)),
 members AS (SELECT m.*,f.name FROM runtime.runtime_suite_flow_specs m JOIN runtime.runtime_suite_flows f USING(organization_id,environment_id,flow_id)
  WHERE m.organization_id=$1 AND m.environment_id=$2)`;
 
@@ -47,6 +56,46 @@ export class PgSuiteFlowsStore {
             [org, env, repo, spec, 'manual:' + requestId],
         );
         return rows[0];
+    }
+    async testVersion(
+        org: string,
+        env: string,
+        repo: string,
+        spec: string,
+        title: string,
+        requestId: string,
+        kind: 'manual' | 'policy',
+    ) {
+        const { rows } = await this.db.query(
+            `SELECT coalesce((SELECT version::int FROM runtime.runtime_suite_test_quarantine
+            WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4 AND title=$5),0) AS version,
+            EXISTS(SELECT 1 FROM runtime.runtime_suite_test_quarantine_events WHERE organization_id=$1
+            AND environment_id=$2 AND repository_id=$3 AND spec=$4 AND title=$5 AND event_key=$6) AS replayed`,
+            [org, env, repo, spec, title, kind + ':' + requestId],
+        );
+        return rows[0] as { version: number; replayed: boolean };
+    }
+    async quarantinePolicy(org: string, env: string, requestId?: string) {
+        const { rows } = await this.db.query(
+            `SELECT coalesce((SELECT auto_entry FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),true) AS "autoEntry",
+            coalesce((SELECT recovery_target FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),3) AS "recoveryTarget",
+            coalesce((SELECT entry_flaky_count FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),1) AS "entryFlakyCount",
+            coalesce((SELECT version::int FROM runtime.runtime_suite_quarantine_policy
+            WHERE organization_id=$1 AND environment_id=$2),0) AS version,
+            EXISTS(SELECT 1 FROM runtime.runtime_suite_quarantine_policy_events WHERE organization_id=$1
+            AND environment_id=$2 AND event_key='policy:' || $3::text) AS replayed`,
+            [org, env, requestId ?? ''],
+        );
+        return rows[0] as {
+            autoEntry: boolean;
+            recoveryTarget: number;
+            entryFlakyCount: number;
+            version: number;
+            replayed: boolean;
+        };
     }
     async summary(org: string, env: string) {
         const { rows } = await this.db.query(
@@ -79,7 +128,11 @@ export class PgSuiteFlowsStore {
     specs(org: string, env: string, limit: number, offset: number) {
         return this.page<ProofSpec>(
             catalog +
-                `,entries AS (SELECT repository_id AS "repositoryId",spec,state,reason,version,"greenStreak","recoveryTarget","verificationSha","changedAt","lastObservedAt","lastStatus",
+                `,entries AS (SELECT repository_id AS "repositoryId",spec,state,reason,version,"legacySpecQuarantine","greenStreak","recoveryTarget","verificationSha","changedAt","lastObservedAt","lastStatus",
+  coalesce((SELECT jsonb_agg(jsonb_build_object('title',q.title,'state',q.state,'signature',q.signature,
+    'policy',q.policy,'reason',q.reason,'version',q.version,'greenStreak',q.green_streak) ORDER BY q.title)
+    FROM runtime.runtime_suite_test_quarantine q WHERE q.organization_id=$1 AND q.environment_id=$2
+    AND q.repository_id=h.repository_id AND q.spec=h.spec),'[]') AS tests,
   coalesce((SELECT jsonb_agg(jsonb_build_object('flowId',flow_id,'name',name) ORDER BY name,flow_id) FROM members m WHERE (m.repository_id,m.spec)=(h.repository_id,h.spec)),'[]') AS flows FROM health h)`,
             [org, env],
             limit,
@@ -110,12 +163,16 @@ export class PgSuiteFlowsStore {
         offset: number,
     ) {
         return this.page<SpecEvent>(
-            `WITH entries AS (SELECT event_key AS "eventKey",actor,reason,from_state AS "fromState",to_state AS "toState",suite_run_id AS "suiteRunId",sha,evidence,created_at AS "createdAt"
-  FROM runtime.runtime_suite_spec_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4)`,
+            `WITH entries AS (
+  SELECT event_key AS "eventKey",NULL::text AS title,actor,reason,from_state AS "fromState",to_state AS "toState",suite_run_id AS "suiteRunId",sha,evidence,created_at AS "createdAt"
+  FROM runtime.runtime_suite_spec_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4
+  UNION ALL
+  SELECT event_key,title,actor,reason,from_state,to_state,suite_run_id,sha,evidence,created_at
+  FROM runtime.runtime_suite_test_quarantine_events WHERE organization_id=$1 AND environment_id=$2 AND repository_id=$3 AND spec=$4)`,
             [org, env, repo, spec],
             limit,
             offset,
-            '"createdAt" DESC,"eventKey"',
+            '"createdAt" DESC,"eventKey",title',
         );
     }
     runs(

@@ -64,7 +64,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
         private readonly integrationService: IIntegrationService,
     ) {}
 
-    public async execute(params: any) {
+    public async execute(params: any, removeRepositoryId?: string) {
         try {
             const teamId = params?.teamId;
             const organizationId =
@@ -95,14 +95,29 @@ export class CreateRepositoriesUseCase implements IUseCase {
                 integrationId: connection.uuid,
             };
 
+            const persisted =
+                (await this.integrationConfigService.findIntegrationConfigFormatted<
+                    Array<{ id: string | number }>
+                >(IntegrationConfigKey.REPOSITORIES, connectionTeamData)) ?? [];
             const previouslyPersistedRepoIds = new Set(
-                (
-                    (await this.integrationConfigService.findIntegrationConfigFormatted<
-                        Array<{ id: string | number }>
-                    >(IntegrationConfigKey.REPOSITORIES, connectionTeamData)) ??
-                    []
-                ).map((repo) => String(repo.id)),
+                persisted.map((repo) => String(repo.id)),
             );
+            if (removeRepositoryId !== undefined) {
+                const repositories = persisted.filter(
+                    (repo) => String(repo.id) !== removeRepositoryId,
+                );
+                if (persisted.length === 1 && !repositories.length) {
+                    throw new ConflictException(
+                        'Cannot remove the last repository.',
+                    );
+                }
+                if (repositories.length !== persisted.length - 1) {
+                    throw new ConflictException(
+                        'Repository selection changed. Reload and try again.',
+                    );
+                }
+                params = { ...params, type: 'replace', repositories };
+            }
 
             await this.assertNoRemovalInAllMode(
                 connectionTeamData,
@@ -123,6 +138,9 @@ export class CreateRepositoriesUseCase implements IUseCase {
             await this.codeManagementService.createOrUpdateIntegrationConfig({
                 configKey: IntegrationConfigKey.REPOSITORIES,
                 configValue: params.repositories,
+                ...(removeRepositoryId !== undefined
+                    ? { expectedRepositories: persisted }
+                    : {}),
                 type: params.type,
                 // Forwarded so the adapters can tell an intermediate chunk of
                 // a chunked save from an authoritative one. Absent means
@@ -138,6 +156,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
             const selectedRepoIds: string[] = (params.repositories ?? []).map(
                 (repo: { id: string | number }) => String(repo.id),
             );
+            const selectedIds = new Set(selectedRepoIds);
             void this.telemetry.repositoriesSelected({
                 organizationId,
                 teamId,
@@ -148,7 +167,7 @@ export class CreateRepositoriesUseCase implements IUseCase {
                     (id) => !previouslyPersistedRepoIds.has(id),
                 ).length,
                 removedCount: [...previouslyPersistedRepoIds].filter(
-                    (id) => !selectedRepoIds.includes(id),
+                    (id) => !selectedIds.has(id),
                 ).length,
             });
 
@@ -180,6 +199,9 @@ export class CreateRepositoriesUseCase implements IUseCase {
             if (teams && teams?.length > 1) {
                 this.savePlatformConfig(teamId, organizationId);
             }
+
+            // A removal has no new repositories to register, backfill or index.
+            if (removeRepositoryId !== undefined) return { status: true };
 
             const repositories = params.repositories || [];
             const reposToBackfill = repositories.filter(

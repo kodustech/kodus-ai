@@ -339,6 +339,8 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
         .strictObject({
             path: z.enum(RUNTIME_RECIPE_PATHS),
             sha,
+            /** Git configuration revision, independent of the application checkout. */
+            configurationSha: sha.optional(),
             content: z.string().max(RUNTIME_RECIPE_MAX_BYTES).nullable(),
             origin: z.enum(RECIPE_ORIGINS).optional(),
             inference: z.strictObject({ reason: z.enum(RECIPE_INFERENCE_GAPS), message: z.string().min(1).max(500) }).optional(),
@@ -357,6 +359,7 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
         .refine((r) => r.origin !== 'submitted' || (r.content !== null && r.path === RUNTIME_RECIPE_PATH && !r.inference), {
             message: 'a submitted recipe carries its text, at the shared path',
         })
+        .refine((r) => !r.configurationSha || r.origin === 'submitted', { message: 'only a submitted recipe tracks a configuration commit' })
         .refine((r) => !r.files || r.origin === 'submitted', { message: 'only a submitted recipe carries build files' })
         .refine((r) => !r.buildFiles || (r.content !== null && !r.origin), { message: 'only a committed recipe carries buildFiles' })
         .refine((r) => !r.buildFiles || !r.files, { message: 'a recipe carries files or buildFiles, not both' })
@@ -497,6 +500,10 @@ export const RuntimeSuiteRequestedSchema = z
         fullBaseline: z.literal(true).optional(),
         prNumber: z.number().int().min(1).optional(),
         prSha: sha.optional(),
+        /** GitHub test merge to check out. prSha still identifies the PR for status and cancellation. */
+        mergeSha: sha.optional(),
+        /** A manual CI request or retry must not satisfy automatic webhook recovery. */
+        manualCi: z.literal(true).optional(),
         /** The PR's author is a bot account: its PR-side shards get no org secret and no approved egress host, as a fork's (RuntimeRunRequested.pullRequest.authorIsBot). */
         prAuthorIsBot: z.boolean().optional(),
         mergeBase: sha.optional(),
@@ -548,7 +555,8 @@ export const RuntimeSuiteRequestedSchema = z
     })
     .superRefine((m, ctx) => {
         if (m.fullBaseline && (m.mode !== 'baseline' || m.specs !== undefined)) ctx.addIssue({ code: 'custom', message: 'a full baseline runs every spec on main', path: ['fullBaseline'] });
-        const pr = [m.prNumber, m.prSha, m.mergeBase];
+        if (m.manualCi && m.mode !== 'ci') ctx.addIssue({ code: 'custom', message: 'only CI suites can be manual CI', path: ['manualCi'] });
+        const pr = [m.prNumber, m.prSha, m.mergeBase, m.mergeSha];
         if (m.mode === 'baseline') {
             if (pr.some((v) => v !== undefined)) ctx.addIssue({ code: 'custom', message: 'a baseline names the main commit alone', path: ['mode'] });
             return;
@@ -597,16 +605,25 @@ const flowDetails = {
     description: z.string().trim().max(2000),
 };
 export const CatalogMutationSchema = z.discriminatedUnion('kind', [
-    z.strictObject({
-        kind: z.literal('sync'),
-        repositoryId: id,
-        sha: z.string().min(1).max(64).optional(),
-        specs: z.array(specIdentity.spec).max(5000),
-        flows: z.array(z.strictObject({
-            name: flowDetails.name, description: flowDetails.description.optional(),
+    z
+        .strictObject({
+            kind: z.literal('sync'),
+            repositoryId: id,
+            sha: z.string().min(1).max(64).optional(),
             specs: z.array(specIdentity.spec).max(5000),
-        })).max(1000),
-    }).refine(m => m.flows.reduce((sum, f) => sum + f.specs.length, 0) <= 5000),
+            flows: z
+                .array(
+                    z.strictObject({
+                        name: flowDetails.name,
+                        description: flowDetails.description.optional(),
+                        specs: z.array(specIdentity.spec).max(5000),
+                    }),
+                )
+                .max(1000),
+        })
+        .refine(
+            (m) => m.flows.reduce((sum, f) => sum + f.specs.length, 0) <= 5000,
+        ),
     z.strictObject({ kind: z.literal('create'), ...flowDetails }),
     z.strictObject({
         kind: z.literal('update'),
@@ -637,6 +654,33 @@ export const CatalogMutationSchema = z.discriminatedUnion('kind', [
         ...specIdentity,
         expectedVersion: flowVersion.expectedVersion,
         state: z.enum(['active', 'quarantined']),
+        reason: z.string().trim().min(1).max(500),
+    }),
+    z
+        .strictObject({
+            kind: z.literal('toggleTest'),
+            ...specIdentity,
+            title: z.string().trim().min(1).max(500),
+            expectedVersion: flowVersion.expectedVersion,
+            state: z.enum(['active', 'quarantined']),
+            signature: z.string().trim().min(1).max(200).optional(),
+            reason: z.string().trim().min(1).max(500),
+        })
+        .refine((m) => m.state !== 'quarantined' || !!m.signature),
+    z.strictObject({
+        kind: z.literal('testPolicy'),
+        ...specIdentity,
+        title: z.string().trim().min(1).max(500),
+        expectedVersion: flowVersion.expectedVersion,
+        policy: z.enum(['automatic', 'always', 'never']),
+        reason: z.string().trim().min(1).max(500),
+    }),
+    z.strictObject({
+        kind: z.literal('quarantinePolicy'),
+        expectedVersion: flowVersion.expectedVersion,
+        autoEntry: z.boolean(),
+        recoveryTarget: z.number().int().min(1).max(20),
+        entryFlakyCount: z.number().int().min(1).max(20),
         reason: z.string().trim().min(1).max(500),
     }),
 ]);

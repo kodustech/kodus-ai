@@ -29,6 +29,14 @@ const getDataFromPayload = (accessToken: string) => {
     return {
         userId: payload.sub,
         email: payload.email,
+        emailVerified:
+            typeof payload.emailVerified === "boolean"
+                ? payload.emailVerified
+                : undefined,
+        emailVerificationRequired:
+            typeof payload.emailVerificationRequired === "boolean"
+                ? payload.emailVerificationRequired
+                : undefined,
         status: payload.status,
         organizationId: payload.organizationId,
         role: payload.role ?? UserRole.CONTRIBUTOR,
