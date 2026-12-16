@@ -3,6 +3,7 @@ import { REQUEST } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test, TestingModule } from '@nestjs/testing';
 
+import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { PERMISSIONS_SERVICE_TOKEN } from '@libs/identity/domain/permissions/contracts/permissions.service.contract';
 import { USER_SERVICE_TOKEN } from '@libs/identity/domain/user/contracts/user.service.contract';
 import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
@@ -58,9 +59,11 @@ describe('AssignReposUseCase — organization isolation', () => {
             update: jest.fn().mockResolvedValue(undefined),
         };
         const integrationConfigs = {
-            findOne: jest.fn().mockResolvedValue({
-                configValue: [{ id: 'repo-1', name: 'storefront' }],
-            }),
+            findAllOfTeamByConfigKey: jest
+                .fn()
+                .mockResolvedValue([
+                    { configValue: [{ id: 'repo-1', name: 'storefront' }] },
+                ]),
         };
 
         const module: TestingModule = await Test.createTestingModule({
@@ -119,14 +122,12 @@ describe('AssignReposUseCase — organization isolation', () => {
             }),
         ).resolves.toEqual(['repo-1']);
 
-        expect(integrationConfigs.findOne).toHaveBeenCalledWith(
-            expect.objectContaining({
-                integration: expect.objectContaining({
-                    organization: { uuid: 'org-acme' },
-                    team: { uuid: 'team-acme' },
-                }),
-            }),
-        );
+        expect(
+            integrationConfigs.findAllOfTeamByConfigKey,
+        ).toHaveBeenCalledWith(IntegrationConfigKey.REPOSITORIES, {
+            organizationId: 'org-acme',
+            teamId: 'team-acme',
+        });
         expect(permissions.update).toHaveBeenCalledWith('perm-1', {
             permissions: { assignedRepositoryIds: ['repo-1'] },
         });

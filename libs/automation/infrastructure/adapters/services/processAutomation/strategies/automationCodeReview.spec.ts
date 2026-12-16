@@ -1,3 +1,5 @@
+import { getMappedPlatform } from '@libs/common/utils/webhooks';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 jest.mock('@libs/core/observability', () => ({
     getObservability: () => ({
         getContext: () => ({ correlationId: 'corr-1' }),
@@ -29,7 +31,9 @@ describe('AutomationCodeReviewService', () => {
     let enqueueImplementationCheckUseCase: { execute: jest.Mock };
     let lock: { release: jest.Mock; isReleased: jest.Mock };
 
+    const refreshHumanReviewLabel = jest.fn();
     beforeEach(() => {
+        refreshHumanReviewLabel.mockClear();
         lock = {
             release: jest.fn().mockResolvedValue(undefined),
             isReleased: jest.fn().mockReturnValue(false),
@@ -70,8 +74,161 @@ describe('AutomationCodeReviewService', () => {
             codeReviewHandlerService as any,
             distributedLockService as any,
             enqueueImplementationCheckUseCase as any,
+            { refresh: refreshHumanReviewLabel } as any,
         );
     });
+
+    it.each(['empty result', 'exception', 'prevalidation'])(
+        'reconciles a failed same-head review after persisting %s',
+        async (mode) => {
+            if (mode === 'exception')
+                codeReviewHandlerService.handlePullRequest.mockRejectedValueOnce(
+                    new Error('unavailable'),
+                );
+            if (mode === 'empty result')
+                codeReviewHandlerService.handlePullRequest.mockResolvedValueOnce(
+                    undefined,
+                );
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        prURL: 'https://github.com/test/repo/pull/42',
+                    },
+                    ...(mode === 'prevalidation' && {
+                        validationError: { errorType: 'unverified' },
+                    }),
+                }),
+            );
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                expect.anything(),
+                expect.objectContaining({ status: 'error' }),
+                expect.any(String),
+                undefined,
+            );
+            expect(refreshHumanReviewLabel).toHaveBeenLastCalledWith(
+                expect.objectContaining({ prNumber: 42, platform: 'GITHUB' }),
+                false,
+            );
+            expect(
+                refreshHumanReviewLabel.mock.invocationCallOrder.at(-1),
+            ).toBeGreaterThan(
+                automationExecutionService.updateCodeReview.mock.invocationCallOrder.at(
+                    -1,
+                )!,
+            );
+        },
+    );
+    it.each([
+        [
+            true,
+            'https://dc.example:8443/projects/X/repos/app/pull-requests/42',
+            'dc.example:8443',
+        ],
+        [
+            false,
+            'https://bitbucket.org/x/app/pull-requests/42',
+            'bitbucket.org',
+        ],
+        [true, undefined, undefined],
+        [false, '', undefined],
+        [true, 'relative/path', undefined],
+        [true, 'ftp://dc.example/42', undefined],
+    ] as const)(
+        'maps Bitbucket webhook identity through automation (DC %s, %s)',
+        async (dc, url, host) => {
+            const mapper = getMappedPlatform(PlatformType.BITBUCKET);
+            const pullRequest = mapper.mapPullRequest({
+                payload: {
+                    isDataCenterEvent: dc,
+                    pullrequest: {
+                        id: 42,
+                        prURL: ' ',
+                        links: dc
+                            ? { self: [{ href: url }] }
+                            : { html: { href: url } },
+                    },
+                } as never,
+            });
+            await service.run!(
+                makePayload({
+                    platformType: PlatformType.BITBUCKET,
+                    pullRequest,
+                }),
+            );
+            if (host) {
+                expect(refreshHumanReviewLabel).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        platform: PlatformType.BITBUCKET,
+                        providerHost: host,
+                        prNumber: 42,
+                    }),
+                    false,
+                );
+            } else expect(refreshHumanReviewLabel).not.toHaveBeenCalled();
+        },
+    );
+
+    it.each([false, true])(
+        'stores the human disposition independently of the GitHub label setting (%s)',
+        async (enabled) => {
+            const humanReview = {
+                headSha: 'head',
+                baseSha: 'base',
+                reason: 'Automatic approval is disabled.',
+            };
+            codeReviewHandlerService.handlePullRequest.mockResolvedValue({
+                humanReview,
+                humanReviewLabelEnabled: enabled,
+                statusInfo: { status: 'success' },
+                lastAnalyzedCommit: { sha: 'head' },
+            });
+            await service.run!(
+                makePayload({
+                    platformType: 'GITHUB',
+                    pullRequest: {
+                        number: 42,
+                        url: 'https://github.com/test/repo/pull/42',
+                    },
+                    reviewDirective: 'canary-private-directive',
+                }),
+            );
+            expect(
+                automationExecutionService.updateCodeReview,
+            ).toHaveBeenCalledWith(
+                { uuid: 'execution-1' },
+                {
+                    status: 'success',
+                    errorMessage: undefined,
+                    dataExecution: {
+                        platformType: 'GITHUB',
+                        providerHost: 'github.com',
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        pullRequestNumber: 42,
+                        repositoryId: 'repo-1',
+                        humanReview,
+                        lastAnalyzedCommit: { sha: 'head' },
+                        heavy: false,
+                        reviewMode: 'balanced',
+                    },
+                },
+                'Kody review passed · Human approval required. Automatic approval is disabled.',
+                'Kody Review Finished',
+            );
+            expect(
+                refreshHumanReviewLabel.mock.calls.map((call) => call[1]),
+            ).toEqual([false, true]);
+            expect(
+                JSON.stringify(refreshHumanReviewLabel.mock.calls),
+            ).not.toContain('canary-private-directive');
+        },
+    );
 
     // A refused `@kody review` used to return a string that the caller chain
     // ignores, so the job was marked COMPLETED and the request vanished with

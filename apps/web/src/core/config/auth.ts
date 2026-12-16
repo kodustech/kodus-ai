@@ -1,9 +1,11 @@
 import { UserRole } from "@enums";
+import { isAxiosError } from "axios";
 import NextAuth, { NextAuthConfig } from "next-auth";
 import { JWT } from "next-auth/jwt";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GithubProvider from "next-auth/providers/github";
 import GitlabProvider from "next-auth/providers/gitlab";
+import type { TODO } from "src/core/types";
 import {
     FIRST_TOUCH_COOKIE,
     parseFirstTouchCookie,
@@ -13,7 +15,10 @@ import {
     loginOAuth,
     refreshAccessToken,
 } from "src/lib/auth/fetchers";
-import { AuthProviders } from "src/lib/auth/types";
+import {
+    AuthProviders,
+    SIGNUP_INVITE_ONLY_ERROR_KEY,
+} from "src/lib/auth/types";
 
 import { isJwtExpired, parseJwt } from "../utils/helpers";
 
@@ -24,6 +29,14 @@ const getDataFromPayload = (accessToken: string) => {
     return {
         userId: payload.sub,
         email: payload.email,
+        emailVerified:
+            typeof payload.emailVerified === "boolean"
+                ? payload.emailVerified
+                : undefined,
+        emailVerificationRequired:
+            typeof payload.emailVerificationRequired === "boolean"
+                ? payload.emailVerificationRequired
+                : undefined,
         status: payload.status,
         organizationId: payload.organizationId,
         role: payload.role ?? UserRole.CONTRIBUTOR,
@@ -93,16 +106,27 @@ const ssoProvider = CredentialsProvider({
         accessToken: { label: "AccessToken", type: "password" },
         refreshToken: { label: "RefreshToken", type: "password" },
     },
+    // The handoff tokens come from the browser, so they are never taken as
+    // they are: the refresh token is exchanged with the API, which checks
+    // it, and the session holds only the tokens the API answers with, as
+    // every other provider does.
     async authorize(credentials) {
-        if (credentials.accessToken && credentials.refreshToken) {
-            return {
-                accessToken: credentials.accessToken as string,
-                refreshToken: credentials.refreshToken as string,
-            };
+        const refreshToken = credentials?.refreshToken;
+        if (typeof refreshToken !== "string" || !refreshToken) {
+            console.error("SSO credentials not found");
+            return null;
         }
-
-        console.error("SSO credentials not found");
-        return null;
+        try {
+            const tokens = await refreshAccessToken({ refreshToken });
+            if (!tokens?.accessToken || !tokens?.refreshToken) return null;
+            return {
+                accessToken: tokens.accessToken,
+                refreshToken: tokens.refreshToken,
+            };
+        } catch {
+            console.error("SSO handoff refused by the API");
+            return null;
+        }
     },
 });
 
@@ -125,17 +149,28 @@ const authOptions: NextAuthConfig = {
     callbacks: {
         redirect: ({ url }) => url, // let middleware control redirects
         authorized: ({ auth }) => !!auth,
-        async jwt({ token, user, trigger, session: _session }) {
+        async jwt({ token, user, trigger }) {
             // on trigger update
+            // The session fields come only from tokens the server obtained:
+            // update() takes nothing from the request body and refreshes here,
+            // with the refresh token the encrypted session already holds.
             if (trigger === "update") {
-                const session = _session as JWT;
+                try {
+                    const newTokens = await refreshAccessToken({
+                        refreshToken: token.refreshToken,
+                    });
 
-                return {
-                    ...token,
-                    ...session,
-                    reason: undefined,
-                    ...getDataFromPayload(session.accessToken),
-                };
+                    return {
+                        ...token,
+                        accessToken: newTokens.accessToken,
+                        refreshToken: newTokens.refreshToken,
+                        reason: undefined,
+                        ...getDataFromPayload(newTokens.accessToken),
+                    } as JWT;
+                } catch (e) {
+                    console.error(e);
+                    return null;
+                }
             }
 
             // on token expiration
@@ -208,7 +243,22 @@ const authOptions: NextAuthConfig = {
                             return true;
                         }
                     } catch (error) {
+                        if (
+                            isAxiosError(error) &&
+                            error.response?.data?.error_key ===
+                                "DISPOSABLE_EMAIL"
+                        ) {
+                            return "/sign-up?reason=disposable-email";
+                        }
                         console.error("OAuth login error", error);
+                        // An invite-only instance refused to create the
+                        // account: say so instead of the generic error.
+                        if (
+                            (error as TODO)?.response?.data?.error_key ===
+                            SIGNUP_INVITE_ONLY_ERROR_KEY
+                        ) {
+                            return "/sign-in?reason=invite-only";
+                        }
                         return false;
                     }
 

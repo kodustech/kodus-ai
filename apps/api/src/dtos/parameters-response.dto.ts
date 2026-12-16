@@ -133,6 +133,12 @@ export class CodeReviewConfigDataDto {
     @ApiPropertyOptional({ type: String, isArray: true })
     approvalSensitivePaths?: string[];
 
+    @ApiPropertyOptional()
+    humanReviewLabelEnabled?: boolean;
+
+    @ApiPropertyOptional()
+    humanReviewLabelName?: string;
+
     @ApiProperty()
     isRequestChangesActive: boolean;
 

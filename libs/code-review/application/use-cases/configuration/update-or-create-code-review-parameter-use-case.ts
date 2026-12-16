@@ -1,3 +1,4 @@
+import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { isDeepStrictEqual } from 'node:util';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
 import {
@@ -46,6 +47,7 @@ import {
 import { withDirectoryAgentLists } from '@libs/code-review/domain/custom-agents/directory-cascade';
 import {
     assertCustomAgentsRevisions,
+    CUSTOM_AGENTS_FIELDS,
     StaleCustomAgentsError,
 } from '@libs/code-review/domain/custom-agents/revision';
 import { convertTiptapJSONToText } from '@libs/common/utils/tiptap-json';
@@ -137,7 +139,10 @@ import {
 } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { routesForLegacyMode } from '@libs/code-review/domain/review-mode';
 import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
-import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
+import {
+    approvalPoliciesSchema,
+    type NamedApprovalPolicy,
+} from '@libs/core/infrastructure/config/types/general/approval-policies';
 import { REVIEW_SETTINGS_INHERITABLE_FIELDS } from '@libs/core/infrastructure/config/types/general/risk-assessment';
 import {
     hasRetiredSuggestionControl,
@@ -178,7 +183,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         @Inject(LICENSE_SERVICE_TOKEN)
         private readonly licenseService: ILicenseService,
         private readonly telemetry: TelemetryService,
-        @Optional() private readonly codeManagement?: CodeManagementService,
+        private readonly codeManagement: CodeManagementService,
         // Without it no Ultra mode is saved: Ultra is in alpha.
         @Optional() private readonly ultraReviewGate?: UltraReviewGate,
     ) {}
@@ -201,6 +206,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
     > {
         try {
             const { organizationAndTeamData, configValue, repositoryId } = body;
+            if (
+                configValue.humanReviewLabelName !== undefined &&
+                !isHumanReviewLabelName(configValue.humanReviewLabelName)
+            ) {
+                throw new BadRequestException(
+                    'Use a GitHub label of 1–50 characters on one line without leading or trailing spaces.',
+                );
+            }
             if (
                 body.inheritFields !== undefined &&
                 (!Array.isArray(body.inheritFields) ||
@@ -240,6 +253,16 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                 throw new BadRequestException(
                     'Use byokModelId or byokModel, not both.',
                 );
+            }
+            if (
+                (body.directoryId || body.directoryPath) &&
+                (configValue.runtimeEnabled !== undefined ||
+                    configValue.runtimePolicy !== undefined ||
+                    body.inheritFields?.includes('runtimeEnabled') ||
+                    body.inheritFields?.includes('runtimePolicy.mode') ||
+                    body.inheritFields?.includes('runtimePolicy.riskUnavailable'))
+            ) {
+                throw new BadRequestException('Runtime is configured at the global or repository scope.');
             }
             let directoryPath = body.directoryPath;
             let directoryId = body.directoryId;
@@ -323,6 +346,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                 });
             }
 
+            let approvalPolicies: NamedApprovalPolicy[] | undefined;
             if (configValue.approvalPolicies !== undefined) {
                 const parsed = approvalPoliciesSchema.safeParse(
                     configValue.approvalPolicies,
@@ -331,21 +355,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     throw new BadRequestException(
                         'Approval policies are invalid.',
                     );
-                const needsProvider = parsed.data.some(
-                    (policy) =>
-                        policy.labels?.length || policy.authorTeams?.length,
-                );
-                if (needsProvider) {
-                    const provider =
-                        await this.codeManagement?.getTypeIntegration(
-                            organizationAndTeamData,
-                        );
-                    const error = approvalPolicyProviderError(
-                        parsed.data,
-                        provider,
-                    );
-                    if (error) throw new BadRequestException(error);
-                }
+                approvalPolicies = parsed.data;
             }
 
             const codeReviewConfigs = await this.getCodeReviewConfigs(
@@ -356,6 +366,32 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             const codeRepositories = await this.getFormattedRepositories(
                 organizationAndTeamData,
             );
+
+            if (
+                approvalPolicies?.some(
+                    (policy) =>
+                        policy.labels?.length || policy.authorTeams?.length,
+                )
+            ) {
+                // At a repository its id picks the connection that lists
+                // it, so a team with GitHub and GitLab connected is not
+                // ambiguous there. Only the id is sent: listings match on it
+                // alone, and an id two connections list stays ambiguous and
+                // is refused rather than resolved to one of them.
+                const repository =
+                    repositoryId && repositoryId !== 'global'
+                        ? { id: repositoryId }
+                        : undefined;
+                const provider = await this.codeManagement.getTypeIntegration(
+                    organizationAndTeamData,
+                    repository,
+                );
+                const error = approvalPolicyProviderError(
+                    approvalPolicies,
+                    provider,
+                );
+                if (error) throw new BadRequestException(error);
+            }
 
             if (Array.isArray(configValue?.customAgents)) {
                 const atDirectory =
@@ -1185,6 +1221,8 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             | 'riskCriteria'
             | 'riskReviewRouting'
             | 'reviewMode'
+            | 'runtimeEnabled'
+            | 'runtimePolicy'
         >,
     ) {
         for (const key of [
@@ -1193,6 +1231,8 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             'riskCriteria',
             'riskReviewRouting',
             'reviewMode',
+            'runtimeEnabled',
+            'runtimePolicy',
         ] as const) {
             if (owned[key] !== undefined)
                 Object.assign(delta, { [key]: owned[key] });
@@ -1334,6 +1374,8 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         // we ignore the previous database state and rebuild the resolved config
         // from the file content plus the parent defaults. This ensures that
         // properties removed from the file are also removed from the database.
+        // Custom agents and knowledge are the exception: the file never carries
+        // them, so the stored ones are kept.
         // Split the legacy default/mode mapping before editing either route.
         // Restoring or editing one route must leave the other route unchanged.
         const ownsLegacyMode =
@@ -1381,7 +1423,13 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         );
         const newResolvedConfig = this.stripUnstoredKeysFromConfig(
             actor?.source === 'sync'
-                ? deepMerge(parentConfig, mergeIncomingConfig)
+                ? deepMerge(
+                      parentConfig,
+                      this.withStoredAppOnlyFields(
+                          mergeIncomingConfig,
+                          oldConfig,
+                      ),
+                  )
                 : deepMerge(parentConfig, mergeOldConfig, mergeIncomingConfig),
         );
 
@@ -1761,8 +1809,10 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             nextDelta: (params.newDelta as Record<string, any>) || {},
         });
 
-        const mergedConfigFileContent = this.stripUnstoredKeysFromConfig(
-            deepMerge(configBaseWithRemovals || {}, params.newDelta || {}),
+        const mergedConfigFileContent = this.withoutAppOnlyFields(
+            this.stripUnstoredKeysFromConfig(
+                deepMerge(configBaseWithRemovals || {}, params.newDelta || {}),
+            ),
         );
 
         const configFileContent: Record<string, any> = {
@@ -2326,6 +2376,37 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         >;
 
         return withoutRetiredSuggestionControl(rest) as T;
+    }
+
+    /**
+     * Custom agents and their knowledge are configured in the app: the
+     * kodus-config.yml loader drops both keys, so the file never carries them.
+     */
+    private withoutAppOnlyFields<T>(config: T): T {
+        if (!config || typeof config !== 'object' || Array.isArray(config)) {
+            return config;
+        }
+
+        const rest = { ...(config as Record<string, unknown>) };
+        for (const field of CUSTOM_AGENTS_FIELDS) delete rest[field];
+        return rest as T;
+    }
+
+    /**
+     * A sync rebuilds a scope from kodus-config.yml, which never carries the
+     * app-only fields, so the ones stored at the scope are kept.
+     */
+    private withStoredAppOnlyFields<T>(incoming: T, stored: unknown): T {
+        if (!stored || typeof stored !== 'object') return incoming;
+
+        const kept = { ...(incoming as Record<string, unknown>) };
+        for (const field of CUSTOM_AGENTS_FIELDS) {
+            const value = (stored as Record<string, unknown>)[field];
+            if (kept[field] === undefined && value !== undefined) {
+                kept[field] = value;
+            }
+        }
+        return kept as T;
     }
 
     private isSelectionOnlyConfigPayload(

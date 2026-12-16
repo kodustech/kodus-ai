@@ -21,6 +21,7 @@ export type ApprovalRiskAssessment = ChangeRiskAssessment;
 export interface ApprovalDecision {
     kind: 'approve' | 'hold' | 'out-of-scope' | 'disabled';
     reason: string;
+    requiresHumanApproval?: true;
     matchedPolicy?: { id: string; name: string };
     policies?: import('./approval-policies').ApprovalPolicyResult[];
     reviewedHeadSha?: string;
@@ -28,6 +29,19 @@ export interface ApprovalDecision {
     reviewedMetadataKey?: string;
     /** Only risk held it: every other condition would have approved. */
     heldBy?: 'risk';
+    /**
+     * This run did not approve because the PR already carries an approval. The
+     * run stays a hold for the cron, but the app shows the PR as approved,
+     * which is what the Git provider and the comment say.
+     */
+    alreadyApproved?: true;
+    /**
+     * No policy matched this run, but Kody's own earlier approval is still on
+     * the PR (named policies do not dismiss it). The run stays out of scope for
+     * the app; only the next review reads this, to know the approval it finds
+     * is still Kody's.
+     */
+    approvalStands?: true;
 }
 
 /**
@@ -181,6 +195,7 @@ export function evaluateApproval(input: {
     if (!scope.matches) {
         return {
             kind: 'out-of-scope',
+            requiresHumanApproval: true,
             reason: scope.reason ?? 'The PR is outside the approval scope.',
         };
     }
@@ -192,6 +207,7 @@ export function evaluateApproval(input: {
     if (matchingSensitivePath) {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: `The PR changes a team-marked sensitive path: ${matchingSensitivePath}.`,
         };
     }
@@ -216,6 +232,7 @@ export function evaluateApproval(input: {
     if (input.risk.level !== 'low') {
         return {
             kind: 'hold',
+            requiresHumanApproval: true,
             reason: input.risk.reason || 'The PR needs a human risk review.',
             heldBy: 'risk',
         };
@@ -267,3 +284,27 @@ export function evaluateReviewedHeadApproval(
     }
     return decision;
 }
+
+/** Why an approval the review decided on could not be confirmed. */
+export type UnconfirmedApproval =
+    | 'provider-refused'
+    | 'provider-refused-retry'
+    | 'already-approved'
+    | 'pr-changed'
+    | 'unknown';
+
+// Fixed wording, never the provider's own text (#2400).
+export const UNCONFIRMED_APPROVAL_REASON: Record<UnconfirmedApproval, string> =
+    {
+        'provider-refused':
+            'The Git provider did not accept the approval. Run a new review to try again.',
+        // The approval check tries again on every pass, so no new review is needed.
+        'provider-refused-retry':
+            'The Git provider did not accept the approval. Kody will try again at the next check.',
+        'already-approved':
+            'The PR already has an approval, so Kody did not approve again.',
+        'pr-changed':
+            'The PR changed while it was being reviewed. Run a new review.',
+        'unknown':
+            'Automatic approval could not be confirmed. Run a new review if the PR changed.',
+    };

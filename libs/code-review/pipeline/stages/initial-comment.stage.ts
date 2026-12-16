@@ -41,7 +41,15 @@ export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineCon
                     organizationAndTeamData: context.organizationAndTeamData,
                     prNumber: context.pullRequest.number,
                     repository: context.repository.name,
-                    lastExecution: context.lastExecution,
+                    // Where the comment is, not what the run decided: the run
+                    // also carries risk and the model's eligibility text.
+                    lastExecution: {
+                        commentId: context.lastExecution.commentId,
+                        noteId: context.lastExecution.noteId,
+                        threadId: context.lastExecution.threadId,
+                        lastAnalyzedCommit:
+                            context.lastExecution.lastAnalyzedCommit,
+                    },
                 },
             });
 

@@ -1072,6 +1072,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 customAgents,
                 context.onlyCustomAgent,
                 context.riskAssessment,
+                context.pullRequest,
             ),
             changedFiles,
             baseBranch:
@@ -1315,6 +1316,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 stageWarnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: effectiveModelName || 'unknown',
+                        reason: context.sandboxUnavailableReason,
                         cause: context.sandboxUnavailableDetail,
                     }),
                 );
@@ -1427,6 +1429,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     agentScope: scope,
                     customAgents,
                     onlyCustomAgent: context.onlyCustomAgent,
+                    pullRequest: context.pullRequest,
                     ignoredChangedFiles,
                     knowledgeByTarget: reviewKnowledge.byTarget,
                     knowledgeReader: reviewKnowledge.reader,
@@ -2255,7 +2258,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 return context;
             }
 
-            return this.publishFindings(context, {
+            const reviewed = this.updateContext(context, (draft) => {
+                draft.mainReviewCompleted =
+                    scope === 'all' &&
+                    generalistCompletion.completed &&
+                    completedPrimaryAgents.length > 0 &&
+                    !result.incomplete?.length &&
+                    !result.unverified?.length &&
+                    !result.failures?.length;
+            });
+            return this.publishFindings(reviewed, {
                 deduped,
                 allDiscarded,
                 customAgentsById,
@@ -2673,6 +2685,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     draft.validSuggestionsByPR = [];
                 }
                 draft.validSuggestionsByPR.push(...singleComments.prLevel);
+                draft.singleCommentFindings = singleComments.grouped;
             }
 
             draft.dedupTrace = dedupTrace;

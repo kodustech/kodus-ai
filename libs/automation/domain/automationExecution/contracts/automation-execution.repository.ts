@@ -8,6 +8,12 @@ export const AUTOMATION_EXECUTION_REPOSITORY_TOKEN = Symbol(
     'AutomationExecutionRepository',
 );
 
+export type LatestExecutionOptions = {
+    rethrow?: boolean;
+    ignoreVerifiedNoChange?: boolean;
+    repositoryInstance?: { platform: string; host: string };
+};
+
 export interface IAutomationExecutionRepository {
     create(
         automationExecution: Omit<IAutomationExecution, 'uuid'>,
@@ -48,6 +54,28 @@ export interface IAutomationExecutionRepository {
         distinctPrTotal: number;
         teamAutomationIds?: string[];
     }>;
+    /**
+     * For each PR asked about, the approval decision the PR's newest finished
+     * run recorded (its re-check, else the review's own), whatever that run's
+     * status: the one the PR page's card reads. A run still pending or running
+     * is passed over, and so is one that stored neither. PRs with none are
+     * absent.
+     */
+    findStandingApprovalDecisions(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
+        teamAutomationIds?: string[];
+    }): Promise<
+        Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+            approvalRecheck?: Record<string, any>;
+            approvalDecision?: Record<string, any>;
+        }>
+    >;
     getDistinctReviewedPullRequestKeys(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryIds?: string[];
@@ -83,7 +111,7 @@ export interface IAutomationExecutionRepository {
     findLatestExecutionByFilters(
         filters?: Partial<any>,
         /** A failed read throws instead of reading as "none found". */
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null>;
     /**
      * The PR's latest execution created before `before`, whatever its status,

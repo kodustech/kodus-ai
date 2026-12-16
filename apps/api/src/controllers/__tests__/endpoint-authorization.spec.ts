@@ -58,6 +58,7 @@ const INTENTIONALLY_UNGATED = new Set<string>([
 
     // --- Static catalog / low-sensitivity metadata for the caller's own org ---
     'notification.controller.ts#getNotificationConfig', // static notification catalog for the UI
+    'runtime-entitlement.controller.ts#get', // { enabled } for the caller's own org (req.user only); every role's nav needs it
     'organizationParameters.controller.ts#listProviders', // static LLM provider catalog
     'organizationParameters.controller.ts#listModels', // static LLM model catalog
     'organization.controller.ts#getOrganizationName', // org name for caller's org

@@ -1,3 +1,4 @@
+import { humanReviewCandidate } from '@libs/code-review/domain/approval/ready-for-human-review';
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
@@ -259,6 +260,18 @@ export class CodeReviewPipelineObserver implements IPipelineObserver {
             return;
         }
 
+        const humanReview =
+            context.noPendingReviewFindings && humanReviewCandidate(context);
+        if (humanReview) {
+            await this.pipelineChecksService.finalizeCheck(
+                observerContext,
+                context,
+                CheckConclusion.SUCCESS,
+                CheckStageNames._humanApprovalRequired,
+                humanReview.reason,
+            );
+            return;
+        }
         await this.pipelineChecksService.finalizeCheck(
             observerContext,
             context,

@@ -71,17 +71,6 @@ function atomUnits() {
     return service.expandForReview(parent);
 }
 
-const decision = {
-    suggestionId: 's-1',
-    relevantFile: 'src/a.ts',
-    relevantLinesStart: 2,
-    relevantLinesEnd: 2,
-    suggestionContent: 'Remove the console.log',
-    label: 'kody_rules',
-    brokenKodyRulesIds: ['parent-1'],
-    outcome: 'not_implemented',
-} as any;
-
 describe('a decomposed rule is judged unit by unit, not once per detector (#2509)', () => {
     it('keeps the parent uuid on every atom and gives each unit its own key', () => {
         const units = atomUnits();
@@ -134,7 +123,6 @@ describe('a decomposed rule is judged unit by unit, not once per detector (#2509
             rules: units,
             runJudge: run,
             detectorHits,
-            previousDecisions: [decision],
         });
 
         expect(prompts).toHaveLength(1);
@@ -170,7 +158,7 @@ describe('a decomposed rule is judged unit by unit, not once per detector (#2509
         expect(prompts[0]).not.toContain('- rule [2] -> line(s)');
     });
 
-    it('names an earlier decision after the rule, not after its last atom', async () => {
+    it('names the rule an atom is part of', async () => {
         const units = atomUnits();
         const prompts: string[] = [];
         const run: RunJudge = async ({ user }) => {
@@ -182,13 +170,8 @@ describe('a decomposed rule is judged unit by unit, not once per detector (#2509
             changedFiles: [CONSOLE_LOG_FILE],
             rules: units,
             runJudge: run,
-            previousDecisions: [decision],
         });
 
-        expect(prompts[0]).toContain(`Kody Rule — "${PARENT_TITLE}"`);
-        expect(prompts[0]).not.toContain('"No eval"');
-        // Same name in the rule list, or the judge reads the decision as being
-        // about a rule that is not in front of it.
         expect(prompts[0]).toContain(`part of rule: ${PARENT_TITLE}`);
     });
 

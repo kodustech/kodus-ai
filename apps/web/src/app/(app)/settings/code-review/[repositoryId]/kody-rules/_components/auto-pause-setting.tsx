@@ -18,7 +18,7 @@ import { Action, ResourceType } from "@services/permissions/types";
 import { OverrideIndicator } from "src/app/(app)/settings/code-review/_components/override";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { isCockpitTierAllowed } from "src/features/ee/cockpit/_helpers/tier-policy";
-import { useSubscriptionContext } from "src/features/ee/subscription/_providers/subscription-context";
+import { useOrganizationPlan } from "src/features/ee/subscription/_providers/subscription-context";
 
 import { getCentralizedPrToastPayload } from "../../../_utils/centralized-pr-feedback";
 import { useCodeReviewConfig } from "../../../../_components/context";
@@ -36,7 +36,9 @@ export const KodyRulesAutoPauseSetting = ({
     onOpenHistory?: () => void;
 }) => {
     const config = useCodeReviewConfig();
-    const { license } = useSubscriptionContext();
+    // Cockpit-tier on the organization's plan, not the selected workspace's
+    // (#2715): the auto-pause job reads the org-wide license.
+    const { license } = useOrganizationPlan();
     const { teamId } = useSelectedTeamId();
     const { repositoryId, directoryId } = useCodeReviewRouteParams();
     const { invalidateQueries, generateQueryKey } =

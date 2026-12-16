@@ -1,10 +1,22 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from './transient-provider-error';
+import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from './git-server-url.guard';
-import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
+import {
+    integrationGuardedFetch,
+    integrationRequestGuard,
+} from '@libs/llm/gateway-address-guard';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from './github/repository-download-token';
 import { instanceConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
 import type {
     ApprovalTeamMembership,
@@ -19,7 +31,12 @@ import {
     RepositoryTreeSchema,
 } from '@gitbeaker/rest';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
 import {
@@ -1339,6 +1356,11 @@ export class GitlabService implements Omit<
                 platform: PlatformType.GITLAB,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -1349,6 +1371,9 @@ export class GitlabService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Deliberately not awaited (webhook creation must not block the
@@ -1369,6 +1394,7 @@ export class GitlabService implements Omit<
                 }).catch(() => undefined);
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -2953,6 +2979,22 @@ export class GitlabService implements Omit<
                 suggestionCopyPrompt,
             );
 
+            // Only while the range still is the one resolved from the diff: a
+            // line-mismatch retry that collapses it posts a single-line note.
+            // And only while the merge request's latest version is the commit
+            // that was reviewed: a push during the review moves the line codes
+            // away from the lines the range was resolved on, and GitLab does
+            // not validate them, so the note keeps its single line instead.
+            const range = lineComment.gitlabRange;
+            const lineRange =
+                range &&
+                lineComment.start_line === range.start.line &&
+                lineComment.line === range.end.line &&
+                !!commit?.sha &&
+                versions[0].head_commit_sha === commit.sha
+                    ? buildGitlabLineRange(lineComment.path, range)
+                    : undefined;
+
             const discussion = await gitlabAPI.MergeRequestDiscussions.create(
                 repository.id,
                 prNumber,
@@ -2964,12 +3006,14 @@ export class GitlabService implements Omit<
                         startSha: startSha,
                         headSha: commit?.sha,
                         newPath: lineComment.path,
-                        newLine: lineComment.start_line
-                            ? lineComment.start_line
-                            : lineComment.line,
-                        endLine: lineComment.start_line
-                            ? lineComment.line
-                            : null,
+                        // GitLab has no `endLine` on a discussion position (a
+                        // range needs `line_range` with line codes), so a
+                        // `start_line` here pinned the note to the top of the
+                        // range, above the defect. `line` is the range's last
+                        // line, where the note sits; `lineRange` makes GitLab
+                        // highlight the whole range, so the defect is inside it.
+                        newLine: lineComment.line,
+                        ...(lineRange && { lineRange }),
                     },
                 },
             );
@@ -4226,6 +4270,7 @@ export class GitlabService implements Omit<
 
     async countReactions(params: any) {
         const { comments, pr, organizationAndTeamData } = params;
+        const summaryIds = new Set(params.summaryIds);
 
         const gitlabAuthDetail = await this.getAuthDetails(
             organizationAndTeamData,
@@ -4243,7 +4288,7 @@ export class GitlabService implements Omit<
                         // Whatever is still queued when the first rate-limit
                         // lands would hit the same exhausted bucket, so it
                         // drains without issuing a request.
-                        if (rateLimited) {
+                        if (rateLimited || params.signal?.aborted) {
                             return comment;
                         }
 
@@ -4331,7 +4376,12 @@ export class GitlabService implements Omit<
                     thumbsUp: 0,
                     thumbsDown: 0,
                 };
-                return reactions.thumbsUp > 0 || reactions.thumbsDown > 0;
+                return (
+                    reactions.thumbsUp > 0 ||
+                    reactions.thumbsDown > 0 ||
+                    (comment.notes[0].reactions &&
+                        (summaryIds.has(comment.id) || summaryIds.has(comment.notes[0].id)))
+                );
             })
             .map((comment) => ({
                 reactions: comment.notes[0].reactions || {
@@ -5917,6 +5967,177 @@ export class GitlabService implements Omit<
             });
             return undefined;
         }
+    }
+
+    /**
+     * The Runtime archive (code-management.interface.ts): GitLab's tar.gz of
+     * one commit, `GET /projects/:id/repository/archive.tar.gz?sha=`, by the
+     * numeric project id the repository listing stores, so a renamed or moved
+     * project is still the one the ticket names. The credential goes in a
+     * header only (never the URL) and only to the connection's own server: a
+     * self-managed host through the guard every org-typed Git server goes
+     * through. A redirect is not followed, so a PRIVATE-TOKEN header never
+     * reaches another host. A status other than 200 comes back without a body.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const projectId = String(params.repository?.id ?? '');
+        if (
+            !/^[1-9]\d{0,19}$/.test(projectId) ||
+            !COMMIT_SHA_PATTERN.test(params.sha)
+        ) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs the numeric GitLab project id and a full commit SHA',
+            );
+        }
+        const gitlabAuthDetail = await this.getAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const { apiBase, apiHost, selfManaged } =
+            this.sourceApiOf(gitlabAuthDetail);
+        const headers = this.sourceAuthHeaders(gitlabAuthDetail);
+        const send: typeof fetch = selfManaged
+            ? integrationGuardedFetch(undefined, 'Git server')
+            : fetch;
+        const response = await send(
+            `${apiBase}/projects/${projectId}/repository/archive.tar.gz?sha=${params.sha}`,
+            { headers, redirect: 'manual', signal: params.signal },
+        );
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            contentLength:
+                Number.isSafeInteger(length) && length > 0 ? length : undefined,
+            format: 'tar.gz',
+            apiHost,
+        };
+    }
+
+    /**
+     * The API host streamRepositoryArchive downloads from, read from the
+     * stored connection only (GitLab is not called): gitlab.com, or the
+     * self-managed host the org connected.
+     */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const gitlabAuthDetail = await this.getAuthDetails(
+            organizationAndTeamData,
+        );
+        // Throws unsupported_auth for a connection without a credential.
+        this.sourceAuthHeaders(gitlabAuthDetail);
+        return this.sourceApiOf(gitlabAuthDetail).apiHost;
+    }
+
+    private sourceApiOf(gitlabAuthDetail: GitlabAuthDetail | undefined): {
+        apiBase: string;
+        apiHost: string;
+        selfManaged: boolean;
+    } {
+        const webBase = this.getGitlabWebBaseUrl(gitlabAuthDetail?.host);
+        const apiHost = new URL(webBase).host.toLowerCase();
+        return {
+            apiBase: `${webBase}/api/v4`,
+            apiHost,
+            selfManaged: apiHost !== 'gitlab.com',
+        };
+    }
+
+    /** PAT: `PRIVATE-TOKEN` (stored encrypted); OAuth: `Authorization: Bearer` (stored raw, as instanceGitlabApi reads it). */
+    private sourceAuthHeaders(
+        gitlabAuthDetail: GitlabAuthDetail | undefined,
+    ): Record<string, string> {
+        if (gitlabAuthDetail?.accessToken) {
+            if (gitlabAuthDetail.authMode === AuthMode.TOKEN) {
+                return {
+                    'PRIVATE-TOKEN': decrypt(gitlabAuthDetail.accessToken),
+                };
+            }
+            if (gitlabAuthDetail.authMode === AuthMode.OAUTH) {
+                return {
+                    Authorization: `Bearer ${gitlabAuthDetail.accessToken}`,
+                };
+            }
+        }
+        throw new RepositoryDownloadTokenError(
+            'unsupported_auth',
+            'A source archive needs a GitLab OAuth connection or a GitLab personal access token',
+        );
+    }
+
+    /**
+     * The default branch and the SHA at its head, straight from the API (no
+     * cache: the Runtime setup boots exactly this commit). Null on 404 or an
+     * empty project.
+     */
+    async getDefaultBranchHead(params: {
+        branch?: string;
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const gitlabAPI = this.instanceGitlabApi(
+            await this.getAuthDetails(params.organizationAndTeamData),
+        );
+        try {
+            const branch = params.branch ?? (await gitlabAPI.Projects.show(params.repository.id))?.default_branch;
+            if (!branch) return null;
+            const head = await gitlabAPI.Branches.show(
+                params.repository.id,
+                branch,
+            );
+            const sha = head?.commit?.id;
+            return typeof sha === 'string' && sha ? { branch, sha } : null;
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) return null;
+            throw error;
+        }
+    }
+
+    /** One file at an exact commit (no fallback to another ref). Null on 404. */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const gitlabAPI = this.instanceGitlabApi(
+            await this.getAuthDetails(params.organizationAndTeamData),
+        );
+        let file: { size?: unknown; encoding?: unknown; content?: unknown };
+        try {
+            file = await gitlabAPI.RepositoryFiles.show(
+                params.repository.id,
+                params.path,
+                params.ref,
+            );
+        } catch (error) {
+            if (providerErrorStatus(error) === 404) return null;
+            throw error;
+        }
+        if (!file) return null;
+        if (typeof file.size === 'number' && file.size > params.maxBytes) {
+            throw new Error(
+                `${params.path} is ${file.size} bytes, more than ${params.maxBytes}`,
+            );
+        }
+        const text = Buffer.from(
+            String(file.content ?? ''),
+            file.encoding === 'base64' ? 'base64' : 'utf8',
+        ).toString('utf8');
+        if (Buffer.byteLength(text) > params.maxBytes) {
+            throw new Error(
+                `${params.path} is larger than ${params.maxBytes} bytes`,
+            );
+        }
+        return text;
     }
 
     async diagnoseRepositoryAccess(params: {

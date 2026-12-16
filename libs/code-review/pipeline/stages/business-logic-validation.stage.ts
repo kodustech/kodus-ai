@@ -63,6 +63,8 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     // The whole check, when the service can't say: the judge's 5 min, then
     // the gap checks. Beside the review, a long limit costs little.
     private static readonly DEFAULT_TIMEOUT_MS = 600_000;
+    /** How long past its limit the review waits for a validation to publish. */
+    private static readonly SETTLE_GRACE_MS = 5 * 60_000;
     constructor(
         private readonly businessValidationService: BusinessValidationService,
         private readonly publisher: BusinessLogicPublisher,
@@ -87,7 +89,9 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             return this.skipped(context, skip.reason, skip.message);
         }
 
-        const id = this.pending.add(this.validateAndPublish(context));
+        const id = this.pending.add((gaveUp) =>
+            this.validateAndPublish(context, gaveUp),
+        );
         return this.updateContext(context, (draft) => {
             draft.businessLogicPendingId = id;
             draft.businessLogicOutcome = {
@@ -108,7 +112,13 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         if (!id) {
             return context;
         }
-        const settled: SettledValidation = (await this.pending.take(id)) ?? {
+        const settled: SettledValidation = (await this.pending.take(id, {
+            // The validation's own limit covers the judge; this also bounds
+            // the diff read and the publish, which run outside it.
+            waitAtMostMs:
+                this.timeLimitMs() +
+                BusinessLogicValidationStage.SETTLE_GRACE_MS,
+        })) ?? {
             failed: new Error(
                 'The business logic validation this review started was not found',
             ),
@@ -145,6 +155,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
     /** Validates the PR and puts the outcome on it. Never throws: a failure is returned. */
     private async validateAndPublish(
         context: CodeReviewPipelineContext,
+        gaveUp?: AbortSignal,
     ): Promise<SettledValidation> {
         const explicitRun = context.origin === 'command-force';
         const settings = this.settingsOf(context);
@@ -152,6 +163,9 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         // Stops the tracker reads, the judge and the gap checks when the
         // stage gives up, so a timeout ends the spend too.
         const stop = new AbortController();
+        // The review stopped waiting: end the spend, and publish nothing it
+        // no longer reads (a newer re-check may already be on the PR).
+        gaveUp?.addEventListener('abort', () => stop.abort(), { once: true });
         try {
             const request = {
                 door: explicitRun ? ('force' as const) : ('auto' as const),
@@ -185,6 +199,13 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
                 ),
                 stop,
             );
+            if (gaveUp?.aborted) {
+                return {
+                    failed: new Error(
+                        'The review stopped waiting for the business logic validation, so its result was not published',
+                    ),
+                };
+            }
             const published = await this.publisher.publish({
                 request,
                 result,
@@ -434,6 +455,13 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
         });
     }
 
+    private timeLimitMs(): number {
+        return (
+            this.businessValidationService.timeLimitMs?.() ??
+            BusinessLogicValidationStage.DEFAULT_TIMEOUT_MS
+        );
+    }
+
     private async withTimeout<T>(
         promise: Promise<T>,
         stop: AbortController,
@@ -443,7 +471,7 @@ export class BusinessLogicValidationStage extends BasePipelineStage<CodeReviewPi
             timer = setTimeout(() => {
                 stop.abort();
                 reject(new Error('BusinessLogicValidation timeout'));
-            }, this.businessValidationService.timeLimitMs?.() ?? BusinessLogicValidationStage.DEFAULT_TIMEOUT_MS);
+            }, this.timeLimitMs());
         });
         try {
             return await Promise.race([promise, timeout]);

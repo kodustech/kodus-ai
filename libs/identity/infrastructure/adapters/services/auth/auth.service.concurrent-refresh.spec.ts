@@ -13,7 +13,7 @@ jest.mock('@libs/core/log/logger', () => ({
 }));
 
 /**
- * Two refreshes of the same token in the same second sign the same JWT (no
+ * Refresh tokens issued before they carried a jti could sign the same JWT (no
  * jti, iat in seconds), so the second INSERT hits the unique constraint on
  * "refreshToken" for a token that is already stored.
  */

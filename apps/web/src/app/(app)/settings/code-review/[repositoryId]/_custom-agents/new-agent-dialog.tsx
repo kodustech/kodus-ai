@@ -23,6 +23,7 @@ import { useResolveCustomAgent } from "@services/custom-agents/hooks";
 import type {
     CustomAgent,
     KnowledgeCandidate,
+    KnowledgeItem,
 } from "@services/custom-agents/types";
 import { FolderGit2Icon } from "lucide-react";
 import { cn } from "src/core/utils/components";
@@ -77,7 +78,7 @@ export const NewAgentDialog = ({
 
     const create = async (
         agent: CustomAgent,
-        link?: { path: string; kind: "skill" | "doc" },
+        link?: Pick<KnowledgeItem, "path" | "kind" | "repository" | "ref">,
     ) => {
         setSaving(true);
         try {

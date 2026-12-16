@@ -99,6 +99,7 @@ const buildUseCase = (
         },
         automationExecutionService: {
             findPullRequestExecutionsByOrganizationAndTeam: findExecutions,
+            findStandingApprovalDecisions: jest.fn().mockResolvedValue([]),
         },
         pullRequestsService: {
             findManyByNumbersAndRepositoryIds: jest.fn(

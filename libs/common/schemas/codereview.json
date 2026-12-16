@@ -237,6 +237,8 @@
             "maxLength": 4000,
             "description": "Team-specific guidance for assessing approval risk."
         },
+        "humanReviewLabelEnabled": { "type": "boolean" },
+        "humanReviewLabelName": { "type": "string", "minLength": 1, "maxLength": 50, "pattern": "^\\S(?:[^\\r\\n]*\\S)?$" },
         "approvalSensitivePaths": {
             "type": "array",
             "maxItems": 100,

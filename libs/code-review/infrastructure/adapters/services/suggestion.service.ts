@@ -27,7 +27,10 @@ import {
     IPullRequestsService,
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
-import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
+import {
+    DeliveryStatus,
+    isDeliveredForMeasurement,
+} from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import { PriorityStatus } from '@libs/platformData/domain/pullRequests/enums/priorityStatus.enum';
 import {
@@ -41,8 +44,10 @@ import {
     suggestionLocations,
     type SuggestionLocation,
 } from '@libs/code-review/infrastructure/agents/engine/suggestion-locations';
+import { narrowPatchToLines } from './implementation-check-patches';
 import {
     countByReason,
+    IMPLEMENTATION_CHECK_VERSION,
     ImplementationCheckRecord,
     type ImplementationUnmeasuredReason,
     normalizeImplementationStatus,
@@ -132,7 +137,7 @@ export class SuggestionService implements ISuggestionService {
         const candidates = savedSuggestions.filter(
             (s) =>
                 s.id &&
-                s.deliveryStatus === DeliveryStatus.SENT &&
+                isDeliveredForMeasurement(s.deliveryStatus) &&
                 normalizeImplementationStatus(s.implementationStatus) !==
                     ImplementationStatus.IMPLEMENTED,
         );
@@ -309,24 +314,43 @@ export class SuggestionService implements ISuggestionService {
                 asked: asks.map((ask) => ask.asked),
             }));
 
-            const files = requests.filter(({ file, asked }) => {
-                const prompt = prompt_checkSuggestionImplementation({
-                    file,
-                    suggestions: asked,
-                });
-                // Counted at its worst: 3 characters a token let a dense
-                // patch (an SVG, a fixture: ~1.2 a token) through at less
-                // than half its size (#2233).
-                if (
-                    estimateTextTokens(prompt, { worstCase: true }) <=
-                    maxPromptTokens
-                ) {
-                    return true;
+            // Counted at its worst: 3 characters a token let a dense patch
+            // (an SVG, a fixture: ~1.2 a token) through at less than half
+            // its size (#2233).
+            const fits = (
+                file: { filename: string; patch: string },
+                asked: ImplementationCheckSuggestion[],
+            ) =>
+                estimateTextTokens(
+                    prompt_checkSuggestionImplementation({
+                        file,
+                        suggestions: asked,
+                    }),
+                    { worstCase: true },
+                ) <= maxPromptTokens;
+
+            const files = requests.flatMap(({ file, asked }) => {
+                if (fits(file, asked))
+                    return [{ file, asked, narrowed: false }];
+                // Too big whole: the hunks near the lines the suggestions
+                // were left on still say what the push did about them.
+                const near = narrowPatchToLines(
+                    file.patch,
+                    asked
+                        .filter((a) => a.relevantLinesStart)
+                        .map((a) => ({
+                            start: a.relevantLinesStart,
+                            end: a.relevantLinesEnd,
+                        })),
+                );
+                const narrowed = near && { ...file, patch: near };
+                if (narrowed && fits(narrowed, asked)) {
+                    return [{ file: narrowed, asked, narrowed: true }];
                 }
                 for (const { id } of asked) {
                     answers.set(id, { reason: 'diff_too_large' });
                 }
-                return false;
+                return [];
             });
 
             const limit = pLimit(IMPLEMENTATION_CHECK_CONCURRENCY);
@@ -348,10 +372,23 @@ export class SuggestionService implements ISuggestionService {
                 const {
                     file: { filename },
                     asked,
+                    narrowed,
                 } = files[i];
                 if (outcome.status === 'fulfilled') {
                     for (const { id, status } of outcome.value.verdicts) {
-                        answers.set(id, { status });
+                        // A cut patch shows the hunks near the lines the
+                        // suggestion was left on, which earlier pushes may
+                        // have moved: a fix it shows counts, a fix it does
+                        // not show may lie in the hunks it left out.
+                        const seen =
+                            normalizeImplementationStatus(status) !==
+                            ImplementationStatus.NOT_IMPLEMENTED;
+                        answers.set(
+                            id,
+                            narrowed && !seen
+                                ? { reason: 'diff_too_large' }
+                                : { status },
+                        );
                     }
                     for (const { id, reason } of outcome.value.unmeasured) {
                         answers.set(id, { reason });
@@ -507,6 +544,7 @@ export class SuggestionService implements ISuggestionService {
                                 group.id,
                                 recordFields({
                                     checkedAt,
+                                    version: IMPLEMENTATION_CHECK_VERSION,
                                     outcome: 'unmeasured',
                                     reason: group.reason,
                                 }),
@@ -516,6 +554,7 @@ export class SuggestionService implements ISuggestionService {
                         groupVerdicts.push({ id: group.id, status });
                         const record = recordFields({
                             checkedAt,
+                            version: IMPLEMENTATION_CHECK_VERSION,
                             outcome: 'decided',
                             verdict: status,
                         });
@@ -575,6 +614,7 @@ export class SuggestionService implements ISuggestionService {
                 writes(async () => {
                     const record: ImplementationCheckRecord = {
                         checkedAt,
+                        version: IMPLEMENTATION_CHECK_VERSION,
                         outcome: 'decided',
                         verdict: status,
                     };
@@ -613,6 +653,7 @@ export class SuggestionService implements ISuggestionService {
                     return write(id, {
                         implementationCheck: {
                             checkedAt,
+                            version: IMPLEMENTATION_CHECK_VERSION,
                             outcome: 'unmeasured',
                             reason,
                             ...(last ? { verdict: last } : {}),

@@ -40,6 +40,59 @@ describe('GithubController push filtering', () => {
         controller = new GithubController({ execute: enqueue } as any);
     });
 
+    it('enqueues only submitted approvals matching the PR head', async () => {
+        const sha = 'a'.repeat(40);
+        for (const [action, state, commit_id] of [
+            ['submitted', 'approved', sha],
+            ['dismissed', 'approved', sha],
+            ['submitted', 'changes_requested', sha],
+            ['submitted', 'approved', 'b'.repeat(40)],
+        ]) {
+            controller.handleWebhook({
+                headers: { 'x-github-event': 'pull_request_review' },
+                body: {
+                    action,
+                    repository: { id: 42 },
+                    pull_request: { head: { sha } },
+                    review: { state, commit_id },
+                },
+            } as any, makeRes());
+        }
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ event: 'pull_request_review' }));
+    });
+
+    it('only enqueues named branches selected by an environment', async () => {
+        const query = jest
+            .fn()
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([{ found: 1 }]);
+        controller = new GithubController({ execute: enqueue } as any, {
+            query,
+        });
+        const payload = {
+            ref: 'refs/heads/bench/workspace-config',
+            after: 'a'.repeat(40),
+            repository: {
+                id: 123,
+                full_name: 'org/infra',
+                default_branch: 'main',
+            },
+        };
+        await send(payload);
+        expect(query).toHaveBeenCalledWith(expect.any(String), [
+            '123',
+            'org/infra',
+            'bench/workspace-config',
+        ]);
+        expect(enqueue).not.toHaveBeenCalled();
+        await send(payload);
+        expect(enqueue).toHaveBeenCalledTimes(1);
+        await send({ ...payload, deleted: true });
+        expect(query).toHaveBeenCalledTimes(2);
+    });
+
     it('enqueues a push that creates a merge queue branch', async () => {
         const payload = { ref: queueRef, created: true, deleted: false };
 
@@ -53,8 +106,33 @@ describe('GithubController push filtering', () => {
         });
     });
 
+    it('enqueues a push to the default branch, for the Runtime', async () => {
+        const payload = {
+            ref: 'refs/heads/main',
+            after: 'a'.repeat(40),
+            repository: { id: 1, default_branch: 'main', fork: false },
+        };
+
+        const res = await send(payload);
+
+        expect(res.send).toHaveBeenCalledWith('Webhook received');
+        expect(enqueue).toHaveBeenCalledWith({
+            platformType: PlatformType.GITHUB,
+            event: 'push',
+            payload,
+        });
+    });
+
     it.each([
         ['an ordinary branch push', { ref: 'refs/heads/main' }],
+        [
+            'a push to another branch',
+            {
+                ref: 'refs/heads/feature',
+                after: 'a'.repeat(40),
+                repository: { default_branch: 'main' },
+            },
+        ],
         ['a merge queue branch deletion', { ref: queueRef, deleted: true }],
     ])('does not enqueue %s', async (_label, payload) => {
         const res = await send(payload);

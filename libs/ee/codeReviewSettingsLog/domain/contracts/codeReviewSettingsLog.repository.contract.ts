@@ -13,4 +13,11 @@ export interface ICodeReviewSettingsLogRepository {
     find(
         filter?: Partial<ICodeReviewSettingsLog>,
     ): Promise<CodeReviewSettingsLogEntity[]>;
+
+    /** The organization's entries created in [from, to], oldest first. */
+    findByOrganizationInRange(
+        organizationId: string,
+        from: Date,
+        to: Date,
+    ): Promise<CodeReviewSettingsLogEntity[]>;
 }

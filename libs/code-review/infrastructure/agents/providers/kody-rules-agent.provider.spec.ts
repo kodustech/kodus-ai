@@ -711,11 +711,9 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         },
     );
 
-    // Issue #1313 Fase 1b: this execute() override bypasses super.execute
-    // (see class docstring), so the base provider's loopParams-forwarding
-    // pattern for previousDecisions never applies here — this is the ONLY
-    // place that can thread it into the sharded judge.
-    it('forwards input.previousDecisions to judgeKodyRulesSharded (issue #1313)', async () => {
+    // The repeat check at the end of the review owns repeats and reversals
+    // against the whole history; the shards no longer read it.
+    it('does not send prior-round decisions to the sharded judge', async () => {
         const { provider } = makeProvider([{ violations: [] }]);
         const previousDecisions = [
             {
@@ -744,7 +742,7 @@ describe('KodyRulesAgentProvider.execute — sharded end-to-end (#1449)', () => 
         );
         const lastCall =
             mockJudge.mock.calls[mockJudge.mock.calls.length - 1][0];
-        expect(lastCall.previousDecisions).toBe(previousDecisions);
+        expect(lastCall).not.toHaveProperty('previousDecisions');
     });
 
     // #2509: the provider's mechanical-atom filter reads the review unit, not the
@@ -2478,12 +2476,360 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
 
         expect(out.warnings).toHaveLength(1);
         expect(out.warnings![0].kind).toBe('RULE_CONTEXT_UNAVAILABLE');
-        expect(out.warnings![0].reason).toBe('lookup_unavailable');
+        expect(out.warnings![0].reason).toBe('sandbox_unavailable');
         expect(out.warnings![0].contextWindowTokens).toBe(0);
         expect(out.warnings![0].detail).toContain('1 Kody Rule(s)');
         expect(out.warnings![0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );
+    });
+
+    const withDiffOnlyNeighbour = (over: any = {}) =>
+        needyInput({
+            kodyRules: [
+                needyRule(),
+                {
+                    uuid: 'rule-diff-only',
+                    title: 'no any',
+                    rule: 'do not use any',
+                    status: 'active',
+                    severity: 'high',
+                    path: '**/*.ts',
+                },
+            ],
+            ...over,
+        });
+
+    it('says the rule was skipped because the Git host refused the credentials (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: buildRepoLookup(undefined, undefined, {
+                    cause: 'repository_access',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0]).toMatchObject({
+            kind: 'RULE_CONTEXT_UNAVAILABLE',
+            reason: 'repository_access',
+            ruleTitles: ['endpoints keep their symbol usage consistent'],
+        });
+    });
+
+    it("names the cause in Kodus's words, never the lookup's own reason text (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const leaky = {
+            ...workingLookup(),
+            available: false,
+            unavailableReason:
+                "fatal: could not read Username for 'https://jdoe-bot@git.example/acme-corp/billing.git'",
+            unavailableCause: 'repository_access',
+            grep: async () => {
+                throw new Error('unavailable');
+            },
+        };
+
+        const thrown = await provider
+            .execute(needyInput({ repoLookup: leaky }) as any)
+            .then(
+                () => null,
+                (err) => err,
+            );
+        expect(thrown).toBeInstanceOf(AgentDegradedError);
+        const shown = [
+            thrown.message,
+            ...thrown.warnings.map((w: any) => w.detail),
+        ].join('\n');
+        expect(shown).toContain("refused Kodus's credentials");
+        for (const leaked of ['git.example', 'acme-corp', 'jdoe', 'fatal:']) {
+            expect(shown).not.toContain(leaked);
+        }
+    });
+
+    it('says the rule was skipped because reading the repository failed, when the search answered with an error (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            withDiffOnlyNeighbour({
+                repoLookup: workingLookup({
+                    grep: async () => 'Error: rg: regex parse error',
+                }),
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].reason).toBe('lookup_failed');
+    });
+
+    it('judges the rule when the hunk only passes callbacks, with nothing to search (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup();
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,4 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                            '+  useEffect(() => refresh(ids), [ids]);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [needyRule({ path: '**/*.tsx' })],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(grep).not.toHaveBeenCalled();
+        expect(
+            mockRunStructuredReviewCall.mock.calls
+                .map((call) => call[0]?.user as string)
+                .join('\n'),
+        ).toContain('endpoints keep their symbol usage consistent');
+        // Judged, so nothing on the PR; the app records that it was judged
+        // on the diff alone, so a miss can be explained.
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_JUDGED_ON_DIFF',
+                reason: 'no_symbol_to_search',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+            }),
+        ]);
+    });
+
+    it('reports a rule not evaluated on some files though judged on others, with the file count (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                reason: 'lookup_failed',
+                ruleTitles: ['endpoints keep their symbol usage consistent'],
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+        expect(mockRunStructuredReviewCall).toHaveBeenCalled();
+    });
+
+    it('gives no file count to a title two skipped rules share, since one count cannot speak for both (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                ],
+                // Same title: one judged on a.ts and skipped on b.ts, the other
+                // covering only b.ts and so skipped everywhere.
+                kodyRules: [
+                    needyRule(),
+                    needyRule({ uuid: 'rule-b', path: 'src/b.ts' }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(out.warnings).toHaveLength(1);
+        expect(out.warnings![0].ruleSkippedFiles).toBeUndefined();
+        expect(out.warnings![0].detail).not.toMatch(/of \d+ files/);
+    });
+
+    const scopedTo = (extensions: string[]) => ({
+        extensions,
+        sourceHash: 'h',
+        source: 'compiler',
+        inferredAt: new Date(0),
+    });
+
+    it("counts only the files the rule's language scope covers, and searches nothing for the others (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) {}',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                    },
+                    {
+                        filename: 'scripts/settle.py',
+                        patch: '@@ -1,1 +3,2 @@\n+def settle_invoice(order):',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.ts']) }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        expect(grep.mock.calls.map(([pattern]) => pattern)).not.toContain(
+            'settle_invoice',
+        );
+        expect(out.warnings).toEqual([
+            expect.objectContaining({
+                kind: 'RULE_CONTEXT_UNAVAILABLE',
+                ruleSkippedFiles: {
+                    'endpoints keep their symbol usage consistent': {
+                        skipped: 1,
+                        of: 2,
+                        files: ['src/b.ts'],
+                    },
+                },
+            }),
+        ]);
+    });
+
+    it('never records a rule as judged on the diff for files its language scope leaves out (#2947)', async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/invoice-list.tsx',
+                        patch: [
+                            '@@ -10,2 +10,3 @@',
+                            '   const rows = useRows();',
+                            '+  const ids = rows.map((row) => row.id);',
+                        ].join('\n'),
+                    },
+                ],
+                kodyRules: [
+                    needyRule({ path: '**/*', fileScope: scopedTo(['.py']) }),
+                ],
+                repoLookup: workingLookup(),
+            }) as any,
+        );
+
+        expect(out.warnings).toBeUndefined();
+    });
+
+    it("leaves out files where the rule's detector found nothing, so they are neither searched nor counted (#2947)", async () => {
+        const provider = makeBoundaryProvider();
+        mockRunStructuredReviewCall.mockImplementation(async () => ({
+            violations: [],
+        }));
+        const lookup = workingLookup({
+            grep: async (pattern: string) =>
+                pattern.includes('renderInvoice')
+                    ? 'src/c.ts:9: renderInvoice(order)'
+                    : 'Error: rg: regex parse error',
+        });
+        const grep = jest.spyOn(lookup, 'grep');
+
+        const out = await provider.execute(
+            needyInput({
+                changedFiles: [
+                    {
+                        filename: 'src/a.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function renderInvoice(order) { console.log(order); }',
+                        patchWithLinesStr:
+                            '3 +export function renderInvoice(order) { console.log(order); }',
+                    },
+                    {
+                        filename: 'src/b.ts',
+                        patch: '@@ -1,1 +3,2 @@\n+export function chargeCustomer(order) {}',
+                        patchWithLinesStr:
+                            '3 +export function chargeCustomer(order) {}',
+                    },
+                ],
+                kodyRules: [
+                    needyRule({
+                        detector: { type: 'regex', pattern: 'console\\.log' },
+                    }),
+                ],
+                repoLookup: lookup,
+            }) as any,
+        );
+
+        const searched = grep.mock.calls.map(([pattern]) => pattern);
+        expect(searched).toContain('renderInvoice');
+        expect(searched).not.toContain('chargeCustomer');
+        expect(out.warnings).toBeUndefined();
     });
 
     it('emits no warning when every rule was judged', async () => {
@@ -2531,8 +2877,11 @@ describe('KodyRulesAgentProvider — skipping a rule whose context is unavailabl
         expect(thrown.warnings).toHaveLength(1);
         expect(thrown.warnings[0]).toMatchObject({
             kind: 'RULE_CONTEXT_UNAVAILABLE',
-            reason: 'lookup_unavailable',
+            reason: 'sandbox_unavailable',
         });
+        expect(thrown.message).toContain(
+            'no copy of the repository could be prepared',
+        );
         expect(thrown.warnings[0].detail).toContain(
             'endpoints keep their symbol usage consistent',
         );

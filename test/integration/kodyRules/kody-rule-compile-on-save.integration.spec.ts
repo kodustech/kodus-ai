@@ -81,7 +81,13 @@ const gate = resolveMongoTestGate('kodus_test_kodyrules', false);
                 undefined,
                 undefined,
                 undefined,
-                { getCentralizedRepositoryIfEnabled: jest.fn() } as any,
+                {
+                    getCentralizedRepositoryIfEnabled: jest.fn(),
+                    scopeToRepositoryConnection: jest.fn(
+                        async (organizationAndTeamData) =>
+                            organizationAndTeamData,
+                    ),
+                } as any,
                 undefined,
                 compiler,
                 { kodyRuleChanged: jest.fn() } as any,

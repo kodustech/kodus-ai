@@ -76,6 +76,11 @@ export type CodeReviewGlobalConfig = {
     reviewOptions: CodeReviewOptions;
     ignoredTitleKeywords: string[];
     automatedReviewActive: boolean;
+    runtimeEnabled?: boolean;
+    runtimePolicy?: {
+        mode?: "off" | "manual" | "risk" | "automatic";
+        riskUnavailable?: "off" | "manual";
+    };
     reviewMode?: "balanced" | "heavy" | "ultra";
     riskAssessmentActive?: boolean;
     riskCriteria?: RiskCriterion[];
@@ -94,6 +99,8 @@ export type CodeReviewGlobalConfig = {
     approvalRiskActive?: boolean;
     approvalRiskInstructions?: string;
     approvalSensitivePaths?: string[];
+    humanReviewLabelEnabled?: boolean;
+    humanReviewLabelName?: string;
     kodusConfigFileOverridesWebPreferences: boolean;
     isRequestChangesActive: boolean;
     kodyRulesGeneratorEnabled?: boolean;

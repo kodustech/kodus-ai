@@ -1,5 +1,8 @@
 import { SaveCodeReviewFeedbackUseCase } from '../save-feedback.use-case';
-import { ReactionSyncAbortedError } from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
+import {
+    ReactionSyncAbortedError,
+    ReactionSyncDeadlineError,
+} from '@libs/code-review/domain/codeReviewFeedback/errors/reaction-sync-aborted.error';
 import { isRateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
 import { createSampleFeedbackEntity } from './fixtures';
 
@@ -16,7 +19,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     let useCase: SaveCodeReviewFeedbackUseCase;
     let codeReviewFeedbackService: {
         bulkUpsertReactions: jest.Mock;
-        getByOrganizationId: jest.Mock;
+        findReactionCounts: jest.Mock;
     };
     let getReactionsUseCase: {
         execute: jest.Mock;
@@ -46,7 +49,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     beforeEach(() => {
         codeReviewFeedbackService = {
             bulkUpsertReactions: jest.fn().mockResolvedValue(0),
-            getByOrganizationId: jest.fn().mockResolvedValue([]),
+            findReactionCounts: jest.fn().mockResolvedValue([]),
         };
         getReactionsUseCase = {
             execute: jest.fn().mockResolvedValue([]),
@@ -59,55 +62,61 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     });
 
     it('should fetch reactions for the PR range without filtering on prior state', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({ suggestionId: 'suggestion-001' }),
         ]);
 
-        await useCase.execute(payload);
+        await useCase.execute(payload, 240000);
 
         expect(getReactionsUseCase.execute).toHaveBeenCalledWith(
             { organizationId: 'org-001', teamId: 'team-001' },
             [42],
             undefined,
+            240000,
         );
     });
 
     it('should write reactions never stored before', async () => {
         const reaction = collectedReaction();
         getReactionsUseCase.execute.mockResolvedValue([reaction]);
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([]);
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([]);
 
         const result = await useCase.execute(payload);
 
         expect(
             codeReviewFeedbackService.bulkUpsertReactions,
         ).toHaveBeenCalledWith([reaction]);
+        expect(
+            codeReviewFeedbackService.findReactionCounts,
+        ).toHaveBeenCalledWith(payload.organizationId, [reaction.suggestionId]);
         expect(result).toEqual([reaction]);
     });
 
-    it('should refresh a stored reaction whose count moved', async () => {
-        // Stored at 1 thumbs up, provider now reports 4
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
-            createSampleFeedbackEntity({
-                suggestionId: 'suggestion-001',
-                reactions: { thumbsUp: 1, thumbsDown: 0 },
-            }),
-        ]);
-        const refreshed = collectedReaction({
-            reactions: { thumbsUp: 4, thumbsDown: 0 },
-        });
-        getReactionsUseCase.execute.mockResolvedValue([refreshed]);
+    it.each([0, 4])(
+        'refreshes a stored reaction when the count moves to %i',
+        async (thumbsUp) => {
+            codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
+                createSampleFeedbackEntity({
+                    suggestionId: 'suggestion-001',
+                    reactions: { thumbsUp: 1, thumbsDown: 0 },
+                }),
+            ]);
+            const refreshed = collectedReaction({
+                reactions: { thumbsUp, thumbsDown: 0 },
+            });
+            getReactionsUseCase.execute.mockResolvedValue([refreshed]);
 
-        const result = await useCase.execute(payload);
+            const result = await useCase.execute(payload);
 
-        expect(
-            codeReviewFeedbackService.bulkUpsertReactions,
-        ).toHaveBeenCalledWith([refreshed]);
-        expect(result).toEqual([refreshed]);
-    });
+            expect(
+                codeReviewFeedbackService.bulkUpsertReactions,
+            ).toHaveBeenCalledWith([refreshed]);
+            expect(result).toEqual([refreshed]);
+        },
+    );
 
     it('should not write when the stored count already matches', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({
                 suggestionId: 'suggestion-001',
                 reactions: { thumbsUp: 1, thumbsDown: 0 },
@@ -128,7 +137,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
     });
 
     it('should write only the entries that changed', async () => {
-        codeReviewFeedbackService.getByOrganizationId.mockResolvedValue([
+        codeReviewFeedbackService.findReactionCounts.mockResolvedValue([
             createSampleFeedbackEntity({
                 suggestionId: 'suggestion-001',
                 reactions: { thumbsUp: 1, thumbsDown: 0 },
@@ -188,6 +197,16 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
         );
     });
 
+    it('persists completed votes and rethrows a deadline for the queue to retry', async () => {
+        const partial = collectedReaction();
+        const error = new ReactionSyncDeadlineError([partial]);
+        getReactionsUseCase.execute.mockRejectedValue(error);
+        await expect(useCase.execute(payload)).rejects.toBe(error);
+        expect(
+            codeReviewFeedbackService.bulkUpsertReactions.mock.calls,
+        ).toStrictEqual([[[partial]]]);
+    });
+
     describe('when the run is aborted by a provider rate limit', () => {
         const abortedError = (partialReactions: any[]) =>
             new ReactionSyncAbortedError({
@@ -225,9 +244,9 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
         });
 
         it('should keep the abort classification when persisting the partials fails', async () => {
-            getReactionsUseCase.execute.mockRejectedValue(
-                abortedError([collectedReaction()]),
-            );
+            const abort = abortedError([collectedReaction()]);
+            abort.unreadRefs = [{ repositoryId: 'repo', number: 42 }];
+            getReactionsUseCase.execute.mockRejectedValue(abort);
             codeReviewFeedbackService.bulkUpsertReactions.mockRejectedValue(
                 new Error('Database write failed'),
             );
@@ -238,6 +257,7 @@ describe('SaveCodeReviewFeedbackUseCase', () => {
             // backoff curve — that would retry into an exhausted bucket
             expect(error).toBeInstanceOf(ReactionSyncAbortedError);
             expect(isRateLimitError(error)).toBe(true);
+            expect(error.unreadRefs).toStrictEqual([]);
         });
 
         it('should keep the rate-limit classification so the consumer reschedules', async () => {

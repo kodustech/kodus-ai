@@ -343,13 +343,11 @@ describe('GenerateKodyRulesUseCase', () => {
                         // Truthy BYOK → model policy resolves to "generate with
                         // BYOK", so these tests exercise the persistence flow.
                         // v2-native: the model policy now asks the service for
-                        // the codeReview carrier directly.
-                        resolveTaskSlot: jest
-                            .fn()
-                            .mockResolvedValue({
-                                provider: 'anthropic',
-                                model: 'test-model',
-                            }),
+                        // the ruleGeneration carrier directly.
+                        resolveTaskSlot: jest.fn().mockResolvedValue({
+                            provider: 'anthropic',
+                            model: 'test-model',
+                        }),
                         getSubscriptionStatus: jest
                             .fn()
                             .mockResolvedValue('trial'),
@@ -454,6 +452,28 @@ describe('GenerateKodyRulesUseCase', () => {
             }),
             'org-1',
             expect.anything(),
+        );
+    });
+
+    it('logs the model learning resolved to, under the ruleGeneration task', async () => {
+        const logger = (useCase as any).logger;
+
+        await useCase
+            .execute({ teamId: 'team-1', days: 7 } as any, 'org-1')
+            .catch(() => undefined);
+
+        expect(logger.log).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: 'Kody Rules learning model resolved',
+                metadata: expect.objectContaining({
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                    task: 'ruleGeneration',
+                    source: 'byok',
+                    provider: 'anthropic',
+                    model: 'test-model',
+                }),
+            }),
         );
     });
 

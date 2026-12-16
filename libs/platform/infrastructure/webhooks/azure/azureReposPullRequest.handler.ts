@@ -15,7 +15,23 @@ import {
     parseReviewDirective,
     requestedReviewModeOf,
     parseCustomAgentCommand,
+    isRuntimeAllCommand,
+    isRuntimeCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
+import {
+    RUNTIME_PULL_REQUEST_GATE_TOKEN,
+    type RuntimePullRequestGate,
+} from '@libs/runtime-publish/domain/pull-request-observation-gate';
+import {
+    RuntimeWebhookEvents,
+    type RuntimePullRequestEvent,
+} from '../runtime-webhook-events';
+import {
+    azureDefaultBranchPushOf,
+    azureRuntimeCommentId,
+    azureRuntimePullRequestEvent,
+    isAzureRuntimeCommandComment,
+} from './azure-runtime-events';
 import { isNewThreadReply } from '@libs/common/utils/codeManagement/threadReply';
 import { getMappedPlatform } from '@libs/common/utils/webhooks';
 import { CacheService } from '@libs/core/cache/cache.service';
@@ -64,6 +80,11 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
         private readonly outboxRepository: IOutboxMessageRepository,
         @Optional()
         private readonly enqueueAstGraphUpdateOnMergedUseCase?: EnqueueAstGraphUpdateOnMergedUseCase,
+        // Provided only where Kody Runtime is on (RuntimePullRequestGateModule);
+        // without it nothing is written for the Runtime.
+        @Optional()
+        @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
+        private readonly runtimeGate?: RuntimePullRequestGate,
     ) {}
 
     /**
@@ -74,6 +95,15 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
     public canHandle(params: IWebhookEventParams): boolean {
         if (params.platformType !== PlatformType.AZURE_REPOS) {
             return false;
+        }
+
+        // A push matters only to the Runtime: its default branch sets an
+        // environment up again (R6).
+        if (params.event === 'git.push') {
+            return (
+                !!this.runtimeGate &&
+                azureDefaultBranchPushOf(params.payload) !== null
+            );
         }
 
         const supportedEvents = [
@@ -118,6 +148,9 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
                 break;
             case 'ms.vss-code.git-pullrequest-comment-event':
                 await this.handleComment(params);
+                break;
+            case 'git.push':
+                await this.recordDefaultBranchPushForRuntime(params);
                 break;
             default:
                 this.logger.warn({
@@ -185,11 +218,25 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
                         params,
                         context,
                     );
+                    // Read before the save below overwrites the stored PR.
+                    const runtimeEvent = await this.runtimeEventOf(
+                        params,
+                        context,
+                    );
                     await this.savePullRequestUseCase.execute({
                         ...params,
                         organizationAndTeamData:
                             context?.organizationAndTeamData,
                     });
+                    if (runtimeEvent) {
+                        await this.recordPullRequestEventForRuntime({
+                            organizationAndTeamData:
+                                context.organizationAndTeamData,
+                            event: runtimeEvent,
+                            pullRequest: payload?.resource,
+                            correlationId: params.correlationId,
+                        });
+                    }
 
                     if (shouldTrigger) {
                         if (
@@ -533,6 +580,37 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
                 return;
             }
 
+            // `@kody runtime` goes to the Runtime trigger, not to a review or
+            // the chat, on a repository in a Runtime environment: only a new,
+            // unedited comment by a person asks. Anywhere else it stays a chat
+            // mention, as before the Runtime.
+            const runtimeCtx = isRuntimeCommand(comment.body)
+                ? await this.runtime.commandContext(String(repository.id ?? ''))
+                : undefined;
+            if (runtimeCtx) {
+                if (
+                    isAzureRuntimeCommandComment(payload) &&
+                    !(await this.isKodyComment(payload, runtimeCtx))
+                ) {
+                    const author = payload?.resource?.comment?.author;
+                    await this.recordPullRequestEventForRuntime({
+                        organizationAndTeamData: runtimeCtx,
+                        event: 'comment',
+                        pullRequest: payload?.resource?.pullRequest,
+                        commenter: {
+                            id: author?.id ? String(author.id) : undefined,
+                            login: author?.uniqueName || author?.displayName,
+                        },
+                        commentId: azureRuntimeCommentId(payload),
+                        ...(isRuntimeAllCommand(comment.body)
+                            ? { flows: true as const }
+                            : {}),
+                        correlationId: params.correlationId,
+                    });
+                }
+                return;
+            }
+
             // `@kody -v <agent>` reviews the PR again with that custom agent only.
 
             const customAgentSlug = parseCustomAgentCommand(comment.body);
@@ -633,6 +711,116 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
             });
             throw error;
         }
+    }
+
+    /** The Runtime's outbox writes (runtime-webhook-events.ts), shared by every platform's handler. */
+    private get runtime(): RuntimeWebhookEvents {
+        this.runtimeEvents ??= new RuntimeWebhookEvents({
+            gate: this.runtimeGate,
+            outbox: this.outboxRepository,
+            context: this.webhookContextService,
+            platform: PlatformType.AZURE_REPOS,
+        });
+        return this.runtimeEvents;
+    }
+
+    private runtimeEvents?: RuntimeWebhookEvents;
+
+    /** The Runtime event a PR webhook is, judged against the PR as stored before this webhook. */
+    private async runtimeEventOf(
+        params: IWebhookEventParams,
+        context: any,
+    ): Promise<RuntimePullRequestEvent | null> {
+        if (!this.runtime.enabled) return null;
+        const resource = params.payload?.resource;
+        let stored: any = null;
+        if (params.event === 'git.pullrequest.updated') {
+            stored = await this.pullRequestsService
+                .findByNumberAndRepositoryName(
+                    resource?.pullRequestId,
+                    resource?.repository?.name,
+                    context?.organizationAndTeamData,
+                )
+                .catch(() => null);
+        }
+        return azureRuntimePullRequestEvent(params.event, resource, stored);
+    }
+
+    /**
+     * Kody's own comment never asks for a Run. Azure has no bot flag: the
+     * connection's identity (the PAT's user) is Kody. Best effort; the
+     * trigger checks the commenter's access again.
+     */
+    private async isKodyComment(
+        payload: any,
+        organizationAndTeamData: { organizationId?: string; teamId?: string },
+    ): Promise<boolean> {
+        const authorId = payload?.resource?.comment?.author?.id;
+        if (!authorId) return false;
+        const me = await this.codeManagement
+            .getCurrentUser(
+                { organizationAndTeamData: organizationAndTeamData as any },
+                PlatformType.AZURE_REPOS,
+            )
+            .catch(() => null);
+        return !!me?.id && String(me.id) === String(authorId);
+    }
+
+    /** A push to the repository's default branch, for the Runtime (R6). */
+    private async recordDefaultBranchPushForRuntime(
+        params: IWebhookEventParams,
+    ): Promise<void> {
+        const push = azureDefaultBranchPushOf(params.payload);
+        if (!this.runtime.enabled || !push) return;
+        await this.runtime.recordDefaultBranchPush({
+            platform: PlatformType.AZURE_REPOS,
+            repository: { id: push.repositoryId, name: push.repositoryName },
+            branch: push.branch,
+            headSha: push.headSha,
+            correlationId: params.correlationId,
+        });
+    }
+
+    private async recordPullRequestEventForRuntime(input: {
+        organizationAndTeamData: { organizationId?: string; teamId?: string };
+        event: RuntimePullRequestEvent;
+        /** The webhook's PR resource (`resource`, or `resource.pullRequest` on a comment). */
+        pullRequest: any;
+        commenter?: { id?: string; login?: string };
+        commentId?: string;
+        flows?: true;
+        correlationId?: string;
+    }): Promise<void> {
+        const pr = input.pullRequest;
+        await this.runtime.recordPullRequestEvent({
+            organizationAndTeamData: input.organizationAndTeamData,
+            repository: {
+                id: String(pr?.repository?.id ?? ''),
+                name: pr?.repository?.name,
+                fullName: pr?.repository?.name,
+            },
+            prNumber: Number(pr?.pullRequestId),
+            event: input.event,
+            headSha: pr?.lastMergeSourceCommit?.commitId,
+            ...(typeof pr?.isDraft === 'boolean' ? { draft: pr.isDraft } : {}),
+            labels: (Array.isArray(pr?.labels) ? pr.labels : []).map(
+                (l: { name?: unknown }) => l?.name as string,
+            ),
+            ...(pr?.createdBy
+                ? {
+                      author: {
+                          login:
+                              pr.createdBy.uniqueName || pr.createdBy.displayName,
+                          // Azure's IdentityRef carries no bot flag.
+                          isBot: false,
+                      },
+                  }
+                : {}),
+            commenter: input.commenter,
+            commentId: input.commentId,
+            flows: input.flows,
+            correlationId: input.correlationId,
+        });
     }
 
     /**

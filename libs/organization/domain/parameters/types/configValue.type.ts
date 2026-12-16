@@ -118,11 +118,28 @@ export type CentralizedConfigParameter = {
     managedGlobalConfig?: boolean;
 };
 
+/**
+ * The workspace plan held after the Git connection holding it was reset.
+ * Billing keeps naming that connection, so the others keep their own plan,
+ * until the plan is handed over or the reservation runs out.
+ */
+export type GitConnectionPlanReservation = {
+    /** The reset connection billing still names as primary. */
+    connectionId: string;
+    /** The connections left at the reset; any other is one added since. */
+    remainingConnectionIds: string[];
+    /** A remaining connection chosen to take the plan; absent: the next one added. */
+    handTo?: string;
+    reservedAt: string;
+    expiresAt: string;
+};
+
 interface KnownConfigs {
     [ParametersKey.CODE_REVIEW_CONFIG]: CodeReviewParameter;
     [ParametersKey.LANGUAGE_CONFIG]: LanguageValue;
     [ParametersKey.PLATFORM_CONFIGS]: PlatformConfigValue;
     [ParametersKey.CENTRALIZED_CONFIG]: CentralizedConfigParameter;
+    [ParametersKey.GIT_CONNECTION_PLAN_RESERVATION]: GitConnectionPlanReservation;
 }
 
 export type ConfigValueMap = {

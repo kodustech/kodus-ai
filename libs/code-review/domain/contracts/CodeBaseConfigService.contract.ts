@@ -34,6 +34,12 @@ export interface ICodeBaseConfigService {
         preliminaryFiles?: Pick<FileChange, 'filename'>[],
     ): Promise<CodeReviewConfigWithoutLLMProvider>;
 
+    getApprovalLabelConfig(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        files: Pick<FileChange, 'filename'>[],
+    ): Promise<CodeReviewConfigWithoutLLMProvider>;
+
     getSimpleConfig(
         organizationAndTeamData: OrganizationAndTeamData,
         params: {
