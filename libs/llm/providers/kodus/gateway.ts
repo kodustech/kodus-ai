@@ -238,11 +238,12 @@ export function gatewayFetch(
             };
             if (cooling()) continue;
             let probe: Probe | undefined;
+            let deadline: ReturnType<typeof setTimeout> | undefined;
             const current = () => !probe || probes.get(route) === probe;
             const fail = (reason: AlertReason) => {
                 if (current()) failed(route, reason);
             };
-            const signal = init.signal ?? undefined;
+            let signal = init.signal ?? undefined;
             signal?.throwIfAborted();
             const streamed = deferred<Response>();
             const limited = runWithKodusPlatformLimiter(
@@ -272,11 +273,23 @@ export function gatewayFetch(
                     if ((circuits.get(route)?.failures ?? 0) >= 5) {
                         probe = { expires: Date.now() + PROBE_LEASE_MS };
                         probes.set(route, probe);
+                        const controller = new AbortController();
+                        signal = signal
+                            ? AbortSignal.any([signal, controller.signal])
+                            : controller.signal;
+                        deadline = setTimeout(() => {
+                            if (current()) probes.delete(route);
+                            controller.abort(
+                                new KodusRouteUnavailable(
+                                    'Kodus recovery probe expired',
+                                ),
+                            );
+                        }, PROBE_LEASE_MS);
                     }
                     const started = Date.now();
                     let reply: Response;
                     try {
-                        reply = await fetch(
+                        const pending = fetch(
                             endpoints[upstream] + '/chat/completions',
                             {
                                 method: 'POST',
@@ -289,6 +302,9 @@ export function gatewayFetch(
                                 signal,
                             },
                         );
+                        reply = probe
+                            ? await waitForShared(pending, signal)
+                            : await pending;
                     } catch (err) {
                         if (current()) recordTransportFailure(route, signal);
                         else signal?.throwIfAborted();
@@ -300,18 +316,18 @@ export function gatewayFetch(
                     }
                     if (reply.status === 429) {
                         fail('rate limited');
-                        await throttled?.body?.cancel().catch(() => undefined);
+                        void throttled?.body?.cancel().catch(() => undefined);
                         throttled = reply;
                         return null;
                     }
                     if ([401, 402, 403, 404].includes(reply.status)) {
                         fail('provider refusal');
-                        await reply.body?.cancel().catch(() => undefined);
+                        void reply.body?.cancel().catch(() => undefined);
                         return null;
                     }
                     if (reply.status === 408 || reply.status >= 500) {
                         fail('ambiguous response');
-                        await reply.body?.cancel().catch(() => undefined);
+                        void reply.body?.cancel().catch(() => undefined);
                         throw new KodusRouteUnavailable(
                             'Unconfirmed Kodus completion HTTP ' + reply.status,
                         );
@@ -319,6 +335,7 @@ export function gatewayFetch(
                     // For non-streamed requests hold the shared concurrency permit until
                     // the provider finishes the body, even when it flushes headers early.
                     const record = (sample: Sample) => {
+                        if (!current()) return;
                         observe(route, sample);
                         if (scope) {
                             scope.durationMs += sample.elapsedMs;
@@ -329,7 +346,10 @@ export function gatewayFetch(
                     if (reply.ok && body.stream) {
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
-                        const bytes = await reply.arrayBuffer().catch(() => {
+                        const reading = reply.arrayBuffer();
+                        const bytes = await (
+                            probe ? waitForShared(reading, signal) : reading
+                        ).catch(() => {
                             if (current())
                                 recordTransportFailure(route, signal);
                             else signal?.throwIfAborted();
@@ -367,10 +387,21 @@ export function gatewayFetch(
                     if (reply.ok && body.stream && reply.body) {
                         // Return headers immediately, but keep the permit until EOF,
                         // cancellation or failure. pipeTo forwards errors to the reader.
+                        let bridgeController: TransformStreamDefaultController<Uint8Array>;
                         const bridge = new TransformStream<
                             Uint8Array,
                             Uint8Array
-                        >();
+                        >({
+                            start(controller) {
+                                bridgeController = controller;
+                            },
+                        });
+                        const stop = () =>
+                            bridgeController.error(signal?.reason);
+                        if (probe)
+                            signal?.addEventListener('abort', stop, {
+                                once: true,
+                            });
                         streamed.resolve(
                             new Response(bridge.readable, {
                                 status: reply.status,
@@ -378,9 +409,12 @@ export function gatewayFetch(
                             }),
                         );
                         try {
-                            await reply.body.pipeTo(bridge.writable, {
+                            const copying = reply.body.pipeTo(bridge.writable, {
                                 signal,
                             });
+                            await (probe
+                                ? waitForShared(copying, signal)
+                                : copying);
                         } catch (error) {
                             if (
                                 signal?.reason?.name === 'TimeoutError' ||
@@ -390,6 +424,9 @@ export function gatewayFetch(
                             )
                                 fail('transport');
                             return reply;
+                        } finally {
+                            if (probe)
+                                signal?.removeEventListener('abort', stop);
                         }
                     }
                     if (reply.ok && current()) circuits.delete(route);
@@ -397,6 +434,7 @@ export function gatewayFetch(
                 },
                 'kodus-gateway',
             ).finally(() => {
+                if (deadline) clearTimeout(deadline);
                 if (probe && current()) probes.delete(route);
             });
             const response = body.stream

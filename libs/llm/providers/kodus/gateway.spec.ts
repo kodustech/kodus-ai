@@ -267,6 +267,7 @@ it.each([401, 503])(
 );
 
 it('lets a second probe take over after 60s and ignores a stale completion', async () => {
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
     const calls = mockProvider();
     const request = gatewayFetch(
         { ...offer, routes: [{ ...primary }] },
@@ -284,22 +285,49 @@ it('lets a second probe take over after 60s and ignores a stale completion', asy
             : ++probes === 1
               ? first.promise
               : next.promise;
-    const active = request('', payload);
+    const active = expect(request('', payload)).rejects.toThrow(
+        new Error('Kodus recovery probe expired'),
+    );
     await new Promise<void>((resolve) => setImmediate(resolve));
     const blocked = await request('', payload);
     expect(blocked.headers.get('retry-after')).toBe('20');
     expect(probes).toBe(1);
     jest.advanceTimersByTime(61000);
+    await active;
     const replacement = request('', payload);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(probes).toBe(2);
     first.resolve(success());
-    await active;
     expect((await request('', payload)).headers.get('retry-after')).toBe('20');
     expect(probes).toBe(2);
     next.resolve(success());
     expect((await replacement).status).toBe(200);
     expect(calls()).toHaveLength(5);
+});
+
+it('releases the sole probe permit even if the stream reader never pulls', async () => {
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    mockProvider(503);
+    for (let i = 0; i < 5; i++)
+        await expect(request('', payload)).rejects.toThrow(
+            new Error('Unconfirmed Kodus completion HTTP 503'),
+        );
+    jest.advanceTimersByTime(61000);
+    const calls = mockProvider(200);
+    const stalled = await request('', {
+        body: JSON.stringify({ stream: true }),
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await jest.advanceTimersByTimeAsync(61000);
+    expect((await request('', payload)).status).toBe(200);
+    expect(calls()).toHaveLength(2);
+    await expect(stalled.text()).rejects.toThrow(
+        new Error('Kodus recovery probe expired'),
+    );
 });
 
 it('counts one failed directory lookup once across five waiters', async () => {
