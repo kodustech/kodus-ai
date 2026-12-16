@@ -33,10 +33,10 @@ const icons = {
     cloud: Cloud,
 };
 const descriptions: Record<Analysis, string> = {
-    code: "Source code and security findings",
-    supply: "Dependencies, advisories and SBOM",
-    infrastructure: "Terraform, Docker, K8s and Helm",
-    cloud: "Storage versioning across connected clouds",
+    code: "Vulnerabilities in source code",
+    supply: "Dependencies and advisories",
+    infrastructure: "Terraform, Docker, K8s, Helm",
+    cloud: "Storage versioning",
 };
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
@@ -95,14 +95,14 @@ export function ContextOptions({
     return (
         <fieldset disabled={disabled} className="space-y-2 text-sm">
             <legend className="text-text-primary font-medium">Analyses</legend>
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-2">
+            <div className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,224px),1fr))] gap-2.5">
                 {(Object.keys(analysisNames) as Analysis[]).map((id) => {
                     const checked = analyses.includes(id);
                     const Icon = icons[id];
                     return (
                         <label
                             key={id}
-                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative flex cursor-pointer flex-col gap-1 rounded-xl border p-3 has-focus-visible:ring-2">
+                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 rounded-xl border p-3.5 has-focus-visible:ring-2">
                             <input
                                 className="peer sr-only"
                                 type="checkbox"
@@ -116,25 +116,28 @@ export function ContextOptions({
                                     )
                                 }
                             />
-                            <span
-                                aria-hidden
-                                className="border-card-lv3 peer-checked:bg-primary-light peer-checked:border-primary-light text-background absolute top-3 right-3 grid size-4 place-items-center rounded-[5px] border">
-                                {checked && (
-                                    <Check className="size-3" strokeWidth={3} />
-                                )}
-                            </span>
-                            <span className="flex items-center gap-2 pr-5 font-medium">
+                            <span className="flex items-center gap-2 font-medium">
                                 <Icon
                                     aria-hidden
                                     className={
                                         checked
-                                            ? "text-primary-light size-4"
-                                            : "text-text-secondary size-4"
+                                            ? "text-primary-light size-[18px] shrink-0"
+                                            : "text-text-secondary size-[18px] shrink-0"
                                     }
                                 />
                                 {analysisNames[id]}
                             </span>
-                            <span className="text-text-secondary block text-xs">
+                            <span
+                                aria-hidden
+                                className="border-card-lv3 peer-checked:bg-primary-light peer-checked:border-primary-light text-background grid size-3.5 place-items-center rounded-[4px] border">
+                                {checked && (
+                                    <Check
+                                        className="size-2.5"
+                                        strokeWidth={3}
+                                    />
+                                )}
+                            </span>
+                            <span className="text-text-secondary col-span-2 text-xs">
                                 {descriptions[id]}
                             </span>
                         </label>
