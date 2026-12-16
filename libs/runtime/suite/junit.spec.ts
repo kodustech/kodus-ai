@@ -185,7 +185,8 @@ it('distinguishes two assertions with the same Playwright JUnit message', () => 
     // Playwright 1.60 JUnit reporter, Chrome, same test, different failing locator.
     const xml = (name: string) => readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
     const signature = (input: string) => parseJUnit(input)[0].errorSignature;
-    expect(signature(xml('total'))).toBeTruthy();
+    expect(signature(xml('total'))).toMatch(/^\[pw:.+\] Error: expect\(locator\)\.toHaveText\(expected\) failed$/);
+    expect(signature(xml('total').replace('> 4 |', '> 144 |'))).toEqual(signature(xml('total')));
     expect(signature(xml('total'))).not.toEqual(signature(xml('tax')));
     expect(signature(xml('total').replace(/message="[^"]+"/, 'message="assertions.spec.js:2:1 checkout"')))
         .toEqual(signature(xml('total')));
@@ -202,5 +203,18 @@ it.each(['error', 'rerunError', 'flakyError'])('keeps %s visible but ineligible 
     const xml = `<testsuite name="cart.spec.js" tests="1"><testcase name="cart">${failure}<${tag} type="TimeoutError" message="page.goto: Timeout"/></testcase></testsuite>`;
     const test = parseJUnit(xml)[0].tests[0];
     expect(test.quarantineIneligible).toBe(true);
-    expect(test.attempts).toContainEqual(expect.objectContaining({ status: 'failed', error: 'page.goto: Timeout' }));
+    const timeout = { status: 'failed', ms: 0, error: 'page.goto: Timeout' };
+    expect(test.attempts).toEqual({
+        error: [timeout],
+        rerunError: [{ status: 'failed', ms: 0, error: 'initial' }, timeout],
+        flakyError: [timeout, { status: 'passed', ms: 0 }],
+    }[tag]);
+});
+
+it.each([199, 3999])('preserves Unicode at the signature and report boundaries (%i)', length => {
+    const prefix = 'x'.repeat(length);
+    const xml = `<testsuite name="cart.spec.js"><testcase name="cart"><failure message="${prefix}😀"/></testcase></testsuite>`;
+    const result = parseJUnit(xml)[0];
+    expect(result.errorSignature).toBe(prefix.slice(0, 200));
+    expect(result.tests[0].attempts[0].error).toBe(length === 199 ? prefix + '😀' : prefix);
 });

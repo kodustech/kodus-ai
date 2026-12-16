@@ -12,17 +12,23 @@ const HASH = /\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/gi;
 const GENERATED_SELECTOR = /[#.][A-Za-z_][\w:-]*\d[\w:-]*/g;
 const NUMBER = /\d+(?:\.\d+)?/g;
 
+export function truncateError(text: string, limit: number): string {
+    if (text.length <= limit) return text;
+    const last = text.charCodeAt(limit - 1);
+    return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 export function errorSignature(error: string | undefined): string {
     const line = (error ?? '')
         .split(/\r?\n/)
         .map((l) => l.trim())
         .find((l) => l.length > 0);
     if (!line) return '';
-    return line
+    const normalized = line
         .replace(UUID, '<id>')
         .replace(HASH, '<hash>')
         .replace(GENERATED_SELECTOR, '<sel>')
         .replace(NUMBER, '<n>')
-        .replace(/\s+/g, ' ')
-        .slice(0, ERROR_SIGNATURE_MAX);
+        .replace(/\s+/g, ' ');
+    return truncateError(normalized, ERROR_SIGNATURE_MAX);
 }

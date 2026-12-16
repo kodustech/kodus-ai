@@ -136,6 +136,8 @@ export interface SuiteInputs {
     baseDrift?: number;
     /** Specs the PR's diff reaches (the coverage map, entry points): a pass on a main that is ahead only confirms a regression for these. */
     diffReachedSpecs?: readonly string[];
+    /** Partial reach still proves a regression, but cannot prove a spec was unaffected. */
+    diffReachComplete?: boolean;
     /**
      * The main branch's commits, its head first (`mainSha`), newest to oldest, at least as far back as the PR's merge base
      * and the baseline window: how far main is ahead of the merge base (8.2) and how old a baseline is are counted in it.
@@ -2520,7 +2522,7 @@ export class SuiteEngine {
             // A PR must not seed an environment exception for a spec its diff reaches.
             const reached = new Set(ctx.inputs.diffReachedSpecs);
             for (const result of firstPass) {
-                if (ctx.req.mode === 'shadow' || !ctx.req.changedFiles || !ctx.inputs.diffReachedSpecs || reached.has(result.spec)) continue;
+                if (!ctx.inputs.diffReachComplete || ctx.req.mode === 'shadow' || !ctx.req.changedFiles || !ctx.inputs.diffReachedSpecs || reached.has(result.spec)) continue;
                 const triggers = classified
                     .get(result.spec)
                     ?.filter((test) => test.class === 'flaky' && !test.flakyOnMain && !test.quarantineMismatch && !!test.prSignature);

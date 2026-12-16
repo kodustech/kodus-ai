@@ -85,7 +85,7 @@ const database = isolatedDatabase(
         // The old spec exception remains auditable, but grants no test exemption.
         expect(await reader.summary('org', 'env')).toMatchObject({ quarantinedCount: 0 });
         expect(await reader.specs('org', 'env', 10, 0)).toMatchObject({
-            items: [expect.objectContaining({ legacySpecQuarantine: true, tests: [] })],
+            items: [{ repositoryId: 'repo', spec: 'checkout', state: 'active', legacySpecQuarantine: true, tests: [] }],
         });
         await writer.setPolicy(scope, 'recovery', {
             expectedVersion: 0, autoEntry: true, entryFlakyCount: 2, recoveryTarget: 5,

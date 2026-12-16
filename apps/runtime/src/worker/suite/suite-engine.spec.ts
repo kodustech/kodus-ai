@@ -770,7 +770,7 @@ describe("a shard's claim while its cell reconnects to the hub", () => {
     });
 });
 
-it.each(['unaffected', 'reached', 'unknown', 'shadow', 'no-reach'])('records only unaffected flaky specs against the PR head (%s)', async (reach) => {
+it.each(['unaffected', 'reached', 'unknown', 'shadow', 'no-reach', 'partial'])('records only unaffected flaky specs against the PR head (%s)', async (reach) => {
     const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
     const w = world(
         {
@@ -805,7 +805,11 @@ it.each(['unaffected', 'reached', 'unknown', 'shadow', 'no-reach'])('records onl
         },
     });
     const cmd = request({ ...(reach === 'shadow' ? { mode: 'shadow' as const } : {}), mergeSha: 'c'.repeat(40), changedFiles: reach === 'unknown' ? undefined : ['app.js'] });
-    await engine.run(cmd, { ...w.inputs(paths, {}), diffReachedSpecs: reach === 'no-reach' ? undefined : reach === 'reached' ? ['cart'] : [] });
+    await engine.run(cmd, {
+        ...w.inputs(paths, {}),
+        diffReachComplete: reach !== 'partial',
+        diffReachedSpecs: reach === 'no-reach' ? undefined : reach === 'reached' ? ['cart'] : [],
+    });
     if (reach !== 'unaffected') {
         expect(observeTest).not.toHaveBeenCalled();
         return;
@@ -877,7 +881,8 @@ it.each([true, false])('applies fail fast to the actual errors in a quarantined 
         return;
     }
     expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
-    expect(out.classification?.tests.every(t => t.class === 'regression')).toBe(true);
+    expect(out.classification?.tests.map(t => [t.spec, t.class]).sort())
+        .toEqual(unstable.map(spec => [spec, 'regression']));
     expect(out.state).toBe('failed');
     expect(run?.state).toBe('failed');
     expect(run?.quarantineDecisions).toHaveLength(4);

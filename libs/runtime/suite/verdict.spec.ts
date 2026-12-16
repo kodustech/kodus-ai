@@ -137,7 +137,7 @@ describe('test and signature scoped quarantine', () => {
                 gate: 'strict',
             }),
         );
-        expect(v.causes).toContain('regression');
+        expect(v).toEqual({ state: 'failed', causes: ['regression'] });
         expect(
             suiteVerdictOf(
                 input(

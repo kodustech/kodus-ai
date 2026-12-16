@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { XMLParser } from 'fast-xml-parser';
 
-import { errorSignature } from './error-signature';
+import { errorSignature, truncateError } from './error-signature';
 import { type SpecResult, specResultOf, type TestAttempt, type TestResult } from './types';
 
 // JUnit XML as Cypress (mocha-junit-reporter) and Playwright write it. The
@@ -35,7 +35,7 @@ function errorOf(el: unknown): { error: string; ambiguous: boolean } {
     const message = attr(n, 'message');
     const body = typeof el === 'string' ? el : n['#text'];
     const text = typeof body === 'string' ? body.trim() : '';
-    const fallback = (message || text).slice(0, MAX_ERROR_CHARS);
+    const fallback = truncateError(message || text, MAX_ERROR_CHARS);
     // Other reporters (Cypress) often put the specific assertion in message.
     if (!text.split('\n', 1)[0].includes(' › ')) {
         // A bare matcher message or a retry stack without the reporter header is not a unique assertion.
@@ -51,10 +51,11 @@ function errorOf(el: unknown): { error: string; ambiguous: boolean } {
         return { error: fallback, ambiguous: true };
     }
     const expected = lines.find(line => /^Expected(?:\s|:)/.test(line));
-    const identity = [errors[0], locators[0], expected, sources[0]].join('\n');
+    const source = sources[0]?.replace(/^>\s*\d+\s*\|\s*/, '');
+    const identity = [errors[0], locators[0], expected, source].join('\n');
     const digest = createHash('sha256').update(identity).digest('base64url').slice(0, 22);
-    const summary = errors[0] ?? locators[0] ?? sources[0];
-    return { error: `[pw:${digest}] ${summary}\n${text}`.slice(0, MAX_ERROR_CHARS), ambiguous: false };
+    const summary = errors[0] ?? locators[0] ?? source;
+    return { error: truncateError(`[pw:${digest}] ${summary}\n${text}`, MAX_ERROR_CHARS), ambiguous: false };
 }
 
 function attemptsOf(c: Node): Omit<TestResult, 'title'> {

@@ -321,7 +321,7 @@ export class SuiteService {
             suiteDigest: digest,
             selection: this.withReach(cmd, cmd.specs ? { mode: 'selected', selected: specs.length, total: whole.length } : plan.selection, plan.reach),
             // What the diff reaches decides, while main is ahead, whether a failing spec is a regression; unset when no map could say.
-            ...(plan.reach ? { diffReachedSpecs: plan.reach.specs } : {}),
+            ...(plan.reach ? { diffReachedSpecs: plan.reach.specs, diffReachComplete: !plan.reach.unknown } : {}),
             order: { failedBefore: plan.failedBefore, diffCoverage: plan.diffCoverage },
             // Only a baseline pays for coverage, and only where a map store keeps it.
             ...(cmd.mode === 'baseline' && this.d.maps ? { coverage: true } : {}),
