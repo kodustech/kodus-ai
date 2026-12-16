@@ -310,7 +310,7 @@ it.each([false, true])(
             (r) => r.text(),
         );
         await jest.advanceTimersByTimeAsync(380000);
-        expect(await result).toContain(stream ? 'xxxx' : 'OK');
+        expect(await result).toBe(stream ? 'xxxx' : '{"answer":"OK"}');
     },
 );
 
@@ -338,7 +338,7 @@ it('lets a second probe take over after 180s idle and ignores a stale completion
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
     await expect(request('', payload)).rejects.toMatchObject({
-        waitingForProbe: true,
+        activeProbe: { expires: Date.now() + 180000 },
         retryAfterMs: 20000,
     });
     expect(probes).toBe(1);
@@ -800,7 +800,7 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
         const single = gatewayFetch(offer, (vendor) =>
             vendor === 'silk' ? 'k' : undefined,
         );
-        await single('', payload);
+        expect((await single('', payload)).status).toBe(200);
         mockProvider(door === 'concurrent429' ? 429 : 503);
         for (let i = 0; i < 5; i++)
             if (door === 'concurrent429')
@@ -815,6 +815,27 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
                 setTimeout(resolve, concurrent ? 125000 : 35000),
             );
             const answer = await provider(url, init);
+            if (door === 'concurrent' && calls().length === 1) {
+                const json = await answer.text();
+                return new Response(
+                    new ReadableStream({
+                        async start(controller) {
+                            for (const part of [
+                                json.slice(0, 20),
+                                json.slice(20),
+                            ]) {
+                                await new Promise((resolve) =>
+                                    setTimeout(resolve, 60000),
+                                );
+                                controller.enqueue(
+                                    new TextEncoder().encode(part),
+                                );
+                            }
+                            controller.close();
+                        },
+                    }),
+                );
+            }
             if (door !== 'structured') return answer;
             const json = await answer.json();
             json.choices[0].message.content = '{"ok":true}';
@@ -827,7 +848,7 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
                 model: offer.id,
             } as NormalizedModel,
             runName: 'gateway-recovery',
-            signal: clock.timeoutSignal(concurrent ? 300000 : 90000),
+            signal: clock.timeoutSignal(concurrent ? 500000 : 90000),
         };
         const result = clock.run(() =>
             concurrent
@@ -848,8 +869,16 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
                       })
                     : LLM.run({ ...params, user: 'ping' }),
         );
-        const settled = expect(result).resolves.toBeDefined();
-        await jest.advanceTimersByTimeAsync(concurrent ? 330000 : 98000);
+        const settled = expect(result).resolves.toEqual(
+            concurrent
+                ? ['OK', 'OK']
+                : door === 'structured'
+                  ? { ok: true }
+                  : door === 'agent'
+                    ? expect.objectContaining({ text: 'OK' })
+                    : 'OK',
+        );
+        await jest.advanceTimersByTimeAsync(concurrent ? 470000 : 98000);
         await settled;
         expect(calls()).toHaveLength(concurrent ? 2 : 1);
         expect(params.signal.aborted).toBe(false);
@@ -881,7 +910,9 @@ it('retries a shared directory outage before dispatching exactly once per agent'
             }),
         ),
     );
-    const result = expect(runs).resolves.toHaveLength(3);
+    const result = expect(runs).resolves.toEqual(
+        Array(3).fill(expect.objectContaining({ text: 'OK' })),
+    );
     await jest.advanceTimersByTimeAsync(1000);
     expect(calls()).toHaveLength(0);
     await jest.advanceTimersByTimeAsync(2500);

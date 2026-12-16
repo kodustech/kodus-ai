@@ -214,6 +214,7 @@ export function gatewayFetch(
         let retryAt = Infinity;
         let resumeAt = Infinity;
         let probeAt = Infinity;
+        let activeProbe: Probe | undefined;
         for (const route of candidates) {
             const { upstream, model } = route;
             if (
@@ -233,8 +234,12 @@ export function gatewayFetch(
                     Math.min(probe?.expires ?? 0, now + PROBE_RECHECK_MS),
                 );
                 if (until <= now) return false;
-                if (probe) probeAt = Math.min(probeAt, until);
-                else if (circuit?.rateLimited)
+                if (probe) {
+                    if (until < probeAt) {
+                        probeAt = until;
+                        activeProbe = probe;
+                    }
+                } else if (circuit?.rateLimited)
                     retryAt = Math.min(retryAt, until);
                 else resumeAt = Math.min(resumeAt, until);
                 return true;
@@ -502,7 +507,7 @@ export function gatewayFetch(
         if (probeAt < resumeAt)
             throw new KodusRouteCooling(
                 Math.max(1, probeAt - Date.now()),
-                true,
+                activeProbe,
             );
         if (Number.isFinite(resumeAt))
             throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));
