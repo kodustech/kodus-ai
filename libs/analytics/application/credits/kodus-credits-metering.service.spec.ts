@@ -65,6 +65,7 @@ function harness(opts: {
         aggregate: jest.fn(() => chain(opts.spans ?? [])),
     };
     const chargeModel = {
+        collection: { name: 'kodus_credit_charges' },
         updateOne: jest.fn(async (filter: any, update: any) => {
             const exists = charges.some((c) => c.spanId === filter.spanId);
             if (exists) return { upsertedCount: 0, matchedCount: 1 };

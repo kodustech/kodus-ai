@@ -86,6 +86,18 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                     },
                 },
                 { $sort: { timestamp: 1 } },
+                // An overlap can contain a full page of already journaled
+                // spans. Apply the cap only after the unique spanId lookup.
+                { $set: { journalId: { $toString: '$_id' } } },
+                {
+                    $lookup: {
+                        from: this.chargeModel.collection.name,
+                        localField: 'journalId',
+                        foreignField: 'spanId',
+                        as: 'charges',
+                    },
+                },
+                { $match: { 'charges.0': { $exists: false } } },
                 { $limit: params.limit },
                 {
                     $project: {

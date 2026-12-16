@@ -84,6 +84,53 @@ const TEST_DB = 'kodus_credits_ledger_it';
             await connection?.close();
         });
 
+        it('keeps a full overlap from hiding new and late spans', async () => {
+            const telemetry = connection.model(
+                'OverlapSpan',
+                new mongoose.Schema({}, { strict: false }),
+            );
+            const repo = new KodusCreditsLedgerRepository(
+                telemetry as any,
+                model,
+                {} as any,
+            );
+            const span = (offset: number) => ({
+                _id: new mongoose.Types.ObjectId(),
+                timestamp: new Date(settledAt.getTime() + offset),
+                attributes: {
+                    'organizationId': 'org-1',
+                    'gen_ai.response.model': 'kodus:model',
+                    'tu': { total: 1 },
+                },
+            });
+            const previous = Array.from({ length: 2000 }, (_, i) =>
+                span(i * 400),
+            );
+            const latest = span(810000);
+            await telemetry.collection.insertMany([...previous, latest]);
+            await model.collection.insertMany(
+                previous.map((row) =>
+                    charge(String(row._id), 'org-1', 'debited'),
+                ) as any[],
+            );
+            const read = () =>
+                repo.findKodusRoutedSpans({
+                    organizationId: 'org-1',
+                    after: new Date(settledAt.getTime() - 1),
+                    upTo: new Date(settledAt.getTime() + 900000),
+                    limit: 2000,
+                });
+            const unseen = await read();
+            expect(unseen).toHaveLength(1);
+            expect(unseen[0]._id).toEqual(latest._id);
+            await model.collection.insertOne(
+                charge(String(latest._id), 'org-1', 'pending') as any,
+            );
+            const late = span(400);
+            await telemetry.collection.insertOne(late);
+            expect((await read()).map((row) => row._id)).toEqual([late._id]);
+        });
+
         it("debits only the organization's pending charges", async () => {
             const at = new Date('2026-11-20T12:00:00Z');
 

@@ -81,7 +81,7 @@ export interface IKodusCreditsLedgerRepository {
         cursor: Date,
         sweptAt: Date,
     ): Promise<void>;
-    /** Kodus-routed spans with token usage in (after, upTo], oldest first. */
+    /** Unjournaled Kodus-routed spans with token usage in (after, upTo], oldest first. */
     findKodusRoutedSpans(params: {
         organizationId: string;
         after: Date;
