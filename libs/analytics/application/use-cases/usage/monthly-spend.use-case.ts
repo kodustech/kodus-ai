@@ -1,3 +1,4 @@
+import { legacyRoutes, legacyKodusModels } from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -58,14 +59,6 @@ export class MonthlySpendUseCase {
             byok: true,
         });
 
-        const byModel = await this.modelCostCalculator.spendByModel(
-            rows as CostUsageRow[],
-            overrides,
-        );
-        const spentUsd = this.roundToCents(
-            byModel.reduce((sum, m) => sum + m.spentUsd, 0),
-        );
-
         // Usage-derived model→credential map: keys on the SAME `tu.model` the
         // spend rows use, so attribution no longer drifts against the config
         // model-NAME on versioned response models (the `unattributed` leak).
@@ -75,6 +68,15 @@ export class MonthlySpendUseCase {
             end,
             byok: true,
         });
+        const byModel = await this.modelCostCalculator.spendByModel(
+            rows as CostUsageRow[],
+            overrides,
+            legacyKodusModels(legacyRoutes(byokConfig), pairs),
+        );
+        const spentUsd = this.roundToCents(
+            byModel.reduce((sum, m) => sum + m.spentUsd, 0),
+        );
+
         const usageCredByModel = new Map<string, string>();
         for (const { model, credentialId } of pairs) {
             if (model && credentialId && !usageCredByModel.has(model)) {
@@ -141,7 +143,10 @@ export class MonthlySpendUseCase {
                 usageCredByModel.get(model) ??
                 modelToCredential.get(model) ??
                 UNATTRIBUTED_CREDENTIAL;
-            totals.set(credentialId, (totals.get(credentialId) ?? 0) + spentUsd);
+            totals.set(
+                credentialId,
+                (totals.get(credentialId) ?? 0) + spentUsd,
+            );
         }
 
         return [...totals.entries()].map(([credentialId, sum]) => ({
@@ -213,7 +218,9 @@ export class MonthlySpendUseCase {
         const month = now.getUTCMonth();
         const start = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
         // First instant of the NEXT month — Date.UTC rolls month 12 → next year.
-        const nextMonthStart = new Date(Date.UTC(year, month + 1, 1, 0, 0, 0, 0));
+        const nextMonthStart = new Date(
+            Date.UTC(year, month + 1, 1, 0, 0, 0, 0),
+        );
         const periodKey = `${year}-${String(month + 1).padStart(2, '0')}`;
         return {
             start,

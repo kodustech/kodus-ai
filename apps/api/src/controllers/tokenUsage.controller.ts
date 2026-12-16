@@ -125,6 +125,12 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.execute(
             mapped,
             config?.modelPricing,
+            mapped.byok
+                ? await this.spendLimitConfigService.getLegacyRoutes({
+                      organizationId,
+                      teamId: '',
+                  })
+                : undefined,
         );
     }
 
@@ -153,6 +159,12 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.executeOverview(
             mapped,
             config?.modelPricing,
+            mapped.byok
+                ? await this.spendLimitConfigService.getLegacyRoutes({
+                      organizationId,
+                      teamId: '',
+                  })
+                : undefined,
         );
     }
 

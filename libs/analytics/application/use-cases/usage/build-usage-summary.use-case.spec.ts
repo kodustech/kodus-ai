@@ -23,8 +23,10 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
     const makeUseCase = (
         byModel: BaseUsageContract[],
         rates: Record<string, any>,
+        pairs: { model: string; credentialId: string }[] = [],
     ) => {
         const tokenUsageService = {
+            getModelCredentialPairs: jest.fn().mockResolvedValue(pairs),
             getSummary: jest.fn().mockResolvedValue({
                 model: '',
                 input: 0,
@@ -34,6 +36,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
                 cacheRead: 0,
                 cacheWrite: 0,
             }),
+            getUsageOverview: jest.fn().mockResolvedValue({ byModel }),
             getSummaryByModel: jest.fn().mockResolvedValue(byModel),
         };
         const pricingResolver = {
@@ -55,9 +58,15 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         );
     };
 
-    it.each([true, false])(
+    it.each([
+        [true, 'gateway', undefined, []],
+        [false, 'gateway', undefined, []],
+        [false, 'own', 9, []],
+        [true, 'gateway', 9, ['own', 'gateway']],
+        [false, 'own', undefined, ['gateway']],
+    ] as const)(
         'does not label historical Kodus spend as own-key usage (receipt first: %s)',
-        async (first) => {
+        async (first, credentialId, expected, stamps) => {
             const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
             const old = {
                 model,
@@ -80,7 +89,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
                 kodusRates: [{ inputPerMillion: 0.15, outputPerMillion: 0.5 }],
             };
             const zero = { default: 0 };
-            const report = await makeUseCase(
+            const useCase = makeUseCase(
                 first ? [current, old] : [old, current],
                 {
                     [model]: {
@@ -90,10 +99,28 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
                         cacheWrite: zero,
                     },
                 },
-            ).execute({} as any);
+                stamps.map((id) => ({ model, credentialId: id })),
+            );
+            const routes = {
+                gatewayIds: ['gateway'],
+                slots: [{ model, credentialId }],
+            };
+            const query = {
+                organizationId: 'org',
+                byok: true,
+                start: new Date(0),
+                end: new Date(),
+            } as any;
+            const report = await useCase.execute(query, undefined, routes);
+            const overview = await useCase.executeOverview(
+                query,
+                undefined,
+                routes,
+            );
+            expect(overview.summary.byModel).toEqual(report.byModel);
             expect(report.byModel).toHaveLength(1);
             expect(report.byModel[0].cost.total).toBe(10.5);
-            expect(report.byModel[0].ownKeyCostUsd).toBeUndefined();
+            expect(report.byModel[0].ownKeyCostUsd).toBe(expected);
             expect(report.byModel[0].kodusRates).toEqual(current.kodusRates);
         },
     );

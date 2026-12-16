@@ -1,3 +1,4 @@
+import { ModelCostCalculator } from './model-cost-calculator';
 import { MonthlySpendUseCase } from './monthly-spend.use-case';
 
 describe('MonthlySpendUseCase', () => {
@@ -10,6 +11,61 @@ describe('MonthlySpendUseCase', () => {
 
     // Mid-month, mid-day UTC — keeps the "month-to-date" window unambiguous.
     const NOW = new Date(Date.UTC(2026, 5, 15, 12, 30, 0)); // 2026-06-15
+
+    it.each([
+        ['openai_compatible', 'own', undefined],
+        ['kodus', 'gateway', 14],
+        ['kodus', 'own', undefined],
+        ['kodus', null, 14],
+    ] as const)(
+        'uses %s config and recorded credential %s for legacy Fireworks',
+        async (provider, stamp, expected) => {
+            const model = 'fireworks/accounts/fireworks/models/glm-5p3';
+            const config = {
+                version: 2,
+                credentials: [
+                    { id: 'gateway', provider: 'kodus' },
+                    { id: 'own', provider: 'openai_compatible' },
+                ],
+                models: [
+                    {
+                        model,
+                        credentialId: provider === 'kodus' ? 'gateway' : 'own',
+                    },
+                ],
+            };
+            tokenUsageService.getDailyUsage.mockResolvedValue([
+                {
+                    model,
+                    input: 10000000,
+                    output: 0,
+                    total: 10000000,
+                    outputReasoning: 0,
+                },
+            ]);
+            tokenUsageService.getModelCredentialPairs.mockResolvedValue(
+                stamp ? [{ model, credentialId: stamp }] : [],
+            );
+            const calculator = new ModelCostCalculator({
+                resolve: jest
+                    .fn()
+                    .mockResolvedValue({
+                        rates: {
+                            input: { default: 1.4e-6 },
+                            output: { default: 0 },
+                            cacheRead: { default: 0 },
+                            cacheWrite: { default: 0 },
+                        },
+                    }),
+            } as any);
+            const result = await new MonthlySpendUseCase(
+                tokenUsageService as any,
+                calculator,
+            ).getMonthToDateSpend('org-1', NOW, undefined, config as any);
+            expect(result.byModel[0].spentUsd).toBe(14);
+            expect(result.byModel[0].kodusSpentUsd).toBe(expected);
+        },
+    );
 
     beforeEach(() => {
         tokenUsageService = {
@@ -95,6 +151,7 @@ describe('MonthlySpendUseCase', () => {
             expect(modelCostCalculator.spendByModel).toHaveBeenCalledWith(
                 rows,
                 undefined,
+                new Set(),
             );
             expect(result.spentUsd).toBe(3.75);
             expect(result.byModel).toEqual([
@@ -134,7 +191,12 @@ describe('MonthlySpendUseCase', () => {
                 { input: 1, output: 1, outputReasoning: 0, model: 'custom' },
             ];
             const overrides = {
-                custom: { input: 1e-6, output: 1e-6, cacheRead: 0, cacheWrite: 0 },
+                custom: {
+                    input: 1e-6,
+                    output: 1e-6,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                },
             };
             tokenUsageService.getDailyUsage.mockResolvedValue(rows);
 
@@ -143,6 +205,7 @@ describe('MonthlySpendUseCase', () => {
             expect(modelCostCalculator.spendByModel).toHaveBeenCalledWith(
                 rows,
                 overrides,
+                new Set(),
             );
         });
 

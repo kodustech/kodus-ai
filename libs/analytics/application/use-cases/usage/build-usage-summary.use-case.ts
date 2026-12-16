@@ -1,3 +1,4 @@
+import { LegacyRoutes, legacyKodusModels } from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -21,10 +22,7 @@ import {
 
 import { CacheService } from '@libs/core/cache/cache.service';
 
-import {
-    isLegacyKodusModel,
-    ModelCostCalculator,
-} from './model-cost-calculator';
+import { ModelCostCalculator } from './model-cost-calculator';
 import { PricingResolver } from './pricing-resolver';
 
 // Overview cache TTLs. A window that ends before today is immutable (historical
@@ -60,6 +58,7 @@ export class BuildUsageSummaryUseCase {
     async execute(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageSummaryReportContract> {
         const [totals, byModel] = await Promise.all([
             this.tokenUsageService.getSummary(query),
@@ -70,6 +69,7 @@ export class BuildUsageSummaryUseCase {
             await Promise.all(
                 byModel.map((row) => this.enrich(row, overrides)),
             ),
+            await this.legacyModels(query, byModel, routes),
         ).sort((a, b) => a.model.localeCompare(b.model));
 
         const totalCost = enrichedRows.reduce<CostBreakdown>(
@@ -89,11 +89,12 @@ export class BuildUsageSummaryUseCase {
     async executeOverview(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageOverviewReportContract> {
         // Past windows are immutable → serve repeat loads from cache instantly
         // instead of re-scanning ~1M+ index keys every time. The overrides
         // signature is in the key so manual pricing edits don't serve stale cost.
-        const cacheKey = this.overviewCacheKey(query, overrides);
+        const cacheKey = this.overviewCacheKey(query, overrides, routes);
         const cached =
             await this.cacheService.getFromCache<UsageOverviewReportContract>(
                 cacheKey,
@@ -105,7 +106,7 @@ export class BuildUsageSummaryUseCase {
         // array is still a valid, present shape.)
         if (cached && Array.isArray(cached.byTaskModelSpan)) return cached;
 
-        const report = await this.buildOverview(query, overrides);
+        const report = await this.buildOverview(query, overrides, routes);
 
         const ttl =
             query.end.getTime() < startOfTodayUtc()
@@ -115,9 +116,36 @@ export class BuildUsageSummaryUseCase {
         return report;
     }
 
+    private async legacyModels(
+        query: TokenUsageQueryContract,
+        rows: BaseUsageContract[],
+        routes?: LegacyRoutes,
+    ) {
+        // Only merged rows display a split. Avoid another index scan for the common case.
+        if (!routes?.gatewayIds.length) return new Set<string>();
+        const old = new Set(
+            rows
+                .filter(
+                    (r) =>
+                        !r.kodusCost &&
+                        r.model?.startsWith(
+                            'fireworks/accounts/fireworks/models/',
+                        ),
+                )
+                .map((r) => r.model),
+        );
+        if (!rows.some((r) => r.kodusCost && old.has(r.model)))
+            return new Set<string>();
+        return legacyKodusModels(
+            routes,
+            await this.tokenUsageService.getModelCredentialPairs(query),
+        );
+    }
+
     private overviewCacheKey(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): string {
         return [
             // Stable key — payload-shape changes are handled by the shape guard
@@ -133,12 +161,14 @@ export class BuildUsageSummaryUseCase {
             query.prNumber ?? '',
             query.repositoryId ?? '',
             JSON.stringify(overrides ?? {}),
+            JSON.stringify(routes ?? {}),
         ].join('|');
     }
 
     private async buildOverview(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageOverviewReportContract> {
         const overview = await this.tokenUsageService.getUsageOverview(query);
 
@@ -146,6 +176,7 @@ export class BuildUsageSummaryUseCase {
             await Promise.all(
                 overview.byModel.map((row) => this.enrich(row, overrides)),
             ),
+            await this.legacyModels(query, overview.byModel, routes),
         ).sort((a, b) => a.model.localeCompare(b.model));
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
@@ -239,7 +270,10 @@ function addCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
 // A customer key and a gateway route can share a canonical model name.
 // Sum only after applying each source's rates so the BYOK model row has
 // exactly one match and the Costs page does not drop either charge.
-function mergePricedRows(rows: EnrichedModelUsage[]): EnrichedModelUsage[] {
+function mergePricedRows(
+    rows: EnrichedModelUsage[],
+    legacy: ReadonlySet<string>,
+): EnrichedModelUsage[] {
     const merged = new Map<string, EnrichedModelUsage>();
     for (const row of rows) {
         const previous = merged.get(row.model);
@@ -256,7 +290,7 @@ function mergePricedRows(rows: EnrichedModelUsage[]): EnrichedModelUsage[] {
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
-            ownKeyCostUsd: isLegacyKodusModel(row.model)
+            ownKeyCostUsd: legacy.has(row.model)
                 ? undefined
                 : previous.kodusCost
                   ? row.cost.total

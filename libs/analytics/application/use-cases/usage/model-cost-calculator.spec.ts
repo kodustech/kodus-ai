@@ -96,6 +96,7 @@ describe('ModelCostCalculator', () => {
             await calculator.spendByModel(
                 [row, { ...row, kodusCost }, { ...row, model: own }],
                 { [model]: rate, [own]: rate },
+                new Set([model]),
             ),
         ).toEqual([
             { model, spentUsd: 10.5, kodusSpentUsd: 10.5 },
