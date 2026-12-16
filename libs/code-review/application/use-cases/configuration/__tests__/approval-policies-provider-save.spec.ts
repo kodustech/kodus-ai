@@ -4,6 +4,8 @@
  * save through the use case with the real CodeManagementService and
  * IntegrationService, so the provider is resolved the way the API does it.
  */
+import { BadRequestException } from '@nestjs/common';
+
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { resolveReviewSettings } from '@libs/code-review/domain/approval/migrate-review-settings';
@@ -168,6 +170,22 @@ const disabledTeams = {
     enabled: false,
     authorTeams: ['backend'],
 };
+const NO_PROVIDER =
+    'Connect a code provider before adding label or team conditions.';
+const NO_LABELS = 'PR label conditions are unavailable on this provider.';
+const NO_TEAMS =
+    'Author team conditions are unavailable on this provider. Use provider usernames instead.';
+
+/** Refused with a 400 and exactly this message. */
+const expectRefused = async (save: Promise<unknown>, message: string) => {
+    const error = await save.then(
+        () => undefined,
+        (e) => e,
+    );
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(error.message).toBe(message);
+};
+
 const authors = {
     id: 'bots',
     name: 'Bots',
@@ -224,33 +242,19 @@ describe('approval policies with provider conditions (#3098)', () => {
 
     it('still refuses label or team conditions without a connected provider', async () => {
         const { run, save } = setup([]);
-        await expect(run([disabledTeams])).rejects.toThrow(
-            'Connect a code provider before adding label or team conditions.',
-        );
+        await expectRefused(run([disabledTeams]), NO_PROVIDER);
         expect(save).not.toHaveBeenCalled();
     });
 
     it.each([
-        [
-            PlatformType.BITBUCKET,
-            [labels],
-            'PR label conditions are unavailable',
-        ],
-        [
-            PlatformType.AZURE_REPOS,
-            [labels],
-            'PR label conditions are unavailable',
-        ],
-        [
-            PlatformType.FORGEJO,
-            [teams],
-            'Author team conditions are unavailable',
-        ],
+        [PlatformType.BITBUCKET, [labels], NO_LABELS],
+        [PlatformType.AZURE_REPOS, [labels], NO_LABELS],
+        [PlatformType.FORGEJO, [teams], NO_TEAMS],
     ])(
         'still refuses conditions %s does not support',
         async (platform, policies, message) => {
             const { run, save } = setup([connection('c', platform)]);
-            await expect(run(policies)).rejects.toThrow(message);
+            await expectRefused(run(policies), message);
             expect(save).not.toHaveBeenCalled();
         },
     );
@@ -266,17 +270,14 @@ describe('approval policies with provider conditions (#3098)', () => {
                 { gh: ['gh-repo'], gl: ['gl-repo'], bb: ['bb-repo'] },
             );
 
-        it.each([
-            ['gh-repo', 'api'],
-            ['gl-repo', 'web'],
-        ])(
+        it.each(['gh-repo', 'gl-repo'])(
             'saves at repository %s, resolving its connection from the repository',
-            async (repositoryId, name) => {
+            async (repositoryId) => {
                 const { run, save, resolved, getTypeIntegration } = mixed();
                 await run([labels, teams], repositoryId);
                 expect(getTypeIntegration).toHaveBeenCalledWith(
                     { organizationId: 'org', teamId: 'team' },
-                    { id: repositoryId, name },
+                    { id: repositoryId },
                 );
                 expect(save).toHaveBeenCalledTimes(1);
                 expect(resolved(repositoryId).approvalPolicies).toEqual([
@@ -288,9 +289,7 @@ describe('approval policies with provider conditions (#3098)', () => {
 
         it('refuses at the global scope, where the connection is ambiguous', async () => {
             const { run, save, getTypeIntegration } = mixed();
-            await expect(run([teams])).rejects.toThrow(
-                'Connect a code provider before adding label or team conditions.',
-            );
+            await expectRefused(run([teams]), NO_PROVIDER);
             expect(getTypeIntegration).toHaveBeenCalledWith(
                 { organizationId: 'org', teamId: 'team' },
                 undefined,
@@ -307,9 +306,19 @@ describe('approval policies with provider conditions (#3098)', () => {
                 configs: {},
                 directories: [],
             });
-            await expect(run([labels], 'bb-repo')).rejects.toThrow(
-                'PR label conditions are unavailable',
+            await expectRefused(run([labels], 'bb-repo'), NO_LABELS);
+            expect(save).not.toHaveBeenCalled();
+        });
+
+        it('refuses at a repository id that two connections list', async () => {
+            const { run, save } = setup(
+                [
+                    connection('gh', PlatformType.GITHUB),
+                    connection('gl', PlatformType.GITLAB),
+                ],
+                { gh: ['gh-repo'], gl: ['gh-repo'] },
             );
+            await expectRefused(run([labels], 'gh-repo'), NO_PROVIDER);
             expect(save).not.toHaveBeenCalled();
         });
 
@@ -322,9 +331,7 @@ describe('approval policies with provider conditions (#3098)', () => {
                 configs: {},
                 directories: [],
             });
-            await expect(run([labels], 'orphan')).rejects.toThrow(
-                'Connect a code provider',
-            );
+            await expectRefused(run([labels], 'orphan'), NO_PROVIDER);
             expect(save).not.toHaveBeenCalled();
         });
     });

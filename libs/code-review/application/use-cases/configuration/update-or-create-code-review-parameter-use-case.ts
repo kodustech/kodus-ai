@@ -372,21 +372,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                         policy.labels?.length || policy.authorTeams?.length,
                 )
             ) {
-                // Same resolution as the approval preview: at a repository
-                // the hint picks its connection, so a team with GitHub and
-                // GitLab connected is not ambiguous there.
+                // At a repository its id picks the connection that lists
+                // it, so a team with GitHub and GitLab connected is not
+                // ambiguous there. Only the id is sent: listings match on it
+                // alone, and an id two connections list stays ambiguous and
+                // is refused rather than resolved to one of them.
                 const repository =
                     repositoryId && repositoryId !== 'global'
-                        ? {
-                              id: repositoryId,
-                              name:
-                                  codeReviewConfigs?.repositories?.find(
-                                      (repo) => repo.id === repositoryId,
-                                  )?.name ??
-                                  codeRepositories?.find(
-                                      (repo) => repo.id === repositoryId,
-                                  )?.name,
-                          }
+                        ? { id: repositoryId }
                         : undefined;
                 const provider = await this.codeManagement.getTypeIntegration(
                     organizationAndTeamData,
