@@ -1,4 +1,8 @@
-import { KodusRouteCooling, KodusRouteUnavailable } from './route-error';
+import {
+    kodusAttempt,
+    KodusRouteCooling,
+    KodusRouteUnavailable,
+} from './route-error';
 import {
     alertRoute,
     degraded,
@@ -229,6 +233,7 @@ export function gatewayFetch(
             !degraded(candidates[1])
         )
             candidates.reverse();
+        const attempt = kodusAttempt.getStore();
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;
@@ -331,6 +336,7 @@ export function gatewayFetch(
                     const started = Date.now();
                     let reply: Response;
                     try {
+                        if (attempt) attempt.dispatched = true;
                         const pending = fetch(
                             endpoints[upstream] + '/chat/completions',
                             {
@@ -505,7 +511,8 @@ export function gatewayFetch(
             }
         }
         if (throttled) return throttled;
-        if (Number.isFinite(retryAt))
+        if (Number.isFinite(retryAt)) {
+            if (attempt) attempt.localThrottle = true;
             return Response.json(
                 { error: { message: 'Kodus route cooling down' } },
                 {
@@ -520,6 +527,7 @@ export function gatewayFetch(
                     },
                 },
             );
+        }
         if (probeAt < resumeAt)
             throw new KodusRouteCooling(
                 Math.max(1, probeAt - Date.now()),

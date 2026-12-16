@@ -980,3 +980,123 @@ it.each(['currency', 'request', 'higher first', 'higher last'])(
         expect(calls()).toHaveLength(0);
     },
 );
+
+it.each([false, true])(
+    'bounds five agent calls behind a stalled probe (replacement stalls: %s)',
+    async (alwaysStalled) => {
+        delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+        mockProvider(200);
+        const single = gatewayFetch(offer, (vendor) =>
+            vendor === 'silk' ? 'k' : undefined,
+        );
+        expect((await single('', payload)).status).toBe(200);
+        mockProvider(503);
+        for (let i = 0; i < 5; i++) {
+            await expect(single('', payload)).rejects.toThrow(
+                new Error('Unconfirmed Kodus completion HTTP 503'),
+            );
+        }
+        await jest.advanceTimersByTimeAsync(3000);
+        mockProvider(200);
+        const provider = global.fetch;
+        const started = Date.now();
+        const sent: number[] = [];
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return provider(url, init);
+            sent.push(Date.now() - started);
+            if (alwaysStalled || sent.length === 1)
+                return new Promise<Response>(() => {});
+            await new Promise((resolve) => setTimeout(resolve, 20000));
+            return provider(url, init);
+        };
+        const runs = Promise.allSettled(
+            Array.from({ length: 5 }, () =>
+                LLM.run({
+                    byokConfig: {
+                        provider: 'kodus',
+                        model: offer.id,
+                    } as NormalizedModel,
+                    messages: [{ role: 'user', content: 'ping' }],
+                    loop: { tools: {}, maxSteps: 1 },
+                    runName: 'stalled-probe',
+                }),
+            ),
+        );
+        await jest.advanceTimersByTimeAsync(598000);
+        const results = await runs;
+        const answers = results.flatMap((r) =>
+            r.status === 'fulfilled' ? [r.value.text] : [],
+        );
+        expect(answers).toEqual(alwaysStalled ? [] : ['OK', 'OK', 'OK', 'OK']);
+        const failures = results.flatMap((r) =>
+            r.status === 'rejected' ? [r.reason.message] : [],
+        );
+        expect(failures.sort()).toEqual(
+            alwaysStalled
+                ? [
+                      'Kodus recovery probe expired',
+                      'Kodus recovery probe expired',
+                      'Kodus recovery probe expired',
+                      'Kodus route cooling down',
+                      'Kodus route cooling down',
+                  ]
+                : ['Kodus recovery probe expired'],
+        );
+        expect(sent).toEqual(
+            alwaysStalled
+                ? [57000, 237000, 417000]
+                : [57000, 237000, 257000, 257000, 257000],
+        );
+    },
+);
+
+it('refunds a synthetic 429 lease but keeps an identical upstream 429 charged', async () => {
+    delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+    const single = gatewayFetch(offer, (vendor) =>
+        vendor === 'silk' ? 'k' : undefined,
+    );
+    mockProvider(200);
+    expect((await single('', payload)).status).toBe(200);
+    mockProvider(429);
+    for (let i = 0; i < 5; i++)
+        expect((await single('', payload)).status).toBe(429);
+    await jest.advanceTimersByTimeAsync(3000);
+
+    mockProvider(200);
+    const provider = global.fetch;
+    let dispatched = 0;
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models')) return provider(url, init);
+        if (++dispatched === 1)
+            return Response.json(
+                { error: { message: 'Kodus route cooling down' } },
+                { status: 429, headers: { 'Retry-After': '60' } },
+            );
+        return provider(url, init);
+    };
+    const outcomes: [string, number][] = [];
+    const result = LLM.run({
+        byokConfig: { provider: 'kodus', model: offer.id } as NormalizedModel,
+        messages: [{ role: 'user', content: 'x'.repeat(60000) }],
+        loop: {
+            tools: {},
+            maxSteps: 1,
+            modelCallBudget: {
+                before: async () => ({
+                    maxOutputTokens: 7,
+                    finish: ({ outcome }) => {
+                        outcomes.push([outcome, dispatched]);
+                    },
+                }),
+            },
+        },
+        runName: 'runtime-lease',
+    });
+    await jest.advanceTimersByTimeAsync(180000);
+    expect((await result).text).toBe('OK');
+    expect(outcomes).toEqual([
+        ['not_started', 0],
+        ['failed', 1],
+        ['completed', 2],
+    ]);
+});

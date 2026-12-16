@@ -1,3 +1,7 @@
+import {
+    KodusRouteCooling,
+    KodusRouteUnavailable,
+} from './providers/kodus/route-error';
 jest.mock('@libs/llm/model-invocation', () => ({
     resolveModelConfig: jest.fn(),
 }));
@@ -184,4 +188,51 @@ it('checks a fresh lease before an SDK retry and refuses before the second provi
     expect(generate).toHaveBeenCalledTimes(1);
     expect(before).toHaveBeenCalledTimes(2);
     expect(finish).toHaveBeenCalledWith({ outcome: 'failed' });
+});
+
+it('returns the Runtime reservation for each cooling wait before retrying the same prompt', async () => {
+    const generate = scripted();
+    generate
+        .mockRejectedValueOnce(new KodusRouteCooling(1))
+        .mockRejectedValueOnce(new KodusRouteCooling(1));
+    let available = true;
+    const outcomes: string[] = [];
+    const before = async () => {
+        if (!available) throw new Error('llm_budget_exceeded');
+        available = false;
+        return {
+            maxOutputTokens: 7,
+            finish: async ({ outcome }: { outcome: string }) => {
+                outcomes.push(outcome);
+                available = outcome === 'not_started';
+            },
+        };
+    };
+    const answer = await runAgentLoopCall({
+        runName: 'test',
+        messages: [{ role: 'user', content: 'x'.repeat(60000) }],
+        loop: { tools: {}, maxSteps: 1, modelCallBudget: { before } },
+    } as any);
+    expect(answer.text).toBe('done');
+    expect(outcomes).toEqual(['not_started', 'not_started', 'completed']);
+});
+
+it('keeps the reservation for an ambiguous gateway failure', async () => {
+    const failure = new KodusRouteUnavailable('Unconfirmed Kodus completion');
+    scripted().mockRejectedValueOnce(failure);
+    const finish = jest.fn();
+    await expect(
+        runAgentLoopCall({
+            runName: 'test',
+            messages: [{ role: 'user', content: 'data' }],
+            loop: {
+                tools: {},
+                maxSteps: 1,
+                modelCallBudget: {
+                    before: async () => ({ maxOutputTokens: 7, finish }),
+                },
+            },
+        } as any),
+    ).rejects.toThrow(failure);
+    expect(finish.mock.calls).toEqual([[{ outcome: 'failed' }]]);
 });

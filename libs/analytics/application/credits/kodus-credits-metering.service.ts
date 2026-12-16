@@ -13,8 +13,8 @@
  * as they finish, so billing "per correlationId once" would either wait for a
  * run to end (which the sweep cannot know) or miss the tail. Per span, every
  * record is final the moment it exists; completeness is then a matter of
- * re-reading an overlapping window, and the unique span index makes the
- * overlap free.
+ * re-reading an overlapping window. The journal lookup excludes previously
+ * recorded spans before applying the page limit.
  *
  * Why a sweep, not an inline debit at the end of the review: conversation,
  * kody-rules generation and summaries also spend on the provider outside the
@@ -25,6 +25,7 @@ import { Inject, Injectable } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
 import { OrganizationParametersKey } from '@libs/core/domain/enums';
+import { AGENT_TIMEOUT_MS } from '@libs/llm/llm-call';
 import { isByokConfig } from '@libs/llm/byok-config';
 import { isPlatformFundedProvider } from '@libs/llm/platform-funded-provider';
 import { KODUS_CATALOG_PRICES_AS_OF } from '@libs/llm/providers/kodus/catalog';
@@ -51,8 +52,9 @@ import {
 
 /** A span is considered settled this long after its timestamp (flush lag). */
 export const SWEEP_SETTLE_MS = 2 * 60 * 1000;
-/** Re-read this far behind the cursor so late-flushed spans are still caught. */
-export const SWEEP_OVERLAP_MS = 15 * 60 * 1000;
+/** Usage is stamped at agent start and published at completion. Cover the
+ *  full loop and ten minutes of flush lag even when earlier sweeps ran. */
+export const SWEEP_OVERLAP_MS = AGENT_TIMEOUT_MS + 10 * 60 * 1000;
 /** First sweep for an org looks back this far (older usage is never billed). */
 export const SWEEP_INITIAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 /** Max spans journaled per org per tick, and max entries per debit call. */

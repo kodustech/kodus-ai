@@ -1,4 +1,4 @@
-import { KodusRouteCooling, KodusWaitBudget } from './providers/kodus/route-error';
+import { kodusAttempt, KodusRouteCooling, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -393,8 +393,18 @@ export async function runAgentLoopCall(
                     throw params.abortSignal.reason;
                 }
                 let result;
-                try { result = await doGenerate(); }
-                catch (e) { await lease.finish({ outcome: 'failed' }); throw e; }
+                const attempt = { dispatched: false, localThrottle: false };
+                try { result = await kodusAttempt.run(attempt, () => doGenerate()); }
+                catch (e) {
+                    // Cooling is rejected before dispatch. Ambiguous failures
+                    // still retain the reservation for possible provider work.
+                    await lease.finish({
+                        outcome: !attempt.dispatched &&
+                            (e instanceof KodusRouteCooling || attempt.localThrottle)
+                            ? 'not_started' : 'failed',
+                    });
+                    throw e;
+                }
                 await lease.finish({ outcome: 'completed', usage: result.usage });
                 return result;
             },

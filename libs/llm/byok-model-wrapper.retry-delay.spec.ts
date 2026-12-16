@@ -12,6 +12,11 @@ import { BYOKProvider } from '@libs/llm/model-providers';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { wrapByokModel } from './byok-model-wrapper';
 import {
+    KodusRouteCooling,
+    KodusRouteUnavailable,
+} from './providers/kodus/route-error';
+import { runWithUsageMeter } from './usage-meter';
+import {
     reportRateLimitOnlyIfFinal,
     retryThroughNamedWindows,
 } from './rate-limit-window';
@@ -39,11 +44,11 @@ const googlePerMinute = (seconds: string) =>
         isRetryable: true,
     });
 
-function flakyModel(first: () => Error) {
+function flakyModel(first?: () => Error) {
     const at: number[] = [];
     const doGenerate = jest.fn(async () => {
         at.push(Date.now());
-        if (at.length === 1) throw first();
+        if (first && at.length === 1) throw first();
         return {
             content: [{ type: 'text', text: 'ok' }],
             finishReason: 'stop',
@@ -276,5 +281,79 @@ describe('the org error report of a rate-limited request', () => {
         await expect(model.doGenerate(params)).rejects.toBeDefined();
 
         expect(reporter).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Kodus pre-dispatch waits', () => {
+    const params = {
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }],
+    } as never;
+    function setup() {
+        const reporter = jest.fn();
+        const { model } = flakyModel();
+        const wrapped = wrapByokModel(model, {
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: 'glm-5.3-flash',
+            } as NormalizedModel,
+            organizationId: 'org-cooling',
+            provider: BYOKProvider.KODUS,
+            reporter,
+        });
+        return {
+            reporter,
+            generate: model.doGenerate,
+            call: () => wrapped.doGenerate(params),
+        };
+    }
+
+    it.each([true, false])(
+        'only reports the final refusal after five waits (recovery %s)',
+        async (recovers) => {
+            const { reporter, generate, call } = setup();
+            const run = reportRateLimitOnlyIfFinal(async () => {
+                for (let i = 0; i < 5; i++) {
+                    const wait = new KodusRouteCooling(20000);
+                    generate.mockRejectedValueOnce(wait);
+                    await expect(call()).rejects.toBe(wait);
+                }
+                if (!recovers)
+                    generate.mockRejectedValueOnce(
+                        new KodusRouteCooling(20000),
+                    );
+                return call();
+            });
+            if (recovers) {
+                await expect(run).resolves.toMatchObject({
+                    content: [{ type: 'text', text: 'ok' }],
+                });
+                expect(reporter).not.toHaveBeenCalled();
+            } else {
+                await expect(run).rejects.toBeInstanceOf(KodusRouteCooling);
+                expect(reporter).toHaveBeenCalledTimes(1);
+                expect(reporter.mock.calls[0][0].category).toBe(
+                    'GATEWAY_UNAVAILABLE',
+                );
+            }
+        },
+    );
+
+    it('releases the spend reservation only for a verified pre-dispatch wait', async () => {
+        const { reporter, generate, call } = setup();
+        const settle = jest.fn();
+        await runWithUsageMeter(
+            { record: jest.fn(), admit: () => ({ settle }) },
+            async () => {
+                for (const error of [
+                    new KodusRouteCooling(20000),
+                    new KodusRouteUnavailable('Unconfirmed completion'),
+                ]) {
+                    generate.mockRejectedValueOnce(error);
+                    await expect(call()).rejects.toBe(error);
+                }
+            },
+        );
+        expect(settle.mock.calls).toEqual([[undefined], [{}]]);
+        expect(reporter).toHaveBeenCalledTimes(2);
     });
 });

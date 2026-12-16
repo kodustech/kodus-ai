@@ -1,3 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// A local 429 must keep its SDK retry semantics. Only the gateway knows
+// whether it sent any completion during this budgeted model attempt.
+export const kodusAttempt = new AsyncLocalStorage<{
+    dispatched: boolean;
+    localThrottle: boolean;
+}>();
+
 /** The slot may be replaced, but repeating the same completion is unsafe. */
 export class KodusRouteUnavailable extends Error {
     readonly name = 'KodusRouteUnavailable';
@@ -32,7 +41,10 @@ export class KodusWaitBudget {
             this.lastExpiry = active.expires;
         }
         const key = active ? 'probe' : 'outage';
-        if (this[key] + error.retryAfterMs > this.limit) return false;
+        // Allow one full idle probe and its replacement. The caller that
+        // dispatched the stalled completion still fails without replaying.
+        const budget = active ? this.limit * 2 : this.limit;
+        if (this[key] + error.retryAfterMs > budget) return false;
         this[key] += error.retryAfterMs;
         return true;
     }

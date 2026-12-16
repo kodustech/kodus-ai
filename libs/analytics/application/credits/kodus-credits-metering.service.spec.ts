@@ -62,7 +62,12 @@ function harness(opts: {
 }) {
     const charges: Charge[] = opts.charges ?? [];
     const telemetryModel = {
-        aggregate: jest.fn(() => chain(opts.spans ?? [])),
+        aggregate: jest.fn((pipeline: any[]) => {
+            const { $gt, $lte } = pipeline[0].$match.timestamp;
+            return chain((opts.spans ?? []).filter(
+                (row) => row.timestamp > $gt && row.timestamp <= $lte,
+            ));
+        }),
     };
     const chargeModel = {
         collection: {
@@ -288,6 +293,24 @@ describe('sweepOrganization — journaling', () => {
         const [, entries] = debit.mock.calls[0];
         expect(entries.map((e: any) => e.usageKey)).toEqual(['span:s9']);
     });
+
+    it.each([20, 45, 80])(
+        'debits a %i-minute agent span once when it lands after the cursor has passed its start',
+        async (duration) => {
+            const spans: ReturnType<typeof span>[] = [];
+            const { service, debit, charges } = harness({ spans });
+            // The run ends ten minutes before NOW. Its start appears after a
+            // delayed flush, while a sweep has already advanced the cursor.
+            await service.sweepOrganization('org-1', minutesAgo(2));
+            spans.push(span('long-run', { at: minutesAgo(duration + 10) }));
+            const first = await service.sweepOrganization('org-1', minutesAgo(1));
+            const replay = await service.sweepOrganization('org-1', NOW);
+
+            expect([first.debited, replay.debited]).toEqual([1, 0]);
+            expect(charges.map((c) => c.spanId)).toEqual(['long-run']);
+            expect(debit).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('re-reads from cursor − overlap, and advances the cursor to the window end', async () => {
         const cursor = minutesAgo(20);

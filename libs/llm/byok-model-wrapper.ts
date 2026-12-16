@@ -16,6 +16,7 @@ type WrappedModel = ReturnType<typeof wrapLanguageModel>;
 type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import { KodusRouteCooling } from './providers/kodus/route-error';
 import {
     runWithBYOKLimiter,
     getLimiterForSlot,
@@ -105,6 +106,8 @@ function promptTokensUpperBound(prompt: unknown): number {
  * timeout (408) or a closed request (499).
  */
 function refusedByProvider(err: unknown): boolean {
+    // The gateway rejected the request before dispatching a completion.
+    if (err instanceof KodusRouteCooling) return true;
     const status = extractHttpStatus(err);
     if (typeof status !== 'number') return false;
     return (
@@ -314,17 +317,13 @@ export function wrapByokModel(
                                 routingRefusal: classified?.routingRefusal,
                             });
                         try {
-                            // A 429 the call goes on to recover from (it
-                            // waits the window and is admitted) is not an
-                            // error of the org's model: the call holds its
-                            // report and files only the one it gives up on
-                            // (#2130 QA: "returned 5 errors … Reviews may be
-                            // impacted" after a review that succeeded).
-                            if (
-                                classified?.category !==
-                                    LlmErrorCategory.RATE_LIMIT ||
-                                !holdReport(err, report)
-                            ) {
+                            // A recovered wait must not count toward the org's
+                            // error alert. Keep only the final failed attempt.
+                            const wait =
+                                err instanceof KodusRouteCooling ||
+                                classified?.category ===
+                                    LlmErrorCategory.RATE_LIMIT;
+                            if (!wait || !holdReport(err, report)) {
                                 report();
                             }
                         } catch {
