@@ -119,6 +119,15 @@ describe('the specs the diff reaches (diff reach)', () => {
         expect(planSuiteRun(input({ changed: [file] })).reach).toEqual({ specs: ALL });
     });
 
+    it.each([[], ['docs/readme.md']].map(changed => ({ changed })))('validates reach independently of selection for $changed', ({ changed }) => {
+        const plan = (override: Partial<CoverageMapInput>) =>
+            planSuiteRun(input({ map: { ...m, ...override }, changed, ignore: ['docs/**'] }));
+        expect(plan({}).reach).toEqual({ specs: [] });
+        expect(plan({ commitsBehindMain: 21 }).reach).toEqual({ specs: [], unknown: 'map_stale' });
+        expect(plan({ ageMs: 4 * 86_400_000 }).reach).toEqual({ specs: [], unknown: 'map_stale' });
+        expect(plan({ suiteDigest: 'old' }).reach).toEqual({ specs: [], unknown: 'map_digest' });
+    });
+
     it('with no usable map the reach is unknown, and says why; only the specs the PR changed itself are reached', () => {
         expect(planSuiteRun(input({ changed: ['src/x.ts', 'a.cy.ts'] })).reach).toEqual({ specs: ['a.cy.ts'], unknown: 'map_missing' });
         expect(planSuiteRun(input({ map: { ...m, commitsBehindMain: 21 } })).reach).toEqual({ specs: [], unknown: 'map_stale' });

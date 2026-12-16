@@ -1,6 +1,7 @@
+import { createHash } from 'crypto';
 import { XMLParser } from 'fast-xml-parser';
 
-import { errorSignature } from './error-signature';
+import { errorSignature, truncateError } from './error-signature';
 import { type SpecResult, specResultOf, type TestAttempt, type TestResult } from './types';
 
 // JUnit XML as Cypress (mocha-junit-reporter) and Playwright write it. The
@@ -27,29 +28,64 @@ const ms = (n: Node): number => {
     return Number.isFinite(t) && t > 0 ? Math.round(t * 1000) : 0;
 };
 
-/** The failure element's error: its message, else its text. Elements may be strings, empty or nodes. */
-function errorOf(el: unknown): string {
-    if (typeof el === 'string') return el.slice(0, MAX_ERROR_CHARS);
-    if (!el || typeof el !== 'object') return '';
-    const n = el as Node;
+// Playwright puts the test title or matcher in message and the assertion in the body.
+// Put its identity on line one, before errorSignature drops stack lines and normalizes numbers.
+function errorOf(el: unknown): { error: string; ambiguous: boolean } {
+    const n: Node = el && typeof el === 'object' ? el as Node : {};
     const message = attr(n, 'message');
-    const text = typeof n['#text'] === 'string' ? (n['#text'] as string).trim() : '';
-    return (message || text).slice(0, MAX_ERROR_CHARS);
+    const body = typeof el === 'string' ? el : n['#text'];
+    const text = typeof body === 'string' ? body.trim() : '';
+    const fallback = truncateError(message || text, MAX_ERROR_CHARS);
+    // Other reporters (Cypress) often put the specific assertion in message.
+    if (!text.split('\n', 1)[0].includes(' › ')) {
+        // A bare matcher message or a retry stack without the reporter header is not a unique assertion.
+        return { error: fallback, ambiguous: !!attr(n, 'type')?.startsWith('expect.') };
+    }
+    const lines = text.split(/\r?\n/).map(line => line.trim());
+    const errors = lines.filter(line => /^\w*Error:/.test(line));
+    const sources = lines.filter(line => /^>\s*\d+\s*\|/.test(line));
+    const locators = lines.filter(line => line.startsWith('Locator:'));
+    // Playwright can fold multiple retries or soft assertions into one failure node.
+    if (lines.some(line => /^Retry #\d+/.test(line)) || errors.length > 1 ||
+        sources.length > 1 || locators.length > 1 || (!sources.length && !locators.length)) {
+        return { error: fallback, ambiguous: true };
+    }
+    const expected = lines.find(line => /^Expected(?:\s|:)/.test(line));
+    const source = sources[0]?.replace(/^>\s*\d+\s*\|\s*/, '');
+    // The same assertion can occur twice. Anchor its position to the test declaration
+    // so moving the entire test does not change its identity.
+    const declaration = lines[0].match(/:(\d+):\d+ › /);
+    const assertion = sources[0]?.match(/^>\s*(\d+)\s*\|/);
+    const caret = lines.find(line => /^\|\s*\^+$/.test(line));
+    if (!declaration || !assertion || !caret) return { error: fallback, ambiguous: true };
+    const offset = Number(assertion[1]) - Number(declaration[1]);
+    const identity = [errors[0], locators[0], expected, source, offset, caret.indexOf('^')].join('\n');
+    // Numeric runs in error signatures collapse to <n>. Encode each nibble as a letter
+    // so normalization preserves every bit of the 128-bit assertion fingerprint.
+    const digest = createHash('sha256').update(identity).digest('hex').slice(0, 32)
+        .replace(/[0-9]/g, digit => String.fromCharCode(103 + Number(digit)));
+    const summary = errors[0] ?? locators[0] ?? source;
+    return { error: truncateError(`[pw:relative:${digest}] ${summary}\n${text}`, MAX_ERROR_CHARS), ambiguous: false };
 }
 
-function attemptsOf(c: Node): { attempts: TestAttempt[]; status: TestResult['status'] } {
+function attemptsOf(c: Node): Omit<TestResult, 'title'> {
     const failed = (key: string) => (Array.isArray(c[key]) ? (c[key] as unknown[]) : []);
     const time = ms(c);
+    // Runtime faults and setup errors do not prove an assertion failed.
+    const hasError = ['error', 'rerunError', 'flakyError'].some(key => failed(key).length > 0);
     const failures = [...failed('failure'), ...failed('error')];
     const reruns = [...failed('rerunFailure'), ...failed('rerunError')];
     const flaky = [...failed('flakyFailure'), ...failed('flakyError')];
     if (failures.length > 0) {
-        const attempts: TestAttempt[] = [...failures, ...reruns].map((e) => ({ status: 'failed', ms: time, error: errorOf(e) }));
-        return { attempts, status: 'failed' };
+        const details = [...flaky, ...failures, ...reruns].map(errorOf);
+        const attempts: TestAttempt[] = details.map(({ error }) => ({ status: 'failed', ms: time, error }));
+        return { attempts, status: 'failed', ...(hasError || details.some(d => d.ambiguous) ? { quarantineIneligible: true } : {}) };
     }
     if (Array.isArray(c.skipped)) return { attempts: [{ status: 'skipped', ms: time }], status: 'skipped' };
-    const attempts: TestAttempt[] = [...flaky.map((e): TestAttempt => ({ status: 'failed', ms: 0, error: errorOf(e) })), { status: 'passed', ms: time }];
-    return { attempts, status: 'passed' };
+    const details = flaky.map(errorOf);
+    const attempts: TestAttempt[] = details.map(({ error }) => ({ status: 'failed', ms: 0, error }));
+    attempts.push({ status: 'passed', ms: time });
+    return { attempts, status: 'passed', ...(hasError || details.some(d => d.ambiguous) ? { quarantineIneligible: true } : {}) };
 }
 
 /**
@@ -110,13 +146,13 @@ export function parseJUnit(xml: string, options: { strict?: boolean } = {}): Spe
         const here = [...chain, suite];
         for (const c of asNodes(suite.testcase)) {
             const spec = specOf(c, here, documentFile) ?? '(unknown spec)';
-            const { attempts, status } = attemptsOf(c);
+            const result = attemptsOf(c);
             total++;
             // Some reporters include a recovered attempt in the header. Each case can explain at most
             // one failure there, even if it retried several times. Its final status still drives the verdict.
-            if (attempts.some(attempt => attempt.status === 'failed')) failed++;
+            if (result.attempts.some(attempt => attempt.status === 'failed')) failed++;
             const tests = bySpec.get(spec) ?? [];
-            tests.push({ title: attr(c, 'name') ?? '', status, attempts });
+            tests.push({ title: attr(c, 'name') ?? '', ...result });
             bySpec.set(spec, tests);
         }
         // Either an aggregate count covers this subtree, or every suite accounts for its own cases.

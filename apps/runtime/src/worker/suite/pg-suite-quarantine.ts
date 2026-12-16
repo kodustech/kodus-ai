@@ -1,8 +1,13 @@
+import { eligibleTitle } from '@libs/runtime/suite/quarantine';
 import type { Pool, PoolClient } from 'pg';
 import {
     transitionQuarantine,
+    DEFAULT_QUARANTINE_POLICY,
+    type QuarantinePolicy,
+    type QuarantinedTest,
     type QuarantineObservation,
 } from '@libs/runtime/suite';
+import { errorSignature } from '@libs/runtime/suite/error-signature';
 
 interface CurrentQuarantine {
     spec: string;
@@ -56,10 +61,24 @@ export class PgSuiteQuarantine {
         );
     }
 
-    async syncCatalog(s: Repository, catalog: { specs: string[]; sha?: string; flows: Array<{ name: string; description?: string; specs: string[] }> }) {
-        await this.transaction(async db => {
-            await db.query('LOCK TABLE runtime.runtime_suite_flows IN SHARE ROW EXCLUSIVE MODE');
-            await db.query(`INSERT INTO runtime.runtime_suite_specs (organization_id,environment_id,repository_id,spec)
+    async syncCatalog(
+        s: Repository,
+        catalog: {
+            specs: string[];
+            sha?: string;
+            flows: Array<{
+                name: string;
+                description?: string;
+                specs: string[];
+            }>;
+        },
+    ) {
+        await this.transaction(async (db) => {
+            await db.query(
+                'LOCK TABLE runtime.runtime_suite_flows IN SHARE ROW EXCLUSIVE MODE',
+            );
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_specs (organization_id,environment_id,repository_id,spec)
                 SELECT $1,$2,$3,spec FROM unnest($4::text[]) spec ORDER BY spec ON CONFLICT DO NOTHING`,
                 [...env(s), s.repositoryId, catalog.specs]);
             for (const flow of catalog.flows) {
@@ -110,6 +129,399 @@ export class PgSuiteQuarantine {
         return new Map(
             (rows.rows as CurrentQuarantine[]).map((r) => [r.spec, r]),
         );
+    }
+
+    async policy(s: Environment): Promise<QuarantinePolicy> {
+        const row = (
+            await this.pool.query(
+                `SELECT auto_entry AS "autoEntry", recovery_target AS "recoveryTarget",entry_flaky_count AS "entryFlakyCount"
+            FROM runtime.runtime_suite_quarantine_policy WHERE ${scoped}`,
+                env(s),
+            )
+        ).rows[0];
+        return row
+            ? {
+                  autoEntry: row.autoEntry,
+                  recoveryTarget: row.recoveryTarget,
+                  entryFlakyCount: row.entryFlakyCount,
+              }
+            : DEFAULT_QUARANTINE_POLICY;
+    }
+
+    async quarantinedTests(
+        s: Repository,
+    ): Promise<Map<string, QuarantinedTest[]>> {
+        const rows = await this.pool.query(
+            `SELECT spec,title,signature,version,reason
+            FROM runtime.runtime_suite_test_quarantine WHERE ${scoped} AND repository_id=$3
+            AND state='quarantined' AND signature IS NOT NULL ORDER BY spec,title`,
+            [...env(s), s.repositoryId],
+        );
+        const result = new Map<string, QuarantinedTest[]>();
+        for (const row of rows.rows) {
+            const tests = result.get(row.spec) ?? [];
+            tests.push({
+                title: row.title,
+                signature: row.signature,
+                version: Number(row.version),
+                reason: row.reason,
+            });
+            result.set(row.spec, tests);
+        }
+        return result;
+    }
+
+    /** One transaction per main run, with the same row locks and event keys as manual changes. */
+    async observeMain(
+        s: Repository,
+        run: { runId: string; sha: string; observedAt: number },
+        observations: { spec: string; title: string; clean: boolean }[],
+    ) {
+        if (!observations.length) return;
+        await this.transaction(async (db) => {
+            const scope = [...env(s), s.repositoryId];
+            const current = await db.query(
+                `SELECT CASE WHEN repository_id=$3 THEN record->>'sha'
+                 ELSE (SELECT r->>'sha' FROM jsonb_array_elements(record->'workspace') r
+                       WHERE r->>'repositoryId'=$3 LIMIT 1) END AS sha
+                 FROM runtime.runtime_environment_setups WHERE ${scoped} FOR SHARE`,
+                scope,
+            );
+            if (current.rows[0]?.sha !== run.sha) return;
+            const key = 'main:' + run.runId;
+            const { rows } = await db.query(
+                `SELECT q.*, o.clean, coalesce(p.recovery_target, 3) AS target
+                 FROM runtime.runtime_suite_test_quarantine q
+                 JOIN jsonb_to_recordset($4::jsonb) AS o(spec text,title text,clean boolean) USING (spec,title)
+                 LEFT JOIN runtime.runtime_suite_quarantine_policy p USING (organization_id,environment_id)
+                 WHERE q.organization_id=$1 AND q.environment_id=$2 AND q.repository_id=$3
+                   AND q.state='quarantined'
+                 ORDER BY q.spec,q.title FOR UPDATE OF q`,
+                [...scope, JSON.stringify(observations)],
+            );
+            const changes = rows.flatMap((row) => {
+                const evidence = { ...run, kind: 'main' as const, currentSha: run.sha, cleanFullSpec: row.clean };
+                const next = transitionQuarantine({
+                    state: row.state, policy: row.policy, signature: row.signature,
+                    version: Number(row.version), reason: row.reason, greenStreak: row.green_streak,
+                    verificationSha: row.verification_sha, changedAt: row.changed_at.getTime(),
+                }, evidence, { ...DEFAULT_QUARANTINE_POLICY, recoveryTarget: row.target });
+                return next ? [{ spec: row.spec, title: row.title, state: next.state, reason: next.reason,
+                    signature: next.signature, streak: next.greenStreak, verification: next.verificationSha, evidence }] : [];
+            });
+            if (!changes.length) return;
+            await db.query(
+                `WITH changes AS (
+                    SELECT * FROM jsonb_to_recordset($4::jsonb) AS c(spec text,title text,state text,
+                        reason text,signature text,streak int,verification text,evidence jsonb)
+                 ), recorded AS (
+                    INSERT INTO runtime.runtime_suite_test_quarantine_events
+                        (organization_id,environment_id,repository_id,spec,title,event_key,actor,reason,
+                         from_state,to_state,suite_run_id,sha,evidence)
+                    SELECT $1,$2,$3,spec,title,$5,'runtime',reason,'quarantined',state,$6,$7,evidence FROM changes
+                    ON CONFLICT DO NOTHING RETURNING spec,title
+                 )
+                 UPDATE runtime.runtime_suite_test_quarantine q
+                 SET state=c.state,signature=c.signature,reason=c.reason,version=q.version+1,
+                     green_streak=c.streak,verification_sha=c.verification,changed_at=$8
+                 FROM changes c JOIN recorded USING (spec,title)
+                 WHERE q.organization_id=$1 AND q.environment_id=$2 AND q.repository_id=$3
+                   AND q.spec=c.spec AND q.title=c.title`,
+                [...scope, JSON.stringify(changes), key, run.runId, run.sha, new Date(run.observedAt)],
+            );
+        });
+    }
+
+    async observeTest(
+        s: Repository & { prNumber?: number },
+        spec: string,
+        title: string,
+        key: string,
+        observation: Exclude<QuarantineObservation, { kind: 'main' }>,
+    ) {
+        if (!eligibleTitle(title) && !(observation.kind === 'manual' && observation.state === 'active')) {
+            if (observation.kind === 'manual') throw new Error('Known failure signature required');
+            return;
+        }
+        if (
+            observation.kind === 'manual' &&
+            observation.state === 'quarantined' &&
+            !errorSignature(observation.signature)
+        )
+            throw new Error('Known failure signature required');
+        return this.transaction(async (db) => {
+            const args = [...env(s), s.repositoryId, spec, title];
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_specs (organization_id,environment_id,repository_id,spec)
+                VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+                args.slice(0, 4),
+            );
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_test_quarantine
+                (organization_id,environment_id,repository_id,spec,title) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+                args,
+            );
+            const row = (
+                await db.query(
+                    `SELECT * FROM runtime.runtime_suite_test_quarantine WHERE ${specScope} AND title=$5 FOR UPDATE`,
+                    args,
+                )
+            ).rows[0];
+            if (
+                (
+                    await db.query(
+                        `SELECT 1 FROM runtime.runtime_suite_test_quarantine_events WHERE ${specScope} AND title=$5 AND event_key=$6`,
+                        [...args, key],
+                    )
+                ).rowCount
+            )
+                return;
+            let o: QuarantineObservation =
+                observation.kind === 'manual' && observation.signature
+                    ? {
+                          ...observation,
+                          signature: errorSignature(observation.signature),
+                      }
+                    : observation;
+            if (o.kind === 'classification') {
+                const fence = await db.query(
+                    'SELECT head_sha FROM runtime.runtime_pr_fences WHERE organization_id=$1 AND repository_id=$2 AND pr_number=$3 FOR SHARE',
+                    [s.organizationId, s.repositoryId, s.prNumber],
+                );
+                if (fence.rows.length && fence.rows[0].head_sha !== o.sha) return;
+                const latest = await db.query(
+                    `SELECT pr_sha FROM runtime.runtime_suite_runs WHERE ${scoped}
+                    AND repository_id=$3 AND pr_number=$4 ORDER BY requested_at DESC LIMIT 1`,
+                    [...env(s), s.repositoryId, s.prNumber],
+                );
+                if (latest.rows.length && latest.rows[0].pr_sha !== o.sha)
+                    return;
+                o = { ...o, currentSha: latest.rows[0]?.pr_sha ?? null };
+            }
+            const p =
+                (
+                    await db.query(
+                        `SELECT auto_entry AS "autoEntry",recovery_target AS "recoveryTarget",entry_flaky_count AS "entryFlakyCount"
+                FROM runtime.runtime_suite_quarantine_policy WHERE ${scoped}`,
+                        env(s),
+                    )
+                ).rows[0] ?? DEFAULT_QUARANTINE_POLICY;
+            const next = transitionQuarantine(
+                {
+                    state: row.state,
+                    version: Number(row.version),
+                    reason: row.reason,
+                    greenStreak: row.green_streak,
+                    verificationSha: row.verification_sha,
+                    changedAt: row.changed_at.getTime(),
+                    signature: row.signature,
+                    policy: row.policy,
+                    flakyObservations: row.flaky_observations,
+                    pendingShas: row.pending_shas,
+                    pendingSignature: row.pending_signature,
+                },
+                o,
+                p,
+            );
+            if (!next) return;
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_test_quarantine_events
+                (organization_id,environment_id,repository_id,spec,title,event_key,actor,reason,from_state,to_state,suite_run_id,sha,evidence)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+                [
+                    ...args,
+                    key,
+                    o.kind === 'manual' ? o.actor : 'runtime',
+                    next.reason,
+                    row.state,
+                    next.state,
+                    o.kind === 'manual' ? null : o.runId,
+                    o.kind === 'manual' ? null : o.sha,
+                    JSON.stringify(o.kind === 'manual' && next.policy !== row.policy
+                        ? { ...o, previousPolicy: row.policy, policy: next.policy }
+                        : o),
+                ],
+            );
+            await db.query(
+                `UPDATE runtime.runtime_suite_test_quarantine SET state=$6,signature=$7,
+                version=$8,reason=$9,green_streak=$10,verification_sha=$11,changed_at=$12,flaky_observations=$13,
+                pending_shas=$14,pending_signature=$15,policy=$16
+                WHERE ${specScope} AND title=$5`,
+                [
+                    ...args,
+                    next.state,
+                    next.signature ?? null,
+                    next.version,
+                    next.reason,
+                    next.greenStreak,
+                    next.verificationSha,
+                    new Date(next.changedAt),
+                    next.flakyObservations ?? 0,
+                    next.pendingShas ?? [],
+                    next.pendingSignature ?? null,
+                    next.policy ?? row.policy,
+                ],
+            );
+        });
+    }
+
+    async toggleTest(
+        s: Repository,
+        spec: string,
+        title: string,
+        requestId: string,
+        input: Omit<
+            Extract<QuarantineObservation, { kind: 'manual' }>,
+            'kind' | 'observedAt'
+        >,
+    ) {
+        return this.observeTest(s, spec, title, 'manual:' + requestId, {
+            ...input,
+            kind: 'manual',
+            observedAt: Date.now(),
+        });
+    }
+
+    async setTestPolicy(
+        s: Repository,
+        spec: string,
+        title: string,
+        requestId: string,
+        input: {
+            expectedVersion: number;
+            policy: 'automatic' | 'always' | 'never';
+            actor: string;
+            reason: string;
+        },
+    ) {
+        return this.transaction(async (db) => {
+            const args = [...env(s), s.repositoryId, spec, title];
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_specs (organization_id,environment_id,repository_id,spec)
+                VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
+                args.slice(0, 4),
+            );
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_test_quarantine
+                (organization_id,environment_id,repository_id,spec,title) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+                args,
+            );
+            const row = (
+                await db.query(
+                    `SELECT * FROM runtime.runtime_suite_test_quarantine WHERE ${specScope} AND title=$5 FOR UPDATE`,
+                    args,
+                )
+            ).rows[0];
+            const key = 'policy:' + requestId;
+            if (
+                (
+                    await db.query(
+                        `SELECT 1 FROM runtime.runtime_suite_test_quarantine_events WHERE ${specScope} AND title=$5 AND event_key=$6`,
+                        [...args, key],
+                    )
+                ).rowCount
+            )
+                return;
+            if (Number(row.version) !== input.expectedVersion)
+                throw new Error('Quarantine version conflict');
+            if (input.policy === 'always' && !row.signature)
+                throw new Error('Known failure signature required');
+            const state = input.policy === 'never' ? 'active' : row.state;
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_test_quarantine_events
+                (organization_id,environment_id,repository_id,spec,title,event_key,actor,reason,from_state,to_state,evidence)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+                [
+                    ...args,
+                    key,
+                    input.actor,
+                    input.reason,
+                    row.state,
+                    state,
+                    JSON.stringify({ policy: input.policy }),
+                ],
+            );
+            await db.query(
+                `UPDATE runtime.runtime_suite_test_quarantine SET policy=$6,state=$7,
+                signature=$8,version=version+1,reason=$9,flaky_observations=0,pending_shas='{}',pending_signature=NULL,green_streak=0,verification_sha=NULL,changed_at=now()
+                WHERE ${specScope} AND title=$5`,
+                [
+                    ...args,
+                    input.policy,
+                    state,
+                    state === 'active' ? null : row.signature,
+                    input.reason,
+                ],
+            );
+        });
+    }
+
+    async setPolicy(
+        s: Environment,
+        requestId: string,
+        input: QuarantinePolicy & {
+            expectedVersion: number;
+            actor: string;
+            reason: string;
+        },
+    ) {
+        return this.transaction(async (db) => {
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_quarantine_policy (organization_id,environment_id)
+                VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+                env(s),
+            );
+            const row = (
+                await db.query(
+                    `SELECT * FROM runtime.runtime_suite_quarantine_policy WHERE ${scoped} FOR UPDATE`,
+                    env(s),
+                )
+            ).rows[0];
+            const key = 'policy:' + requestId;
+            if (
+                (
+                    await db.query(
+                        `SELECT 1 FROM runtime.runtime_suite_quarantine_policy_events WHERE ${scoped} AND event_key=$3`,
+                        [...env(s), key],
+                    )
+                ).rowCount
+            )
+                return;
+            if (Number(row.version) !== input.expectedVersion)
+                throw new Error('Quarantine version conflict');
+            const next = {
+                autoEntry: input.autoEntry,
+                recoveryTarget: input.recoveryTarget,
+                entryFlakyCount: input.entryFlakyCount,
+            };
+            await db.query(
+                `INSERT INTO runtime.runtime_suite_quarantine_policy_events
+                (organization_id,environment_id,event_key,actor,reason,previous,current)
+                VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+                [
+                    ...env(s),
+                    key,
+                    input.actor,
+                    input.reason,
+                    JSON.stringify({
+                        autoEntry: row.auto_entry,
+                        recoveryTarget: row.recovery_target,
+                        entryFlakyCount: row.entry_flaky_count,
+                    }),
+                    JSON.stringify(next),
+                ],
+            );
+            await db.query(
+                `UPDATE runtime.runtime_suite_quarantine_policy SET auto_entry=$3,recovery_target=$4,
+                entry_flaky_count=$5,version=version+1 WHERE ${scoped}`,
+                [
+                    ...env(s),
+                    input.autoEntry,
+                    input.recoveryTarget,
+                    input.entryFlakyCount,
+                ],
+            );
+        });
     }
 
     async listSpecEvents(s: Repository, spec: string) {

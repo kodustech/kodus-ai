@@ -5,6 +5,7 @@ import {
     Inject,
     Injectable,
 } from '@nestjs/common';
+import { eligibleTitle } from '@libs/runtime/suite/quarantine';
 import { discoverFlowsFromTree } from '@libs/runtime/suite/flow-discovery';
 import { suiteOfRecipeAt } from '../suite-recipe';
 import { randomUUID } from 'node:crypto';
@@ -92,7 +93,7 @@ export class SuiteCatalogUseCases {
     async list(
         user: Partial<IUser>,
         id: string,
-        kind: 'flows' | 'specs' | 'events' | 'runs',
+        kind: 'flows' | 'specs' | 'events' | 'runs' | 'policy',
         query: Record<string, unknown>,
     ) {
         const env = await environmentFor(
@@ -112,6 +113,8 @@ export class SuiteCatalogUseCases {
         if (!page.success)
             throw new BadRequestException('Invalid catalog page');
         const { limit, offset } = page.data;
+        if (kind === 'policy')
+            return this.reader.quarantinePolicy(env.organizationId, id);
         if (kind === 'events') {
             if (
                 typeof query.repositoryId !== 'string' ||
@@ -175,10 +178,14 @@ export class SuiteCatalogUseCases {
         )
             throw new BadRequestException('Invalid catalog change');
         const m = parsed.data;
+        if (m.kind === 'toggleTest' && m.state === 'quarantined' && !eligibleTitle(m.title))
+            throw new BadRequestException('Quarantine requires a test title, not a hook');
         const repositories =
             m.kind === 'members'
                 ? m.specs.map((s) => s.repositoryId)
-                : m.kind === 'toggle'
+                : m.kind === 'toggle' ||
+                    m.kind === 'toggleTest' ||
+                    m.kind === 'testPolicy'
                   ? [m.repositoryId]
                   : [];
         const allowed = new Set(
@@ -204,6 +211,30 @@ export class SuiteCatalogUseCases {
                 id,
                 m.repositoryId,
                 m.spec,
+                requestId,
+            );
+            if (current.replayed) return { state: 'requested', requestId };
+            if (current.version !== m.expectedVersion)
+                throw new ConflictException('Quarantine version conflict');
+        }
+        if (m.kind === 'toggleTest' || m.kind === 'testPolicy') {
+            const current = await this.reader.testVersion(
+                env.organizationId,
+                id,
+                m.repositoryId,
+                m.spec,
+                m.title,
+                requestId,
+                m.kind === 'toggleTest' ? 'manual' : 'policy',
+            );
+            if (current.replayed) return { state: 'requested', requestId };
+            if (current.version !== m.expectedVersion)
+                throw new ConflictException('Quarantine version conflict');
+        }
+        if (m.kind === 'quarantinePolicy') {
+            const current = await this.reader.quarantinePolicy(
+                env.organizationId,
+                id,
                 requestId,
             );
             if (current.replayed) return { state: 'requested', requestId };

@@ -86,7 +86,7 @@ export interface SuiteServiceDeps {
     stats: Pick<PgSuiteSpecStats, 'read' | 'record'>;
     baselines?: Pick<PgSuiteBaselines, 'record' | 'findAmong'> & Partial<Pick<PgSuiteBaselines, 'newest'>>;
     /** What main said of each spec: kept by baselines and main re-runs, reused by the main re-run, read for the classifier. */
-    quarantine?: Pick<PgSuiteQuarantine, 'observe' | 'quarantined' | 'registerSpecs'>;
+    quarantine?: Pick<PgSuiteQuarantine, 'observeTest' | 'observeMain' | 'quarantinedTests' | 'registerSpecs'>;
     mainResults?: Pick<PgSuiteMainResults, 'record' | 'at' | 'history'>;
     /** The longest main goes without a full suite run (default 24 h); between them a baseline runs only when the suite digest or the coverage map needs it (docs 7.2). */
     baselineCadenceMs?: number;
@@ -133,6 +133,7 @@ export type SuiteServiceResult =
     | { status: 'unavailable'; suiteRunId: string; state: 'neutral'; reason: 'template_missing' | 'no_host' | 'list_failed' | 'no_repository' | 'no_specs'; blocker?: string };
 
 interface Started {
+    quarantineSnapshot?: Array<[string, import('@libs/runtime/suite').QuarantinedTest[]]>;
     suite: ResolvedSuite;
     imageId: string;
     expose: Claim['manifest']['expose'];
@@ -214,7 +215,11 @@ export class SuiteService {
         if (cmd.mode === 'ci' && suite.config.ciTests) suite.config.gate = 'strict';
         if (cmd.mode === 'baseline' && !suite.baseline) return { status: 'off', reason: 'baseline_disabled' };
         const recipe = recipeForClaimOf(setup.recipe);
-        return { suite, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
+        // DBOS journals this serializable snapshot before suite:run can record new flakes.
+        const quarantineSnapshot = this.d.quarantine && cmd.mode === 'ci' && suite.config.ciTests
+            ? [...await this.d.quarantine.quarantinedTests(cmd)]
+            : undefined;
+        return { suite, quarantineSnapshot, imageId: setup.imageId ?? 'latest', expose: setup.expose ?? [], ...(recipe ? { recipe } : {}), ...(setup.machineSize ? { size: setup.machineSize } : {}) };
     }
 
     private async runEngine(cmd: RuntimeSuiteRequested, s: Started, deadlineAt?: number, signal?: AbortSignal, canaries?: readonly Canary[], onTestsFailed?: SuiteInputs['onTestsFailed']): Promise<SuiteServiceResult> {
@@ -304,6 +309,7 @@ export class SuiteService {
             ...(this.d.shortCypressBatches ? { shortCypressBatches: true } : {}),
         });
         const out = await engine.run(cmd, {
+            ...(s.quarantineSnapshot ? { quarantineSnapshot: new Map(s.quarantineSnapshot) } : {}),
             ...(onTestsFailed ? { onTestsFailed } : {}),
             config: { ...s.suite.config, env: { ...s.suite.config.env, ...cmd.bindings?.plain }, ...((Object.keys(cmd.bindings?.credentials ?? {}).length || Object.keys(cmd.bindings?.app ?? {}).length) ? { artifacts: [] } : {}), maxShards: shardsTokensAllow(cmd.mode, tokens.length, s.suite.config.maxShards) },
             specs,
@@ -315,7 +321,7 @@ export class SuiteService {
             suiteDigest: digest,
             selection: this.withReach(cmd, cmd.specs ? { mode: 'selected', selected: specs.length, total: whole.length } : plan.selection, plan.reach),
             // What the diff reaches decides, while main is ahead, whether a failing spec is a regression; unset when no map could say.
-            ...(plan.reach ? { diffReachedSpecs: plan.reach.specs } : {}),
+            ...(plan.reach ? { diffReachedSpecs: plan.reach.specs, diffReachComplete: !plan.reach.unknown } : {}),
             order: { failedBefore: plan.failedBefore, diffCoverage: plan.diffCoverage },
             // Only a baseline pays for coverage, and only where a map store keeps it.
             ...(cmd.mode === 'baseline' && this.d.maps ? { coverage: true } : {}),
