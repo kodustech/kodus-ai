@@ -1425,7 +1425,19 @@ export class SuggestionService implements ISuggestionService {
                     await this.codeManagementService.getAllCommentsInPullRequest(
                         codeManagementRequestData,
                     );
-                reviewComments = (notes ?? []).map((note: any) => ({
+                if (!Array.isArray(notes)) {
+                    this.logger.warn({
+                        message: `Could not read the GitLab comments for PR#${prNumber}`,
+                        context: SuggestionService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            prNumber,
+                            repositoryName: repository.name,
+                        },
+                    });
+                    return;
+                }
+                reviewComments = notes.map((note: any) => ({
                     id: note.id,
                     threadId: note.threadId,
                     isResolved: note.resolved === true,
@@ -1460,22 +1472,17 @@ export class SuggestionService implements ISuggestionService {
                 return;
             }
 
+            const implementedIds = new Set(implementedSuggestionsCommentIds);
             const foundComments = isPlatformTypeGithub
                 ? reviewComments.filter((comment) =>
-                      implementedSuggestionsCommentIds.includes(
-                          Number(comment.fullDatabaseId),
-                      ),
+                      implementedIds.has(Number(comment.fullDatabaseId)),
                   )
                 : platformType === PlatformType.AZURE_REPOS
                   ? reviewComments.filter((comment) =>
-                        implementedSuggestionsCommentIds.includes(
-                            Number(comment.threadId),
-                        ),
+                        implementedIds.has(Number(comment.threadId)),
                     )
                   : reviewComments.filter((comment) =>
-                        implementedSuggestionsCommentIds.includes(
-                            Number(comment.id),
-                        ),
+                        implementedIds.has(Number(comment.id)),
                     );
 
             const unresolvedComments = foundComments?.filter(

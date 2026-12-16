@@ -129,7 +129,7 @@ describe('SuggestionService — resolve implemented suggestions on GitLab', () =
     };
     const repository = { id: 'repo-1', name: 'group/repo' };
 
-    const makeService = (notes: unknown[]) => {
+    const makeService = (notes: unknown) => {
         const codeManagementService = {
             getAllCommentsInPullRequest: jest.fn().mockResolvedValue(notes),
             getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
@@ -174,7 +174,11 @@ describe('SuggestionService — resolve implemented suggestions on GitLab', () =
 
         expect(
             codeManagementService.getAllCommentsInPullRequest,
-        ).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 7 }));
+        ).toHaveBeenCalledWith({
+            organizationAndTeamData,
+            repository: { id: repository.id, name: repository.name },
+            prNumber: 7,
+        });
         expect(
             codeManagementService.getPullRequestReviewComments,
         ).not.toHaveBeenCalled();
@@ -186,6 +190,30 @@ describe('SuggestionService — resolve implemented suggestions on GitLab', () =
             prNumber: 7,
             commentId: 'disc-1',
         });
+    });
+
+    it('does not resolve anything when the GitLab notes could not be read', async () => {
+        const { service, codeManagementService } = makeService(null);
+        const warn = jest.fn();
+        (service as any).logger.warn = warn;
+
+        await service.resolveImplementedSuggestionsOnPlatform({
+            organizationAndTeamData,
+            repository,
+            prNumber: 7,
+            platformType: PlatformType.GITLAB,
+        });
+
+        expect(
+            codeManagementService.markReviewCommentAsResolved,
+        ).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: expect.stringContaining(
+                    'Could not read the GitLab comments',
+                ),
+            }),
+        );
     });
 
     it('leaves an already resolved GitLab discussion alone', async () => {
