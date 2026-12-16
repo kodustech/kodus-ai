@@ -106,7 +106,7 @@ describe('ConnectionAccessUseCase', () => {
 
         expect(eventEmitter.emit).toHaveBeenCalledWith(
             AuditLogEvents.INTEGRATION,
-            expect.objectContaining({
+            {
                 organizationAndTeamData: {
                     organizationId: ORG,
                     teamId: TEAM,
@@ -115,11 +115,12 @@ describe('ConnectionAccessUseCase', () => {
                     userId: 'owner-1',
                     userEmail: 'owner@example.test',
                 },
-                integration: expect.objectContaining({
+                integration: {
                     platform: 'GITHUB',
                     integrationCategory: 'CODE_MANAGEMENT',
                     name: 'Clients',
-                }),
+                    authIntegration: { authDetails: { org: 'acme' } },
+                },
                 changes: {
                     access: {
                         previous: ['u1', 'u2'],
@@ -127,7 +128,23 @@ describe('ConnectionAccessUseCase', () => {
                     },
                 },
                 actionType: ActionType.EDIT,
-            }),
+            },
         );
+    });
+
+    it('does not write the grants when the connection cannot be read for the audit entry', async () => {
+        const { useCase, service } = build({ granted: ['u1'] });
+        service.connectionAuditInfo.mockRejectedValue(
+            new Error('lookup failed'),
+        );
+
+        await expect(
+            useCase.replace({
+                teamId: TEAM,
+                connectionId: 'conn-1',
+                userIds: ['u2'],
+            }),
+        ).rejects.toThrow('lookup failed');
+        expect(service.replaceGrants).not.toHaveBeenCalled();
     });
 });

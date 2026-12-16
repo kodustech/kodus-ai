@@ -109,7 +109,7 @@ describe('UpdateConnectionUseCase', () => {
 
         expect(eventEmitter.emit).toHaveBeenCalledWith(
             AuditLogEvents.INTEGRATION,
-            expect.objectContaining({
+            {
                 organizationAndTeamData: {
                     organizationId: ORG,
                     teamId: TEAM,
@@ -118,17 +118,18 @@ describe('UpdateConnectionUseCase', () => {
                     userId: 'user-1',
                     userEmail: 'owner@example.test',
                 },
-                integration: expect.objectContaining({
+                integration: {
                     platform: 'GITHUB',
                     integrationCategory: 'CODE_MANAGEMENT',
                     name: 'Clients',
+                    reviewEnabled: true,
                     authIntegration: { authDetails: { org: 'acme' } },
-                }),
+                },
                 changes: {
                     name: { previous: 'Support', current: 'Clients' },
                 },
                 actionType: ActionType.EDIT,
-            }),
+            },
         );
     });
 
@@ -143,13 +144,27 @@ describe('UpdateConnectionUseCase', () => {
 
         expect(eventEmitter.emit).toHaveBeenCalledWith(
             AuditLogEvents.INTEGRATION,
-            expect.objectContaining({
-                integration: expect.objectContaining({ name: 'Support' }),
+            {
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
+                userInfo: {
+                    userId: 'user-1',
+                    userEmail: 'owner@example.test',
+                },
+                integration: {
+                    platform: 'GITHUB',
+                    integrationCategory: 'CODE_MANAGEMENT',
+                    name: 'Support',
+                    reviewEnabled: false,
+                    authIntegration: { authDetails: { org: 'acme' } },
+                },
                 changes: {
                     reviewEnabled: { previous: true, current: false },
                 },
                 actionType: ActionType.EDIT,
-            }),
+            },
         );
     });
 });

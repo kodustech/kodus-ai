@@ -47,6 +47,15 @@ export class ConnectionAccessUseCase {
             [...new Set(params.userIds ?? [])],
         );
 
+        // Read the connection for the audit entry before writing the grants,
+        // so a lookup failure cannot leave a committed change unaudited.
+        const connection =
+            await this.connectionAccessService.connectionAuditInfo(
+                organizationId,
+                params.teamId,
+                params.connectionId,
+            );
+
         const { granted: added, revoked: removed } =
             await this.connectionAccessService.replaceGrants(
                 params.connectionId,
@@ -67,16 +76,11 @@ export class ConnectionAccessUseCase {
         });
 
         if (added.length > 0 || removed.length > 0) {
-            const connection =
-                await this.connectionAccessService.connectionAuditInfo(
-                    organizationId,
-                    params.teamId,
-                    params.connectionId,
-                );
             if (connection) {
+                const addedIds = new Set(added);
                 const currentUserIds = [...wanted].sort();
                 const previousUserIds = [
-                    ...wanted.filter((id) => !added.includes(id)),
+                    ...wanted.filter((id) => !addedIds.has(id)),
                     ...removed,
                 ].sort();
                 this.eventEmitter.emit(AuditLogEvents.INTEGRATION, {
