@@ -112,7 +112,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                         '$expr': KODUS_ROUTED_SPAN_EXPR,
                     },
                 },
-                // The exporter stamps createdAt on completion. Filter before
+                // The exporter stamps each insert attempt. Filter before
                 // the join, preserving the event-time index and legacy spans.
                 ...(params.publishedAfter
                     ? [
@@ -120,11 +120,11 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                               $match: {
                                   $or: [
                                       {
-                                          createdAt: {
+                                          kodusPublishedAt: {
                                               $gt: params.publishedAfter,
                                           },
                                       },
-                                      { createdAt: null },
+                                      { kodusPublishedAt: null },
                                       {
                                           timestamp: {
                                               $gt: params.publishedAfter,

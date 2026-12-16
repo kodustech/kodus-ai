@@ -185,7 +185,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
                 timestamp: ago(start),
                 ...(published === undefined
                     ? {}
-                    : { createdAt: ago(published) }),
+                    : { kodusPublishedAt: ago(published) }),
                 attributes: {
                     'organizationId': 'org-1',
                     'gen_ai.response.model': 'kodus:model',
@@ -193,7 +193,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
                 },
             });
             const old = row(85, 84);
-            const long = row(80, 1);
+            const long = { ...row(80, 1), createdAt: ago(26) };
             const legacy = row(70);
             const recent = row(10, 9);
             await telemetry.collection.insertMany([old, long, legacy, recent]);

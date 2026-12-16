@@ -150,3 +150,31 @@ describe('a billing span reaches observability_telemetry exactly once', () => {
         expect(collection.docs.length).toBe(10_001);
     }, 60_000);
 });
+
+it('refreshes the Kodus publication time after a buffered insert fails', async () => {
+    const collection = telemetryCollection();
+    const e = exporter(collection);
+    const span = billingSpan('late-kodus');
+    e.exportTelemetry({
+        ...span,
+        attributes: { ...span.attributes, 'gen_ai.response.model': 'kodus:example' },
+    });
+    await untilWalHas(1);
+    const first = Date.parse('2026-11-10T12:00:03Z');
+    const retry = first + 25 * 60 * 1000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(first);
+    try {
+        collection.failNextWith(() => Object.assign(new Error('retry'), { refuse: [0] }));
+        await e.flushTelemetry();
+        expect(collection.docs).toHaveLength(0);
+        now.mockReturnValue(retry);
+        await e.flushTelemetry();
+        expect(collection.docs).toHaveLength(1);
+        expect(collection.docs[0]).toMatchObject({
+            timestamp: new Date(span.startTime),
+            kodusPublishedAt: new Date(retry),
+        });
+    } finally {
+        now.mockRestore();
+    }
+});

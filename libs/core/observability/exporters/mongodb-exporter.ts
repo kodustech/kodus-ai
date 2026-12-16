@@ -135,6 +135,18 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         this.logger = createLogger('mongodb-exporter');
     }
 
+    // createdAt predates buffering and WAL retries. Keep event time and
+    // retention unchanged while recording the latest insert attempt.
+    private stampKodusPublication(batch: MongoDBTelemetryItem[]): void {
+        const kodusPublishedAt = new Date(Date.now());
+        for (const item of batch) {
+            const label = item.attributes?.['gen_ai.response.model'];
+            if (typeof label === 'string' && label.startsWith('kodus:')) {
+                Object.assign(item, { kodusPublishedAt });
+            }
+        }
+    }
+
     /**
      * Identifies if a span is critical (LLM = billing)
      */
@@ -1790,6 +1802,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                     // walPath. We only unlink the in-flight file on success.
                     const handedOff = await this.beginWalHandoff();
                     try {
+                        this.stampKodusPublication(criticalToFlush);
                         await this.collections.telemetry.insertMany(
                             criticalToFlush,
                             { ordered: false },
@@ -1888,6 +1901,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
                 if (normalToFlush.length > 0) {
                     try {
+                        this.stampKodusPublication(normalToFlush);
                         await this.collections.telemetry.insertMany(
                             normalToFlush,
                             {
