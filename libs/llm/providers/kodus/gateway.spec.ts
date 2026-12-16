@@ -225,7 +225,9 @@ it('does not consume a half-open probe when aborted during directory refresh', a
         () => 'k',
     );
     for (let i = 0; i < 5; i++)
-        await expect(request('', payload)).rejects.toThrow(/503/);
+        await expect(request('', payload)).rejects.toThrow(
+            new Error('Unconfirmed Kodus completion HTTP 503'),
+        );
     jest.advanceTimersByTime(61000);
     const provider = global.fetch;
     const gate = Promise.withResolvers<void>();
@@ -239,7 +241,9 @@ it('does not consume a half-open probe when aborted during directory refresh', a
     controller.abort();
     await expect(cancelled).rejects.toBe(controller.signal.reason);
     gate.resolve();
-    await expect(request('', payload)).rejects.toThrow(/503/);
+    await expect(request('', payload)).rejects.toThrow(
+        new Error('Unconfirmed Kodus completion HTTP 503'),
+    );
     expect(calls()).toHaveLength(6);
 });
 

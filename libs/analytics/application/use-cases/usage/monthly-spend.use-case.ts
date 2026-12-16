@@ -15,7 +15,7 @@ import {
     SpendLimitEvaluation,
     UNATTRIBUTED_CREDENTIAL,
 } from '@libs/analytics/domain/spend-limit/spend-limit.types';
-import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
+import { BYOKConfig } from '@libs/llm/byok-config';
 
 import { CostUsageRow, ModelCostCalculator } from './model-cost-calculator';
 
@@ -44,9 +44,8 @@ export class MonthlySpendUseCase {
         now: Date = new Date(),
         overrides?: ManualPricingOverrides,
         // The org's v2 BYOK config is passed IN by the caller (the config
-        // service already reads it) rather than fetched here — keeping this
-        // use-case free of config/org-parameter concerns. Absent / non-v2 ⇒
-        // every model rolls up to the `unattributed` credential bucket.
+        // service already reads it) for legacy model classification only.
+        // A credential total always requires the ID stamped on the call.
         byokConfig?: BYOKConfig | null,
     ): Promise<MonthlySpendResult> {
         const { start, end, periodKey, monthMs } = this.getMonthRange(now);
@@ -60,19 +59,6 @@ export class MonthlySpendUseCase {
         });
 
         const routes = legacyRoutes(byokConfig);
-        const configured = new Map<string, string>();
-        if (isByokConfig(byokConfig))
-            for (const slot of byokConfig.models ?? []) {
-                const model = slot.model?.trim();
-                if (!model) continue;
-                const previous = configured.get(model);
-                configured.set(
-                    model,
-                    previous && previous !== slot.credentialId
-                        ? UNATTRIBUTED_CREDENTIAL
-                        : slot.credentialId,
-                );
-            }
         // Never infer the owner of old calls from a later receipt. Preserve even
         // retired credential IDs until both totals have been computed.
         const groups = new Map<string, typeof rows>();
@@ -99,8 +85,7 @@ export class MonthlySpendUseCase {
             );
             for (const price of priced) {
                 const { model, spentUsd, kodusSpentUsd } = price;
-                const owner =
-                    id || configured.get(model) || UNATTRIBUTED_CREDENTIAL;
+                const owner = id || UNATTRIBUTED_CREDENTIAL;
                 credentials.set(
                     owner,
                     (credentials.get(owner) ?? 0) + spentUsd,

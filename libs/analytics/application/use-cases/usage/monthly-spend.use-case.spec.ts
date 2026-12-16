@@ -265,12 +265,14 @@ describe('MonthlySpendUseCase', () => {
                     undefined,
                     config as any,
                 );
-                expect(result.byCredential).toEqual(
-                    expect.arrayContaining([
-                        { credentialId: 'retired', spentUsd: 0.5 },
-                        { credentialId: 'own', spentUsd: 10 },
-                    ]),
-                );
+                expect(
+                    [...result.byCredential].sort((a, b) =>
+                        a.credentialId.localeCompare(b.credentialId),
+                    ),
+                ).toEqual([
+                    { credentialId: 'own', spentUsd: 10 },
+                    { credentialId: 'retired', spentUsd: 0.5 },
+                ]);
                 expect(result.byModel).toEqual([
                     { model, spentUsd: 10.5, kodusSpentUsd: 0.5 },
                 ]);
@@ -278,7 +280,7 @@ describe('MonthlySpendUseCase', () => {
             },
         );
 
-        it('rolls per-model spend up to credentials via the config map', async () => {
+        it('keeps unstamped spend unattributed after adding matching credentials', async () => {
             tokenUsageService.getDailyUsage.mockResolvedValue([
                 { input: 1, output: 1, outputReasoning: 0, model: 'gpt-4o' },
             ]);
@@ -295,8 +297,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 },
-                { credentialId: 'cred-b', spentUsd: 6 },
+                { credentialId: 'unattributed', spentUsd: 10 },
             ]);
             // Total scope is unchanged by the rollup.
             expect(result.spentUsd).toBe(10);
@@ -316,8 +317,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 },
-                { credentialId: 'unattributed', spentUsd: 2.5 },
+                { credentialId: 'unattributed', spentUsd: 6.5 },
             ]);
         });
 
@@ -341,7 +341,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 }, // gpt-4o via config map
+                { credentialId: 'unattributed', spentUsd: 4 },
                 { credentialId: 'cred-b', spentUsd: 6 }, // claude-3.5 via usage map
             ]);
         });
@@ -432,9 +432,15 @@ describe('MonthlySpendUseCase', () => {
             expect(status.runRate.projectedMonthlyUsd).toBeGreaterThan(0);
         });
 
-        it('threads the config through to the per-credential readout', async () => {
+        it('keeps the recorded credential in the status readout', async () => {
             tokenUsageService.getDailyUsage.mockResolvedValue([
-                { input: 1, output: 1, outputReasoning: 0, model: 'gpt-4o' },
+                {
+                    input: 1,
+                    output: 1,
+                    outputReasoning: 0,
+                    model: 'gpt-4o',
+                    credentialId: 'cred-a',
+                },
             ]);
             modelCostCalculator.spendByModel.mockResolvedValue([
                 { model: 'gpt-4o', spentUsd: 75 },
