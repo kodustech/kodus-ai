@@ -84,6 +84,11 @@ export const RepositoryCombobox = ({
                     size={size}
                     variant="helper"
                     role="combobox"
+                    aria-label={
+                        id
+                            ? undefined
+                            : (selected?.fullName ?? allLabel ?? placeholder)
+                    }
                     aria-expanded={open}
                     loading={loading}
                     disabled={disabled}

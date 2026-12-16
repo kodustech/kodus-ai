@@ -2153,15 +2153,37 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         reviewWarnings: ReviewWarning[] | undefined,
         language: string,
     ): string | undefined {
-        const titles: string[] = [];
-        for (const warning of reviewWarnings ?? []) {
-            if (warning?.kind !== 'RULE_CONTEXT_UNAVAILABLE') continue;
+        // Each title once, under the most actionable reason it was skipped
+        // for (#2947); a warning stored before causes were recorded keeps
+        // its plain list.
+        const byReason = new Map<string, string[]>();
+        const seen = new Set<string>();
+        const partly = new Map<string, { skipped: number; of: number }>();
+        const skipWarnings = (reviewWarnings ?? [])
+            .filter((warning) => warning?.kind === 'RULE_CONTEXT_UNAVAILABLE')
+            .sort(
+                (a, b) =>
+                    skippedRuleReasonRank(a.reason) -
+                    skippedRuleReasonRank(b.reason),
+            );
+        for (const warning of skipWarnings) {
             for (const title of warning.ruleTitles ?? []) {
                 const trimmed = title?.trim();
-                if (trimmed && !titles.includes(trimmed)) titles.push(trimmed);
+                if (!trimmed || seen.has(trimmed)) continue;
+                seen.add(trimmed);
+                const files = Object.hasOwn(
+                    warning.ruleSkippedFiles ?? {},
+                    title,
+                )
+                    ? warning.ruleSkippedFiles[title]
+                    : undefined;
+                if (files) partly.set(trimmed, files);
+                const group = byReason.get(warning.reason) ?? [];
+                group.push(trimmed);
+                byReason.set(warning.reason, group);
             }
         }
-        if (titles.length === 0) {
+        if (seen.size === 0) {
             return undefined;
         }
 
@@ -2169,22 +2191,44 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             language as LanguageValue,
             TranslationsCategory.PullRequestFinishSummaryMarkdown,
         );
+        const english = getTranslationsForLanguageByCategory(
+            LanguageValue.ENGLISH,
+            TranslationsCategory.PullRequestFinishSummaryMarkdown,
+        );
         const notice =
-            translation?.skippedRulesNotice ??
-            getTranslationsForLanguageByCategory(
-                LanguageValue.ENGLISH,
-                TranslationsCategory.PullRequestFinishSummaryMarkdown,
-            )?.skippedRulesNotice;
+            translation?.skippedRulesNotice ?? english?.skippedRulesNotice;
         if (!notice) {
             return undefined;
         }
+        const causeWords = {
+            ...english?.skippedRulesCauses,
+            ...translation?.skippedRulesCauses,
+        };
+        // The count only: which files is for the app, not the PR.
+        const partlyTemplate =
+            translation?.skippedRulesPartly ?? english?.skippedRulesPartly;
+        const line = (title: string) => {
+            const files = partly.get(title);
+            return files && partlyTemplate
+                ? `- ${partlyTemplate
+                      // A function, so `$&` in a title stays as written.
+                      .replace(/\{\{title\}\}/g, () => title)
+                      .replace(/\{\{skipped\}\}/g, String(files.skipped))
+                      .replace(/\{\{of\}\}/g, String(files.of))}`
+                : `- ${title}`;
+        };
+
+        const ruleTitles = [...byReason.entries()]
+            .map(([reason, titles]) => {
+                const list = titles.map(line).join('\n');
+                const words = causeWords[reason as keyof typeof causeWords];
+                return words ? `**${words}**\n\n${list}` : list;
+            })
+            .join('\n\n');
 
         return notice
-            .replace(/\{\{count\}\}/g, String(titles.length))
-            .replace(
-                /\{\{ruleTitles\}\}/g,
-                titles.map((title) => `- ${title}`).join('\n'),
-            );
+            .replace(/\{\{count\}\}/g, String(seen.size))
+            .replace(/\{\{ruleTitles\}\}/g, () => ruleTitles);
     }
 
     private async generatePullRequestFinishSummaryMarkdown(
@@ -3334,4 +3378,17 @@ function listInLanguage(items: readonly string[], language: string): string {
             type: 'conjunction',
         }).format(items);
     }
+}
+
+/** The causes a team acts on first; a stored reason with no cause comes last. */
+const SKIPPED_RULE_REASON_ORDER = [
+    'repository_access',
+    'git_host_blocked',
+    'sandbox_unavailable',
+    'lookup_failed',
+];
+
+function skippedRuleReasonRank(reason: string): number {
+    const rank = SKIPPED_RULE_REASON_ORDER.indexOf(reason);
+    return rank === -1 ? SKIPPED_RULE_REASON_ORDER.length : rank;
 }

@@ -76,7 +76,7 @@ export const AddConnectionButton = ({
     const button = (
         <Button
             size="sm"
-            variant="helper"
+            variant="primary"
             leftIcon={<PlusIcon />}
             disabled={!!blockedReason}
             onClick={() => magicModal.show(() => <AddConnectionModal />)}>

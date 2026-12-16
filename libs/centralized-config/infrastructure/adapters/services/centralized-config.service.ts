@@ -2720,8 +2720,15 @@ export class CentralizedConfigService implements ICentralizedConfigService {
                 path: true,
             })
             .extend({
+                // Rule files may say `High`; severity is stored in lowercase.
                 severity: z
-                    .enum(KodyRuleSeverity)
+                    .preprocess(
+                        (value) =>
+                            typeof value === 'string'
+                                ? value.toLowerCase()
+                                : value,
+                        z.enum(KodyRuleSeverity),
+                    )
                     .default(KodyRuleSeverity.MEDIUM),
                 examples: z.array(kodyRulesExampleSchema).default([]),
                 path: z.string().default('**/*'),

@@ -213,6 +213,11 @@ const sharesRule = (f: RepeatCheckFinding, earlier: PrDecisionRecord) =>
 const otherRule = (f: RepeatCheckFinding, earlier: PrDecisionRecord) =>
     isRule(f) && isRule(earlier) && !sharesRule(f, earlier);
 
+/** Only a reversal or a consequence links a finding to another rule's
+ *  comment: two rules can pull opposite ways on the code one of them had
+ *  applied, and the shards no longer see the earlier rounds. */
+const ONLY_LINKS = new Set(['reverses_earlier', 'caused_by_earlier']);
+
 /** The earlier comment the finder linked the finding to. A link says the
  *  finding revises that comment, and a revision can be a reversal (#2676),
  *  so that comment is always judged first. */
@@ -311,24 +316,47 @@ export function repeatCandidates(
     const byLink = comparable.filter((earlier) =>
         linkedByFinder(finding, earlier),
     );
+    const listing = new Set(
+        file
+            ? comparable.filter((earlier) => listedFiles(earlier).has(file))
+            : [],
+    );
     const taken = new Set<PrDecisionRecord>(byLink);
     const linked = comparable.filter(
         (earlier) =>
             !taken.has(earlier) &&
             ((!!file && normalizePath(earlier.relevantFile) === file) ||
+                listing.has(earlier) ||
                 sharesRule(finding, earlier) ||
                 (code.length >= MIN_CODE_MATCH &&
                     normalizeCode(earlier.existingCode) === code)),
     );
     // An earlier comment past the cap may still come in below, as applied
     // code or close text: an older applied change can be the one reversed.
-    const kept = linked.slice(0, MAX_CANDIDATES);
+    // Comments on the finding's file, or listing it, before the same rule
+    // elsewhere, so the cap never drops the one about this place.
+    const onFile = (earlier: PrDecisionRecord) =>
+        (!!file && normalizePath(earlier.relevantFile) === file) ||
+        listing.has(earlier);
+    const kept = [
+        ...linked.filter(onFile),
+        ...linked.filter((earlier) => !onFile(earlier)),
+    ].slice(0, MAX_CANDIDATES);
     kept.forEach((earlier) => taken.add(earlier));
     const names = findingNames(finding);
-    const onAppliedCode = comparable
+    // Another rule's applied change too, also on the finding's lines when
+    // the change added no name (a removal, a new value): only a reversal or
+    // a consequence is accepted for it (see ONLY_LINKS).
+    const onAppliedCode = history
         .filter(
             (earlier) =>
-                !taken.has(earlier) && touchesAppliedCode(names, earlier),
+                !taken.has(earlier) &&
+                (touchesAppliedCode(names, earlier) ||
+                    (otherRule(finding, earlier) &&
+                        applied(earlier) &&
+                        placesInFile(earlier, file).some((place) =>
+                            linesOverlap(finding, place),
+                        ))),
         )
         .slice(0, MAX_APPLIED_CANDIDATES);
     onAppliedCode.forEach((earlier) => taken.add(earlier));
@@ -423,6 +451,60 @@ function locationOf(entry: {
     return `${entry.relevantFile}:${entry.relevantLinesStart}-${entry.relevantLinesEnd ?? entry.relevantLinesStart}`;
 }
 
+/** The places an earlier comment listed under "Also found in": the same
+ *  problem, posted once for all of them. */
+function otherLocationsOf(entry: PrDecisionRecord): string[] {
+    const text = entry.suggestionContent ?? '';
+    const at = text.indexOf(OTHER_LOCATIONS_HEADING);
+    if (at < 0) return [];
+    // `file:start-end`, or the file alone for a finding with no line.
+    const listed = [
+        ...text
+            .slice(at + OTHER_LOCATIONS_HEADING.length)
+            .matchAll(/^- `([^`\n]+)`/gm),
+    ].map(([, location]) => location.trim());
+    return [
+        ...new Set(
+            listed.filter(
+                (location) =>
+                    !!location &&
+                    !location.endsWith(':?-?') &&
+                    !/^(undefined|null)(:|$)/.test(location),
+            ),
+        ),
+    ];
+}
+
+/** The files an earlier comment listed under "Also found in". */
+function listedFiles(entry: PrDecisionRecord): Set<string> {
+    return new Set(
+        otherLocationsOf(entry).map((location) =>
+            normalizePath(location.replace(/:[^:/]*-[^:/]*$/, '')),
+        ),
+    );
+}
+
+type Place = { start?: number; end?: number };
+
+/** Where an earlier comment stood in the finding's file: its own lines, and
+ *  each place it listed there under "Also found in" (no lines for a file
+ *  listed alone). */
+function placesInFile(earlier: PrDecisionRecord, file: string): Place[] {
+    if (!file) return [];
+    const places: Place[] = [];
+    if (normalizePath(earlier.relevantFile) === file)
+        places.push({
+            start: earlier.relevantLinesStart ?? undefined,
+            end: earlier.relevantLinesEnd ?? undefined,
+        });
+    for (const location of otherLocationsOf(earlier)) {
+        const m = /^(.*):(\d+)-(\d+)$/.exec(location);
+        if (normalizePath(m ? m[1] : location) !== file) continue;
+        places.push(m ? { start: Number(m[2]), end: Number(m[3]) } : {});
+    }
+    return places;
+}
+
 export function buildRepeatCheckPrompt(
     items: Array<{
         finding: RepeatCheckFinding;
@@ -431,16 +513,21 @@ export function buildRepeatCheckPrompt(
     ruleTitleByUuid?: ReadonlyMap<string, string>,
 ): string {
     const blocks = items.map(({ finding, candidates }, n) => {
-        const earlier = candidates.map((entry) =>
-            [
+        const earlier = candidates.map((entry) => {
+            const covers = otherLocationsOf(entry);
+            return [
                 `  <Earlier id="${entry.suggestionId}">`,
                 `  Where: ${locationOf(entry)}`,
+                covers.length ? `  Also covers: ${covers.join(', ')}` : '',
                 `  Kind: ${kindOf(entry, ruleTitleByUuid)}`,
+                otherRule(finding, entry)
+                    ? '  Another rule than the finding: reverses_earlier or caused_by_earlier when the finding undoes or follows from its change, otherwise different_problem'
+                    : '',
                 applied(entry) ? '  Status: the developer applied it' : '',
                 entry.answered
                     ? '  Thread: the developer answered it in its thread'
                     : '',
-                `  Comment: ${clip(entry.suggestionContent || '', MAX_TEXT)}`,
+                `  Comment: ${clip(withoutOtherLocations(entry.suggestionContent) || '', MAX_TEXT)}`,
                 entry.existingCode
                     ? `  Code it pointed at:\n${codeBlock(entry.existingCode)}`
                     : '',
@@ -450,8 +537,8 @@ export function buildRepeatCheckPrompt(
                 `  </Earlier>`,
             ]
                 .filter(Boolean)
-                .join('\n'),
-        );
+                .join('\n');
+        });
         return [
             `<Finding n="${n}">`,
             `Where: ${locationOf(finding)}`,
@@ -473,7 +560,7 @@ export function buildRepeatCheckPrompt(
     return `A code review produced new findings on a pull request. Kody already posted comments on this pull request in earlier review rounds. For each finding you get the earlier comments that could be about the same thing.
 
 Give every finding one verdict:
-- same_occurrence: it raises the problem an earlier comment raised, in the same piece of code. Also when that code was edited, reformatted or moved to another file, when the finding words it differently or proposes another fix, and when the developer tried to fix it and the problem is still there. Give that comment's id.
+- same_occurrence: it raises the problem an earlier comment raised, in the same piece of code. An earlier comment's code is every place under its Where and its Also covers: it was posted once for all of them. Also when that code was edited, reformatted or moved to another file, when the finding words it differently or proposes another fix, and when the developer tried to fix it and the problem is still there. Give that comment's id.
 - new_place: the same kind of problem, or the same rule, in a different piece of code: another function, call, component or message, or another file where the earlier code is still in place. Give the comment's id.
 - reverses_earlier: it asks to undo, revert or loosen the change an earlier comment asked for, or to bring back what that change removed or refused, whatever reason it gives: data loss, a crash, a rare case, a stale value. Loosening includes making that change conditional, skipping it in some case ("only when the host is known", "unless the value is missing") or exempting some inputs from it. Give that comment's id. Exception: if that change opened a security hole (an authentication or permission bypass, an injection, secrets or another tenant's data exposed) and the finding shows it, use caused_by_earlier.
 - caused_by_earlier: a new problem that exists because the change an earlier comment asked for was made, and whose fix keeps that change. Give the comment's id.
@@ -489,7 +576,10 @@ ${blocks.join('\n\n')}`;
 
 function parseVerdicts(
     output: unknown,
-    batch: Array<{ finding: unknown; candidates: PrDecisionRecord[] }>,
+    batch: Array<{
+        finding: RepeatCheckFinding;
+        candidates: PrDecisionRecord[];
+    }>,
 ): {
     repeats: Map<number, PrDecisionRecord>;
     reversals: Map<number, PrDecisionRecord>;
@@ -532,6 +622,13 @@ function parseVerdicts(
         const id = String(e.earlierId ?? '');
         const earlier = batch[n].candidates.find((c) => c.suggestionId === id);
         if (!earlier) continue;
+        if (
+            otherRule(batch[n].finding, earlier) &&
+            !ONLY_LINKS.has(String(e.verdict))
+        ) {
+            decided.add(n);
+            continue;
+        }
         if (e.verdict === 'same_occurrence') {
             decided.add(n);
             if (!repeats.has(n)) repeats.set(n, earlier);
@@ -558,6 +655,7 @@ function heldWithoutVerdict(
     finding: RepeatCheckFinding,
     earlier: PrDecisionRecord,
 ): boolean {
+    if (otherRule(finding, earlier)) return false;
     // Only on the earlier comment's file: a linked finding elsewhere is most
     // often a real failure in a consumer, which an unjudged drop would lose.
     const file = normalizePath(finding.relevantFile);
@@ -584,15 +682,15 @@ function answeredPointAgain(
     finding: RepeatCheckFinding,
     earlier: PrDecisionRecord,
 ): boolean {
-    const file = normalizePath(finding.relevantFile);
-    if (!file || file !== normalizePath(earlier.relevantFile)) return false;
+    const places = placesInFile(earlier, normalizePath(finding.relevantFile));
+    if (!places.length) return false;
     const similarity = contentSimilarity(finding, {
         ...earlier,
         suggestionContent: withoutOtherLocations(earlier.suggestionContent),
     });
     return (
         similarity >=
-        (linesOverlap(finding, earlier)
+        (places.some((place) => linesOverlap(finding, place))
             ? ANSWERED_SIMILARITY_ON_ITS_LINES
             : ANSWERED_SIMILARITY)
     );
@@ -620,12 +718,11 @@ function answeredNearby(
         otherRule(finding, earlier)
     )
         return false;
-    const file = normalizePath(finding.relevantFile);
-    if (!file || file !== normalizePath(earlier.relevantFile)) return false;
-    const gap = linesGap(finding, earlier);
+    const gaps = placesInFile(earlier, normalizePath(finding.relevantFile))
+        .map((place) => linesGap(finding, place))
+        .filter((gap): gap is number => gap != null);
     return (
-        gap != null &&
-        gap <= ANSWERED_NEARBY_LINES &&
+        gaps.some((gap) => gap <= ANSWERED_NEARBY_LINES) &&
         contentSimilarity(finding, {
             ...earlier,
             suggestionContent: postedPoint(earlier.suggestionContent),
@@ -636,13 +733,13 @@ function answeredNearby(
 /** Lines between two ranges, 0 when they overlap. */
 function linesGap(
     finding: RepeatCheckFinding,
-    earlier: PrDecisionRecord,
+    place: Place,
 ): number | undefined {
     const start = finding.relevantLinesStart ?? finding.relevantLinesEnd;
-    const oldStart = earlier.relevantLinesStart ?? earlier.relevantLinesEnd;
+    const oldStart = place.start ?? place.end;
     if (start == null || oldStart == null) return undefined;
     const end = finding.relevantLinesEnd ?? start;
-    const oldEnd = earlier.relevantLinesEnd ?? oldStart;
+    const oldEnd = place.end ?? oldStart;
     return Math.max(0, Math.max(start, oldStart) - Math.min(end, oldEnd));
 }
 
@@ -696,16 +793,13 @@ function lineLessClaims(
     return [file, ...others].map((path) => ({ file: path, claim }));
 }
 
-function linesOverlap(
-    finding: RepeatCheckFinding,
-    earlier: PrDecisionRecord,
-): boolean {
+function linesOverlap(finding: RepeatCheckFinding, place: Place): boolean {
     const start = finding.relevantLinesStart;
-    const oldStart = earlier.relevantLinesStart;
+    const oldStart = place.start;
     return (
         start != null &&
         oldStart != null &&
-        start <= (earlier.relevantLinesEnd ?? oldStart) &&
+        start <= (place.end ?? oldStart) &&
         oldStart <= (finding.relevantLinesEnd ?? start)
     );
 }
@@ -738,9 +832,10 @@ function plausibleRepeat(
             lineLessClaims(earlier).some((c) => c.claim.trim() === claim)
         );
     }
-    if (!file || file !== normalizePath(earlier.relevantFile)) return false;
     return (
-        linesOverlap(finding, earlier) &&
+        placesInFile(earlier, file).some((place) =>
+            linesOverlap(finding, place),
+        ) &&
         contentSimilarity(finding, {
             ...earlier,
             suggestionContent: postedPoint(earlier.suggestionContent),

@@ -15,6 +15,7 @@ import {
     type CodeReviewFormType,
 } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { usePlatformConfig } from "../../../_components/context";
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { PrSummaryFields } from "./_components/pr-summary-fields";
@@ -64,6 +65,7 @@ export default function PRSummary(props: AutomationCodeReviewConfigPageProps) {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });

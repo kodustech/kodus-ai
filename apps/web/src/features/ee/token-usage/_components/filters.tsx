@@ -44,14 +44,18 @@ export const Filters = ({
     developers,
     teamId,
     filters,
+    showUsageScope,
 }: {
     models: string[];
     developers: string[];
     teamId: string;
     filters: ReturnType<typeof useTokenUsageFilters>;
+    showUsageScope?: boolean;
 }) => {
     const {
         currentFilter,
+        usageScope,
+        handleUsageScopeChange,
         selectedModels,
         prNumber,
         developer,
@@ -76,7 +80,20 @@ export const Filters = ({
         : "All repositories";
 
     return (
-        <div className="flex gap-4">
+        <div className="flex flex-wrap gap-4">
+            {showUsageScope && (
+                <Select
+                    value={usageScope}
+                    onValueChange={handleUsageScopeChange}>
+                    <SelectTrigger aria-label="Token usage scope" className="w-fit">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        <SelectItem value="byok">BYOK usage</SelectItem>
+                        <SelectItem value="all">All token usage</SelectItem>
+                    </SelectContent>
+                </Select>
+            )}
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                     <Button

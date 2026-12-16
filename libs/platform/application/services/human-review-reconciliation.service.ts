@@ -290,7 +290,10 @@ export class HumanReviewReconciliationService {
                 const github = platform === PlatformType.GITHUB;
                 const latest = await this.latestExecution(t);
                 const trusted =
-                    latest?.status === AutomationStatus.SUCCESS &&
+                    (latest?.status === AutomationStatus.SUCCESS ||
+                        // A rebase that changed nothing since a clean review (#2896).
+                        (latest?.status === AutomationStatus.SKIPPED &&
+                            !!latest.dataExecution?.humanReview)) &&
                     latest.dataExecution?.platformType === platform &&
                     latest.dataExecution?.providerHost === t.providerHost;
                 const ready = trusted && latest.dataExecution.humanReview;

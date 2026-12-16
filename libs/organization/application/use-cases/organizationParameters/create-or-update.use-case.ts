@@ -45,6 +45,7 @@ import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { ULTRA_MODELS_NOT_ENABLED_MESSAGE } from '@libs/ee/ultra-review/ultra-review-messages';
 import {
     BadRequestException,
+    ForbiddenException,
     HttpException,
     Inject,
     Injectable,
@@ -55,6 +56,9 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { UserRequest } from '@libs/core/infrastructure/config/types/http/user-request.type';
 import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { environment } from '@libs/ee/configs/environment';
+import { extractEmailDomain } from '@libs/identity/domain/email-address';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 const AUDITABLE_KEYS = new Set([
@@ -99,7 +103,7 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<OrganizationParametersEntity | boolean> {
         try {
-            const processedConfigValue = configValue;
+            let processedConfigValue = configValue;
             if (
                 organizationParametersKey ===
                 OrganizationParametersKey.BYOK_CONFIG
@@ -119,6 +123,18 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
                         organizationAndTeamData,
                     );
                 previousValue = existing?.configValue ?? null;
+            }
+
+            if (
+                organizationParametersKey ===
+                OrganizationParametersKey.AUTO_JOIN_CONFIG
+            ) {
+                this.assertAutoJoinDomainsAreTheRequesters(
+                    processedConfigValue,
+                    previousValue,
+                );
+                processedConfigValue =
+                    normalizeAutoJoinDomains(processedConfigValue);
             }
 
             const result =
@@ -167,6 +183,63 @@ export class CreateOrUpdateOrganizationParametersUseCase implements IUseCase {
             throw new Error(
                 'Error creating or updating organization parameters',
                 { cause: error },
+            );
+        }
+    }
+
+    /**
+     * Auto-join offers this organization to everyone who signs up with one of
+     * its domains. Same rule as the web: a domain added now must be the
+     * requester's own email domain, and the requester must have a verified
+     * email when adding domains or enabling auto-join under cloud mode or
+     * configured email delivery. Domains already saved stay (another admin
+     * may have added theirs).
+     */
+    private assertAutoJoinDomainsAreTheRequesters(
+        configValue: any,
+        previousValue: any,
+    ): void {
+        if (
+            configValue?.domains !== undefined &&
+            (!Array.isArray(configValue.domains) ||
+                configValue.domains.some((d: unknown) => typeof d !== 'string'))
+        ) {
+            throw new BadRequestException(
+                'Auto-join domains must be a list of strings',
+            );
+        }
+
+        // System callers (no HTTP user) are trusted.
+        if (!this.request?.user) {
+            return;
+        }
+
+        const saved = new Set(normalizeDomains(previousValue?.domains));
+        const nextDomains = normalizeDomains(configValue?.domains);
+        const added = nextDomains.filter((d) => !saved.has(d));
+
+        if (added.length > 0) {
+            const requesterDomain = extractEmailDomain(this.request.user.email);
+
+            if (added.some((d) => !requesterDomain || d !== requesterDomain)) {
+                throw new ForbiddenException(
+                    'Auto-join can only be opened to your own email domain',
+                );
+            }
+        }
+
+        const enablingWithDomains =
+            configValue?.enabled === true &&
+            previousValue?.enabled !== true &&
+            nextDomains.length > 0;
+
+        if (
+            (added.length > 0 || enablingWithDomains) &&
+            (environment.API_CLOUD_MODE || isEmailDeliveryConfigured()) &&
+            !this.request.user.emailVerifiedAt
+        ) {
+            throw new ForbiddenException(
+                'Verify your email address before enabling or adding an auto-join domain',
             );
         }
     }
@@ -862,3 +935,23 @@ const stripTrailingSlashes = (value: string): string => {
 
 const hostOf = (value?: string): string | undefined =>
     value && URL.canParse(value) ? new URL(value).host : undefined;
+
+function normalizeDomains(domains: unknown): string[] {
+    return Array.isArray(domains)
+        ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+        : [];
+}
+
+/**
+ * Auto-join domains are stored the way they are matched: trimmed, lower
+ * case, without blanks or repeats.
+ */
+function normalizeAutoJoinDomains(configValue: any): any {
+    if (!Array.isArray(configValue?.domains)) {
+        return configValue;
+    }
+    return {
+        ...configValue,
+        domains: [...new Set(normalizeDomains(configValue.domains))],
+    };
+}

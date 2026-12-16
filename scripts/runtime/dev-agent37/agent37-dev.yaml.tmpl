@@ -1,0 +1,102 @@
+# Rendered by scripts/runtime/dev-up.sh. Editing the rendered file does nothing until
+# `runtime-fleet apply` runs (the script does it). The base is an agent37 template built by
+# scripts/runtime/dev-agent37/build-cell-base.sh.
+kind: HostClass
+name: agent37-4x32-cell
+provider: agent37
+agent37:
+  size: 4x32
+  diskGb: 100
+  region: us
+  ttlSeconds: 7200
+  deleteAfterSleepSeconds: 3600
+  base: @@CELL_BASE@@
+  # agent37's outbound fence, enforced outside the VM (libs/runtime/fleet/pool.ts Agent37ClassSchema.network), a second
+  # fence behind the cell's own egress (docs/runtime/proposal-host-boundaries.md item 1). This list is what the host
+  # needs whatever the org's egress settings: the hub, the cell's DNS upstream, the registry mirror's upstreams
+  # (apps/runtime-cell/cmd/egress/main.go:66-73, internal/mirror/artifacts.go, internal/mirror/goproxy.go:58), the
+  # host Docker's own pulls of service images (internal/dockercli/service_image.go:96), the repository download
+  # (cmd/cell/config.go:394, cmd/cell/preflight_network.go:83) and the base list every claim's egress gets
+  # (kodus-installer scripts/runtime/cell-host.sh DEFAULT_EGRESS_ALLOW). The fleet adds the Kodus recommended list
+  # while the org keeps it on and the environment's approved hosts (apps/runtime/src/fleet/egress-hosts.ts); the
+  # union past 100 entries refuses the host (network_policy_too_long). Not measured on agent37: whether an entry is
+  # enforced by DNS name, SNI or resolved IP, which ports it opens, and which host Docker Hub's blob redirect lands
+  # on today; scripts/runtime/dev-agent37/network-check.sh measures them on a host made with this list.
+  # agent37-pilot.yaml.tmpl carries the same entries: change both.
+  network:
+    allow:
+      # The hub (wss :3410) and, when RUNTIME_EVIDENCE_UPLOAD_URL names it, the evidence server (:3420) on the dev VM
+      # (compose.fleet.yml.tmpl RUNTIME_FLEET_HUB_PUBLIC_URL). dev-up.sh renders it lowercased.
+      - @@HUB_HOST@@
+      # The hub's IPv4 when --public-host is a name (dev-up.sh resolves it); empty when it is already an IP.
+@@HUB_IP_ALLOW@@
+@@IMAGE_STORE_ALLOW@@
+      # The egress resolver's upstream: the installer runs kodus-cell-egress with -upstream-dns 1.1.1.1:53 by default
+      # (cell-host.sh UPSTREAM_DNS), and the proxy resolves every claim name through it (cmd/egress/plane.go:71-77).
+      # It also opens 1.1.1.1:443 (DoH) at this fence; the cell's deny list still refuses DoH names to claims.
+      - 1.1.1.1
+      # Docker Hub: the mirror's OCI upstream and token service (cmd/egress/main.go:72-73) and the host Docker's
+      # anonymous pulls of compose service images (internal/dockercli/service_image.go:96).
+      - registry-1.docker.io
+      - auth.docker.io
+      # Where Docker Hub redirects a blob (the mirror follows it, internal/mirror/oci.go:92-104). The CloudFront host is
+      # Docker's documented one and on the installer's base list; the Cloudflare one is in test/fcregress/vm_builder_linux_test.go:111.
+      - production.cloudfront.docker.com
+      - production.cloudflare.docker.com
+      # Docker's own buckets behind those redirects (oci.go:26 "an S3 bucket today"). Hostnames from public reports,
+      # never read in this repo: network-check.sh prints the host a blob redirect lands on, so drop what it never shows.
+      - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+      - docker-images-prod.s3.amazonaws.com
+      - docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
+      # The repository download: the tarball API and token revocation (cmd/cell/config.go:394,
+      # internal/gitsource/github.go:57,89) and the host its tarball redirects to (cmd/cell/preflight_network.go:83).
+      - api.github.com
+      - codeload.github.com
+      # GitHub release downloads an image build makes, and the hosts they redirect to (libs/runtime/protocol/egress-lists.json).
+      - github.com
+      - objects.githubusercontent.com
+      - release-assets.githubusercontent.com
+      # npm: the mirror's npm upstream, tarballs on the same host (cmd/egress/main.go:68); on every claim's base list.
+      - registry.npmjs.org
+      # PyPI: the mirror's index and files (cmd/egress/main.go:69-70).
+      - pypi.org
+      - files.pythonhosted.org
+      # Go: the mirror's module proxy and checksum database (cmd/egress/main.go:66-67).
+      - proxy.golang.org
+      - sum.golang.org
+      # The Go proxy's module zip bucket (internal/mirror/goproxy.go:58) and the Firebase emulator bundles
+      # (internal/mirror/artifacts.go:63,70). Opens all of storage.googleapis.com at this fence (proposal-host-boundaries.md).
+      - storage.googleapis.com
+      # The mirror's other build artifacts: Prisma engines, the Cypress app, MongoDB test binaries (internal/mirror/artifacts.go:81,93,101).
+      - binaries.prisma.sh
+      - cdn.cypress.io
+      - fastdl.mongodb.org
+      # OS packages an image build's RUN step installs: on every claim's base list (cell-host.sh DEFAULT_EGRESS_ALLOW).
+      - deb.debian.org
+      - security.debian.org
+      - archive.ubuntu.com
+      - security.ubuntu.com
+      - ports.ubuntu.com
+      - dl-cdn.alpinelinux.org
+---
+kind: HostPool
+name: agent37-dev
+scope: kodus
+provider: agent37
+hostClass: agent37-4x32-cell
+lifecycle: perRun
+labels:
+  backend: docker-gvisor
+  isolation: sandboxed-container
+  arch: x86_64
+  tenancy: run
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+# An agent37 host registers in 6-35 s; a few hang for 7-10 min. Replace one after 3 min rather than wait 10 (dev 2026-12-04).
+# One warm host per environment, kept 30 min after its last Run, so back-to-back PR Runs start without waiting for a boot
+# (an agent37 boot from the template took 4.5-12 min on dev, 2026-12-05). The account holds one 32 GB host awake: the warm host is it.
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 1 } }
+health: { maxConsecutiveFailures: 3 }
+# 4 vCPU / 32 GB ($0.0877/h) + 100 GB disk ($0.09/GB/month)
+price: { usdPerHostHour: 0.10, source: list }
+@@IMAGE_STORE@@

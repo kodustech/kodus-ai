@@ -26,6 +26,7 @@ import {
 } from '@libs/code-review/infrastructure/adapters/services/commentAnalysis.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { resolveKodyRulesModelPolicy } from '@libs/kodyRules/application/services/kody-rules-model-policy';
+import { LLM_TASK } from '@libs/llm/byok-config';
 import { generateDateFilter } from '@libs/common/utils/transforms/date';
 import { IntegrationConfigKey, ParametersKey } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
@@ -234,6 +235,26 @@ export class GenerateKodyRulesUseCase {
                 byokConfig: modelPolicy.byokConfig,
                 modelOverride: modelPolicy.modelOverride,
             };
+
+            this.logger.log({
+                message: 'Kody Rules learning model resolved',
+                context: GenerateKodyRulesUseCase.name,
+                metadata: {
+                    organizationId,
+                    teamId,
+                    task: LLM_TASK.ruleGeneration,
+                    source: modelPolicy.byokConfig
+                        ? 'byok'
+                        : modelPolicy.modelOverride
+                          ? 'trial'
+                          : 'env',
+                    provider: modelPolicy.byokConfig?.provider,
+                    model:
+                        modelPolicy.byokConfig?.model ??
+                        modelPolicy.modelOverride,
+                    byokModelId: modelPolicy.byokConfig?.byokModelId,
+                },
+            });
 
             const dateFilter = generateDateFilter({ months, weeks, days });
 

@@ -36,14 +36,15 @@ describe("isDeepScanEnabled", () => {
         await expect(isDeepScanEnabled()).resolves.toBe(true);
     });
 
-    it("stays closed outside cloud mode, as the API's gate does, even on the allow-list", async () => {
-        process.env.API_DEEP_SCAN_ALPHA_ORGS = "*";
-        process.env.API_CLOUD_MODE = "false";
-        await expect(isDeepScanEnabled()).resolves.toBe(false);
-
-        process.env.API_CLOUD_MODE = "true";
+    it("asks the release gate on a self-hosted install, as the API's gate does", async () => {
         process.env.WEB_NODE_ENV = "self-hosted";
-        await expect(isDeepScanEnabled()).resolves.toBe(false);
+        process.env.API_CLOUD_MODE = "false";
+        jest.mocked(isFeatureEnabled).mockResolvedValueOnce(true);
+
+        await expect(isDeepScanEnabled()).resolves.toBe(true);
+        expect(isFeatureEnabled).toHaveBeenCalledWith(
+            expect.objectContaining({ feature: "deep-scan" }),
+        );
     });
 
     it("falls back to the release gate for anyone else", async () => {

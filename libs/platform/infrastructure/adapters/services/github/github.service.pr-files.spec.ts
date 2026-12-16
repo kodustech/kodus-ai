@@ -32,6 +32,20 @@ function setup() {
     return { service, cache, stored, octokit, input };
 }
 
+it('requests full pages and retains files beyond the first hundred', async () => {
+    const { service, octokit, input } = setup();
+    const files = Array.from({ length: 101 }, (_, n) => ({
+        filename: `src/file-${n}.ts`,
+    }));
+    octokit.paginate.mockResolvedValue(files);
+    const result = await service.getFilesByPullRequestId(input);
+    expect(octokit.paginate).toHaveBeenCalledWith(
+        octokit.rest.pulls.listFiles,
+        expect.objectContaining({ per_page: 100, pull_number: input.prNumber }),
+    );
+    expect(result?.map((f) => f.filename)).toEqual(files.map((f) => f.filename));
+});
+
 it('never reuses a head-only diff after the PR target changes', async () => {
     const { service, octokit, input } = setup();
     octokit.paginate

@@ -80,6 +80,7 @@ export interface StartSecurityScanInput {
     modelId?: string;
     /** The schedule starting it, when one does. */
     scheduleId?: string;
+    includeLinkedRepositories?: boolean;
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -254,6 +255,9 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.includeLinkedRepositories && {
+                    includeLinkedRepositories: true,
+                }),
                 status: SecurityScanStatus.QUEUED,
                 budget: {
                     ...(input.budget.maxUsd !== undefined && rates

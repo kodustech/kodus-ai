@@ -9,6 +9,8 @@ import type {
 import {
     CheckConclusion,
     CheckStatus,
+    KODY_CHECK_RUN_NAME,
+    UnknownCheckConclusionError,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { Injectable } from '@nestjs/common';
 import {
@@ -23,7 +25,9 @@ import { ForgejoService } from '../forgejo.service';
  * POST a new status with the same `context` on the same SHA to "update".
  *
  * GitHub Checks API comparison:
- * - `name` (per-stage, shows in CI list) → `context` (fixed label)
+ * - `name` → `context`: the code review keeps its historical label; any
+ *   other check (the Kody Runtime) posts under its own name, so the two
+ *   never replace each other's state on the same SHA.
  * - `output.title` / `output.summary` → `description`
  * - `status: in_progress/completed` → `state: pending/success`
  * - `conclusion: success/failure` → `state: success/failure`
@@ -31,9 +35,31 @@ import { ForgejoService } from '../forgejo.service';
  */
 const COMMIT_STATUS_CONTEXT = 'Kodus Code Review';
 
-const statusStateMap: Record<CheckStatus, string> = {
+const CHECK_ID_PREFIX = 'sha:';
+
+/** The commit status context a check name posts under. */
+const contextOf = (name: string | undefined): string =>
+    !name || name === KODY_CHECK_RUN_NAME ? COMMIT_STATUS_CONTEXT : name;
+
+/**
+ * The id handed back for a status: `sha:<sha>` for the code review (the
+ * format stored before contexts were encoded), `sha:<sha>:<context>` for any
+ * other check, so an update, which carries no name, posts under the same
+ * context the create used.
+ */
+const checkIdOf = (sha: string, context: string): string =>
+    context === COMMIT_STATUS_CONTEXT
+        ? `${CHECK_ID_PREFIX}${sha}`
+        : `${CHECK_ID_PREFIX}${sha}:${context}`;
+
+// A completed status takes its state from the conclusion only: there is no
+// default state for "completed", so a missing conclusion cannot read as green.
+const statusStateMap: Record<
+    Exclude<CheckStatus, CheckStatus.COMPLETED>,
+    string
+> = {
+    [CheckStatus.QUEUED]: 'pending',
     [CheckStatus.IN_PROGRESS]: 'pending',
-    [CheckStatus.COMPLETED]: 'success',
 };
 
 const conclusionStateMap: Record<CheckConclusion, string> = {
@@ -46,6 +72,9 @@ const conclusionStateMap: Record<CheckConclusion, string> = {
     // A required status must pass for Forgejo to allow the merge.
     // The commit status description still explains the skip.
     [CheckConclusion.SKIPPED]: 'success',
+    [CheckConclusion.ACTION_REQUIRED]: 'failure',
+    [CheckConclusion.CANCELLED]: 'error',
+    [CheckConclusion.TIMED_OUT]: 'error',
 };
 
 @Injectable()
@@ -61,8 +90,15 @@ export class ForgejoChecksService implements IChecksAdapter {
     }
 
     async createCheckRun(params: CreateCheckRunParams): Promise<string | null> {
-        const { organizationAndTeamData, repository, headSha, output, status } =
-            params;
+        const {
+            organizationAndTeamData,
+            repository,
+            headSha,
+            output,
+            status,
+            name,
+        } = params;
+        const context = contextOf(name);
 
         try {
             const authDetail = await this.forgejoService.getAuthDetails(
@@ -80,7 +116,7 @@ export class ForgejoChecksService implements IChecksAdapter {
 
             const client = this.forgejoService.createForgejoClient(authDetail);
 
-            const state = statusStateMap[status] ?? 'pending';
+            const state = this.resolveState(status);
 
             await repoCreateStatus({
                 client,
@@ -91,7 +127,7 @@ export class ForgejoChecksService implements IChecksAdapter {
                 },
                 body: {
                     state,
-                    context: COMMIT_STATUS_CONTEXT,
+                    context,
                     description:
                         output?.title || output?.summary || 'Starting...',
                     target_url: this.buildTargetUrl(
@@ -110,10 +146,11 @@ export class ForgejoChecksService implements IChecksAdapter {
                     repository: repository.name,
                     headSha,
                     state,
+                    context,
                 },
             });
 
-            return `sha:${headSha}`;
+            return checkIdOf(headSha, context);
         } catch (error) {
             this.logger.error({
                 message: 'Failed to create Forgejo commit status',
@@ -125,12 +162,13 @@ export class ForgejoChecksService implements IChecksAdapter {
         }
     }
 
-    // The latest status under the Kodus context, from every PR on the commit.
+    // The latest status under the check's context, from every PR on the
+    // commit.
     async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
         const { organizationAndTeamData, repository, checkRunId } = params;
 
-        const headSha = this.resolveHeadSha(params);
-        if (!headSha) {
+        const target = this.resolveTarget(params);
+        if (!target) {
             return null;
         }
 
@@ -150,12 +188,12 @@ export class ForgejoChecksService implements IChecksAdapter {
                 path: {
                     owner: repository.owner,
                     repo: repository.name,
-                    ref: headSha,
+                    ref: target.sha,
                 },
             });
 
             const status = data?.statuses?.find(
-                (entry) => entry.context === COMMIT_STATUS_CONTEXT,
+                (entry) => entry.context === target.context,
             );
 
             return status?.status === statusStateMap[CheckStatus.IN_PROGRESS];
@@ -179,8 +217,12 @@ export class ForgejoChecksService implements IChecksAdapter {
             output,
         } = params;
 
-        const headSha = this.resolveHeadSha(params);
-        if (!headSha) {
+        // Validated before any call: an unknown conclusion is the caller's
+        // error, not a failed update (ADR-052).
+        const state = this.resolveState(status, conclusion);
+
+        const target = this.resolveTarget(params);
+        if (!target) {
             this.logger.warn({
                 message:
                     'Cannot update Forgejo commit status — head SHA unavailable',
@@ -209,7 +251,6 @@ export class ForgejoChecksService implements IChecksAdapter {
 
             const client = this.forgejoService.createForgejoClient(authDetail);
 
-            const state = this.resolveState(status, conclusion);
             const description = this.resolveDescription(
                 status,
                 conclusion,
@@ -222,17 +263,17 @@ export class ForgejoChecksService implements IChecksAdapter {
                 path: {
                     owner: repository.owner,
                     repo: repository.name,
-                    sha: headSha,
+                    sha: target.sha,
                 },
                 body: {
                     state,
-                    context: COMMIT_STATUS_CONTEXT,
+                    context: target.context,
                     description,
                     target_url: this.buildTargetUrl(
                         authDetail.host,
                         repository.owner,
                         repository.name,
-                        headSha,
+                        target.sha,
                     ),
                 },
             });
@@ -267,8 +308,17 @@ export class ForgejoChecksService implements IChecksAdapter {
         status?: CheckStatus,
         conclusion?: CheckConclusion,
     ): string {
-        if (status === CheckStatus.COMPLETED && conclusion) {
-            return conclusionStateMap[conclusion] ?? 'success';
+        if (status === CheckStatus.COMPLETED || conclusion != null) {
+            if (
+                typeof conclusion !== 'string' ||
+                !Object.prototype.hasOwnProperty.call(
+                    conclusionStateMap,
+                    conclusion,
+                )
+            ) {
+                throw new UnknownCheckConclusionError(conclusion);
+            }
+            return conclusionStateMap[conclusion];
         }
         if (status) {
             return statusStateMap[status] ?? 'pending';
@@ -297,6 +347,12 @@ export class ForgejoChecksService implements IChecksAdapter {
                     return 'Code Review Completed with Warnings';
                 case CheckConclusion.SKIPPED:
                     return 'Code Review Skipped';
+                case CheckConclusion.ACTION_REQUIRED:
+                    return 'Code Review Needs Action';
+                case CheckConclusion.CANCELLED:
+                    return 'Code Review Cancelled';
+                case CheckConclusion.TIMED_OUT:
+                    return 'Code Review Timed Out';
             }
         }
 
@@ -308,18 +364,27 @@ export class ForgejoChecksService implements IChecksAdapter {
     }
 
     /**
-     * Recover the head SHA from the checkRunId stored by PipelineChecksService.
-     * Forgejo commit status IDs are numeric and not needed for updates;
-     * we encode the SHA as `sha:<hash>` so updates can repost by SHA.
+     * Recover the head SHA and the context from the checkRunId this adapter
+     * handed back (see checkIdOf). Forgejo commit status IDs are numeric and
+     * not needed for updates: an update reposts by SHA and context. A name on
+     * the update wins over the one encoded in the id.
      */
-    private resolveHeadSha(
-        params: Pick<UpdateCheckRunParams, 'checkRunId'>,
-    ): string | null {
+    private resolveTarget(
+        params: Pick<UpdateCheckRunParams, 'checkRunId' | 'name'>,
+    ): { sha: string; context: string } | null {
         const { checkRunId } = params;
-        if (typeof checkRunId === 'string' && checkRunId.startsWith('sha:')) {
-            return checkRunId.slice(4);
+        if (
+            typeof checkRunId !== 'string' ||
+            !checkRunId.startsWith(CHECK_ID_PREFIX)
+        ) {
+            return null;
         }
-        return null;
+        const rest = checkRunId.slice(CHECK_ID_PREFIX.length);
+        const split = rest.indexOf(':');
+        const sha = split === -1 ? rest : rest.slice(0, split);
+        if (!sha) return null;
+        const encoded = split === -1 ? undefined : rest.slice(split + 1);
+        return { sha, context: contextOf(params.name ?? encoded) };
     }
 
     /**

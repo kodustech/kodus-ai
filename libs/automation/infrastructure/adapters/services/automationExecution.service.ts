@@ -251,6 +251,16 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findStandingApprovalDecisions(
+        params: Parameters<
+            IAutomationExecutionRepository['findStandingApprovalDecisions']
+        >[0],
+    ) {
+        return this.automationExecutionRepository.findStandingApprovalDecisions(
+            params,
+        );
+    }
+
     findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,

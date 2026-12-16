@@ -20,13 +20,15 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 When a review is clean, Kody submits a review approval to your Git provider. It never merges the PR.
 
+A review is clean only when no finding Kody posted on the PR, in this review or an earlier one, is still open. A finding closes when its thread is resolved (on Azure Repos, also **Won't fix** or **By design**), or when Kody's implementation check finds the change was made. Resolve Kody's threads rather than deleting them: a deleted finding keeps automatic approval on hold.
+
 ## Enable automatic approval
 
 Open **Code review → Approval**, turn on **Automatic PR approval** and click **Save settings**. On workspaces with approval policies, approval also requires an enabled policy that matches the PR.
 
 ## Ready for human review
 
-A completed, clean review that needs a person shows **Kody review passed · Human approval required** and explains the reason. This also works with automatic approval off.
+A completed, clean review that needs a person shows **Kody review passed · Human approval required** and explains the reason. This includes a PR that no approval policy can approve, for example because it does not show what an eligibility instruction asks for. This also works with automatic approval off.
 
 Under **Code review → Approval**, turn on **Add a GitHub label** to mark these pull requests. The default name is `kody-ready-for-human-review`. Choose a name distinct from your approval policy labels. A new commit clears the managed label until Kody completes another clean review of that commit. Labeling is off by default.
 
@@ -65,22 +67,30 @@ Usernames and labels are compared without case. Team membership is checked again
 
 A renamed file counts under both its old and new path. Unknown or binary line counts cannot satisfy a line limit unless the file is explicitly excluded from that count. Use the file-pattern editor to validate glob syntax and test a sample path.
 
-If an eligibility instruction fails, times out or lacks evidence, that policy cannot approve. Another enabled policy may still match.
+A policy whose eligibility instruction Kody cannot confirm does not approve. Another enabled policy may still match. The decision comment says which case applies:
+
+| Comment | Meaning | What happens next |
+| --- | --- | --- |
+| The PR does not show enough to confirm the eligibility instruction. | Kody read the PR and found too little to decide. | The result stands until the PR (title, description, labels, files or commits) or the policy changes. Add what the instruction asks for to the PR. If no other policy is still being checked, the review marks the PR as [ready for human review](#ready-for-human-review). |
+| The PR diff is too large or not fully readable. | The diff is over the size limit, or a file has no readable diff, such as a binary file. Kody does not judge part of a PR. | The review marks the PR as ready for human review. Split a large PR to have the instruction checked. |
+| Kody could not check the eligibility instruction. | The check failed, or no model was available to run it. | Kody tries again on its next pass. Nothing is marked for human approval while it waits. |
 
 ## Requirements that apply to every policy
 
-- The review must finish without blocking failures or unresolved findings. A failed PR-summary narrative alone does not invalidate a delivered clean review.
+- The review must finish without blocking failures, and no finding from any review of the PR may be open. A failed PR-summary narrative alone does not invalidate a delivered clean review.
 - If [risk assessment](/en/how_to_use/code_review/configs/risk) is on, risk found or an unavailable assessment blocks every policy.
 - Files listed under **Human approval** always block automatic approval, whatever the policies say.
 - The PR head and base must still match the reviewed snapshot. A newer failed or incomplete review prevents reuse of an older clean result.
 
 When risk assessment is off, the clean-review and policy requirements still apply. There is no per-policy risk bypass.
 
-Kody can reconsider a reviewed PR when a label changes or delivered line comments are resolved. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
+Kody can reconsider a reviewed PR when a label changes or delivered line comments are resolved. A clean review held only by earlier open findings is reconsidered at the next approval check after they close. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
 
 ## Decision comment
 
-When Kody approves under a policy, or holds approval, it posts a decision comment on the PR and keeps it up to date. The comment names the matching policy or explains the failed conditions. Private eligibility instructions and free-form model reasoning are not published.
+When Kody approves under a policy, or holds approval, it posts a decision comment on the PR and keeps it up to date. The comment names the matching policy or explains the failed conditions. A policy limited to other authors never applied to the PR, so the comment leaves it out and says how many it left out. Private eligibility instructions and free-form model reasoning are not published in the comment.
+
+The PR page in the app shows the same decision with more detail: the result of every policy (including those left out of the comment), a short model justification for each eligibility instruction verdict, and the risk assessment of the run, with its rules and reason. It reads what the latest review stored, so it can differ from the **Preview** in the Risk settings, which runs a new assessment. Justifications are recorded for reviews run after this change.
 
 If Kody cannot confirm the comment appeared on the PR, the PR in the [Pull requests](/en/how_to_use/reviews/pull_requests) list shows **Approval note unverified**, and its tooltip gives the reason Kody tried to post. Check the PR's comments and the repository integration permissions.
 

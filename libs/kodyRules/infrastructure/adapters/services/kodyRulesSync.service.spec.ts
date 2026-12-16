@@ -220,6 +220,34 @@ describe('KodyRulesSyncService.convertFileToKodyRules — LLM I/O contract (stru
     const convert = (service: any, params: any = baseParams) =>
         service.convertFileToKodyRules(params, opts);
 
+    it('routes the conversion as ruleGeneration: the default model, not a Code Review override', async () => {
+        mockRun.mockResolvedValue({ rules: [fullRule] });
+        const service = makeService({
+            getBYOKConfig: jest.fn().mockResolvedValue({
+                version: 2,
+                credentials: [{ id: 'c1', provider: 'openai', apiKey: 'enc' }],
+                models: [
+                    {
+                        id: 'm-default',
+                        credentialId: 'c1',
+                        model: 'gpt-4o-mini',
+                    },
+                    { id: 'm-review', credentialId: 'c1', model: 'gpt-4o' },
+                ],
+                routing: {
+                    defaultModelId: 'm-default',
+                    taskOverrides: { codeReview: 'm-review' },
+                },
+            }),
+        });
+
+        await convert(service);
+
+        const slot = mockRun.mock.calls[0][0].byokConfig;
+        expect(slot.route).toBe('ruleGeneration');
+        expect(slot.byokModelId).toBe('m-default');
+    });
+
     // ── Request assembly (exact args / schema / system / user / byokConfig) ──
     it('assembles the structured request: schema, system, user(file+content), byokConfig slot, org, runName (Rows 36/40)', async () => {
         mockRun.mockResolvedValue({ rules: [fullRule] });
@@ -1645,7 +1673,7 @@ describe('KodyRulesSyncService — context reference pointer', () => {
         jest.spyOn(service as any, 'resolveRepositoryName').mockResolvedValue(
             'app',
         );
-        return { service, kodyRulesService };
+        return { service, kodyRulesService, permissionValidationService };
     }
 
     const sync = (service: KodyRulesSyncService) =>
@@ -1655,6 +1683,19 @@ describe('KodyRulesSyncService — context reference pointer', () => {
             repositoryId: 'repo-1',
             organizationAndTeamData,
         });
+
+    it('detects references on the ruleGeneration task, not codeReview', async () => {
+        const { service, permissionValidationService } = build('rev-2');
+
+        await sync(service);
+
+        expect(
+            permissionValidationService.resolveTaskSlot,
+        ).toHaveBeenCalledWith(expect.anything(), 'ruleGeneration');
+        expect(
+            permissionValidationService.resolveTaskSlot,
+        ).not.toHaveBeenCalledWith(expect.anything(), 'codeReview');
+    });
 
     it('points the rule at the revision detection returned', async () => {
         const { service, kodyRulesService } = build('rev-2');

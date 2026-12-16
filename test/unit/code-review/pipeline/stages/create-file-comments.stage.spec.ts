@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { CreateFileCommentsStage } from '@/code-review/pipeline/stages/create-file-comments.stage';
 import { COMMENT_MANAGER_SERVICE_TOKEN } from '@/code-review/domain/contracts/CommentManagerService.contract';
 import { PULL_REQUESTS_SERVICE_TOKEN } from '@/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
+import { PULL_REQUEST_MANAGER_SERVICE_TOKEN } from '@/code-review/domain/contracts/PullRequestManagerService.contract';
 import { SUGGESTION_SERVICE_TOKEN } from '@/code-review/domain/contracts/SuggestionService.contract';
 import { CodeReviewPipelineContext } from '@/code-review/pipeline/context/code-review-pipeline.context';
 import { PlatformType } from '@/core/domain/enums';
@@ -76,6 +77,14 @@ describe('CreateFileCommentsStage', () => {
                 {
                     provide: PULL_REQUESTS_SERVICE_TOKEN,
                     useValue: mockPullRequestService,
+                },
+                {
+                    provide: PULL_REQUEST_MANAGER_SERVICE_TOKEN,
+                    useValue: {
+                        getChangedFilesMetadata: jest
+                            .fn()
+                            .mockResolvedValue([]),
+                    },
                 },
                 {
                     provide: SUGGESTION_SERVICE_TOKEN,

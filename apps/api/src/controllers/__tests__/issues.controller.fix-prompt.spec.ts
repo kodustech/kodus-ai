@@ -45,7 +45,11 @@ describe('IssuesController.buildFixPrompt', () => {
         await expect(
             controller.buildFixPrompt({ ids: ['issue-1'] }),
         ).resolves.toEqual(expect.objectContaining({ prompt: 'fix it' }));
-        expect(buildFixPrompt.execute).toHaveBeenCalledWith(['issue-1']);
+        expect(buildFixPrompt.execute).toHaveBeenCalledWith(
+            ['issue-1'],
+            undefined,
+            undefined,
+        );
     });
 });
 

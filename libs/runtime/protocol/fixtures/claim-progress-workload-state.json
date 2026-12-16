@@ -1,0 +1,23 @@
+{
+  "name": "claim-progress-workload-state",
+  "message": {
+    "v": 1,
+    "id": "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a61",
+    "cellId": "cell-dev-1",
+    "claimId": "claim-0c2abe787eb4bd25248cfe79",
+    "type": "claim.progress",
+    "body": {
+      "phase": "workload_state",
+      "state": "done",
+      "at": "2026-11-04T17:38:50Z",
+      "lines": [
+        "web:oom_killed:137:2",
+        "web was OOM killed (exit 137, 2 restarts)"
+      ]
+    }
+  },
+  "expect": {
+    "ok": true,
+    "type": "claim.progress"
+  }
+}

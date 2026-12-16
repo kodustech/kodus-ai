@@ -41,6 +41,12 @@ import {
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 
+import { RepositoryDownloadTokenError } from './github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+
 const PULL_REQUEST_AUTHORS_WINDOW_DAYS = 60;
 
 @Injectable()
@@ -188,16 +194,22 @@ export class BitbucketService implements Omit<
         }
     }
 
-    async countReactions(params: { comments: any[]; pr: any }): Promise<any[]> {
+    async countReactions(params: {
+        comments: any[];
+        pr: any;
+        summaryIds?: (number | string)[];
+    }): Promise<any[]> {
         try {
             const { comments, pr } = params;
+            const summaryIds = new Set(params.summaryIds);
             const thumbsUpText = '👍';
             const thumbsDownText = '👎';
 
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        comment.replies && comment.replies.length > 0,
+                        Array.isArray(comment.replies) &&
+                        (comment.replies.length > 0 || summaryIds.has(comment.id)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -246,7 +258,10 @@ export class BitbucketService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter((comment) => comment.totalReactions > 0)
+                    .filter(
+                        (comment) =>
+                            comment.totalReactions > 0 || summaryIds.has(comment.id),
+                    )
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -491,12 +506,85 @@ export class BitbucketService implements Omit<
         return impl.getListMembers(params);
     }
 
-    /** Data Center reads the permission; Cloud cannot say. */
+    /** Data Center reads the permission; Cloud asks the workspace permissions (undefined when it cannot). */
     async userCanWrite(params: any): Promise<boolean | undefined> {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
         return impl.userCanWrite?.(params);
+    }
+
+    // Kody Runtime source and reads: each forwards to the connection's
+    // implementation (codeManagement.service.ts checks the method here).
+
+    /**
+     * The connection's implementation for a Kody Runtime call. Unlike
+     * getImplementation, a failed lookup of the stored auth is thrown, never
+     * read as Cloud: a Data Center connection's credential must not go to
+     * Bitbucket Cloud because the lookup was unavailable.
+     */
+    private async getRuntimeImplementation(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<any> {
+        const authDetails =
+            await this.integrationService.getPlatformAuthDetails<BitbucketAuthDetail>(
+                organizationAndTeamData,
+                PlatformType.BITBUCKET,
+            );
+        return authDetails?.host?.trim()
+            ? this.bitbucketDataCenterService
+            : this.bitbucketCloudService;
+    }
+
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        if (!impl.streamRepositoryArchive) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.streamRepositoryArchive(params);
+    }
+
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        const impl = await this.getRuntimeImplementation(organizationAndTeamData);
+        if (!impl.repositorySourceApiHost) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'This Bitbucket connection cannot download a source archive',
+            );
+        }
+        return impl.repositorySourceApiHost(organizationAndTeamData);
+    }
+
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getDefaultBranchHead?.(params);
+    }
+
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        );
+        return impl.getFileContentAtRef?.(params);
     }
 
     async verifyConnection(params: any) {

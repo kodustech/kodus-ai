@@ -12,7 +12,13 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { createLogger } from '@libs/core/log/logger';
-import { IAuthService } from '@libs/identity/domain/auth/contracts/auth.service.contracts';
+import { environment } from '@libs/ee/configs/environment';
+import { statusCanSignIn } from '@libs/identity/domain/user/user-status-access';
+import { isEmailDeliveryConfigured } from '@libs/notifications/infrastructure/adapters/email-providers/email-delivery';
+import {
+    IAuthService,
+    OAuthProviderIdentity,
+} from '@libs/identity/domain/auth/contracts/auth.service.contracts';
 import {
     AUTH_REPOSITORY_TOKEN,
     IAuthRepository,
@@ -37,6 +43,17 @@ import { mapSimpleEntityToModel } from '@libs/core/infrastructure/repositories/m
 import { UserModel } from '../../repositories/schemas/user.model';
 import { getExpiryDate } from '@libs/common/utils/transforms/date';
 import { IAuth } from '@libs/identity/domain/auth/interfaces/auth.interface';
+import {
+    assertEmailLinkPurpose,
+    EMAIL_LINK_PURPOSE,
+    passwordStamp,
+    sameStamp,
+} from './email-link-token';
+
+/** A provider's confirmation time: a string that parses as a date. */
+function isProviderTimestamp(value: unknown): boolean {
+    return typeof value === 'string' && !Number.isNaN(Date.parse(value));
+}
 
 @Injectable()
 export class AuthService implements IAuthService {
@@ -72,6 +89,8 @@ export class AuthService implements IAuthService {
         authProvider: AuthProvider,
         authDetails?: any,
     ): Promise<any> {
+        this.assertCanSignIn(userEntity);
+
         const teamMember = await this.teamMemberService.findOne({
             user: { uuid: userEntity?.uuid },
             organization: { uuid: userEntity?.organization?.uuid },
@@ -123,6 +142,19 @@ export class AuthService implements IAuthService {
             const userEntity = await this.userRepository.findOne({
                 uuid: payload.sub,
             });
+            this.assertCanSignIn(userEntity);
+            // A session opened before the password changed does not renew.
+            if (
+                payload.pwd !== undefined &&
+                !sameStamp(
+                    payload.pwd,
+                    passwordStamp(this.jwtConfig.secret, userEntity.password),
+                )
+            ) {
+                throw new UnauthorizedException(
+                    'Refresh token is invalid or has expired',
+                );
+            }
 
             const authDetails = refreshTokenAuth.authDetails;
 
@@ -150,6 +182,18 @@ export class AuthService implements IAuthService {
         }
     }
 
+    // Pending accounts still sign in: the web sends them to confirm the email
+    // or to wait for approval. Deactivated or removed accounts do not.
+    private assertCanSignIn(user?: Partial<IUser>): void {
+        if (!user || !statusCanSignIn(user.status)) {
+            throw new UnauthorizedException('api.users.unauthorized');
+        }
+    }
+
+    async revokeSessions(userId: string): Promise<void> {
+        await this.authRepository.revokeAllForUser(userId);
+    }
+
     async createForgotPassToken(uuid: string, email: string) {
         try {
             const user = await this.validateUser({
@@ -164,7 +208,12 @@ export class AuthService implements IAuthService {
                 );
             }
             const token = await this.jwtService.signAsync(
-                { uuid, email },
+                {
+                    uuid,
+                    email,
+                    purpose: EMAIL_LINK_PURPOSE.RESET_PASSWORD,
+                    pws: passwordStamp(this.jwtConfig.secret, user.password),
+                },
                 {
                     secret: this.jwtConfig.secret,
                     expiresIn: '24h',
@@ -185,16 +234,51 @@ export class AuthService implements IAuthService {
         }
     }
     async verifyForgotPassToken(token: string) {
+        const invalidLink = () =>
+            new UnauthorizedException(
+                'Reset password token is invalid or has expired',
+            );
+
+        let payload: ReturnType<typeof assertEmailLinkPurpose>;
         try {
-            return this.jwtService.verify(token, {
-                secret: this.jwtConfig.secret,
-            });
+            payload = assertEmailLinkPurpose(
+                this.jwtService.verify(token, {
+                    secret: this.jwtConfig.secret,
+                }),
+                EMAIL_LINK_PURPOSE.RESET_PASSWORD,
+            );
         } catch (error) {
             throw new UnauthorizedException(
                 'Reset password token is invalid or has expired',
                 error,
             );
         }
+
+        // Links mailed before the stamp existed have no purpose claim and
+        // keep working until they expire (24h).
+        if (payload.purpose !== EMAIL_LINK_PURPOSE.RESET_PASSWORD) {
+            return payload;
+        }
+
+        // A failed lookup is not an invalid link: let it surface as is.
+        const user = await this.validateUser({
+            email: payload.email as string,
+        });
+        if (
+            !user ||
+            user.uuid !== payload.uuid ||
+            !sameStamp(
+                payload.pws,
+                passwordStamp(this.jwtConfig.secret, user.password),
+            )
+        ) {
+            throw invalidLink();
+        }
+
+        // The hash the link was checked against. The reset writes only
+        // while the account still has it, so one link changes the
+        // password once even when two requests race.
+        return { ...payload, matchedPasswordHash: user.password };
     }
 
     async createEmailToken(uuid: string, email: string): Promise<string> {
@@ -211,7 +295,7 @@ export class AuthService implements IAuthService {
                 );
             }
             const token = await this.jwtService.signAsync(
-                { uuid, email },
+                { uuid, email, purpose: EMAIL_LINK_PURPOSE.CONFIRM_EMAIL },
                 {
                     secret: this.jwtConfig.secret,
                     expiresIn: '24h',
@@ -234,9 +318,12 @@ export class AuthService implements IAuthService {
 
     async verifyEmailToken(token: string): Promise<any> {
         try {
-            return this.jwtService.verify(token, {
-                secret: this.jwtConfig.secret,
-            });
+            return assertEmailLinkPurpose(
+                this.jwtService.verify(token, {
+                    secret: this.jwtConfig.secret,
+                }),
+                EMAIL_LINK_PURPOSE.CONFIRM_EMAIL,
+            );
         } catch (e) {
             this.logger.error({
                 message: 'Email token verification failed',
@@ -254,11 +341,20 @@ export class AuthService implements IAuthService {
         teamMember?: Partial<TeamMemberEntity>,
     ): Promise<TokenResponse> {
         try {
+            const passwordHash =
+                user.password ??
+                (await this.userRepository.findOne({ uuid: user.uuid }))
+                    ?.password;
+
             const payload = {
                 email: user.email,
+                emailVerified: Boolean(user.emailVerifiedAt),
+                emailVerificationRequired:
+                    environment.API_CLOUD_MODE || isEmailDeliveryConfigured(),
                 role: user.role,
                 teamRole: teamMember?.teamRole,
                 status: user.status,
+                pwd: passwordStamp(this.jwtConfig.secret, passwordHash),
                 sub: user.uuid,
                 organizationId: user.organization.uuid,
                 iss: 'kodus-orchestrator',
@@ -270,10 +366,16 @@ export class AuthService implements IAuthService {
                 expiresIn: this.jwtConfig.expiresIn,
             });
 
-            const refresh_token = await this.jwtService.signAsync(payload, {
-                secret: this.jwtConfig.refreshSecret,
-                expiresIn: this.jwtConfig.refreshExpiresIn,
-            });
+            // A random jti makes every refresh token unique: the same claims
+            // signed twice in one second would otherwise give the same JWT,
+            // and a rotation would store the token it just marked as used.
+            const refresh_token = await this.jwtService.signAsync(
+                { ...payload, jti: uuidv4() },
+                {
+                    secret: this.jwtConfig.refreshSecret,
+                    expiresIn: this.jwtConfig.refreshExpiresIn,
+                },
+            );
 
             return {
                 accessToken: access_token,
@@ -338,9 +440,9 @@ export class AuthService implements IAuthService {
                 ...tokenEntity,
             });
         } catch (error) {
-            // Two refreshes of the same token within one second sign the same
-            // JWT (no jti, iat in seconds), so the twin request already stored
-            // this exact token. Nothing is lost. The error is not logged: its
+            // The exact token is already stored (refresh tokens issued before
+            // they carried a jti could repeat within one second). Nothing is
+            // lost. The error is not logged: its
             // bind parameters and detail carry the token itself.
             if (isRefreshTokenAlreadyStored(error)) {
                 this.logger.warn({
@@ -439,7 +541,7 @@ export class AuthService implements IAuthService {
     async verifyOAuthProviderEmail(
         authProvider: AuthProvider,
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         if (!accessToken || typeof accessToken !== 'string') {
             throw new UnauthorizedException('Missing OAuth provider token');
         }
@@ -470,11 +572,11 @@ export class AuthService implements IAuthService {
 
     private async verifyGithubToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         const baseUrl = 'https://api.github.com';
         const headers = {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/vnd.github+json',
+            'Authorization': `Bearer ${accessToken}`,
+            'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'kodus-auth',
         };
@@ -490,7 +592,8 @@ export class AuthService implements IAuthService {
         // public email to a victim's address and impersonate that account.
         // Only an address confirmed by /user/emails is
         // acceptable — never seed the identity from the profile email alone.
-        const profileEmail: string | undefined = profile.data?.email ?? undefined;
+        const profileEmail: string | undefined =
+            profile.data?.email ?? undefined;
         let email: string | undefined;
         try {
             const emails = await axios.get(`${baseUrl}/user/emails`, {
@@ -546,12 +649,14 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.login,
+            // Only an address in GitHub's verified list gets here.
+            emailVerified: true,
         };
     }
 
     private async verifyGitlabToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         // A self-hosted install points the web at its own GitLab through
         // WEB_GITLAB_OAUTH_URL (apps/web/src/core/config/auth.ts); honor the
         // same variable here so the token is validated against that instance.
@@ -579,12 +684,15 @@ export class AuthService implements IAuthService {
         return {
             email,
             name: profile.data?.name || profile.data?.username,
+            // A self-managed GitLab may run with email confirmation off; the
+            // address counts as proven only when GitLab says it confirmed it.
+            emailVerified: isProviderTimestamp(profile.data?.confirmed_at),
         };
     }
 
     private async verifyGoogleToken(
         accessToken: string,
-    ): Promise<{ email: string; name?: string }> {
+    ): Promise<OAuthProviderIdentity> {
         const profile = await axios.get(
             'https://www.googleapis.com/oauth2/v3/userinfo',
             {
@@ -604,7 +712,7 @@ export class AuthService implements IAuthService {
             );
         }
 
-        return { email, name: profile.data?.name };
+        return { email, name: profile.data?.name, emailVerified: true };
     }
 
     private async refreshThirdPartyToken(

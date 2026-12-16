@@ -343,6 +343,8 @@ export class ConversationAgentProvider {
                         repositoryId:
                             prepareContext?.repository?.id?.toString(),
                     },
+                    // The developer's message, not the assembled context block.
+                    input: prompt,
                 },
                 () =>
                     runner.run(
@@ -360,6 +362,7 @@ export class ConversationAgentProvider {
                         },
                         ctx,
                     ),
+                (runState) => finalText(runState),
             );
 
             // Cost is recorded by LLM.run's span (inside the runner) — ONE place,
@@ -716,6 +719,10 @@ export class ConversationAgentProvider {
         }
 
         return connectMcpTools(servers, {
+            logContext: {
+                organizationId: organizationAndTeamData?.organizationId,
+                teamId: organizationAndTeamData?.teamId,
+            },
             onError: (error, serverName) => {
                 this.logger.warn({
                     message: `ConversationAgent: MCP server '${serverName}' failed to connect, continuing.`,

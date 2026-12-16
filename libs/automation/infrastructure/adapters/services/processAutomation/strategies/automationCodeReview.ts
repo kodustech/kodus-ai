@@ -644,13 +644,17 @@ export class AutomationCodeReviewService implements Omit<
                 stageName,
             );
             if (reviewTarget) {
+                // A skip carries humanReview only after a rebase that changed
+                // nothing since a clean review (#2896).
                 const track =
-                    status === AutomationStatus.SUCCESS &&
-                    !!(
-                        data.pendingHumanReview ||
-                        (reviewTarget.platform === PlatformType.GITHUB &&
-                            data.humanReview)
-                    );
+                    (status === AutomationStatus.SUCCESS &&
+                        !!data.pendingHumanReview) ||
+                    ([
+                        AutomationStatus.SUCCESS,
+                        AutomationStatus.SKIPPED,
+                    ].includes(status) &&
+                        reviewTarget.platform === PlatformType.GITHUB &&
+                        !!data.humanReview);
                 await this.humanReviewReconciliation?.refresh(
                     reviewTarget,
                     track,
@@ -970,6 +974,16 @@ export class AutomationCodeReviewService implements Omit<
         if (result.riskAssessment) {
             Object.assign(baseData, { riskAssessment: result.riskAssessment });
         }
+        // The decision belongs to the note the run posted, even when a later
+        // stage fails before it can advance lastAnalyzedCommit: the PR page and
+        // the list read what the comment says from it. Every reader that acts
+        // on it also compares the head with lastAnalyzedCommit, so a run
+        // without one still cannot approve.
+        if (result.approvalDecision) {
+            Object.assign(baseData, {
+                approvalDecision: result.approvalDecision,
+            });
+        }
         if (result.approvalPolicyEligibility) {
             Object.assign(baseData, {
                 approvalPolicyEligibility: result.approvalPolicyEligibility,
@@ -1018,7 +1032,6 @@ export class AutomationCodeReviewService implements Omit<
                 noteId: result.noteId,
                 threadId: result.threadId,
                 automaticReviewStatus: result.automaticReviewStatus,
-                approvalDecision: result.approvalDecision,
                 approvalRisk: result.approvalRisk,
                 // The mode it ran in: `--heavy` / `--balanced` / `--ultra`
                 // asking for another one re-reviews the whole PR.

@@ -70,6 +70,9 @@ export class AcceptUserInvitationUseCase implements IUseCase {
             },
             {
                 status: STATUS.ACTIVE,
+                // The sealed invitation names this address and only reached
+                // whoever the admin sent it to.
+                emailVerifiedAt: new Date(),
                 password: await this.cryptoService.hashPassword(
                     user.password,
                     10,

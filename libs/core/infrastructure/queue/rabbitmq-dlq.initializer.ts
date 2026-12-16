@@ -1,12 +1,40 @@
 import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { createLogger } from '@libs/core/log/logger';
-import { Injectable, OnApplicationBootstrap, Optional } from '@nestjs/common';
+import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from '@libs/core/workflow/infrastructure/workflow-queue-arguments';
+import { isKodyRuntimeEnabled } from '@libs/runtime-publish/runtime-feature';
+import {
+    Injectable,
+    OnApplicationBootstrap,
+    OnModuleDestroy,
+    Optional,
+} from '@nestjs/common';
 
 import { declareRetryTopology } from './config/rabbitmq-retry-topology';
+import { declareRuntimeRetryTopology } from './config/runtime-retry-topology';
+
+/**
+ * The Kody Runtime queues consumed by another app (the runtime-worker). Until
+ * that app has declared its binding, a message the product publishes on
+ * workflow.exchange would find no queue and be dropped by the exchange, so the
+ * product binds them too (idempotent: a queue bound twice gets one copy).
+ */
+const RUNTIME_MAIN_EXCHANGE_QUEUES = [
+    {
+        queue: 'workflow.jobs.runtime_run.queue',
+        routingKey: 'workflow.jobs.*.RUNTIME_RUN',
+    },
+    {
+        queue: 'workflow.jobs.runtime_control.queue',
+        routingKey: 'workflow.jobs.*.RUNTIME_CONTROL',
+    },
+];
 
 @Injectable()
-export class RabbitMQDLQInitializer implements OnApplicationBootstrap {
+export class RabbitMQDLQInitializer
+    implements OnApplicationBootstrap, OnModuleDestroy
+{
     private readonly logger = createLogger(RabbitMQDLQInitializer.name);
+    private runtimeRetryChannel?: { close(): Promise<unknown> };
 
     constructor(@Optional() private readonly amqpConnection?: AmqpConnection) {}
 
@@ -51,6 +79,7 @@ export class RabbitMQDLQInitializer implements OnApplicationBootstrap {
         if (channel) {
             try {
                 await declareRetryTopology(channel);
+                await this.bindRuntimeQueuesToMainExchange(channel);
                 this.logger.log({
                     message: 'Retry wait queues and bindings asserted eagerly',
                     context: RabbitMQDLQInitializer.name,
@@ -64,12 +93,15 @@ export class RabbitMQDLQInitializer implements OnApplicationBootstrap {
             }
         }
 
+        this.declareRuntimeRetryOnItsOwnChannel();
+
         // Also register the setup callback for connection re-establishments
         managedChannel.addSetup(async (setupChannel: any) => {
             try {
                 await this.declareExchanges(setupChannel);
                 await this.declareDLQQueues(setupChannel);
                 await declareRetryTopology(setupChannel);
+                await this.bindRuntimeQueuesToMainExchange(setupChannel);
 
                 this.logger.log({
                     message: 'DLQ queues/bindings and retry path asserted',
@@ -107,6 +139,71 @@ export class RabbitMQDLQInitializer implements OnApplicationBootstrap {
                     },
                 });
             });
+        }
+    }
+
+    async onModuleDestroy(): Promise<void> {
+        await this.runtimeRetryChannel?.close().catch(() => undefined);
+        this.runtimeRetryChannel = undefined;
+    }
+
+    /**
+     * The Kody Runtime's private retry (runtime-retry-topology.ts), declared
+     * only where the Runtime is on. The Runtime cannot publish to the
+     * product's shared retry exchange (a headers exchange does not enforce the
+     * topic-key permission boundary), and its own retry needs no plugin.
+     *
+     * It runs on a channel of its own, re-run on every reconnect by its
+     * wrapper. Its queues carry arguments a broker can refuse (quorum,
+     * at-least-once dead-lettering): a refusal closes the channel it ran on,
+     * and on the product's channel that would stop code review's consumers.
+     * Here it is logged and touches nothing else.
+     */
+    private declareRuntimeRetryOnItsOwnChannel(): void {
+        if (!isKodyRuntimeEnabled(process.env) || this.runtimeRetryChannel) {
+            return;
+        }
+        const managedConnection: any = (this.amqpConnection as any)
+            ?.managedConnection;
+        if (typeof managedConnection?.createChannel !== 'function') {
+            this.logger.warn({
+                message:
+                    'RabbitMQ managed connection not available; Runtime retry topology not declared',
+                context: RabbitMQDLQInitializer.name,
+            });
+            return;
+        }
+        const wrapper = managedConnection.createChannel({
+            name: 'kody-runtime-retry-topology',
+            confirm: false,
+            setup: async (channel: any) => {
+                await declareRuntimeRetryTopology(channel);
+            },
+        });
+        wrapper.on?.('error', (err: unknown) => {
+            this.logger.error({
+                message:
+                    'Runtime retry topology refused; Runtime retries will not be delivered (code review is not affected)',
+                context: RabbitMQDLQInitializer.name,
+                error: err instanceof Error ? err : undefined,
+            });
+        });
+        this.runtimeRetryChannel = wrapper;
+    }
+
+    /**
+     * Asserts each Runtime queue with the SAME arguments its consumer uses
+     * (WORKFLOW_JOB_QUEUE_ARGUMENTS, so no PRECONDITION_FAILED) before
+     * binding it: binding a queue that does not exist yet is a 404 that
+     * closes the channel.
+     */
+    private async bindRuntimeQueuesToMainExchange(channel: any): Promise<void> {
+        for (const { queue, routingKey } of RUNTIME_MAIN_EXCHANGE_QUEUES) {
+            await channel.assertQueue(queue, {
+                durable: true,
+                arguments: { ...WORKFLOW_JOB_QUEUE_ARGUMENTS[queue] },
+            });
+            await channel.bindQueue(queue, 'workflow.exchange', routingKey);
         }
     }
 

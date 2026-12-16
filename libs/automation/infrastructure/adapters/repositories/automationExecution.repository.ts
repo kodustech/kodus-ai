@@ -743,6 +743,115 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         }
     }
 
+    async findStandingApprovalDecisions(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
+        teamAutomationIds?: string[];
+    }): Promise<
+        Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+            approvalRecheck?: Record<string, any>;
+            approvalDecision?: Record<string, any>;
+        }>
+    > {
+        const { organizationAndTeamData, pullRequests } = params;
+        if (!pullRequests.length) return [];
+        try {
+            const scoped = await this.pullRequestExecutionsOfTeam(
+                organizationAndTeamData,
+                params.teamAutomationIds,
+            );
+            if (!scoped) return [];
+
+            const repositoryIds = [
+                ...new Set(pullRequests.map((pr) => pr.repositoryId)),
+            ];
+            const pullRequestNumbers = [
+                ...new Set(pullRequests.map((pr) => pr.pullRequestNumber)),
+            ];
+            // One row per PR: the newest run that finished and stored a
+            // decision. Only the two decision objects leave the database, not
+            // the run's whole data.
+            const rows = await scoped.queryBuilder
+                .select('automation_execution.repositoryId', 'repositoryId')
+                .addSelect(
+                    'automation_execution.pullRequestNumber',
+                    'pullRequestNumber',
+                )
+                .addSelect(
+                    `"automation_execution"."dataExecution"->'approvalRecheck'`,
+                    'approvalRecheck',
+                )
+                .addSelect(
+                    `"automation_execution"."dataExecution"->'approvalDecision'`,
+                    'approvalDecision',
+                )
+                .distinctOn([
+                    'automation_execution.repositoryId',
+                    'automation_execution.pullRequestNumber',
+                ])
+                .andWhere(
+                    'automation_execution.repositoryId IN (:...repositoryIds)',
+                    {
+                        repositoryIds,
+                    },
+                )
+                .andWhere(
+                    'automation_execution.pullRequestNumber IN (:...pullRequestNumbers)',
+                    { pullRequestNumbers },
+                )
+                .andWhere('automation_execution.status NOT IN (:...running)', {
+                    running: [
+                        AutomationStatus.PENDING,
+                        AutomationStatus.IN_PROGRESS,
+                    ],
+                })
+                .andWhere(
+                    `(jsonb_typeof("automation_execution"."dataExecution"->'approvalRecheck') = 'object'
+                        OR jsonb_typeof("automation_execution"."dataExecution"->'approvalDecision') = 'object')`,
+                )
+                .orderBy('automation_execution.repositoryId')
+                .addOrderBy('automation_execution.pullRequestNumber')
+                .addOrderBy('automation_execution.createdAt', 'DESC')
+                .addOrderBy('automation_execution.uuid', 'DESC')
+                .getRawMany();
+
+            // The two id lists are a cross product: keep the pairs asked for.
+            const asked = new Set(
+                pullRequests.map(
+                    (pr) => `${pr.repositoryId}_${pr.pullRequestNumber}`,
+                ),
+            );
+            return rows
+                .filter((row) =>
+                    asked.has(`${row.repositoryId}_${row.pullRequestNumber}`),
+                )
+                .map((row) => ({
+                    repositoryId: String(row.repositoryId),
+                    pullRequestNumber: Number(row.pullRequestNumber),
+                    ...(row.approvalRecheck && {
+                        approvalRecheck: row.approvalRecheck,
+                    }),
+                    ...(row.approvalDecision && {
+                        approvalDecision: row.approvalDecision,
+                    }),
+                }));
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to find standing approval decisions',
+                context: AutomationExecutionRepository.name,
+                error,
+                metadata: { organizationAndTeamData },
+            });
+            // The caller decides what "could not ask" means.
+            throw error;
+        }
+    }
+
     // Distinct reviewed PRs (one row per repo+PR) with whether any of that PR's
     // executions errored. Powers the segment facet counts (All / Errored) and
     // the reviewed-key set the Awaiting facet subtracts from. GROUP BY collapses
@@ -918,25 +1027,9 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 );
             }
 
-            let total = 0;
-            if (includeTotal) {
-                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
-                // teamAutomation/team/organization joins are LEFT JOINs onto
-                // ManyToOne relations, so each automation_execution still yields
-                // exactly one row (one match or null) — no fan-out, so
-                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
-                const countRow = await queryBuilder
-                    .clone()
-                    .select('COUNT(*)', 'cnt')
-                    .getRawOne<{ cnt: string }>();
-                total = Number(countRow?.cnt ?? 0);
-
-                if (total === 0) {
-                    return { data: [], total: 0 };
-                }
-            }
-
+            // Keep ordering and pagination off the optional COUNT query.
             const executions = await queryBuilder
+                .clone()
                 .orderBy('automation_execution.createdAt', order)
                 // Deterministic tiebreaker, mirroring the ordering the previous
                 // DISTINCT-pagination wrapper produced (createdAt, uuid).
@@ -948,6 +1041,28 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 .offset(skip)
                 .limit(take)
                 .getMany();
+
+            let total = 0;
+            // A short page proves the exact total, except an empty page
+            // beyond the first (the offset may overshoot the last row).
+            if (
+                includeTotal &&
+                take > 0 &&
+                executions.length < take &&
+                (skip === 0 || executions.length > 0)
+            ) {
+                total = skip + executions.length;
+            } else if (includeTotal) {
+                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
+                // teamAutomation/team/organization joins are LEFT JOINs onto
+                // ManyToOne relations, so each automation_execution still yields
+                // exactly one row (one match or null) — no fan-out, so
+                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
+                const countRow = await queryBuilder
+                    .select('COUNT(*)', 'cnt')
+                    .getRawOne<{ cnt: string }>();
+                total = Number(countRow?.cnt ?? 0);
+            }
 
             const mapped =
                 (mapSimpleModelsToEntities(

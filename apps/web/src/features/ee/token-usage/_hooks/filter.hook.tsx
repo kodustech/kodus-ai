@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useDebounce } from "@hooks/use-debounce";
+
 import { seedSelectedModels } from "./seed-models";
 
 export const useTokenUsageFilters = (models: string[]) => {
@@ -11,7 +12,7 @@ export const useTokenUsageFilters = (models: string[]) => {
     const searchParams = useSearchParams();
     const currentFilter = searchParams.get("filter") ?? "daily";
 
-    // Filter/model/date changes are client-side navigations (router.replace)
+    // Filter/date changes are client-side navigations (router.replace)
     // that re-run the server component. Next keeps the current UI during a
     // same-segment param change (no loading.tsx), so without a transition the
     // screen looks frozen for seconds. useTransition surfaces that pending
@@ -47,8 +48,12 @@ export const useTokenUsageFilters = (models: string[]) => {
     // aggregation and can swap which models exist. Without this the dropdown
     // claims "N selected" against models that aren't in the list anymore.
     const modelsKey = models.join("|");
+    const availableModels = useRef(models);
     useEffect(() => {
+        const previousModels = availableModels.current;
+        availableModels.current = models;
         setSelectedModels((prev) => {
+            if (prev.length === previousModels.length) return models;
             const stillPresent = prev.filter((m) => models.includes(m));
             return stillPresent.length === 0 ? models : stillPresent;
         });
@@ -66,6 +71,14 @@ export const useTokenUsageFilters = (models: string[]) => {
     const debouncedDeveloper = useDebounce(developer, 500);
 
     const selectedRepositoryId = searchParams.get("repositoryId") ?? "";
+
+    const usageScope = searchParams.get("scope") === "all" ? "all" : "byok";
+    const handleUsageScopeChange = (scope: string) => {
+        const params = new URLSearchParams(searchParams.toString());
+        if (scope === "all") params.set("scope", "all");
+        else params.delete("scope");
+        navigate(`${pathname}?${params.toString()}`);
+    };
 
     const handleRepositoryChange = (repositoryId: string) => {
         const params = new URLSearchParams(searchParams.toString());
@@ -139,17 +152,22 @@ export const useTokenUsageFilters = (models: string[]) => {
     useEffect(() => {
         const params = new URLSearchParams(searchParams.toString());
         const isSubset =
-            selectedModels.length > 0 &&
-            selectedModels.length < models.length;
+            selectedModels.length > 0 && selectedModels.length < models.length;
         if (isSubset) {
             params.set("models", selectedModelsKey);
         } else {
             params.delete("models");
         }
-        // Use `navigate` (startTransition) like the other filter effects so the
-        // isPending flag drives the loading skeleton — a bare router.replace
-        // would swap data with no pending state, leaving stale charts on screen.
-        navigate(`${pathname}?${params.toString()}`);
+        // Models filter the loaded series locally. Next's history integration
+        // updates useSearchParams without re-running the server aggregations.
+        if (params.toString() !== searchParams.toString()) {
+            const query = params.toString();
+            window.history.replaceState(
+                null,
+                "",
+                pathname + (query ? "?" + query : "") + window.location.hash,
+            );
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedModelsKey, models.length]);
 
@@ -175,6 +193,8 @@ export const useTokenUsageFilters = (models: string[]) => {
     };
 
     return {
+        usageScope,
+        handleUsageScopeChange,
         currentFilter,
         isPending,
         selectedModels,

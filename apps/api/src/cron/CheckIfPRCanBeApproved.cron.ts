@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { calculateBackoffIntervalExact } from '@libs/common/utils/polling/exponential-backoff';
+import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/assess-policy-eligibility';
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import { createLogger } from '@libs/core/log/logger';
@@ -25,6 +27,10 @@ import { ApprovalPoliciesService } from '@libs/code-review/pipeline/services/app
 import { PrRiskAssessmentService } from '@libs/code-review/pipeline/services/pr-risk-assessment.service';
 import { OwnChangeRequestService } from '@libs/code-review/pipeline/services/own-change-request.service';
 import { hostCommentKey } from '@libs/code-review/domain/approval/own-change-request';
+import {
+    normalizeImplementationStatus,
+    resolvesSuggestionThread,
+} from '@libs/platformData/domain/pullRequests/implementation-status';
 import { deliveredReviewFindingsHoldReason } from '@libs/code-review/domain/approval/verify-delivered-review-findings';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
@@ -73,6 +79,7 @@ import {
     approvalPolicyFromConfig,
     approvalRiskFromShared,
     evaluateReviewedHeadApproval,
+    UNCONFIRMED_APPROVAL_REASON,
     type ApprovalDecision,
 } from '@libs/code-review/domain/approval/approval-decision';
 import {
@@ -214,6 +221,23 @@ const riskHoldCleared = (
     reviewedDecision?.heldBy === 'risk' &&
     current?.status === 'assessed' &&
     !current.riskIdentified;
+
+/**
+ * The same value with each model justification (`rationale`) reduced to
+ * whether there is one: a reword compares equal, but a missing justification
+ * that appears (or goes away) is a change the card shows.
+ */
+function withRationalePresence<T>(value: T): T {
+    return JSON.parse(
+        JSON.stringify(value ?? null, (key, v) =>
+            key === 'rationale'
+                ? v === NO_RATIONALE_FROM_MODEL
+                    ? 'none'
+                    : Boolean(v) || undefined
+                : v,
+        ),
+    );
+}
 
 @Injectable()
 export class CheckIfPRCanBeApprovedCronProvider {
@@ -870,6 +894,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     this.postConditionalApprovalReason(
                                                         {
                                                             organizationAndTeamData,
+                                                            teamAutomationId:
+                                                                teamAutomation.uuid,
                                                             repository: {
                                                                 id: repository.id,
                                                                 name: repository.name,
@@ -1031,6 +1057,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                 await this.postConditionalApprovalReason(
                                                     {
                                                         organizationAndTeamData,
+                                                        teamAutomationId:
+                                                            teamAutomation.uuid,
                                                         repository: {
                                                             id: repository.id,
                                                             name: repository.name,
@@ -1080,6 +1108,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                             await this.postConditionalApprovalReason(
                                                 {
                                                     organizationAndTeamData,
+                                                    teamAutomationId:
+                                                        teamAutomation.uuid,
                                                     repository: {
                                                         id: repository.id,
                                                         name: repository.name,
@@ -1401,15 +1431,25 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } = input;
         const request = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: pr.repository,
             prNumber: pr.number,
         };
         const platformType = pr.provider as PlatformType;
+        // What this check decides lands on the run it judged, beside the review's
+        // own `approvalDecision` (which the check reads and must not change), so
+        // the app shows the decision the PR comment and GitHub now carry.
+        let judged: { uuid?: string; dataExecution?: any } | undefined;
+        const record = (decision: ApprovalDecision) =>
+            this.recordRecheck(judged, decision);
         const hold = async (reason: string) => {
-            await this.postConditionalApprovalReason(request, platformType, {
-                kind: 'hold',
-                reason,
-            });
+            const decision: ApprovalDecision = { kind: 'hold', reason };
+            await record(decision);
+            await this.postConditionalApprovalReason(
+                request,
+                platformType,
+                decision,
+            );
             return false;
         };
         try {
@@ -1481,9 +1521,19 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         repositoryId: pr.repository.id,
                     },
                 );
+            // A skipped or failed newest run is judged too, so the card and the
+            // list say what the comment says. Never a run still in progress:
+            // the pipeline writes that run's own data.
+            if (
+                latest &&
+                latest.status !== AutomationStatus.PENDING &&
+                latest.status !== AutomationStatus.IN_PROGRESS
+            )
+                judged = latest;
             if (!latest || !reviewExecutionAllowsApproval(latest))
                 return hold('The latest review did not complete.');
             const data = latest.dataExecution;
+            judged = latest;
             const reviewed = data?.approvalDecision as
                 ApprovalDecision | undefined;
             const summary = data?.approvalReviewSummary;
@@ -1503,12 +1553,27 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy PR snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!live?.head?.sha || !live?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                live?.head?.sha !== reviewed.reviewedHeadSha ||
-                live?.base?.sha !== reviewed.reviewedBaseSha ||
-                this.getLastAnalyzedCommitSha(data.lastAnalyzedCommit) !==
-                    reviewed.reviewedHeadSha
+                live.head.sha !== reviewed.reviewedHeadSha ||
+                live.base.sha !== reviewed.reviewedBaseSha
             )
+                return hold('The PR changed after it was reviewed.');
+            // The review stored its decision but never recorded the commit it
+            // analyzed (finalizing failed): the PR did not change, the review
+            // did not complete.
+            const analyzedSha = this.getLastAnalyzedCommitSha(
+                data.lastAnalyzedCommit,
+            );
+            if (!analyzedSha)
+                return hold(
+                    'Run a complete PR review before automatic approval.',
+                );
+            if (analyzedSha !== reviewed.reviewedHeadSha)
                 return hold('The PR changed after it was reviewed.');
             if (summary.prFindings > 0)
                 return hold(
@@ -1558,6 +1623,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 });
                 if (fixed.decision.kind !== 'approve') {
                     // As the full evaluation below reports it.
+                    await record(fixed.decision);
                     await this.postConditionalApprovalReason(
                         request,
                         platformType,
@@ -1593,17 +1659,21 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     heavy: data.heavy,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
-            if (Object.keys(eligibility).length)
+            if (
+                Object.keys(eligibility).length &&
+                !isDeepStrictEqual(
+                    withRationalePresence(data.approvalPolicyEligibility),
+                    withRationalePresence(eligibility),
+                )
+            ) {
+                data.approvalPolicyEligibility = eligibility;
                 await this.automationExecutionService.update(
                     { uuid: latest.uuid },
-                    {
-                        dataExecution: {
-                            ...data,
-                            approvalPolicyEligibility: eligibility,
-                        },
-                    },
+                    { dataExecution: data },
                 );
+            }
             if (decision.kind !== 'approve') {
+                await record(decision);
                 await this.postConditionalApprovalReason(
                     request,
                     platformType,
@@ -1643,25 +1713,65 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'policy final snapshot',
             );
+            // A read that returned nothing is unknown, not "the PR changed".
+            if (!finalPr?.head?.sha || !finalPr?.base?.sha)
+                return hold(
+                    'Kody could not read the current PR from the Git provider.',
+                );
             if (
-                finalPr?.head?.sha !== decision.reviewedHeadSha ||
-                finalPr?.base?.sha !== decision.reviewedBaseSha ||
+                finalPr.head.sha !== decision.reviewedHeadSha ||
+                finalPr.base.sha !== decision.reviewedBaseSha ||
                 approvalPrMetadataKey(finalPr) !== decision.reviewedMetadataKey
             )
                 return hold(
                     'The PR changed while approval conditions were evaluated.',
                 );
             const approvalAttemptAt = new Date().toISOString();
-            await this.codeManagementService.approvePullRequest(
-                { ...request, headSha: decision.reviewedHeadSha },
-                platformType,
-            );
-            if (
-                (await this.codeManagementService.getReviewStatusByPullRequest(
-                    request,
-                )) !== PullRequestReviewState.APPROVED
-            )
-                return hold('The provider did not confirm automatic approval.');
+            let approveResult: unknown;
+            let approveThrew = false;
+            try {
+                approveResult =
+                    await this.codeManagementService.approvePullRequest(
+                        { ...request, headSha: decision.reviewedHeadSha },
+                        platformType,
+                    );
+            } catch (error) {
+                approveThrew = true;
+                this.logger.warn({
+                    message: 'The provider refused the automatic approval',
+                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    error,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: pr.repository.id,
+                        prNumber: pr.number,
+                    },
+                });
+            }
+            // The host decides, after a clean call and after a throw alike (a
+            // call that threw may have landed, and adapters that swallow a
+            // refusal return null). Later passes stop at "already approved",
+            // so a hold written because this read failed would never be
+            // corrected: retry a failed read once, and keep the approval seen.
+            const readStatus = () =>
+                this.codeManagementService
+                    .getReviewStatusByPullRequest(request)
+                    .catch(() => undefined);
+            let confirmed = await readStatus();
+            if (!confirmed) confirmed = await readStatus();
+            if (confirmed && confirmed !== PullRequestReviewState.APPROVED)
+                return hold(
+                    UNCONFIRMED_APPROVAL_REASON['provider-refused-retry'],
+                );
+            // Still unreadable: a clean call stays approved; a throw or a
+            // swallowed null stays unconfirmed.
+            if (!confirmed && (approveThrew || approveResult === null))
+                return hold(
+                    approveThrew
+                        ? UNCONFIRMED_APPROVAL_REASON['unknown']
+                        : 'The provider did not confirm automatic approval.',
+                );
+            await record(decision);
             await this.postConditionalApprovalReason(
                 request,
                 platformType,
@@ -1704,6 +1814,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             await this.postConditionalApprovalReason(
                 {
                     organizationAndTeamData,
+                    teamAutomationId,
                     repository: pr.repository,
                     prNumber: pr.number,
                 },
@@ -1725,6 +1836,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
         const codeManagementRequestData = {
             organizationAndTeamData,
+            teamAutomationId,
             repository: {
                 id: repository?.id,
                 name: repository?.name,
@@ -1968,13 +2080,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                 timeoutMs: APPROVAL_FILES_TIMEOUT_MS,
                             },
                         });
+                        const unverified: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: 'Changed files could not be verified for the sensitive-path policy. Automatic approval will be retried.',
+                        };
+                        await this.recordRecheck(lastExecution, unverified);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            {
-                                kind: 'hold',
-                                reason: 'Changed files could not be verified for the sensitive-path policy. Automatic approval will be retried.',
-                            },
+                            unverified,
                         );
                         return false;
                     }
@@ -1982,13 +2096,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         !files?.length ||
                         files.some((file) => !(file.filename ?? file.path))
                     ) {
+                        const incomplete: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: 'The Git provider returned an incomplete changed-file list for the sensitive-path policy. Automatic approval is on hold until the files can be verified.',
+                        };
+                        await this.recordRecheck(lastExecution, incomplete);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            {
-                                kind: 'hold',
-                                reason: 'The Git provider returned an incomplete changed-file list for the sensitive-path policy. Automatic approval is on hold until the files can be verified.',
-                            },
+                            incomplete,
                         );
                         return false;
                     }
@@ -2046,12 +2162,17 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         policy: { ...policy, assessRisk: false },
                     });
                     if (withoutRisk.kind !== 'approve') {
-                        if (withoutRisk.kind === 'hold')
+                        if (withoutRisk.kind === 'hold') {
+                            await this.recordRecheck(
+                                lastExecution,
+                                withoutRisk,
+                            );
                             await this.postConditionalApprovalReason(
                                 codeManagementRequestData,
                                 platformType,
                                 withoutRisk,
                             );
+                        }
                         return false;
                     }
                 }
@@ -2088,10 +2209,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                       )
                     : undefined;
                 if (sharedVeto) {
+                    const vetoed: ApprovalDecision = {
+                        kind: 'hold',
+                        reason: sharedVeto,
+                    };
+                    await this.recordRecheck(lastExecution, vetoed);
                     await this.postConditionalApprovalReason(
                         codeManagementRequestData,
                         platformType,
-                        { kind: 'hold', reason: sharedVeto },
+                        vetoed,
                     );
                     return false;
                 }
@@ -2102,6 +2228,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 conditionalDecision = decision;
                 if (decision.kind !== 'approve') {
                     if (decision.kind === 'hold') {
+                        await this.recordRecheck(lastExecution, decision);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
@@ -2166,21 +2293,38 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             }
 
+            // A finding the implementation check marked implemented is
+            // closed, thread open or not (as in the named-policy hold).
+            const delivered = (pr?.suggestions ?? []).filter(
+                (s) => s?.comment?.id,
+            );
+            const deliveredCommentIds = new Set(
+                delivered
+                    .filter(
+                        (s) =>
+                            !resolvesSuggestionThread(
+                                normalizeImplementationStatus(
+                                    s.implementationStatus,
+                                ),
+                            ),
+                    )
+                    .map((s) => String(s.comment.id)),
+            );
+            // Every delivered finding was implemented: none is left to resolve,
+            // so what the host lists does not matter.
+            const everyFindingImplemented =
+                delivered.length > 0 && deliveredCommentIds.size === 0;
+
             if (
                 (!reviewComments || reviewComments.length < 1) &&
-                !allowNoComments
+                !allowNoComments &&
+                !everyFindingImplemented
             ) {
                 return false;
             }
             reviewComments ??= [];
 
             if (pr?.suggestions && pr?.suggestions?.length > 0) {
-                const deliveredCommentIds = new Set(
-                    pr.suggestions
-                        .filter((s) => s?.comment?.id)
-                        .map((s) => String(s.comment.id)),
-                );
-
                 reviewComments = reviewComments.filter((comment) => {
                     const commentId = comment
                         ? hostCommentKey(comment, platformType)
@@ -2194,6 +2338,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     context: CheckIfPRCanBeApprovedCronProvider.name,
                     metadata: {
                         totalDeliveredSuggestions: pr?.suggestions?.length,
+                        implementedFindings:
+                            delivered.length - deliveredCommentIds.size,
                         filteredReviewComments: reviewComments.length,
                         organizationAndTeamData,
                         prNumber,
@@ -2204,7 +2350,40 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     },
                 });
 
-                if (!reviewComments || reviewComments?.length < 1) {
+                // A finding the host does not list counts as open, as in the
+                // named-policy hold: a short page must not read as resolved.
+                const listedCommentIds = new Set(
+                    reviewComments.map((comment) =>
+                        hostCommentKey(comment, platformType),
+                    ),
+                );
+                const unlistedFindings = [...deliveredCommentIds].filter(
+                    (id) => !listedCommentIds.has(id),
+                );
+                if (unlistedFindings.length > 0) {
+                    this.logger.log({
+                        message: `Open findings missing from the host's review comments for PR#${prNumber}; not approving`,
+                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        metadata: {
+                            unlistedFindings: unlistedFindings.length,
+                            openFindings: deliveredCommentIds.size,
+                            listedFindings: reviewComments.length,
+                            platformType,
+                            organizationAndTeamData,
+                            prNumber,
+                            repository: {
+                                name: repository?.name,
+                                id: repository?.id,
+                            },
+                        },
+                    });
+                    return false;
+                }
+
+                if (
+                    (!reviewComments || reviewComments?.length < 1) &&
+                    !everyFindingImplemented
+                ) {
                     return false;
                 }
             }
@@ -2240,7 +2419,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
 
-            if (reviewComments.length < 1 && !allowNoComments) {
+            if (
+                reviewComments.length < 1 &&
+                !allowNoComments &&
+                !everyFindingImplemented
+            ) {
                 return false;
             }
 
@@ -2397,10 +2580,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                           })
                         : undefined;
                     if (sharedVeto) {
+                        const vetoed: ApprovalDecision = {
+                            kind: 'hold',
+                            reason: sharedVeto,
+                        };
+                        await this.recordRecheck(lastExecution, vetoed);
                         await this.postConditionalApprovalReason(
                             codeManagementRequestData,
                             platformType,
-                            { kind: 'hold', reason: sharedVeto },
+                            vetoed,
                         );
                         return false;
                     }
@@ -2423,6 +2611,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     };
                     if (conditionalDecision.kind !== 'approve') {
                         if (conditionalDecision.kind === 'hold') {
+                            await this.recordRecheck(
+                                lastExecution,
+                                conditionalDecision,
+                            );
                             await this.postConditionalApprovalReason(
                                 codeManagementRequestData,
                                 platformType,
@@ -2453,6 +2645,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     if (after !== PullRequestReviewState.APPROVED) {
                         return false;
                     }
+                    await this.recordRecheck(
+                        lastExecution,
+                        conditionalDecision,
+                    );
                     await this.postConditionalApprovalReason(
                         codeManagementRequestData,
                         platformType,
@@ -2460,6 +2656,21 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         undefined,
                         approvalAttemptAt,
                     );
+                } else if (
+                    // Already recorded on an earlier pass: no second status lookup.
+                    lastExecution?.dataExecution?.approvalRecheck?.kind !==
+                        'approve' &&
+                    (await this.codeManagementService.getReviewStatusByPullRequest(
+                        codeManagementRequestData,
+                    )) === PullRequestReviewState.APPROVED
+                ) {
+                    // Approved with no policy: every review thread is resolved.
+                    // Recorded only once the provider shows the approval: several
+                    // providers swallow a refused approval and return nothing.
+                    await this.recordRecheck(lastExecution, {
+                        kind: 'approve',
+                        reason: 'Approved after every review thread was resolved.',
+                    });
                 }
                 return true;
             }
@@ -2483,11 +2694,72 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
     }
 
+    /**
+     * Keeps the decision this check reached on the run it judged, beside the
+     * review's own `approvalDecision` (which stays as the review stored it), so
+     * the app shows what the PR comment and the provider carry now. Written only
+     * when it differs from what is stored: a hold repeated every pass must not
+     * rewrite the run (and move its `updatedAt`).
+     */
+    private async recordRecheck(
+        execution: { uuid?: string; dataExecution?: any } | null | undefined,
+        decision: ApprovalDecision,
+    ): Promise<void> {
+        if (!execution?.uuid) return;
+        // A skipped run may have stored no data at all.
+        const data = (execution.dataExecution ??= {});
+        // Through JSON, so what is compared is what the database stores.
+        const next = JSON.parse(
+            JSON.stringify({
+                kind: decision.kind,
+                reason: decision.reason,
+                matchedPolicy: decision.matchedPolicy,
+                heldBy: decision.heldBy,
+                requiresHumanApproval: decision.requiresHumanApproval,
+                // What the verdict was reached on: a changed PR or policy
+                // refreshes the stored justification even when the verdict
+                // stays the same.
+                reviewedHeadSha: decision.reviewedHeadSha,
+                reviewedBaseSha: decision.reviewedBaseSha,
+                reviewedMetadataKey: decision.reviewedMetadataKey,
+                policies: decision.policies,
+            }),
+        );
+        const { decidedAt: _decidedAt, ...stored } = data.approvalRecheck ?? {};
+        // The model words an "insufficient-context" justification differently
+        // on every pass: the verdict is what decides whether to rewrite.
+        if (
+            data.approvalRecheck &&
+            isDeepStrictEqual(
+                withRationalePresence(stored),
+                withRationalePresence(next),
+            )
+        )
+            return;
+        try {
+            data.approvalRecheck = {
+                ...next,
+                decidedAt: new Date().toISOString(),
+            };
+            await this.automationExecutionService.update(
+                { uuid: execution.uuid },
+                { dataExecution: data },
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the approval re-check',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+            });
+        }
+    }
+
     private async postConditionalApprovalReason(
         request: {
             organizationAndTeamData: OrganizationAndTeamData;
             repository: { id: string; name: string };
             prNumber: number;
+            teamAutomationId?: string;
         },
         platformType: PlatformType,
         decision: ApprovalDecision,
@@ -2580,6 +2852,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
             await this.recordApprovalReasonDelivery(request, null, guard);
+            await this.recordDeliveredNote(request, decision);
         } catch (error) {
             this.logger.warn({
                 message: 'Could not post conditional approval reason',
@@ -2611,6 +2884,75 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 },
                 guard,
             );
+        }
+    }
+
+    /**
+     * The comment now says this, so the PR page and the list must too: they
+     * read the newest finished run's decision. Every note the check posts
+     * passes through here, so none can leave the stored decision behind. The
+     * write is a no-op when that run already holds the same decision.
+     */
+    private async recordDeliveredNote(
+        request: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: { id: string; name: string };
+            prNumber: number;
+            teamAutomationId?: string;
+        },
+        decision: ApprovalDecision,
+    ): Promise<void> {
+        if (!request.teamAutomationId) return;
+        try {
+            const latest =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        teamAutomation: { uuid: request.teamAutomationId },
+                        pullRequestNumber: request.prNumber,
+                        repositoryId: request.repository.id,
+                    },
+                );
+            if (
+                !latest ||
+                latest.status === AutomationStatus.PENDING ||
+                latest.status === AutomationStatus.IN_PROGRESS
+            )
+                return;
+            if (decision.kind === 'hold') {
+                // Holds written before the approval gates (changed-file
+                // lookup, missing head, settings) say nothing about an
+                // approval that already stands, and a run that never decided
+                // belongs to a repo where automatic approval is off: the
+                // note stays a comment, it must not become a badge.
+                const data = latest.dataExecution as any;
+                if (!data?.approvalDecision && !data?.approvalRecheck) return;
+                const status = await runWithBoundedTimeout(
+                    this.codeManagementService.getReviewStatusByPullRequest(
+                        request,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval status before recording a hold',
+                );
+                // GitLab, Azure, Bitbucket and Forgejo return null when the
+                // read fails (a 429 on the same call that just failed), so an
+                // unknown status is not proof that nothing is approved.
+                if (
+                    status == null ||
+                    status === PullRequestReviewState.APPROVED
+                )
+                    return;
+            }
+            await this.recordRecheck(latest, decision);
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not record the approval note on the run',
+                context: CheckIfPRCanBeApprovedCronProvider.name,
+                error,
+                metadata: {
+                    repositoryId: request.repository.id,
+                    prNumber: request.prNumber,
+                },
+            });
         }
     }
 
