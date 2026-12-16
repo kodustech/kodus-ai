@@ -90,7 +90,7 @@ it.each(['strict', 'default'] as const)(
             suiteVerdictOf(
                 input(
                     [
-                        t('regression', { prSignature: 'known' }),
+                        t('flaky', { prSignature: 'known' }),
                         t('failed_unconfirmed', { prSignature: 'known' }),
                     ],
                     options,
@@ -129,7 +129,7 @@ describe('test and signature scoped quarantine', () => {
             { title, prSignature: signature, ...over },
             'checkout.cy.ts',
         );
-    it('allows the known coupon failure and blocks another test in the same spec', () => {
+    it('blocks confirmed regressions even when a known signature matches', () => {
         const v = suiteVerdictOf(
             input([red('coupon', 'AssertionError: coupon expired')], {
                 quarantinedTests: known,
@@ -137,7 +137,7 @@ describe('test and signature scoped quarantine', () => {
                 gate: 'strict',
             }),
         );
-        expect(v.state).toBe('passed');
+        expect(v.causes).toContain('regression');
         expect(
             suiteVerdictOf(
                 input(

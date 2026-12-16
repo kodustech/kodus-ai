@@ -317,7 +317,7 @@ export class PgSuiteQuarantine {
                     signature: row.signature,
                     policy: row.policy,
                     flakyObservations: row.flaky_observations,
-                    pendingSha: row.pending_sha,
+                    pendingShas: row.pending_shas,
                     pendingSignature: row.pending_signature,
                 },
                 o,
@@ -345,7 +345,7 @@ export class PgSuiteQuarantine {
             await db.query(
                 `UPDATE runtime.runtime_suite_test_quarantine SET state=$6,signature=$7,
                 version=$8,reason=$9,green_streak=$10,verification_sha=$11,changed_at=$12,flaky_observations=$13,
-                pending_sha=$14,pending_signature=$15,policy=$16
+                pending_shas=$14,pending_signature=$15,policy=$16
                 WHERE ${specScope} AND title=$5`,
                 [
                     ...args,
@@ -357,7 +357,7 @@ export class PgSuiteQuarantine {
                     next.verificationSha,
                     new Date(next.changedAt),
                     next.flakyObservations ?? 0,
-                    next.pendingSha ?? null,
+                    next.pendingShas ?? [],
                     next.pendingSignature ?? null,
                     next.policy ?? row.policy,
                 ],
@@ -443,7 +443,7 @@ export class PgSuiteQuarantine {
             );
             await db.query(
                 `UPDATE runtime.runtime_suite_test_quarantine SET policy=$6,state=$7,
-                signature=$8,version=version+1,reason=$9,flaky_observations=0,pending_sha=NULL,pending_signature=NULL,green_streak=0,verification_sha=NULL,changed_at=now()
+                signature=$8,version=version+1,reason=$9,flaky_observations=0,pending_shas='{}',pending_signature=NULL,green_streak=0,verification_sha=NULL,changed_at=now()
                 WHERE ${specScope} AND title=$5`,
                 [
                     ...args,

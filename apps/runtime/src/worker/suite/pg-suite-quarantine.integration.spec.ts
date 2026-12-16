@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
+import { ensureRuntimeSchema, RUNTIME_MIGRATIONS } from '../../shared/persistence/runtime-schema';
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgSuiteQuarantine } from './pg-suite-quarantine';
 
@@ -20,7 +20,9 @@ const database = isolatedDatabase(
     beforeAll(async () => {
         await database.create();
         pool = new Pool({ connectionString: database.url });
-        await ensureRuntimeSchema(pool);
+        await ensureRuntimeSchema(pool, RUNTIME_MIGRATIONS.filter(m => m.version <= 83));
+        expect(await ensureRuntimeSchema(pool)).toContain(84);
+        expect(await ensureRuntimeSchema(pool)).toEqual([]);
         store = new PgSuiteQuarantine(pool);
     });
     afterAll(async () => {
@@ -120,19 +122,19 @@ const database = isolatedDatabase(
         expect((await store.quarantined(req)).has('payment')).toBe(false);
         expect(await store.listSpecEvents(req, 'payment')).toHaveLength(4);
     });
-    it('counts only distinct runs with the same head and signature toward entry', async () => {
+    it('counts only distinct heads for the same failure, including across PRs', async () => {
         const req = { ...scope, environmentId: 'threshold', prNumber: 9 };
         await store.setPolicy(req, 'threshold', {
-            expectedVersion: 0, autoEntry: true, entryFlakyCount: 2,
+            expectedVersion: 0, autoEntry: true, entryFlakyCount: 3,
             recoveryTarget: 3, actor: 'owner', reason: 'threshold',
         });
-        const observe = async (n: number, sha: string, signature: string) => {
+        const observe = async (n: number, sha: string, signature: string, prNumber = 9) => {
             const runId = 'threshold-' + n;
             await pool.query(`INSERT INTO runtime.runtime_suite_runs
                 (suite_run_id,organization_id,environment_id,repository_id,mode,state,main_sha,pr_number,pr_sha,requested_at)
-                VALUES ($1,'org','threshold','repo','ci','passed','main',9,$2,$3) ON CONFLICT DO NOTHING`,
-                [runId, sha, new Date(n)]);
-            await store.observeTest(req, 'checkout', 'pay', runId, {
+                VALUES ($1,'org','threshold','repo','ci','passed','main',$4,$2,$3) ON CONFLICT DO NOTHING`,
+                [runId, sha, new Date(n), prNumber]);
+            await store.observeTest({ ...req, prNumber }, 'checkout', 'pay', runId, {
                 kind: 'classification', sha, currentSha: null, runId, observedAt: n,
                 test: { spec: 'checkout', title: 'pay', class: 'flaky', prSignature: signature,
                     blocks: false, finding: false, baseDrift: 0 },
@@ -144,6 +146,10 @@ const database = isolatedDatabase(
         await observe(3, 'b', 'two');
         expect((await store.quarantinedTests(req)).size).toBe(0);
         await observe(4, 'b', 'two');
+        await observe(5, 'c', 'two', 10);
+        await observe(6, 'b', 'two');
+        expect((await store.quarantinedTests(req)).size).toBe(0);
+        await observe(7, 'd', 'two', 11);
         expect((await store.quarantinedTests(req)).get('checkout')).toMatchObject([{ title: 'pay', signature: 'two' }]);
     });
 

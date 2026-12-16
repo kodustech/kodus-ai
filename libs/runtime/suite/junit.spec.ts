@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseJUnit } from './junit';
 
 // Invented fixture in the shape of mocha-junit-reporter (Cypress) and of the
@@ -177,4 +179,28 @@ describe('streamed JUnit reports', () => {
         const xml = '<testsuites tests="2"><testsuite file="a.cy.ts" tests="2"><testcase name="first"/><testsuite tests="1"><testcase name="later"><skipped/></testcase></testsuite></testsuite></testsuites>';
         expect(parseJUnit(xml, { strict: true })[0].tests.map((t) => t.status)).toEqual(['passed', 'skipped']);
     });
+});
+
+it('distinguishes two assertions with the same Playwright JUnit message', () => {
+    // Playwright 1.60 JUnit reporter, Chrome, same test, different failing locator.
+    const xml = (name: string) => readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const signature = (input: string) => parseJUnit(input)[0].errorSignature;
+    expect(signature(xml('total'))).toBeTruthy();
+    expect(signature(xml('total'))).not.toEqual(signature(xml('tax')));
+    expect(signature(xml('total').replace(/message="[^"]+"/, 'message="assertions.spec.js:2:1 checkout"')))
+        .toEqual(signature(xml('total')));
+});
+
+it.each(['retry', 'soft'])('rejects combined Playwright %s failures before truncation', name => {
+    const xml = readFileSync(join(__dirname, 'fixtures', 'playwright-' + name + '.xml'), 'utf8');
+    const padded = xml.replace('Call log:', 'x'.repeat(5000));
+    expect(parseJUnit(padded)[0].tests[0]).toMatchObject({ status: 'failed', quarantineIneligible: true });
+});
+
+it.each(['error', 'rerunError', 'flakyError'])('keeps %s visible but ineligible for quarantine', tag => {
+    const failure = tag === 'rerunError' ? '<failure message="initial"/>' : '';
+    const xml = `<testsuite name="cart.spec.js" tests="1"><testcase name="cart">${failure}<${tag} type="TimeoutError" message="page.goto: Timeout"/></testcase></testsuite>`;
+    const test = parseJUnit(xml)[0].tests[0];
+    expect(test.quarantineIneligible).toBe(true);
+    expect(test.attempts).toContainEqual(expect.objectContaining({ status: 'failed', error: 'page.goto: Timeout' }));
 });

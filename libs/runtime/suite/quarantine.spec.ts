@@ -59,6 +59,9 @@ it('does not enter quarantine for pre-existing failures or failures without a si
         finding: false,
         prSignature: 'known',
     };
+    expect(transitionQuarantine(active, {
+        ...run, kind: 'classification', test: { ...test, class: 'flaky', flakyOnMain: true },
+    })).toBeUndefined();
     expect(
         transitionQuarantine(active, { ...run, kind: 'classification', test }),
     ).toBeUndefined();
@@ -110,9 +113,10 @@ it('supports an environment entry threshold and recovery target', () => {
     };
     const first = transitionQuarantine(active, observation, policy)!;
     expect(first).toMatchObject({ state: 'active', flakyObservations: 1 });
+    expect(transitionQuarantine(first, { ...observation, observedAt: 2 }, policy)).toBeUndefined();
     let health = transitionQuarantine(
         first,
-        { ...observation, observedAt: 2 },
+        { ...observation, sha: 'b', currentSha: 'b', observedAt: 2 },
         policy,
     )!;
     expect(health).toMatchObject({ state: 'quarantined', signature: 'known' });

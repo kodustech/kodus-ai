@@ -770,7 +770,7 @@ describe("a shard's claim while its cell reconnects to the hub", () => {
     });
 });
 
-it('records flaky observations against the PR head when testing the merge', async () => {
+it.each(['unaffected', 'reached', 'unknown', 'shadow', 'no-reach'])('records only unaffected flaky specs against the PR head (%s)', async (reach) => {
     const paths = ['cart', 'pay', 'menu', 'orders', 'home'];
     const w = world(
         {
@@ -804,8 +804,12 @@ it('records flaky observations against the PR head when testing the merge', asyn
             observeMain: async () => {}, quarantinedTests: async () => new Map(),
         },
     });
-    const cmd = request({ mergeSha: 'c'.repeat(40) });
-    await engine.run(cmd, w.inputs(paths, {}));
+    const cmd = request({ ...(reach === 'shadow' ? { mode: 'shadow' as const } : {}), mergeSha: 'c'.repeat(40), changedFiles: reach === 'unknown' ? undefined : ['app.js'] });
+    await engine.run(cmd, { ...w.inputs(paths, {}), diffReachedSpecs: reach === 'no-reach' ? undefined : reach === 'reached' ? ['cart'] : [] });
+    if (reach !== 'unaffected') {
+        expect(observeTest).not.toHaveBeenCalled();
+        return;
+    }
     expect(observeTest).toHaveBeenCalledWith(
         expect.anything(),
         'cart',
@@ -873,15 +877,16 @@ it.each([true, false])('applies fail fast to the actual errors in a quarantined 
         return;
     }
     expect(out.firstPass.filter((r) => r.status === 'passed')).toHaveLength(8);
-    expect(out.state).toBe('passed');
-    expect(run?.state).toBe('passed');
+    expect(out.classification?.tests.every(t => t.class === 'regression')).toBe(true);
+    expect(out.state).toBe('failed');
+    expect(run?.state).toBe('failed');
     expect(run?.quarantineDecisions).toHaveLength(4);
     expect(
         run?.quarantineDecisions?.every(
             (d) =>
                 d.executed &&
-                d.suppressedTitles.length === 1 &&
-                d.newTitles.length === 0,
+                d.suppressedTitles.length === 0 &&
+                d.newTitles.length === 1,
         ),
     ).toBe(true);
 });
@@ -947,9 +952,11 @@ it.each([
     }]]]);
     const engine = new SuiteEngine({
         env: w.cell, runs: w.runs, stats: w.stats, demand: w.demand, clock: w.clock, baselines: w.baselines,
+        templates: { hasReady: async () => false, requestBuild: async () => {} },
         quarantine: { registerSpecs: async () => {}, observeTest: async () => {}, observeMain: async () => {}, quarantinedTests: async () => known },
     });
     const out = await engine.run(request(), w.inputs(paths, {}));
+    expect(out.classification?.tests[0].class).toBe('failed_unconfirmed');
     expect(out.state).toBe(state);
 });
 

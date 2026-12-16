@@ -48,6 +48,7 @@ it("shows a quarantined test and requests its release", async () => {
                     {
                         repositoryId: "repo",
                         spec: "checkout.spec.ts",
+                        legacySpecQuarantine: true,
                         state: released ? "active" : "quarantined",
                         version: 4,
                         reason: "unstable",
@@ -92,6 +93,18 @@ it("shows a quarantined test and requests its release", async () => {
         await screen.findByRole("button", { name: /Empty Flow/ }),
     ).toBeInTheDocument();
     expect(await screen.findByText("1 tests quarantined")).toBeInTheDocument();
+    expect(await screen.findByText(/Legacy spec quarantine/)).toBeInTheDocument();
+    const entry = screen.getByRole("spinbutton", { name: /Distinct commits/ });
+    const recovery = screen.getByRole("spinbutton", { name: /Clean main/ });
+    for (const field of [entry, recovery]) {
+        fireEvent.change(field, { target: { value: "" } });
+        expect(field).toHaveValue(null);
+        expect(field).toBeInvalid();
+        fireEvent.submit(field.closest("form")!);
+        expect(request.mock.calls.some(([, path, method]) => path === "quarantine-policy" && method === "PUT")).toBe(false);
+        fireEvent.change(field, { target: { value: "2" } });
+        expect(field).toBeValid();
+    }
     fireEvent.click(screen.getByRole("button", { name: "History" }));
     expect(await screen.findByText("Check coupon history")).toBeInTheDocument();
     expect(await screen.findByText("owner")).toBeInTheDocument();

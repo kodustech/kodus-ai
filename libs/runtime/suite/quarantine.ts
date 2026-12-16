@@ -59,7 +59,7 @@ export interface QuarantineHealth {
     signature?: string | null;
     policy?: 'automatic' | 'always' | 'never';
     flakyObservations?: number;
-    pendingSha?: string | null;
+    pendingShas?: readonly string[];
     pendingSignature?: string | null;
 }
 
@@ -126,7 +126,7 @@ export function transitionQuarantine(
         greenStreak: 0,
         verificationSha: null,
         changedAt: o.observedAt,
-        pendingSha: null,
+        pendingShas: [],
         pendingSignature: null,
     };
     if (o.kind === 'manual') {
@@ -155,19 +155,22 @@ export function transitionQuarantine(
             policy.autoEntry &&
             current.policy !== 'never' &&
             o.test.class === 'flaky' &&
+            !o.test.flakyOnMain &&
             !o.test.quarantineMismatch &&
             !o.test.timedOut &&
             eligibleTitle(o.test.title) &&
             !!o.test.prSignature
         ) {
-            const sameFailure = current.pendingSha === o.sha &&
-                current.pendingSignature === o.test.prSignature;
-            const flakyObservations = sameFailure ? (current.flakyObservations ?? 0) + 1 : 1;
+            // Bounded by the entry threshold (at most 20). A-B-A is two heads.
+            const previous = current.pendingSignature === o.test.prSignature ? current.pendingShas ?? [] : [];
+            if (previous.includes(o.sha)) return;
+            const pendingShas = [...previous, o.sha];
+            const flakyObservations = pendingShas.length;
             if (flakyObservations < policy.entryFlakyCount)
                 return {
                     ...current,
                     flakyObservations,
-                    pendingSha: o.sha,
+                    pendingShas,
                     pendingSignature: o.test.prSignature,
                     version: current.version + 1,
                     changedAt: o.observedAt,
@@ -209,6 +212,7 @@ export function suppressibleAssertion(
         test.title === known.title &&
         !!known.signature &&
         test.prSignature === known.signature &&
+        test.class !== 'regression' &&
         test.class !== 'infra' &&
         test.reason !== 'infra' &&
         test.reason !== 'timeout' &&

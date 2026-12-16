@@ -23,6 +23,7 @@ export interface ProofFlow {
 }
 export type SpecState = 'active' | 'quarantined';
 export interface ProofSpec extends SpecIdentity {
+    legacySpecQuarantine?: boolean;
     tests?: Array<{
         title: string;
         state: SpecState;

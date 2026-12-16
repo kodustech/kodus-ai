@@ -1618,7 +1618,7 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
     {
         version: 83,
         name: 'test-scoped suite quarantine and environment policy',
-        sql: `CREATE TABLE runtime.runtime_suite_test_quarantine (
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_suite_test_quarantine (
             organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
             spec text NOT NULL, title text NOT NULL, state text NOT NULL DEFAULT 'active'
                 CHECK (state IN ('active','quarantined')),
@@ -1633,26 +1633,33 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
             FOREIGN KEY (organization_id,environment_id,repository_id,spec)
                 REFERENCES runtime.runtime_suite_specs ON DELETE CASCADE,
             CHECK (state='active' OR signature IS NOT NULL));
-        CREATE TABLE runtime.runtime_suite_quarantine_policy (
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_quarantine_policy (
             organization_id text NOT NULL, environment_id text NOT NULL,
             auto_entry boolean NOT NULL DEFAULT true,
             recovery_target integer NOT NULL DEFAULT 3 CHECK (recovery_target BETWEEN 1 AND 20),
             entry_flaky_count integer NOT NULL DEFAULT 1 CHECK (entry_flaky_count BETWEEN 1 AND 20),
             version bigint NOT NULL DEFAULT 0,
             PRIMARY KEY (organization_id,environment_id));
-        CREATE TABLE runtime.runtime_suite_quarantine_policy_events (
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_quarantine_policy_events (
             organization_id text NOT NULL, environment_id text NOT NULL, event_key text NOT NULL,
             actor text NOT NULL, reason text NOT NULL, previous jsonb NOT NULL, current jsonb NOT NULL,
             created_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (organization_id,environment_id,event_key));
-        CREATE TABLE runtime.runtime_suite_test_quarantine_events (
+        CREATE TABLE IF NOT EXISTS runtime.runtime_suite_test_quarantine_events (
             organization_id text NOT NULL, environment_id text NOT NULL, repository_id text NOT NULL,
             spec text NOT NULL, title text NOT NULL, event_key text NOT NULL, actor text NOT NULL,
             reason text, from_state text NOT NULL, to_state text NOT NULL, suite_run_id text,
             sha text, evidence jsonb, created_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (organization_id,environment_id,repository_id,spec,title,event_key));
-        CREATE INDEX suite_test_quarantine_active ON runtime.runtime_suite_test_quarantine
+        CREATE INDEX IF NOT EXISTS suite_test_quarantine_active ON runtime.runtime_suite_test_quarantine
             (organization_id,environment_id,repository_id,spec) WHERE state='quarantined';`,
+    },
+    {
+        version: 84,
+        name: 'distinct flaky heads for test quarantine',
+        // Existing single-head counts cannot establish distinct observations.
+        sql: `ALTER TABLE runtime.runtime_suite_test_quarantine
+            ADD COLUMN IF NOT EXISTS pending_shas text[] NOT NULL DEFAULT '{}';`,
     },
 ];
 

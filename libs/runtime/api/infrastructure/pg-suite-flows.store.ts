@@ -21,6 +21,7 @@ quarantines AS (
  ORDER BY repository_id,spec,green_streak,title
 ),
 health AS (SELECT repository_id,spec,coalesce(q.state,'active') AS state,q.reason,coalesce(s.version,0)::int AS version,
+ coalesce(s.state='quarantined',false) AS "legacySpecQuarantine",
  coalesce(q.green_streak,0) AS "greenStreak",
  coalesce((SELECT recovery_target FROM runtime.runtime_suite_quarantine_policy WHERE organization_id=$1 AND environment_id=$2),3) AS "recoveryTarget",
  q.verification_sha AS "verificationSha",q.changed_at AS "changedAt",
@@ -127,7 +128,7 @@ export class PgSuiteFlowsStore {
     specs(org: string, env: string, limit: number, offset: number) {
         return this.page<ProofSpec>(
             catalog +
-                `,entries AS (SELECT repository_id AS "repositoryId",spec,state,reason,version,"greenStreak","recoveryTarget","verificationSha","changedAt","lastObservedAt","lastStatus",
+                `,entries AS (SELECT repository_id AS "repositoryId",spec,state,reason,version,"legacySpecQuarantine","greenStreak","recoveryTarget","verificationSha","changedAt","lastObservedAt","lastStatus",
   coalesce((SELECT jsonb_agg(jsonb_build_object('title',q.title,'state',q.state,'signature',q.signature,
     'policy',q.policy,'reason',q.reason,'version',q.version,'greenStreak',q.green_streak) ORDER BY q.title)
     FROM runtime.runtime_suite_test_quarantine q WHERE q.organization_id=$1 AND q.environment_id=$2

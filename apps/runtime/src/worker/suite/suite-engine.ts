@@ -2517,10 +2517,13 @@ export class SuiteEngine {
         let quarantineDecisions: QuarantineDecision[] | undefined;
         if (this.d.quarantine && classification) {
             const classified = Map.groupBy(classification.tests, test => test.spec);
+            // A PR must not seed an environment exception for a spec its diff reaches.
+            const reached = new Set(ctx.inputs.diffReachedSpecs);
             for (const result of firstPass) {
+                if (ctx.req.mode === 'shadow' || !ctx.req.changedFiles || !ctx.inputs.diffReachedSpecs || reached.has(result.spec)) continue;
                 const triggers = classified
                     .get(result.spec)
-                    ?.filter((test) => test.class === 'flaky' && !test.quarantineMismatch && !!test.prSignature);
+                    ?.filter((test) => test.class === 'flaky' && !test.flakyOnMain && !test.quarantineMismatch && !!test.prSignature);
                 if (!triggers?.length) continue;
                 for (const test of triggers) {
                     await this.d.quarantine.observeTest(

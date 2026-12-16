@@ -43,22 +43,116 @@ type ChangeFn = (
 
 type SpecFilter = "all" | "quarantined" | "active" | "unmapped";
 
-function QuarantinePolicyControls({id,manage,change,pending}:{id:string;manage:boolean;change:ChangeFn;pending:boolean}) {
-    const policy = useQuery({queryKey:["proof-flows",id,"quarantine-policy"],
-        queryFn:() => suiteCatalogRequest<{autoEntry:boolean;entryFlakyCount:number;recoveryTarget:number;version:number}>(id,"quarantine-policy")});
-    const [autoEntry,setAutoEntry] = useState(true);
-    const [entryFlakyCount,setEntryFlakyCount] = useState(1);
-    const [recoveryTarget,setRecoveryTarget] = useState(3);
-    useEffect(() => { if (policy.data) {setAutoEntry(policy.data.autoEntry);setEntryFlakyCount(policy.data.entryFlakyCount);setRecoveryTarget(policy.data.recoveryTarget);} },[policy.data]);
+function QuarantinePolicyControls({
+    id,
+    manage,
+    change,
+    pending,
+}: {
+    id: string;
+    manage: boolean;
+    change: ChangeFn;
+    pending: boolean;
+}) {
+    const policy = useQuery({
+        queryKey: ["proof-flows", id, "quarantine-policy"],
+        queryFn: () =>
+            suiteCatalogRequest<{
+                autoEntry: boolean;
+                entryFlakyCount: number;
+                recoveryTarget: number;
+                version: number;
+            }>(id, "quarantine-policy"),
+    });
+    const [autoEntry, setAutoEntry] = useState(true);
+    const [entryFlakyCount, setEntryFlakyCount] = useState<number | "">(1);
+    const [recoveryTarget, setRecoveryTarget] = useState<number | "">(3);
+    useEffect(() => {
+        if (policy.data) {
+            setAutoEntry(policy.data.autoEntry);
+            setEntryFlakyCount(policy.data.entryFlakyCount);
+            setRecoveryTarget(policy.data.recoveryTarget);
+        }
+    }, [policy.data]);
     if (!policy.data) return null;
-    return <form className="border-card-lv3/60 flex flex-wrap items-end gap-3 rounded-lg border p-3 text-xs"
-        onSubmit={e => {e.preventDefault();change("PUT","quarantine-policy",{version:policy.data.version,autoEntry,entryFlakyCount,recoveryTarget,
-            reason:'Environment quarantine policy updated'},"Quarantine policy update requested");}}>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={autoEntry} disabled={!manage || pending} onChange={e => setAutoEntry(e.target.checked)}/>Automatic entry for flaky tests</label>
-        <label className="flex flex-col gap-1">Flaky observations before entry<input type="number" min={1} max={20} value={entryFlakyCount} disabled={!manage || pending} onChange={e => setEntryFlakyCount(Number(e.target.value))}/></label>
-        <label className="flex flex-col gap-1">Clean main runs before release<input type="number" min={1} max={20} value={recoveryTarget} disabled={!manage || pending} onChange={e => setRecoveryTarget(Number(e.target.value))}/></label>
-        {manage && <Button type="submit" variant="primary" size="sm" loading={pending}>Save policy</Button>}
-    </form>;
+    return (
+        <form
+            className="border-card-lv3/60 flex flex-wrap items-end gap-3 rounded-lg border p-3 text-xs"
+            onSubmit={(e) => {
+                e.preventDefault();
+                if (
+                    !e.currentTarget.checkValidity() ||
+                    entryFlakyCount === "" ||
+                    recoveryTarget === ""
+                )
+                    return;
+                change(
+                    "PUT",
+                    "quarantine-policy",
+                    {
+                        version: policy.data.version,
+                        autoEntry,
+                        entryFlakyCount,
+                        recoveryTarget,
+                        reason: "Environment quarantine policy updated",
+                    },
+                    "Quarantine policy update requested",
+                );
+            }}
+        >
+            <label className="flex items-center gap-2">
+                <input
+                    type="checkbox"
+                    checked={autoEntry}
+                    disabled={!manage || pending}
+                    onChange={(e) => setAutoEntry(e.target.checked)}
+                />
+                Automatic entry for flaky tests
+            </label>
+            <label className="flex flex-col gap-1">
+                Distinct commits with a flaky failure before entry
+                <input
+                    required
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={entryFlakyCount}
+                    disabled={!manage || pending}
+                    onChange={(e) =>
+                        setEntryFlakyCount(
+                            e.target.value === "" ? "" : e.target.valueAsNumber,
+                        )
+                    }
+                />
+            </label>
+            <label className="flex flex-col gap-1">
+                Clean main runs before release
+                <input
+                    required
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={recoveryTarget}
+                    disabled={!manage || pending}
+                    onChange={(e) =>
+                        setRecoveryTarget(
+                            e.target.value === "" ? "" : e.target.valueAsNumber,
+                        )
+                    }
+                />
+            </label>
+            {manage && (
+                <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={pending}
+                >
+                    Save policy
+                </Button>
+            )}
+        </form>
+    );
 }
 
 function useCatalogPage<T>(id: string, path: string, page: number) {
@@ -256,6 +350,11 @@ function SpecRow({
                 </TableCell>
                 <TableCell className="py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
+                        {spec.legacySpecQuarantine && (
+                            <span className="text-warning text-xs">
+                                Legacy spec quarantine no longer applies. Enroll individual tests to suppress known failures.
+                            </span>
+                        )}
                         {spec.tests ? (
                             <StatusChip tone={isQuarantined ? "warning" : "success"}>
                                 {spec.tests.filter((test) => test.state === "quarantined").length}{" "}
