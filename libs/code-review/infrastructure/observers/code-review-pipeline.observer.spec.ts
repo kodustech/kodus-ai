@@ -456,6 +456,211 @@ describe('CodeReviewPipelineObserver', () => {
     // An auxiliary agent that dies on the same exhausted org key is the
     // outage. Only that shape changes (NEUTRAL → SKIPPED). The other six
     // are the cases that must stay put.
+    // The conclusion has to survive a failed post (#1849): the stale-review
+    // watchdog posts it again from what the run recorded on its row.
+    describe('recording the check conclusion', () => {
+        const NOW = new Date('2026-12-08T12:00:00.000Z');
+        const reference = {
+            id: 77,
+            headSha: 'sha-1',
+            repository: { owner: 'owner', name: 'repo' },
+        };
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        beforeEach(() => {
+            // Only the clock: the observer awaits real promises.
+            jest.useFakeTimers({
+                now: NOW,
+                doNotFake: [
+                    'hrtime',
+                    'nextTick',
+                    'performance',
+                    'queueMicrotask',
+                    'setImmediate',
+                    'clearImmediate',
+                    'setInterval',
+                    'clearInterval',
+                    'setTimeout',
+                    'clearTimeout',
+                ],
+            });
+            context.pullRequest = {
+                number: 123,
+                head: { sha: 'sha-1' },
+            } as any;
+            context.repository = {
+                id: 'repo-1',
+                fullName: 'owner/repo',
+            } as any;
+            context.statusInfo = { status: AutomationStatus.ERROR } as any;
+            context.errors = [
+                {
+                    stage: 'AgentReviewStage',
+                    error: new Error('provider unreachable'),
+                    severity: 'critical',
+                } as any,
+            ];
+            mockAutomationExecutionService.mergeCheckRun = jest
+                .fn()
+                .mockResolvedValue(true);
+        });
+
+        const finalized = (written: boolean) => ({
+            checkRunId: 77,
+            conclusion: CheckConclusion.FAILURE,
+            output: { title: 'Code Review Failed', summary: 'unreachable' },
+            written,
+        });
+
+        it('stores the check reference when the check starts', async () => {
+            mockPipelineCheckService.startCheck.mockImplementation(
+                async (observerContext) => {
+                    observerContext.checkRunId = 77;
+                },
+            );
+
+            await observer.onPipelineStart(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', reference);
+        });
+
+        it('records the posted conclusion as concluded', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(true),
+            );
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', {
+                ...reference,
+                conclusion: CheckConclusion.FAILURE,
+                output: { title: 'Code Review Failed', summary: 'unreachable' },
+                concludedAt: NOW.toISOString(),
+                concludedBy: 'pipeline',
+            });
+        });
+
+        it('records a conclusion the platform refused, without marking it concluded', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(false),
+            );
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('exec-1', {
+                ...reference,
+                conclusion: CheckConclusion.FAILURE,
+                output: { title: 'Code Review Failed', summary: 'unreachable' },
+            });
+        });
+
+        it.each([
+            [
+                'skipped',
+                { status: AutomationStatus.SKIPPED, message: 'No changes' },
+                [],
+                CheckConclusion.SKIPPED,
+                '_pipelineEndSkipped',
+            ],
+            [
+                'partial',
+                { status: AutomationStatus.SUCCESS },
+                [
+                    {
+                        stage: 'PRLevelCommentsStage',
+                        error: new Error('comment failed'),
+                        severity: 'partial',
+                    },
+                ],
+                CheckConclusion.NEUTRAL,
+                '_pipelineEndPartial',
+            ],
+            [
+                'successful',
+                { status: AutomationStatus.SUCCESS },
+                [],
+                CheckConclusion.SUCCESS,
+                '_pipelineEndSuccess',
+            ],
+        ])(
+            'records the conclusion of a %s run',
+            async (_case, statusInfo, errors, conclusion, stageName) => {
+                context.statusInfo = statusInfo as any;
+                context.errors = errors as any;
+                mockPipelineCheckService.finalizeCheck.mockImplementation(
+                    async (_observerContext, _context, posted, stageName) => ({
+                        checkRunId: 77,
+                        conclusion: posted,
+                        output: { title: stageName, summary: 'summary' },
+                        written: true,
+                    }),
+                );
+
+                await observer.onPipelineFinish(
+                    context as CodeReviewPipelineContext,
+                    observersContext,
+                );
+
+                expect(
+                    mockAutomationExecutionService.mergeCheckRun,
+                ).toHaveBeenCalledWith('exec-1', {
+                    ...reference,
+                    conclusion,
+                    output: { title: stageName, summary: 'summary' },
+                    concludedAt: NOW.toISOString(),
+                    concludedBy: 'pipeline',
+                });
+            },
+        );
+
+        it('records nothing when the run had no check to conclude', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(null);
+
+            await observer.onPipelineFinish(
+                context as CodeReviewPipelineContext,
+                observersContext,
+            );
+
+            expect(
+                mockAutomationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('finishes the pipeline when the record cannot be written', async () => {
+            mockPipelineCheckService.finalizeCheck.mockResolvedValue(
+                finalized(true),
+            );
+            mockAutomationExecutionService.mergeCheckRun = jest
+                .fn()
+                .mockRejectedValue(new Error('connection reset'));
+
+            await expect(
+                observer.onPipelineFinish(
+                    context as CodeReviewPipelineContext,
+                    observersContext,
+                ),
+            ).resolves.toBeUndefined();
+        });
+    });
+
     describe('auxiliary exhausted-key failures', () => {
         const quotaError = (
             substage: string,
