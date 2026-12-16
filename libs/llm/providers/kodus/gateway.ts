@@ -19,7 +19,10 @@ import {
 } from './routes';
 
 const probes = new Set<Route>();
-const circuits = new Map<Route, { failures: number; retryAt: number }>();
+const circuits = new Map<
+    Route,
+    { failures: number; retryAt: number; rateLimited: boolean }
+>();
 const catalogs = new Map<
     Vendor,
     { until: number; prices: Promise<Map<string, number[]>> }
@@ -145,6 +148,7 @@ function failed(route: Route, reason: AlertReason) {
         alertRoute(route, reason);
     circuits.set(route, {
         failures,
+        rateLimited: reason === 'rate limited',
         retryAt: failures >= 5 ? Date.now() + 60_000 : 0,
     });
 }
@@ -210,9 +214,14 @@ export function gatewayFetch(
             const key = keyFor(upstream);
             if (!key || !withinCap(offering.routes[0], route)) continue;
             const cooling = () => {
-                const until = circuits.get(route)?.retryAt ?? 0;
+                const circuit = circuits.get(route);
+                const until = circuit?.retryAt ?? 0;
                 if (until <= Date.now() && !probes.has(route)) return false;
-                retryAt = Math.min(retryAt, Math.max(until, Date.now() + 1000));
+                if (circuit?.rateLimited)
+                    retryAt = Math.min(
+                        retryAt,
+                        Math.max(until, Date.now() + 1000),
+                    );
                 return true;
             };
             if (cooling()) continue;

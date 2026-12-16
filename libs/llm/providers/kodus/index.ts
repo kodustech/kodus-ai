@@ -199,7 +199,7 @@ export const kodusModule: ProviderModule = {
         }
         const apiKey = kodusUpstreamKey(up.ref.upstream);
         if (!apiKey) {
-            throw new Error(
+            throw new KodusRouteUnavailable(
                 `Kodus provider: no platform key for upstream "${up.ref.upstream}" ` +
                     `(set ${KODUS_UPSTREAM_KEY_ENV[up.ref.upstream]}).`,
             );

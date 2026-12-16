@@ -288,14 +288,54 @@ function mergePricedRows(
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
-            kodusCacheSavings:
-                (previous.kodusCacheSavings ??
-                    previous.catalogCacheSavings ??
-                    0) +
-                (row.kodusCacheSavings ?? row.catalogCacheSavings ?? 0),
-            pricingSource: previous.kodusCost
-                ? row.pricingSource
-                : previous.pricingSource,
+            ...(previous.kodusCost &&
+                row.kodusCost && {
+                    kodusCost: addCost(previous.kodusCost, row.kodusCost),
+                }),
+            ...(previous.byTier &&
+                row.byTier &&
+                previous.costByTier &&
+                row.costByTier && {
+                    byTier: previous.byTier.map((t, i) => {
+                        const next = row.byTier![i];
+                        return {
+                            input: t.input + next.input,
+                            output: t.output + next.output,
+                            total: t.total + next.total,
+                            outputReasoning:
+                                t.outputReasoning + next.outputReasoning,
+                            cacheRead: t.cacheRead + next.cacheRead,
+                            cacheWrite: t.cacheWrite + next.cacheWrite,
+                        };
+                    }),
+                    costByTier: previous.costByTier.map((cost, i) =>
+                        addCost(cost, row.costByTier![i]),
+                    ),
+                }),
+            ...(previous.kodusCacheSavings !== undefined ||
+            row.kodusCost ||
+            previous.kodusCost
+                ? {
+                      kodusCacheSavings:
+                          (previous.kodusCacheSavings ??
+                              previous.catalogCacheSavings ??
+                              0) +
+                          (row.kodusCacheSavings ??
+                              row.catalogCacheSavings ??
+                              0),
+                  }
+                : {
+                      catalogCacheSavings:
+                          (previous.catalogCacheSavings ?? 0) +
+                          (row.catalogCacheSavings ?? 0),
+                  }),
+            pricingSource:
+                previous.pricingSource === 'missing' ||
+                row.pricingSource === 'missing'
+                    ? 'missing'
+                    : previous.kodusCost
+                      ? row.pricingSource
+                      : previous.pricingSource,
         });
     }
     for (const [model, seen] of rates) {

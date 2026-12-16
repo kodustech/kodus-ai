@@ -162,6 +162,39 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         expect(report.byModel[0].kodusCacheSavings).toBeCloseTo(0.3, 10);
     });
 
+    it('retains bracket totals and catalog savings across customer credential rotation', async () => {
+        const row = {
+            model: 'tiered',
+            input: 1000000,
+            output: 0,
+            total: 1000000,
+            outputReasoning: 0,
+            cacheRead: 250000,
+            byTier: [
+                tier({ input: 1000000, total: 1000000, cacheRead: 250000 }),
+            ],
+        };
+        const zero = { default: 0 };
+        const report = await makeUseCase(
+            ['old', 'new'].map((credentialId) => ({ ...row, credentialId })),
+            {
+                tiered: {
+                    input: { default: 1e-6 },
+                    output: zero,
+                    cacheRead: zero,
+                    cacheWrite: zero,
+                },
+            },
+        ).execute({} as any);
+        const [merged] = report.byModel;
+        expect(merged.byTier).toEqual([
+            tier({ input: 2000000, total: 2000000, cacheRead: 500000 }),
+        ]);
+        expect(merged.costByTier?.[0].total).toBe(1.5);
+        expect(merged.catalogCacheSavings).toBe(0.5);
+        expect(merged.kodusCacheSavings).toBeUndefined();
+    });
+
     it('prices a flat (non-tiered) model at the default rate', async () => {
         const useCase = makeUseCase(
             [

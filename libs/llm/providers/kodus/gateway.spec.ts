@@ -243,6 +243,25 @@ it('does not consume a half-open probe when aborted during directory refresh', a
     expect(calls()).toHaveLength(6);
 });
 
+it.each([401, 503])(
+    'keeps a circuit opened by %i eligible for organization fallback',
+    async (status) => {
+        const calls = mockProvider(status);
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
+        );
+        for (let i = 0; i < 6; i++) {
+            const error = await request('', payload).catch((e) => e);
+            expect(classifyLLMError(error).category).toBe(
+                LlmErrorCategory.GATEWAY_UNAVAILABLE,
+            );
+            expect(shouldFailoverToNextModel(error)).toBe(true);
+        }
+        expect(calls()).toHaveLength(5);
+    },
+);
+
 it('opens the circuit after five failures and retries after the cooldown', async () => {
     const calls = mockProvider();
     const request = gatewayFetch(
