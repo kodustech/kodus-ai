@@ -1,4 +1,4 @@
-import { KodusRouteUnavailable } from './route-error';
+import { KodusRouteCooling, KodusRouteUnavailable } from './route-error';
 import {
     alertRoute,
     degraded,
@@ -18,7 +18,10 @@ import {
     type Vendor,
 } from './routes';
 
-const probes = new Set<Route>();
+const PROBE_LEASE_MS = 60_000;
+const PROBE_RECHECK_MS = 20_000;
+type Probe = { expires: number };
+const probes = new Map<Route, Probe>();
 const circuits = new Map<
     Route,
     { failures: number; retryAt: number; rateLimited: boolean }
@@ -109,18 +112,24 @@ async function prices(vendor: Vendor, keyFor: KeyFor) {
     return result;
 }
 
-// Never extend an expired quote on error. Coalesce simultaneous refreshes.
+class DirectoryFailure extends Error {
+    readonly counted = new Set<Route>();
+}
+
+// All callers waiting on this lookup receive the same failure object.
 async function verify(route: Route, keyFor: KeyFor) {
     const vendor = route.upstream;
     let cached = catalogs.get(vendor);
     if (!cached || cached.until <= Date.now()) {
-        cached = { until: Date.now() + 60_000, prices: prices(vendor, keyFor) };
+        const lookup = prices(vendor, keyFor).catch(() => {
+            if (catalogs.get(vendor)?.prices === lookup)
+                catalogs.delete(vendor);
+            throw new DirectoryFailure('Directory unavailable');
+        });
+        cached = { until: Date.now() + 60_000, prices: lookup };
         catalogs.set(vendor, cached);
     }
-    const directory = await cached.prices.catch((error) => {
-        if (catalogs.get(vendor) === cached) catalogs.delete(vendor);
-        throw error;
-    });
+    const directory = await cached.prices;
     const live = directory.get(route.model);
     if (
         !live ||
@@ -203,6 +212,7 @@ export function gatewayFetch(
             candidates.reverse();
         let throttled: Response | undefined;
         let retryAt = Infinity;
+        let resumeAt = Infinity;
         for (const route of candidates) {
             const { upstream, model } = route;
             if (
@@ -215,17 +225,23 @@ export function gatewayFetch(
             if (!key || !withinCap(offering.routes[0], route)) continue;
             const cooling = () => {
                 const circuit = circuits.get(route);
-                const until = circuit?.retryAt ?? 0;
-                if (until <= Date.now() && !probes.has(route)) return false;
-                if (circuit?.rateLimited)
-                    retryAt = Math.min(
-                        retryAt,
-                        Math.max(until, Date.now() + 1000),
-                    );
+                const now = Date.now();
+                const probe = probes.get(route);
+                const until = Math.max(
+                    circuit?.retryAt ?? 0,
+                    Math.min(probe?.expires ?? 0, now + PROBE_RECHECK_MS),
+                );
+                if (until <= now) return false;
+                if (circuit?.rateLimited) retryAt = Math.min(retryAt, until);
+                else resumeAt = Math.min(resumeAt, until);
                 return true;
             };
             if (cooling()) continue;
-            let probing = false;
+            let probe: Probe | undefined;
+            const current = () => !probe || probes.get(route) === probe;
+            const fail = (reason: AlertReason) => {
+                if (current()) failed(route, reason);
+            };
             const signal = init.signal ?? undefined;
             signal?.throwIfAborted();
             const streamed = deferred<Response>();
@@ -240,9 +256,13 @@ export function gatewayFetch(
                             verify(route, keyFor),
                             signal,
                         );
-                    } catch {
+                    } catch (error) {
                         signal?.throwIfAborted();
-                        failed(route, 'price unavailable');
+                        if (error instanceof DirectoryFailure) {
+                            if (error.counted.has(route)) return null;
+                            error.counted.add(route);
+                        }
+                        fail('price unavailable');
                         return null;
                     }
                     signal?.throwIfAborted();
@@ -250,8 +270,8 @@ export function gatewayFetch(
                     // have completed. The permit owns it through body consumption.
                     if (cooling()) return null;
                     if ((circuits.get(route)?.failures ?? 0) >= 5) {
-                        probes.add(route);
-                        probing = true;
+                        probe = { expires: Date.now() + PROBE_LEASE_MS };
+                        probes.set(route, probe);
                     }
                     const started = Date.now();
                     let reply: Response;
@@ -270,7 +290,8 @@ export function gatewayFetch(
                             },
                         );
                     } catch (err) {
-                        recordTransportFailure(route, signal);
+                        if (current()) recordTransportFailure(route, signal);
+                        else signal?.throwIfAborted();
                         if (connectionRefused(err)) return null;
                         // Do not leak raw provider errors into SDK retry classification.
                         throw new KodusRouteUnavailable(
@@ -278,18 +299,18 @@ export function gatewayFetch(
                         );
                     }
                     if (reply.status === 429) {
-                        failed(route, 'rate limited');
+                        fail('rate limited');
                         await throttled?.body?.cancel().catch(() => undefined);
                         throttled = reply;
                         return null;
                     }
                     if ([401, 402, 403, 404].includes(reply.status)) {
-                        failed(route, 'provider refusal');
+                        fail('provider refusal');
                         await reply.body?.cancel().catch(() => undefined);
                         return null;
                     }
                     if (reply.status === 408 || reply.status >= 500) {
-                        failed(route, 'ambiguous response');
+                        fail('ambiguous response');
                         await reply.body?.cancel().catch(() => undefined);
                         throw new KodusRouteUnavailable(
                             'Unconfirmed Kodus completion HTTP ' + reply.status,
@@ -309,7 +330,9 @@ export function gatewayFetch(
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
                         const bytes = await reply.arrayBuffer().catch(() => {
-                            recordTransportFailure(route, signal);
+                            if (current())
+                                recordTransportFailure(route, signal);
+                            else signal?.throwIfAborted();
                             throw new KodusRouteUnavailable(
                                 'Interrupted Kodus completion',
                             );
@@ -365,16 +388,16 @@ export function gatewayFetch(
                                     error instanceof Error &&
                                     error.name !== 'AbortError')
                             )
-                                failed(route, 'transport');
+                                fail('transport');
                             return reply;
                         }
                     }
-                    if (reply.ok) circuits.delete(route);
+                    if (reply.ok && current()) circuits.delete(route);
                     return reply;
                 },
                 'kodus-gateway',
             ).finally(() => {
-                if (probing) probes.delete(route);
+                if (probe && current()) probes.delete(route);
             });
             const response = body.stream
                 ? await Promise.race([limited, streamed.promise])
@@ -400,6 +423,8 @@ export function gatewayFetch(
                     },
                 },
             );
+        if (Number.isFinite(resumeAt))
+            throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));
         throw new KodusRouteUnavailable(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,

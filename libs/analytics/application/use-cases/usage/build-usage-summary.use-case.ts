@@ -1,4 +1,8 @@
-import { LegacyRoutes, legacyKodusModels } from './legacy-kodus-usage';
+import {
+    LegacyRoutes,
+    legacyKodusModels,
+    withReceiptEvidence,
+} from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -128,7 +132,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview:credential-split',
+            'usage:overview:receipt-credentials',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -255,7 +259,7 @@ function mergePricedRows(
     routes?: LegacyRoutes,
 ): EnrichedModelUsage[] {
     const merged = new Map<string, EnrichedModelUsage>();
-    const gateway = new Set(routes?.gatewayIds);
+    const gateway = new Set(withReceiptEvidence(routes, rows).gatewayIds);
     const legacy = routes ? legacyKodusModels(routes, []) : new Set<string>();
     const own = new Map<string, number>();
     const rates = new Map<

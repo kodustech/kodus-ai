@@ -28,6 +28,8 @@ jest.mock('@libs/llm/llm-observability', () => ({
     getLlmObservability: jest.fn(() => undefined),
 }));
 
+import { KodusRouteCooling } from './providers/kodus/route-error';
+import { z } from 'zod';
 import { APICallError } from '@ai-sdk/provider';
 
 import { runAgentLoopCall } from '@libs/llm/agent-loop-call';
@@ -88,7 +90,7 @@ function model(failures: Array<() => Error>) {
     };
 }
 
-function run(handle: unknown, signal?: AbortSignal) {
+function run(handle: unknown, signal?: AbortSignal, fallback = false) {
     mockResolve.mockReturnValue({
         model: handle,
         modelName: 'gemini-3.8-flash',
@@ -97,6 +99,9 @@ function run(handle: unknown, signal?: AbortSignal) {
     });
     return runAgentLoopCall({
         byokConfig: {
+            ...(fallback
+                ? { fallback: { provider: 'openai', model: 'other' } }
+                : {}),
             provider: 'openai_compatible',
             model: 'gemini-3.8-flash',
         } as any,
@@ -182,6 +187,68 @@ describe('agent loop step retries', () => {
         expect(m.at).toEqual([0, 2_000, 6_000, 14_000]);
         expect(error?.reason).toBe('maxRetriesExceeded');
         expect(retriesWereExhausted(error)).toBe(true);
+    });
+
+    it.each([true, false])(
+        'waits for a pre-dispatch cooldown only when a fallback is unavailable (fallback %s)',
+        async (fallback) => {
+            const cooling = new KodusRouteCooling(60000);
+            const m = model([() => cooling]);
+            const { error, value } = await settle(() =>
+                run(m.handle, undefined, fallback),
+            );
+            expect(m.at).toEqual(fallback ? [0] : [0, 60000]);
+            if (fallback) expect(error).toBe(cooling);
+            else expect(value?.text).toBe('done');
+        },
+    );
+
+    it('keeps completed tool work through a cooldown even with a fallback', async () => {
+        const m = model([]);
+        const tool = jest.fn(async () => 'read once');
+        m.doGenerate
+            .mockResolvedValueOnce({
+                ...answered,
+                finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                content: [
+                    {
+                        type: 'tool-call',
+                        toolCallId: 'read-1',
+                        toolName: 'read',
+                        input: '{}',
+                    },
+                ],
+            } as any)
+            .mockRejectedValueOnce(new KodusRouteCooling(60000));
+        mockResolve.mockReturnValue({
+            model: m.handle,
+            modelName: 'glm-5.3-flash',
+            callOptions: {},
+            providerOptions: {},
+        });
+        const { value, error } = await settle(() =>
+            runAgentLoopCall({
+                byokConfig: {
+                    provider: 'kodus',
+                    model: 'glm-5.3-flash',
+                    fallback: { model: 'other' },
+                } as any,
+                messages: [{ role: 'user', content: 'review' }],
+                loop: {
+                    tools: {
+                        read: { inputSchema: z.object({}), execute: tool },
+                    },
+                    maxSteps: 2,
+                },
+                runName: 'code-review-generalist',
+                organizationId: 'org-1',
+            }),
+        );
+        expect(error).toBeUndefined();
+        expect(value?.text).toBe('done');
+        expect(tool).toHaveBeenCalledTimes(1);
+        expect(m.doGenerate).toHaveBeenCalledTimes(3);
+        expect(m.at).toEqual([60000]);
     });
 
     it('preserves a gateway refusal after waiting out a 429', async () => {

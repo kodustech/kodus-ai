@@ -62,6 +62,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         [false, 'own', 9, []],
         [true, 'gateway', 9, ['own', 'gateway']],
         [false, 'own', undefined, ['gateway']],
+        [true, 'own', undefined, ['retired']],
     ] as const)(
         'does not label historical Kodus spend as own-key usage (receipt first: %s)',
         async (first, credentialId, expected, stamps) => {
@@ -76,7 +77,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
             };
             const current = {
                 ...old,
-                credentialId: 'gateway',
+                credentialId: stamps[0] === 'retired' ? 'retired' : 'gateway',
                 input: 10000000,
                 total: 10000000,
                 kodusCost: {

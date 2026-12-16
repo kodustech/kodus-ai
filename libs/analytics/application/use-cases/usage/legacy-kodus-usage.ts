@@ -39,3 +39,15 @@ export function legacyKodusModels(
     for (const model of other) kodus.delete(model);
     return kodus;
 }
+
+// A deleted credential disappears from current config. Evidence applies only
+// to rows stamped with that exact ID, never to another key for the same model.
+export function withReceiptEvidence(
+    routes: LegacyRoutes | undefined,
+    rows: ReadonlyArray<{ credentialId?: string; kodusCost?: unknown }>,
+): LegacyRoutes {
+    const gatewayIds = new Set(routes?.gatewayIds);
+    for (const row of rows)
+        if (row.credentialId && row.kodusCost) gatewayIds.add(row.credentialId);
+    return { gatewayIds: [...gatewayIds], slots: routes?.slots ?? [] };
+}

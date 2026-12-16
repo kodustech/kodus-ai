@@ -1,4 +1,8 @@
-import { legacyRoutes, legacyKodusModels } from './legacy-kodus-usage';
+import {
+    legacyRoutes,
+    legacyKodusModels,
+    withReceiptEvidence,
+} from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -58,7 +62,7 @@ export class MonthlySpendUseCase {
             splitCredentials: true,
         });
 
-        const routes = legacyRoutes(byokConfig);
+        const routes = withReceiptEvidence(legacyRoutes(byokConfig), rows);
         // Never infer the owner of old calls from a later receipt. Preserve even
         // retired credential IDs until both totals have been computed.
         const groups = new Map<string, typeof rows>();

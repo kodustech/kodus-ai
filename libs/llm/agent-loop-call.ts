@@ -1,3 +1,4 @@
+import { KodusRouteCooling } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -156,6 +157,7 @@ function requestWithStepRetries<T>(
  *  in it: 180 s when the slot has a fallback to move to, so the failover is
  *  not held back by a busy queue. */
 interface StepLimit {
+    completed?: boolean;
     key: string | undefined;
     totalMs: number | undefined;
 }
@@ -169,6 +171,7 @@ async function stepRetries<T>(
     const errors: unknown[] = [];
     const budget = newWindowBudget(limit.key, limit.totalMs);
     let attempts = 0;
+    let cooldownWait = 0;
     let backoffs = 0;
     let backoffMs = AGENT_STEP_FIRST_BACKOFF_MS;
     const attempt = async () => {
@@ -188,17 +191,30 @@ async function stepRetries<T>(
         });
     for (;;) {
         try {
-            return await retryThroughNamedWindows(attempt, {
+            const result = await retryThroughNamedWindows(attempt, {
                 signal,
                 provider,
                 budget,
             });
+            limit.completed = true;
+            return result;
         } catch (err) {
             if (isAbortError(err) || signal?.aborted) throw err;
             if (retriesWereExhausted(err)) {
                 throw attempts > 1 ? exhausted(err) : err;
             }
             const { category } = classifyLLMError(err, provider);
+            // Only a proven pre-dispatch rejection is safe to replay. Once a
+            // step succeeded the loop can no longer move to another slot.
+            if (
+                err instanceof KodusRouteCooling &&
+                (limit.completed || limit.totalMs === undefined) &&
+                cooldownWait + err.retryAfterMs <= RATE_LIMIT_WINDOW_BUDGET_MS
+            ) {
+                cooldownWait += err.retryAfterMs;
+                await sleep(err.retryAfterMs, signal);
+                continue;
+            }
             // Preserve the final slot decision even after a rate-limit wait.
             if (category === LlmErrorCategory.GATEWAY_UNAVAILABLE) throw err;
             if (isTerminalCategory(category) || !sdkWouldRetry(err)) {

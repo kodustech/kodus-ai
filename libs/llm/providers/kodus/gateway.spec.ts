@@ -266,6 +266,66 @@ it.each([401, 503])(
     },
 );
 
+it('lets a second probe take over after 60s and ignores a stale completion', async () => {
+    const calls = mockProvider();
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    for (let i = 0; i < 5; i++) await request('', payload);
+    jest.advanceTimersByTime(61000);
+    const provider = global.fetch;
+    const first = Promise.withResolvers<Response>();
+    const next = Promise.withResolvers<Response>();
+    let probes = 0;
+    global.fetch = (url, init) =>
+        String(url).endsWith('/models')
+            ? provider(url, init)
+            : ++probes === 1
+              ? first.promise
+              : next.promise;
+    const active = request('', payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const blocked = await request('', payload);
+    expect(blocked.headers.get('retry-after')).toBe('20');
+    expect(probes).toBe(1);
+    jest.advanceTimersByTime(61000);
+    const replacement = request('', payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(probes).toBe(2);
+    first.resolve(success());
+    await active;
+    expect((await request('', payload)).headers.get('retry-after')).toBe('20');
+    expect(probes).toBe(2);
+    next.resolve(success());
+    expect((await replacement).status).toBe(200);
+    expect(calls()).toHaveLength(5);
+});
+
+it('counts one failed directory lookup once across five waiters', async () => {
+    jest.advanceTimersByTime(120000);
+    for (const key of Object.keys(process.env))
+        if (key.startsWith('API_KODUS_PROVIDER_MAX_')) delete process.env[key];
+    const calls = mockProvider(200);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    const stalled = Promise.withResolvers<Response>();
+    (global.fetch as jest.Mock).mockReturnValueOnce(stalled.promise);
+    const waiting = Promise.allSettled(
+        Array.from({ length: 5 }, () => request('', payload)),
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    stalled.resolve(new Response(null, { status: 503 }));
+    expect((await waiting).map((r) => r.status)).toEqual(
+        Array(5).fill('rejected'),
+    );
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect((await request('', payload)).status).toBe(200);
+    expect(calls()).toHaveLength(1);
+});
+
 it('opens the circuit after five failures and retries after the cooldown', async () => {
     const calls = mockProvider();
     const request = gatewayFetch(

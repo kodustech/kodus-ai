@@ -62,6 +62,63 @@ describe('MonthlySpendUseCase', () => {
         },
     );
 
+    it('recognizes a retired Kodus credential from its own receipt after reconnection', async () => {
+        const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+        const old = {
+            credentialId: 'deleted',
+            model,
+            input: 60000000,
+            output: 0,
+            total: 60000000,
+            outputReasoning: 0,
+        };
+        const charged = {
+            ...old,
+            input: 10000000,
+            total: 10000000,
+            kodusCost: {
+                input: 1.5,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 1.5,
+            },
+        };
+        tokenUsageService.getDailyUsage.mockResolvedValue([
+            old,
+            charged,
+            { ...charged, credentialId: 'new' },
+        ]);
+        const zero = { default: 0 };
+        const calc = new ModelCostCalculator({
+            resolve: jest
+                .fn()
+                .mockResolvedValue({
+                    rates: {
+                        input: { default: 0.15 / 1e6 },
+                        output: zero,
+                        cacheRead: zero,
+                        cacheWrite: zero,
+                    },
+                }),
+        } as any);
+        const result = await new MonthlySpendUseCase(
+            tokenUsageService as any,
+            calc,
+        ).getMonthToDateSpend('org-1', NOW, undefined, {
+            version: 2,
+            credentials: [{ id: 'new', provider: 'kodus' }],
+            models: [{ credentialId: 'new', model }],
+        } as any);
+        expect(result.byModel).toEqual([
+            { model, spentUsd: 12, kodusSpentUsd: 12 },
+        ]);
+        expect(result.byCredential).toEqual([
+            { credentialId: 'deleted', spentUsd: 10.5 },
+            { credentialId: 'new', spentUsd: 1.5 },
+        ]);
+    });
+
     beforeEach(() => {
         tokenUsageService = {
             getDailyUsage: jest.fn().mockResolvedValue([]),
