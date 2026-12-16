@@ -233,8 +233,7 @@ export function gatewayFetch(
                     Math.min(probe?.expires ?? 0, now + PROBE_RECHECK_MS),
                 );
                 if (until <= now) return false;
-                if (probe && !circuit?.rateLimited)
-                    probeAt = Math.min(probeAt, until);
+                if (probe) probeAt = Math.min(probeAt, until);
                 else if (circuit?.rateLimited)
                     retryAt = Math.min(retryAt, until);
                 else resumeAt = Math.min(resumeAt, until);

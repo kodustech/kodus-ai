@@ -89,6 +89,7 @@ beforeEach(() => {
 });
 let offset = 0;
 afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
     process.env = original;
     global.fetch = realFetch;
@@ -336,8 +337,10 @@ it('lets a second probe take over after 180s idle and ignores a stale completion
         new Error('Kodus recovery probe expired'),
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
-    const blocked = await request('', payload);
-    expect(blocked.headers.get('retry-after')).toBe('20');
+    await expect(request('', payload)).rejects.toMatchObject({
+        waitingForProbe: true,
+        retryAfterMs: 20000,
+    });
     expect(probes).toBe(1);
     jest.advanceTimersByTime(181000);
     await active;
@@ -785,9 +788,12 @@ it('counts deadline failures and opens the circuit without counting user cancell
     expect(attempts).toBe(6);
 });
 
-it.each(['agent', 'text', 'structured', 'concurrent'])(
+it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
     'resumes %s through LLM.run without charging the evidence budget',
     async (door) => {
+        const concurrent = door.startsWith('concurrent');
+        if (door === 'concurrent429')
+            jest.spyOn(Math, 'random').mockReturnValue(0);
         delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
 
         mockProvider(200);
@@ -795,16 +801,18 @@ it.each(['agent', 'text', 'structured', 'concurrent'])(
             vendor === 'silk' ? 'k' : undefined,
         );
         await single('', payload);
-        mockProvider(503);
+        mockProvider(door === 'concurrent429' ? 429 : 503);
         for (let i = 0; i < 5; i++)
-            await expect(single('', payload)).rejects.toThrow(/503/);
+            if (door === 'concurrent429')
+                expect((await single('', payload)).status).toBe(429);
+            else await expect(single('', payload)).rejects.toThrow(/503/);
         await jest.advanceTimersByTimeAsync(3000);
         const calls = mockProvider(200);
         const provider = global.fetch;
         global.fetch = async (url, init) => {
             if (String(url).endsWith('/models')) return provider(url, init);
             await new Promise((resolve) =>
-                setTimeout(resolve, door === 'concurrent' ? 125000 : 35000),
+                setTimeout(resolve, concurrent ? 125000 : 35000),
             );
             const answer = await provider(url, init);
             if (door !== 'structured') return answer;
@@ -819,10 +827,10 @@ it.each(['agent', 'text', 'structured', 'concurrent'])(
                 model: offer.id,
             } as NormalizedModel,
             runName: 'gateway-recovery',
-            signal: clock.timeoutSignal(door === 'concurrent' ? 300000 : 90000),
+            signal: clock.timeoutSignal(concurrent ? 300000 : 90000),
         };
         const result = clock.run(() =>
-            door === 'concurrent'
+            concurrent
                 ? Promise.all(
                       [1, 2].map(() => LLM.run({ ...params, user: 'ping' })),
                   )
@@ -841,11 +849,9 @@ it.each(['agent', 'text', 'structured', 'concurrent'])(
                     : LLM.run({ ...params, user: 'ping' }),
         );
         const settled = expect(result).resolves.toBeDefined();
-        await jest.advanceTimersByTimeAsync(
-            door === 'concurrent' ? 330000 : 98000,
-        );
+        await jest.advanceTimersByTimeAsync(concurrent ? 330000 : 98000);
         await settled;
-        expect(calls()).toHaveLength(door === 'concurrent' ? 2 : 1);
+        expect(calls()).toHaveLength(concurrent ? 2 : 1);
         expect(params.signal.aborted).toBe(false);
     },
 );
