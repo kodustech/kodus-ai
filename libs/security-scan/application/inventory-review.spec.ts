@@ -83,3 +83,27 @@ it.each([
         }
     },
 );
+
+it('prioritizes late matches without changing totals or the normal inventory', () => {
+    const report: ApplicationReport = {
+        catalog: false,
+        partial: false,
+        sources: [],
+        buckets: Array.from({ length: 20 }, (_, i) => ({
+            name: i === 19 ? 'caju' : 'demo' + i,
+            observed: 'Enabled',
+            status: 'match',
+        })),
+    };
+    const normal = inventoryEvidence(report, ['cloud']).cloud!;
+    const focused = inventoryEvidence(
+        report,
+        ['cloud'],
+        'Resumo do CAJU',
+    ).cloud!;
+    expect(normal.sample).toHaveLength(10);
+    expect(normal.sample[0][0]).toBe('demo0');
+    expect(focused.sample[0][0]).toBe('caju');
+    expect(focused.sample).toHaveLength(10);
+    expect(focused.s3Versioning).toEqual([['match', 20]]);
+});

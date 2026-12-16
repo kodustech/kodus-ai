@@ -55,6 +55,7 @@ describe('SecurityScansController.start', () => {
             'repo-allowed',
             'model',
             true,
+            0,
         );
         expect(startSecurityScan.execute).not.toHaveBeenCalled();
     });

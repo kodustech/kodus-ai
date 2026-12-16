@@ -162,6 +162,7 @@ const RunSecurityScanDialog = ({
             repositoryId,
             selectedModel,
             choice.code,
+            choice.analyses.length,
         ],
         enabled:
             !!organizationId &&

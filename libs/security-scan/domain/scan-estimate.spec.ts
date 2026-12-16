@@ -126,3 +126,14 @@ it('adds independent verification in the high scenario and bills one shared inve
     expect(q.inventory.tokens).toBe(1168);
     expect(q.inventory.high.tokens).toBe(6144);
 });
+
+it('scales Flash inventory by selected sections, with one topic summary and no change to code', () => {
+    const model = 'opencode_go/deepseek-v4.1-flash';
+    const one = estimateScan(tree, [], rates, model, 1);
+    const all = estimateScan(tree, [], rates, model, 3);
+    expect(all.full).toEqual(one.full);
+    expect(all.inventory.usd!).toBeGreaterThan(one.inventory.usd!);
+    expect(all.inventory.high.tokens).toBe(6144);
+    expect(all.instructions).toEqual(one.instructions);
+    expect(all.instructions.tokens).toBe(755);
+});

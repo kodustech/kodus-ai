@@ -38,6 +38,9 @@ export interface UsageMeter {
 
 /** A request let through. */
 export interface Admission {
+    /** Observe transient HTTP errors even if the next retry is refused.
+     * No response content is shared. Settlement still owns all accounting. */
+    onProviderFailure?: () => void;
     /**
      * Called once it ends: with what the provider billed for it, or
      * undefined when it provably never reached the provider, or the provider
@@ -135,6 +138,13 @@ export async function admitRequest(
     const admission = await untilAborted(store.meter.admit(ceiling()), signal);
     return {
         maxOutputTokens: admission.maxOutputTokens,
+        onProviderFailure: () => {
+            try {
+                admission.onProviderFailure?.();
+            } catch (error) {
+                warnMeterFailure(store, undefined, error);
+            }
+        },
         settle: (answered) => {
             try {
                 admission.settle(answered);

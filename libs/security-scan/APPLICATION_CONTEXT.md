@@ -8,7 +8,7 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 
 Add optional free text (up to 2,000 characters) to a run or schedule. A schedule copies its current text into each new run. To clear it, save an empty field. API clients can omit `customInstructions` to keep the existing schedule text. Leave out secrets and customer data. Schedule readers can see the text, and report readers with issue access can see the saved text and summary when the evidence is visible.
 
-The final report uses one additional model request within the same limit. It receives the topic, the first eight recorded finding titles, severities and locations at most, and the selected inventory samples and counts. The summary and its limitations appear in Overview and history. If the model fails or the budget runs out, the original results remain available. Instructions do not change what gets scanned, trace data across services or test signed-in sessions.
+The final report uses one additional model request within the same limit. It receives the topic, up to eight recorded finding titles, severities and locations, and the selected inventory samples and counts. To select the sample, the report prioritizes labels, titles and paths that share distinct words of three or more characters with the topic, ignoring case and accents. Ties retain their original order, with advisory examples first for packages. Synonyms and translations can still miss the cutoff. The summary and its limitations appear in Overview and history. If the model fails or the budget runs out, the original results remain available. Instructions do not change what gets scanned, trace data across services or test signed-in sessions.
 
 ## Coverage
 
@@ -86,3 +86,18 @@ Configure the same JSON array in `DEEP_SCAN_AWS_PROFILES` on the API and worker.
 Use the exact platform, host and ID recorded on the scan. The worker identity needs permission to assume the configured role. Restrict the target role to that identity and external ID, with only `s3:GetBucketVersioning` for the listed buckets. Sessions last 15 minutes. The worker checks the expected owner against the role account. No bucket discovery, object reads or writes are needed.
 
 Only configured buckets (up to 20 per profile) are read. Versioning comparisons require a literal bucket name or a same-file reference to a named Terraform bucket and an explicit Enabled or Suspended status. Missing evidence, denied reads and conflicts yield unknown. Cloud runs require repository scan creation permission and organization-wide scan and issue read access when the worker checks the owner. Cloud reports require the same organization-wide read access. Repository-only reports require both permissions on every included source.
+
+### Report calibration, December 16, 2026
+
+Local synthetic evaluation against 4c66e69cb used DeepSeek V4.1 Flash through Kodus LiteLLM. Each round repeated eight cases twice. The inventory inputs were npm with a shared dependency, pnpm with a broken sibling lockfile, mixed declarations, and all three inventory sections with simulated cloud observations. The topics were storage status, absent retention evidence, a requested file location and a relevant observation at position nine.
+
+| Metric | Baseline | First iteration |
+| --- | ---: | ---: |
+| Exact collector scenarios | 19/21 | 21/21 |
+| Position nine cited | 0/2 | 2/2 |
+| Unrelated location cited | 2/2 | 0/2 |
+| Model responses within estimated range | 15/16 | 16/16 |
+| Median absolute percentage error per response | 101.7% | 38.0% |
+| Median latency | 4.27 s | 4.83 s |
+
+These are report calls only. Costs use completed response counters and product rates. Repricing those same first-iteration responses by the number of inventory sections yielded 14.8% median absolute percentage error. This is an in-sample fit. The final language prompt and ranking of inventory examples have local input tests only. Cloud comparisons use simulated data. No result measures production detection rates.

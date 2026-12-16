@@ -8,6 +8,46 @@ const repo = {
     fullName: 'example/app',
     revision: 'a'.repeat(40),
 };
+it('excludes earlier build stages, with case-insensitive aliases local to each file', () => {
+    const s = inventory(
+        repo,
+        new Map([
+            [
+                'Dockerfile',
+                'FROM node:24 AS base\nFROM base AS app\nFROM APP\nFROM --platform=linux/amd64 alpine:3.21',
+            ],
+            ['Dockerfile.dev', 'FROM base'],
+        ]),
+        new Map(),
+    );
+    expect(s.resources.map((r) => r.name)).toEqual([
+        'node:24',
+        'alpine:3.21',
+        'base',
+    ]);
+    expect(s.partial).toBe(false);
+});
+
+it('flattens Kubernetes lists and bounds recursive aliases while keeping siblings', () => {
+    const s = inventory(
+        repo,
+        new Map([
+            [
+                'list.yaml',
+                'apiVersion: v1\nkind: List\nitems:\n  - apiVersion: v1\n    kind: ConfigMap\n    metadata: {name: demo}',
+            ],
+            ['loop.yaml', '&loop {apiVersion: v1, kind: List, items: [*loop]}'],
+            [
+                'other.yaml',
+                'apiVersion: v1\nkind: Service\nmetadata: {name: other}',
+            ],
+        ]),
+        new Map(),
+    );
+    expect(s.resources.map((r) => r.name)).toEqual(['demo', 'other']);
+    expect(s.partial).toBe(true);
+});
+
 it('traces a transitive advisory and correlates S3 across two repositories', () => {
     const app = inventory(
         repo,

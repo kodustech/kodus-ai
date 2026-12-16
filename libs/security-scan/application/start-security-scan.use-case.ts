@@ -172,6 +172,7 @@ export class StartSecurityScanUseCase {
         repositoryId: string,
         modelId?: string,
         code = true,
+        inventorySections = 1,
     ) {
         const repository = await this.configuredRepository(
             orgTeam,
@@ -182,7 +183,14 @@ export class StartSecurityScanUseCase {
             repository,
         );
         const { rates, model } = await this.scanModelFor(orgTeam, {}, modelId);
-        if (!code) return estimateScan([], [], rates, model.slot?.model);
+        if (!code)
+            return estimateScan(
+                [],
+                [],
+                rates,
+                model.slot?.model,
+                inventorySections,
+            );
         const tree = await this.codeManagementService.getRepositoryTree(
             { organizationAndTeamData: orgTeam, repositoryId },
             platform,
@@ -193,7 +201,13 @@ export class StartSecurityScanUseCase {
                   repositoryKey,
               )
             : [];
-        return estimateScan(tree, coverage, rates, model.slot?.model);
+        return estimateScan(
+            tree,
+            coverage,
+            rates,
+            model.slot?.model,
+            inventorySections,
+        );
     }
 
     /** Open to every plan, free included, while the scan is in beta (#2451). */

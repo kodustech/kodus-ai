@@ -411,6 +411,15 @@ export function wrapByokModel(
                     // the provider refused with an error status, cost
                     // nothing; a lost connection or a cut stream may have
                     // been billed, so its totals are unknown, not zero.
+                    const status = extractHttpStatus(err);
+                    if (
+                        status === 429 ||
+                        (typeof status === 'number' &&
+                            status >= 500 &&
+                            status < 600)
+                    ) {
+                        admission.onProviderFailure?.();
+                    }
                     const billed = readAiSdkUsageFromError(err)?.usage;
                     settle(
                         billed ??

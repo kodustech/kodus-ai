@@ -70,6 +70,11 @@ export class ScanBudgetMeter implements UsageMeter {
         Cost & { key: string; input: number; output: number }
     > = [];
     private refused = false;
+    private transientErrors = 0;
+
+    get providerFailures(): number {
+        return this.transientErrors;
+    }
     private readonly listeners: Array<() => void> = [];
     /** How many requests are in flight. */
     private inFlightCount = 0;
@@ -182,6 +187,9 @@ export class ScanBudgetMeter implements UsageMeter {
             ...(!request.maxOutputTokens && this.capped()
                 ? { maxOutputTokens: ceiling.answerCap }
                 : {}),
+            onProviderFailure: () => {
+                this.transientErrors++;
+            },
             settle: (usage) => {
                 if (settled) return;
                 settled = true;
