@@ -415,7 +415,10 @@ export class EnvironmentViewBuilder {
             this.templateRetryOf(env),
         ]);
         const setupContent = ours?.recipe?.baseContent ?? ours?.recipe?.content;
-        const storedRecipe = env.submittedRecipe?.followDefaultBranch ? setupContent : env.submittedRecipe?.content ?? setupContent;
+        const storedFiles = env.submittedRecipe?.gitSource?.buildFiles && setupContent
+            ? ours?.recipe?.files
+            : env.submittedRecipe?.files;
+        const storedRecipe = env.submittedRecipe?.gitSource || env.submittedRecipe?.followDefaultBranch ? setupContent : env.submittedRecipe?.content ?? setupContent;
         const parsedRecipe = storedRecipe ? parseRecipe(storedRecipe) : undefined;
         const setupBoots = setupBootMetrics(ours?.boots, since);
         const state = effectiveState(env, ours);
@@ -429,9 +432,10 @@ export class EnvironmentViewBuilder {
                       recipe: {
                           content: storedRecipe ?? '',
                           ...(storedRecipe == null ? { contentUnavailable: true } : {}),
+                          ...(env.submittedRecipe.gitSource ? { gitSource: env.submittedRecipe.gitSource } : {}),
                           ...(env.submittedRecipe.followDefaultBranch ? { followDefaultBranch: true } : {}),
-                          ...(env.submittedRecipe.files?.length
-                              ? { files: env.submittedRecipe.files.map((f) => ({ path: f.path, content: f.content })) }
+                          ...(storedFiles?.length
+                              ? { files: storedFiles.map((f) => ({ path: f.path, content: f.content })) }
                               : {}),
                           updatedAt: env.submittedRecipe.submittedAt,
                       },

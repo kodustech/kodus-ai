@@ -704,6 +704,17 @@
     }
   },
   {
+    "key": "codeManagement.controller.ts#removeRepository",
+    "httpMethod": "POST",
+    "urlPath": "/code-management/repositories/remove",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "codeManagement.controller.ts#searchUsers",
     "httpMethod": "GET",
     "urlPath": "/code-management/search-users",
@@ -1152,6 +1163,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "kodyRules.controller.ts#getAutoPauseHistory",
+    "httpMethod": "GET",
+    "urlPath": "/kody-rules/auto-pause-history",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {
@@ -2101,6 +2123,17 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#getSuiteQuarantinePolicy",
+    "httpMethod": "GET",
+    "urlPath": "/runtime/environments/:id/suite/quarantine-policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#listBlockers",
     "httpMethod": "GET",
     "urlPath": "/runtime/environments/:id/blockers",
@@ -2299,6 +2332,28 @@
     }
   },
   {
+    "key": "runtime-environments.controller.ts#setSuiteQuarantinePolicy",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/suite/quarantine-policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#setSuiteTestPolicy",
+    "httpMethod": "PUT",
+    "urlPath": "/runtime/environments/:id/suite/tests/policy",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "runtime-environments.controller.ts#simulateRun",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments/:id/simulate",
@@ -2324,6 +2379,17 @@
     "key": "runtime-environments.controller.ts#toggleSuiteQuarantine",
     "httpMethod": "POST",
     "urlPath": "/runtime/environments/:id/suite/specs/quarantine",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "deny",
+      "contributor": "deny"
+    }
+  },
+  {
+    "key": "runtime-environments.controller.ts#toggleSuiteTestQuarantine",
+    "httpMethod": "POST",
+    "urlPath": "/runtime/environments/:id/suite/tests/quarantine",
     "expected": {
       "owner": "allow",
       "billing_manager": "deny",

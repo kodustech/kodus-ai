@@ -77,10 +77,27 @@ const database = isolatedDatabase(
             writer.toggle(scope, 'checkout', 'retry', {
                 actor: 'owner',
                 reason: 'flaky',
+                signature: 'known',
                 expectedVersion: 0,
                 state: 'quarantined',
             });
         await Promise.all([toggle(), toggle()]);
+        // The old spec exception remains auditable, but grants no test exemption.
+        expect(await reader.summary('org', 'env')).toMatchObject({ quarantinedCount: 0 });
+        expect(await reader.specs('org', 'env', 10, 0)).toMatchObject({
+            items: [{ repositoryId: 'repo', spec: 'checkout', state: 'active', legacySpecQuarantine: true, tests: [] }],
+        });
+        await writer.setPolicy(scope, 'recovery', {
+            expectedVersion: 0, autoEntry: true, entryFlakyCount: 2, recoveryTarget: 5,
+            actor: 'owner', reason: 'verify recovery',
+        });
+        await writer.toggleTest(scope, 'checkout', 'coupon', 'test-one', {
+            expectedVersion: 0,
+            state: 'quarantined',
+            signature: 'known coupon',
+            actor: 'owner',
+            reason: 'unstable coupon',
+        });
         expect(await reader.flows('org', 'env', 10, 0)).toMatchObject({
             total: 3,
             items: [
@@ -101,20 +118,56 @@ const database = isolatedDatabase(
             total: 1,
             items: [
                 {
-                    state: 'quarantined',
+                    state: 'quarantined', recoveryTarget: 5,
                     version: 1,
                     flows: [{ name: 'A' }, { name: 'B' }],
                 },
             ],
         });
+        expect(await reader.specs('org', 'env', 10, 0)).toMatchObject({
+            items: [
+                {
+                    tests: [
+                        {
+                            title: 'coupon',
+                            state: 'quarantined',
+                            signature: 'known coupon',
+                            version: 1,
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(
+            await reader.testVersion(
+                'org',
+                'env',
+                'repo',
+                'checkout',
+                'coupon',
+                'test-one',
+                'manual',
+            ),
+        ).toEqual({ version: 1, replayed: true });
         expect(
             await reader.events('org', 'env', 'repo', 'checkout', 10, 0),
         ).toMatchObject({
-            total: 1,
+            total: 2,
             items: [
-                { eventKey: 'manual:retry', actor: 'owner', reason: 'flaky' },
+                { eventKey: 'manual:test-one', title: 'coupon', actor: 'owner', reason: 'unstable coupon' },
+                { eventKey: 'manual:retry', title: null, actor: 'owner', reason: 'flaky' },
             ],
         });
+        await handler.handle({
+            ...command, requestId: randomUUID(),
+            mutation: { kind: 'toggleTest', title: 'coupon', state: 'active',
+                repositoryId: 'repo', spec: 'checkout', expectedVersion: 1, reason: 'Manual release' },
+        });
+        const reloaded = new PgSuiteFlowsStore(db);
+        expect(await reloaded.specs('org', 'env', 10, 0)).toMatchObject({
+            items: [{ repositoryId: 'repo', spec: 'checkout', state: 'active', tests: [{ title: 'coupon', state: 'active', signature: null, version: 2, policy: 'automatic', reason: 'Manual release' }] }],
+        });
+        expect(await reloaded.summary('org', 'env')).toEqual({ totalSpecs: 1, quarantinedCount: 0, unmappedCount: 0 });
         await pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id,organization_id,environment_id,repository_id,mode,state,main_sha,requested_at) VALUES ('run','org','env','repo','ci','passed','head',now())`,
         );

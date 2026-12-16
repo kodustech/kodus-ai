@@ -193,13 +193,17 @@ async function CockpitLayoutBody({
         );
     }
 
-    const [analyticsResult, metricsVisibility, readable] =
-        await analyticsPromise;
-    const codeAreasEnabled = await isFeatureEnabled({
-        feature: FEATURE_KEYS.conditionalPrApproval,
-        identifier: "organization",
-        releaseTrack: await getOrganizationReleaseTrack(),
-    });
+    const [[analyticsResult, metricsVisibility, readable], codeAreasEnabled] =
+        await Promise.all([
+            analyticsPromise,
+            getOrganizationReleaseTrack().then((releaseTrack) =>
+                isFeatureEnabled({
+                    feature: FEATURE_KEYS.conditionalPrApproval,
+                    identifier: "organization",
+                    releaseTrack,
+                }),
+            ),
+        ]);
 
     const data = extractApiData(analyticsResult);
     const hasAnalyticsData = data?.hasData;

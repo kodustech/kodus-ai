@@ -26,9 +26,10 @@ export default async function ConfirmEmailPage({
         ? ["pending", "pending_email"].includes(normalizedStatus)
         : false;
 
-    // A signed-in ACTIVE account may still hold an unproven email (a
-    // self-hosted password sign-up): a link it opens is submitted here.
-    if (session && !requiresEmailConfirmation && !token) {
+    // A signed-in ACTIVE account may still have an unverified email:
+    // allow submitting the confirmation link here.
+    const emailUnverified = session?.user?.emailVerified === false;
+    if (session && !requiresEmailConfirmation && !token && !emailUnverified) {
         redirect("/settings");
     }
 

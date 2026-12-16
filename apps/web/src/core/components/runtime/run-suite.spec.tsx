@@ -421,5 +421,6 @@ it("shows the execution count, suppressed failures and new titles in the stored 
     const decisions=screen.getByRole("region",{name:"Quarantine decisions"});
     expect(decisions).toHaveTextContent("1 quarantined specs executed");
     expect(decisions).toHaveTextContent("1 failures suppressed");
-    expect(decisions).toHaveTextContent("New failures in checkout: refund");
+    expect(decisions).toHaveTextContent("Other failures in checkout: refund");
+    expect(decisions).not.toHaveTextContent("Did not block this PR");
 });

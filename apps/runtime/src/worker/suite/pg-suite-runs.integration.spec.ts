@@ -39,6 +39,13 @@ const run: SuiteRunRecord = {
         for (const t of ['runtime_suite_results', 'runtime_suite_shards', 'runtime_suite_runs']) await pool.query(`DELETE FROM runtime.${t}`);
     });
 
+    it('keeps the tested merge and original PR head distinct across persistence', async () => {
+        const mergeSha = 'c'.repeat(40);
+        await store.create({ ...run, mergeSha, manualCi: true, selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect((await store.get('org-a', run.suiteRunId))?.selection).toEqual({ mode: 'full', reason: 'shadow', total: 4 });
+        expect(await store.get('org-a', run.suiteRunId)).toMatchObject({ mergeSha, manualCi: true, prSha: run.prSha, selection: { mode: 'full', total: 4 } });
+    });
+
     it('a request delivered twice creates one run: the second finds it', async () => {
         expect(await store.create(run)).toEqual({ created: true });
         expect(await store.create(run)).toEqual({ created: false });

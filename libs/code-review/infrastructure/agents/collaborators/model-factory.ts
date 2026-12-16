@@ -67,8 +67,8 @@ export async function resolveReviewAgentModel(
     permissionService: PermissionValidationService,
     // Which routing task this agent resolves. Defaults to `codeReview` (the
     // bug/perf/security/generalist agents); the Kody-Rules agent passes
-    // `kodyRulesReview` so an org can route it to its own model (it inherits
-    // `codeReview` when unset — TASK_ROUTING_FALLBACK).
+    // `kodyRulesReview` so an org can route it to its own model (the org
+    // default when unset).
     task: LlmTask = LLM_TASK.codeReview,
     // A custom agent's own model id: wins over the repository override while
     // it resolves, and falls back to it when that model was deleted.

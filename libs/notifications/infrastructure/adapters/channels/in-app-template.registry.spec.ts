@@ -230,7 +230,42 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.body).not.toContain('1 days');
         });
 
-        it('several rules: counts and lists them, and lands on the global rules page', () => {
+        it('an unused rule is explained by its silence', () => {
+            const result = build([
+                entry({
+                    state: 'unused',
+                    triggers: 0,
+                    implemented: 0,
+                    windowDays: 40,
+                }),
+            ]);
+            expect(result.body).toContain(
+                'Unused: sent to reviews but flagged nothing in the last 40 days.',
+            );
+        });
+
+        it('several rules: names every reason a rule can be paused for', () => {
+            const result = build([
+                entry(),
+                entry({ ruleId: 'r-2', title: 'Use logger', state: 'unused' }),
+            ]);
+            expect(result.body).toContain('ignored, downvoted or unused');
+        });
+
+        it('many rules: lists the first 5 and counts the rest', () => {
+            const result = build(
+                Array.from({ length: 7 }, (_, i) =>
+                    entry({ ruleId: `r-${i}`, title: `Rule ${i}` }),
+                ),
+            );
+            expect(result.title).toBe('7 Kody rules paused');
+            expect(result.body).toContain(
+                'Rule 0, Rule 1, Rule 2, Rule 3, Rule 4 and 2 more.',
+            );
+            expect(result.body).not.toContain('Rule 5');
+        });
+
+        it('several rules: counts and lists them, and opens the auto-pause history', () => {
             const result = build([
                 entry(),
                 entry({ ruleId: 'r-2', title: 'Use logger', repositoryId: 'repo-2' }),
@@ -238,7 +273,9 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.title).toBe('2 Kody rules paused');
             expect(result.body).toContain('No console.log');
             expect(result.body).toContain('Use logger');
-            expect(result.ctaUrl).toBe('/settings/code-review/global/kody-rules');
+            expect(result.ctaUrl).toBe(
+                '/settings/code-review/global/kody-rules?autoPauseHistory=1',
+            );
         });
     });
 });

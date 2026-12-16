@@ -242,9 +242,9 @@ export class StaticTaskStrategy implements RoutingStrategy {
         const candidates: Candidate[] = [];
 
         // The task's routing target: its own override, else the override of the
-        // task it inherits from (TASK_ROUTING_FALLBACK — e.g. kodyRulesReview
-        // borrows codeReview's model when unset), else the org default. Also the
-        // base slot a legacy NAME override applies onto.
+        // task it inherits from (TASK_ROUTING_FALLBACK, empty today, so no task
+        // inherits), else the org default. Also the base slot a legacy NAME
+        // override applies onto.
         const inheritedTask = TASK_ROUTING_FALLBACK[task];
         const ownOverrideId = routing.taskOverrides?.[task];
         const inheritedOverrideId = inheritedTask

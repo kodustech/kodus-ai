@@ -2,7 +2,10 @@ import chalk from 'chalk';
 import { Command } from 'commander';
 import {
     cockpitService,
+    SUGGESTION_IMPLEMENTATION_STATUSES,
     type CockpitOptions,
+    type CockpitSuggestionsOptions,
+    type CockpitSuggestionsResult,
     type CockpitTab,
     type CockpitTabResult,
 } from '../../services/cockpit.service.js';
@@ -11,6 +14,9 @@ import { normalizeCommandError } from '../../utils/command-errors.js';
 import { cliError, cliInfo } from '../../utils/logger.js';
 
 export type CockpitCommandOptions = CockpitOptions & { json?: boolean };
+export type CockpitSuggestionsCommandOptions = CockpitSuggestionsOptions & {
+    json?: boolean;
+};
 
 type Period = { [key: string]: number | undefined };
 type Highlight = {
@@ -141,6 +147,8 @@ function printCustomAgents(
     }
 }
 
+const MAX_CLI_TIMELINE_GROUPS = 12;
+
 function printTimelineMarkers(
     metrics: Record<string, unknown>,
     failed: Set<string>,
@@ -160,12 +168,69 @@ function printTimelineMarkers(
     const sorted = [...(rows as TimelineMarkerRow[])].sort((a, b) =>
         String(a.date ?? '').localeCompare(String(b.date ?? '')),
     );
+
+    const groups: Array<{
+        day: string;
+        kind: string;
+        title: string;
+        rows: TimelineMarkerRow[];
+    }> = [];
+    const byKey = new Map<string, (typeof groups)[number]>();
+
     for (const row of sorted) {
         const day = typeof row.date === 'string' ? row.date.slice(0, 10) : '-';
-        cliInfo(`  ${day} [${row.kind ?? '-'}] ${row.title ?? ''}`);
-        for (const detail of Array.isArray(row.details) ? row.details : []) {
+        const kind = row.kind ?? '-';
+        const title = row.title ?? '';
+        const key = `${day}\0${kind}\0${title}`;
+        const existing = byKey.get(key);
+        if (existing) {
+            existing.rows.push(row);
+        } else {
+            const group = { day, kind, title, rows: [row] };
+            byKey.set(key, group);
+            groups.push(group);
+        }
+    }
+
+    const methodGroups = groups.filter((g) => g.kind === 'method');
+    const otherGroups = groups.filter((g) => g.kind !== 'method');
+    const otherLimit = Math.max(
+        0,
+        MAX_CLI_TIMELINE_GROUPS - methodGroups.length,
+    );
+    const kept = new Set<(typeof groups)[number]>([
+        ...methodGroups,
+        ...(otherLimit > 0 ? otherGroups.slice(-otherLimit) : []),
+    ]);
+    const hiddenEvents = otherGroups
+        .slice(0, Math.max(0, otherGroups.length - otherLimit))
+        .reduce((sum, g) => sum + g.rows.length, 0);
+
+    for (const group of groups) {
+        if (!kept.has(group)) {
+            continue;
+        }
+        if (group.rows.length > 1) {
+            cliInfo(
+                `  ${group.day} [${group.kind}] ${group.title} (×${group.rows.length})`,
+            );
+            continue;
+        }
+        cliInfo(`  ${group.day} [${group.kind}] ${group.title}`);
+        const details = Array.isArray(group.rows[0].details)
+            ? group.rows[0].details
+            : [];
+        for (const detail of details) {
             cliInfo(chalk.dim(`      ${String(detail)}`));
         }
+    }
+
+    if (hiddenEvents > 0) {
+        cliInfo(
+            chalk.dim(
+                `  ... and ${hiddenEvents} earlier ${hiddenEvents === 1 ? 'change' : 'changes'} (use --json for all)`,
+            ),
+        );
     }
 }
 
@@ -242,7 +307,7 @@ function printKodusReview(
 
     cliInfo(
         chalk.dim(
-            `Tables: repositories ${countRows(metrics.repositoriesHealth)}, Kody Rules ${countRows(metrics.kodyRulesHealth)}. Use --json for every series.`,
+            `Tables: repositories ${countRows(metrics.repositoriesHealth)}, Kody Rules ${countRows(metrics.kodyRulesHealth)}. Use --json for every series, or \`kodus cockpit suggestions\` to inspect individual suggestions.`,
         ),
     );
 }
@@ -388,10 +453,92 @@ export async function cockpitTabAction(
     }
 }
 
+function printSuggestions(result: CockpitSuggestionsResult): void {
+    const scope = result.repository
+        ? result.repository.fullName
+        : 'all repositories';
+    cliInfo(
+        chalk.bold(
+            `Cockpit · suggestions · ${result.team.name} · ${scope} · ${result.range.startDate} → ${result.range.endDate}`,
+        ),
+    );
+
+    if (result.total === 0) {
+        cliInfo(chalk.yellow('No suggestions match these filters.'));
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(result.total / result.pageSize));
+    if (result.items.length === 0) {
+        cliInfo(
+            chalk.yellow(
+                `Page ${result.page} is out of range (${result.total} matching ${result.total === 1 ? 'suggestion' : 'suggestions'} across ${totalPages} ${totalPages === 1 ? 'page' : 'pages'}).`,
+            ),
+        );
+        return;
+    }
+
+    const start = (result.page - 1) * result.pageSize + 1;
+    const end = start + result.items.length - 1;
+    cliInfo(
+        `Showing ${start}-${end} of ${result.total} suggestions (page ${result.page}/${totalPages}):`,
+    );
+
+    for (const item of result.items) {
+        const severity = item.severity ?? 'unknown';
+        const status = item.notMeasured
+            ? 'not_measured'
+            : (item.implementationStatus ?? 'unverified');
+        const repoPr = item.repository
+            ? item.prNumber !== null
+                ? `${item.repository}#${item.prNumber}`
+                : item.repository
+            : '-';
+        const location = item.filePath ? ` · ${item.filePath}` : '';
+        const category = item.category ? ` (${item.category})` : '';
+        const agent = item.customAgentName
+            ? ` · agent: ${item.customAgentName}`
+            : '';
+        cliInfo(
+            `  [${severity}] ${status} · ${repoPr}${location}${category}${agent}`,
+        );
+        if (item.summary) {
+            cliInfo(chalk.dim(`      ${item.summary}`));
+        }
+    }
+
+    const nextHint =
+        result.page < totalPages
+            ? `Next page: --page ${result.page + 1}. `
+            : '';
+    cliInfo(
+        chalk.dim(
+            `${nextHint}Use --json for full code diffs, IDs and metadata.`,
+        ),
+    );
+}
+
+export async function cockpitSuggestionsAction(
+    options: CockpitSuggestionsCommandOptions,
+): Promise<void> {
+    try {
+        const result = await cockpitService.getSuggestions(options);
+        if (options.json) {
+            cliInfo(JSON.stringify(result, null, 2));
+            return;
+        }
+        printSuggestions(result);
+    } catch (error) {
+        const normalized = normalizeCommandError(error);
+        cliError(chalk.red(normalized.message));
+        exitWithCode(normalized.exitCode);
+    }
+}
+
 export function createCockpitCommand(): Command {
     const command = new Command('cockpit')
         .description(
-            'Read the Cockpit dashboards of the web app (one subcommand per tab). Requires kodus auth login.',
+            'Read the Cockpit dashboards of the web app (one subcommand per tab, plus suggestions drill-down). Requires kodus auth login.',
         )
         .showHelpAfterError();
 
@@ -419,6 +566,43 @@ export function createCockpitCommand(): Command {
                 await cockpitTabAction(tab, options);
             });
     }
+
+    command
+        .command('suggestions')
+        .description(
+            'Suggestions explorer: paginated list of delivered suggestions filtered by status, severity, category, Kody Rule, custom agent, repository or text.',
+        )
+        .option('--from <date>', 'Start date YYYY-MM-DD (default: 15 days ago)')
+        .option('--to <date>', 'End date YYYY-MM-DD (default: today)')
+        .option(
+            '--repo <repository>',
+            'Repository id or owner/name (default: all repositories)',
+        )
+        .option(
+            '--team <team>',
+            'Team name or id (needed when the organization has more than one)',
+        )
+        .option(
+            '--category <category>',
+            'Filter by suggestion category (e.g. security, bug, performance)',
+        )
+        .option(
+            '--severity <severity>',
+            'Filter by severity (critical, high, medium, low)',
+        )
+        .option(
+            '--status <status>',
+            `Filter by implementation status (${SUGGESTION_IMPLEMENTATION_STATUSES.join(', ')})`,
+        )
+        .option('--rule <ruleId>', 'Filter by Kody Rule UUID')
+        .option('--agent <agentId>', 'Filter by custom agent ID')
+        .option('--search <text>', 'Search in suggestion summary or file path')
+        .option('--page <number>', 'Page number (default: 1)')
+        .option('--page-size <number>', 'Items per page, 1-100 (default: 20)')
+        .option('--json', 'Output the raw paginated result as JSON')
+        .action(async (options: CockpitSuggestionsCommandOptions) => {
+            await cockpitSuggestionsAction(options);
+        });
 
     return command;
 }

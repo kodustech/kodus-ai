@@ -1,3 +1,4 @@
+import { fullyQuarantined } from '@libs/runtime/suite/quarantine';
 import type { SpecResult } from '@libs/runtime/suite';
 
 import type { Canary } from '../canary/canary';
@@ -40,4 +41,33 @@ describe('a spec result from the runner, before anything stores it', () => {
         expect(long.tests[0].title).toHaveLength(MAX_TITLE_CHARS);
         expect(long.tests[0].attempts).toHaveLength(MAX_ATTEMPTS_PER_TEST);
     });
+});
+
+it('does not grant a different test the exception for a matching truncated prefix', () => {
+    const title = 'a'.repeat(MAX_TITLE_CHARS);
+    const clean = (name: string) => cleanSpecResult(result({ tests: [{
+        title: name, status: 'failed', attempts: [{ status: 'failed', ms: 1, error: 'known' }],
+    }] }), []).result.tests;
+    const known = [{ title, signature: 'known' }];
+    expect(fullyQuarantined(clean(title), known)).toBe(true);
+    const prefix = title.slice(1);
+    const failed = { status: 'failed', attempts: [{ status: 'failed', ms: 1, error: 'known' }] };
+    expect(clean(prefix + '🚲')).toEqual([{ ...failed, title: prefix, quarantineIneligible: true }]);
+    const fitting = title.slice(2) + '🚲';
+    expect(clean(fitting)).toEqual([{ ...failed, title: fitting }]);
+    const other = clean(title + ' another case');
+    expect(other).toEqual([{ ...failed, title, quarantineIneligible: true }]);
+    expect(fullyQuarantined(JSON.parse(JSON.stringify(other)), known)).toBe(false);
+});
+
+it('retains title ambiguity even if the duplicate pass falls beyond the storage limit', () => {
+    const pass = { status: 'passed' as const, attempts: [{ status: 'passed' as const, ms: 1 }] };
+    const tests = [
+        { title: 'dup', status: 'failed' as const, attempts: [{ status: 'failed' as const, ms: 1, error: 'known' }] },
+        ...Array.from({ length: MAX_TESTS_PER_SPEC - 1 }, (_, i) => ({ ...pass, title: String(i) })),
+        { ...pass, title: 'dup' },
+    ];
+    const saved = cleanSpecResult(result({ tests }), []).result.tests;
+    expect(saved.filter((test) => test.title === 'dup')).toEqual([{ ...tests[0], quarantineIneligible: true }]);
+    expect(fullyQuarantined(saved, [{ title: 'dup', signature: 'known' }])).toBe(false);
 });

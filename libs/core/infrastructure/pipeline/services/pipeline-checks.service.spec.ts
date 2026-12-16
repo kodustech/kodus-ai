@@ -447,14 +447,35 @@ describe('PipelineChecksService', () => {
             expect(mockObserverContext.checkRunId).toBeUndefined();
         });
 
+        it('reports the conclusion it posted', async () => {
+            const result = await service.finalizeCheck(
+                mockObserverContext,
+                mockContext,
+                CheckConclusion.FAILURE,
+                '_pipelineEndFailure',
+                'Provider unreachable',
+            );
+
+            expect(result).toEqual({
+                checkRunId: '123',
+                conclusion: CheckConclusion.FAILURE,
+                output: {
+                    title: 'Code Review Failed',
+                    summary: 'Provider unreachable',
+                },
+                written: true,
+            });
+        });
+
         it('should log warning if missing checkRunId', async () => {
             mockObserverContext.checkRunId = undefined;
-            await service.finalizeCheck(
+            const result = await service.finalizeCheck(
                 mockObserverContext,
                 mockContext,
                 CheckConclusion.SUCCESS,
             );
 
+            expect(result).toBeNull();
             expect(loggerMock.debug).toHaveBeenCalledWith(
                 expect.objectContaining({
                     message: 'No checkRunId found in context for finalizeCheck',
@@ -464,12 +485,13 @@ describe('PipelineChecksService', () => {
 
         it('should log warning if missing adapter', async () => {
             checksAdapterFactory.getAdapter.mockReturnValue(null as any);
-            await service.finalizeCheck(
+            const result = await service.finalizeCheck(
                 mockObserverContext,
                 mockContext,
                 CheckConclusion.SUCCESS,
             );
 
+            expect(result).toBeNull();
             expect(loggerMock.warn).toHaveBeenCalledWith(
                 expect.objectContaining({
                     message: expect.stringContaining('No checks adapter found'),
@@ -493,7 +515,7 @@ describe('PipelineChecksService', () => {
                     '_pipelineEndSkipped',
                 );
                 await jest.runAllTimersAsync();
-                await done;
+                return done;
             };
 
             it.each([
@@ -537,8 +559,18 @@ describe('PipelineChecksService', () => {
             it('logs a persistent failure and keeps the run ID after three attempts', async () => {
                 checksAdapter.updateCheckRun.mockResolvedValue(false);
 
-                await finalize();
+                const result = await finalize();
 
+                // The caller records it, so the watchdog can post it later.
+                expect(result).toEqual({
+                    checkRunId: '123',
+                    conclusion: CheckConclusion.SKIPPED,
+                    output: {
+                        title: 'Code Review Skipped',
+                        summary: 'Review skipped.',
+                    },
+                    written: false,
+                });
                 expect(checksAdapter.updateCheckRun).toHaveBeenCalledTimes(3);
                 expect(mockObserverContext.checkRunId).toBe('123');
                 expect(loggerMock.error).toHaveBeenCalledWith({

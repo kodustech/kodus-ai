@@ -15,7 +15,7 @@ const recipe = (extra = '') => `version: 1\nservices:\n  compose:\n    public: a
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 const pendingRow = (over: Record<string, unknown> = {}) => ({ organizationId: ORG, environmentId: 'env-1', repositoryId: REPO, shadowRunId: SHADOW_ID, prNumber: 7, prSha: HEAD, mergeBase: SHA, mainSha: SHA, changedFiles: ['src/a.ts', 'cypress/e2e/new.cy.ts'], removedFiles: ['cypress/e2e/old.cy.ts'], ...over });
 
-function world(opts: { pending?: any[]; recipe?: string | null; released?: boolean; noGate?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean } = {}) {
+function world(opts: { revisionCommands?: boolean; pending?: any[]; recipe?: string | null; released?: boolean; noGate?: boolean; envs?: ProductEnvironment[]; tokenFails?: boolean } = {}) {
     const envs = opts.envs ?? [env()];
     const store = { get: async (o: string, e: string) => envs.find((x) => x.organizationId === o && x.environmentId === e) ?? null };
     const outbox = new FakeOutbox();
@@ -24,12 +24,26 @@ function world(opts: { pending?: any[]; recipe?: string | null; released?: boole
     const tokens = { issue: async () => (opts.tokenFails ? Promise.reject(new Error('no token')) : (issued.push('t'), `ghs_download_${issued.length}`)) };
     const inputs = new RuntimeSuiteInputs(git as never, tokens, config(), { get: async () => null } as never);
     const reader = { pending: jest.fn(async () => opts.pending ?? [pendingRow()]) };
-    const step = new RuntimeSuiteShadowRequests(reader, store as any, git, inputs, outbox as any, clock, config(), opts.noGate ? undefined : runtimeReleaseGate(opts.released ?? true));
+    const step = new RuntimeSuiteShadowRequests(reader, store as any, git, inputs, outbox as any, clock, config({ revisionCommands: opts.revisionCommands ?? true }), opts.noGate ? undefined : runtimeReleaseGate(opts.released ?? true));
     return { step, outbox, reader, issued };
 }
 const commands = (o: FakeOutbox) => o.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
 describe('when the Runtime is waiting for the shadow of a selected PR run', () => {
+    it('leaves merge shadows pending while older workers are deployed', async () => {
+        const w = world({ revisionCommands: false, pending: [pendingRow({ mergeSha: 'c'.repeat(40) })] });
+        expect(await w.step.run()).toEqual({ pending: 1, requested: 0, skipped: 1, failed: 0 });
+        expect(commands(w.outbox)).toEqual([]);
+        expect(w.issued).toEqual([]);
+    });
+
+    it('checks the same merge in the full shadow as in the selected suite', async () => {
+        const mergeSha = 'c'.repeat(40);
+        const w = world({ pending: [pendingRow({ mergeSha })] });
+        await w.step.run();
+        expect(commands(w.outbox)[0]).toMatchObject({ prSha: HEAD, mergeSha });
+    });
+
     it('issues one suite_requested of mode shadow under the id the Runtime chose, for the PR head, with the files the PR added or removed and sealed tokens bound to that id', async () => {
         const w = world();
         expect(await w.step.run()).toEqual({ pending: 1, requested: 1, skipped: 0, failed: 0 });

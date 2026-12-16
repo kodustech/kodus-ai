@@ -64,6 +64,8 @@ export interface EnvironmentSetupWorkspaceRef {
 
 export interface EnvironmentRecipeRecord {
     baseContent?: string;
+    /** Commit of the Git configuration, independently of the application SHA. */
+    configurationSha?: string;
     path: string;
     sha: string;
     state: 'found' | 'absent';

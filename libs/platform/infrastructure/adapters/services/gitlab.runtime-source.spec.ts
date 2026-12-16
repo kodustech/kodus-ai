@@ -149,6 +149,14 @@ const notFound = () => Object.assign(new Error('Not Found'), { cause: { response
 const repository = { id: '4711', name: 'acme/api' };
 
 describe('GitlabService.getDefaultBranchHead', () => {
+    it('resolves an explicitly selected configuration branch directly', async () => {
+        const api = { Branches: { show: jest.fn().mockResolvedValue({ commit: { id: SHA } }) } };
+        const service = make({ authMode: AuthMode.OAUTH, accessToken: OAUTH }, api);
+        const branch = 'release/shop';
+        await expect(service.getDefaultBranchHead({ organizationAndTeamData: org, repository, branch })).resolves.toEqual({ branch, sha: SHA });
+        expect(api.Branches.show).toHaveBeenCalledWith('4711', branch);
+    });
+
     it('answers the default branch and the commit at its head', async () => {
         const api = {
             Projects: { show: jest.fn().mockResolvedValue({ default_branch: 'trunk' }) },

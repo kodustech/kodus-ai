@@ -1,3 +1,4 @@
+import { SUITE_CI_EVENTS, type SuiteCiEvent, type SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
     ArrayMaxSize,
@@ -172,16 +173,29 @@ export class RecipeBuildFileDto {
 
 export class UpdateEnvironmentRecipeDto {
     @IsOptional()
+    @IsObject()
+    @Type(() => Object)
+    @ApiPropertyOptional({ description: 'Connected repository ID, optional branch, YAML path and optional .kodus/ build file paths.' })
+    gitSource?: { repositoryId: string; branch?: string; path: string; buildFiles?: string[] };
+
+    @IsOptional()
+    @Type(() => Object)
+    @IsBoolean()
+    @ApiPropertyOptional({ description: 'Validate without saving or starting a setup.' })
+    validateOnly?: boolean;
+
+    @IsOptional()
     @Type(() => Object) // Do not convert the string "false" to true.
     @IsBoolean()
     @ApiPropertyOptional({ description: 'Use .kodus/workspace.yaml at the primary default branch commit for each setup, retaining the supplied build files. False switches back to the supplied YAML.' })
     followDefaultBranch?: boolean;
 
+    @ValidateIf(body => !body.gitSource)
     @IsString()
     @IsNotEmpty()
     @MaxLength(65_536)
-    @ApiProperty({ description: 'Recipe YAML stored in Kodus DB.' })
-    content: string;
+    @ApiPropertyOptional({ description: 'Recipe YAML for Cloud storage.' })
+    content?: string;
 
     @IsOptional()
     @IsArray()
@@ -279,9 +293,22 @@ export class UpdateEnvironmentSettingsDto {
     @ApiPropertyOptional({
         type: Boolean,
         nullable: true,
-        description: "Run the repository's e2e suite on every push as a CI check; null follows the deployment's default.",
+        description: "Run the repository's e2e suite on selected PR events; null follows the deployment's default.",
     })
     suiteCi?: boolean | null;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayUnique()
+    @IsIn(SUITE_CI_EVENTS, { each: true })
+    @ApiPropertyOptional({ enum: [...SUITE_CI_EVENTS], isArray: true, nullable: true })
+    suiteCiEvents?: SuiteCiEvent[] | null;
+
+    @IsOptional()
+    @IsObject()
+    @ApiPropertyOptional({ type: Object, nullable: true, description: 'GitHub merge checkout and either a workflow path or include patterns.' })
+    suiteCiPolicy?: SuiteCiPolicy | null;
 
     @IsOptional()
     @IsBoolean()
@@ -676,4 +703,22 @@ export class ToggleSuiteSpecDto {
     @IsIn(['active', 'quarantined']) state!: 'active' | 'quarantined';
     @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
     @IsInt() @Min(0) expectedVersion!: number;
+}
+export class ToggleSuiteTestDto extends ToggleSuiteSpecDto {
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsOptional() @IsString() @IsNotEmpty() @MaxLength(200) signature?: string;
+}
+export class SetSuiteTestPolicyDto extends VersionedFlowDto {
+    @IsString() @IsNotEmpty() repositoryId!: string;
+    @IsString() @IsNotEmpty() spec!: string;
+    @IsString() @IsNotEmpty() @MaxLength(500) title!: string;
+    @IsIn(['automatic', 'always', 'never']) policy!:
+        'automatic' | 'always' | 'never';
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+export class SetSuiteQuarantinePolicyDto extends VersionedFlowDto {
+    @IsIn([true, false]) autoEntry!: boolean;
+    @IsInt() @Min(1) @Max(20) recoveryTarget!: number;
+    @IsInt() @Min(1) @Max(20) entryFlakyCount!: number;
+    @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
 }

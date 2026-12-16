@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
@@ -17,6 +17,7 @@ import { GIT_INTEGRATIONS_KEY } from "@enums";
 import { useConfig } from "@providers/ConfigProvider";
 import { CheckCircle2, ExternalLink } from "lucide-react";
 import integrationFactory from "src/core/integrations/integrationFactory";
+import { takePendingGithubInstallation } from "src/core/integrations/pending-github-installation";
 import { useAuth } from "src/core/providers/auth.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
@@ -40,6 +41,21 @@ export function SetupConnectingGitToolPage(props: {
     const { teamId } = useSelectedTeamId();
     const { userId, email } = useAuth();
     const nextStepPath = "/setup/choosing-repositories";
+
+    // The app was installed on GitHub before the account existed (from the
+    // Marketplace): link that installation as if GitHub had just returned
+    // here, instead of asking for a second install.
+    useEffect(() => {
+        const installationId = takePendingGithubInstallation();
+        if (!installationId) return;
+
+        ClientSideCookieHelpers("started-setup-from-new-setup-page").set(
+            "true",
+        );
+        router.replace(
+            `/setup/github?installation_id=${encodeURIComponent(installationId)}`,
+        );
+    }, [router]);
 
     const connectOauthIntegration = async (
         key: (typeof GIT_INTEGRATIONS_KEY)[keyof typeof GIT_INTEGRATIONS_KEY],
@@ -325,49 +341,6 @@ export function SetupConnectingGitToolPage(props: {
                         Kody complies with LGPD, GDPR, and CCPA to ensure your
                         privacy and security.
                     </p>
-                </div>
-
-                <div className="flex w-full flex-col gap-6">
-                    <Separator />
-
-                    <p className="text-text-secondary text-center text-xs">
-                        Already trusted by top engineering teams to ship better
-                        code faster.
-                    </p>
-
-                    <div className="flex flex-row flex-wrap items-center justify-center gap-x-8 gap-y-5 opacity-75">
-                        <Image
-                            width={126}
-                            height={19}
-                            alt="Scorpion logo"
-                            className="h-[19px] w-auto object-contain"
-                            src="/assets/images/trusted-by/scorpion.svg"
-                        />
-
-                        <Image
-                            width={138}
-                            height={25}
-                            alt="Cover Genius logo"
-                            className="h-[25px] w-auto object-contain"
-                            src="/assets/images/trusted-by/cover-genius.svg"
-                        />
-
-                        <Image
-                            width={64}
-                            height={23}
-                            alt="Capim logo"
-                            className="h-[23px] w-auto object-contain"
-                            src="/assets/images/trusted-by/capim.svg"
-                        />
-
-                        <Image
-                            width={129}
-                            height={22}
-                            alt="Rocket.Chat logo"
-                            className="h-[22px] w-auto object-contain"
-                            src="/assets/images/trusted-by/rocket-chat.webp"
-                        />
-                    </div>
                 </div>
             </div>
         </Page.Root>

@@ -6,5 +6,7 @@
 export const RUNTIME_PULL_REQUEST_GATE_TOKEN = Symbol.for('RuntimePullRequestGate');
 
 export interface RuntimePullRequestGate {
+    /** A configuration repository may trigger setup without triggering PR reviews. */
+    shouldRecordPush?(input: { organizationId: string; repositoryId: string; branch: string; defaultBranch: boolean }): Promise<boolean>;
     shouldRecord(input: { organizationId: string; repositoryId: string }): Promise<boolean>;
 }

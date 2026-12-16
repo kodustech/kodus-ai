@@ -24,6 +24,7 @@ export interface ConversationThreadContext {
     repository?: {
         id?: number | string;
         name?: string;
+        owner?: string;
         fullName?: string;
         defaultBranch?: string;
     };
@@ -315,6 +316,19 @@ function normalize(text: string): string {
 }
 
 /**
+ * The repository's path on its host (`owner/name`). `fullName` wins: GitLab
+ * fills `owner` with the group's display name. Forgejo's `name` is already the
+ * path.
+ */
+function repositoryPath(
+    repository: ConversationThreadContext['repository'],
+): string | undefined {
+    const { fullName, owner, name } = repository ?? {};
+    if (fullName) return fullName;
+    return owner && name && !name.includes('/') ? `${owner}/${name}` : name;
+}
+
+/**
  * The concrete ids the tools need as arguments. Without them the agent can
  * describe an action but not perform it: `KODUS_CREATE_KODY_ISSUE` alone needs
  * the repository, the platform, the PR number and the originating comment.
@@ -329,6 +343,7 @@ export function buildIdentifiersBlock(
         ['teamId', organizationAndTeamData?.teamId],
         ['repositoryId', prepareContext?.repository?.id],
         ['repositoryName', prepareContext?.repository?.name],
+        ['repositoryFullName', repositoryPath(prepareContext?.repository)],
         ['platformType', prepareContext?.platformType],
         ['pullRequestNumber', prepareContext?.pullRequest?.pullRequestNumber],
         [

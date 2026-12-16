@@ -1,3 +1,8 @@
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
+
 // What a failed Runtime call tells the person. The API answers Nest errors
 // (`{ statusCode, message }`, maybe in a `{ data }` envelope); the toast
 // shows the API's own sentence when it has one, else a line per status.
@@ -24,6 +29,9 @@ export const runtimeErrorMessage = (
     error: unknown,
     byStatus: Partial<Record<number, string>> & { fallback: string },
 ): string => {
+    // Before the per-status lines: a 403 the API never answered is not the
+    // permission refusal a screen writes for 403.
+    if (isBlockedBeforeApi(error)) return BLOCKED_BEFORE_API_MESSAGE;
     const status = errorStatus(error);
     if (status !== undefined && byStatus[status]) return byStatus[status]!;
     const fromApi = apiMessage((error as ErrorLike | null)?.body);

@@ -26,6 +26,8 @@ export interface SuiteRunRecord {
     mode: SuiteMode;
     prNumber?: number;
     prSha?: string;
+    mergeSha?: string;
+    manualCi?: boolean;
     mergeBase?: string;
     mainSha: string;
     requestedAt: Date;
@@ -109,6 +111,13 @@ export interface StoredSuiteResult extends SuiteResultRow {
     artifactsDropped?: SuiteArtifactsDropped;
 }
 
+// The stored checkout revision belongs to the run, never to the strict selection report.
+function reportOf(selection?: SuiteSelectionReport & { mergeSha?: string; manualCi?: boolean }) {
+    if (!selection?.mode) return {};
+    const { mergeSha: _checkout, manualCi: _manual, ...report } = selection;
+    return { selection: report };
+}
+
 const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     suiteRunId: x.suite_run_id,
     organizationId: x.organization_id,
@@ -117,6 +126,8 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     mode: x.mode,
     state: x.state,
     ...(x.pr_number !== null ? { prNumber: x.pr_number } : {}),
+    ...(x.selection?.manualCi ? { manualCi: true } : {}),
+    ...(x.selection?.mergeSha ? { mergeSha: x.selection.mergeSha } : {}),
     ...(x.pr_sha ? { prSha: x.pr_sha } : {}),
     ...(x.merge_base ? { mergeBase: x.merge_base } : {}),
     mainSha: x.main_sha,
@@ -125,7 +136,7 @@ const runOf = (x: Record<string, any>): StoredSuiteRun => ({
     ...(x.finished_at ? { finishedAt: x.finished_at } : {}),
     ...(x.quarantine_decisions ? { quarantineDecisions: x.quarantine_decisions } : {}),
     ...(x.classification ? { classification: x.classification } : {}),
-    ...(x.selection && Object.keys(x.selection).length ? { selection: x.selection } : {}),
+    ...reportOf(x.selection),
     ...(x.baseline_sha ? { baselineSha: x.baseline_sha } : {}),
     ...(x.base_drift !== null && x.base_drift !== undefined ? { baseDrift: x.base_drift } : {}),
     ...(x.first_pass_ms !== null && x.first_pass_ms !== undefined ? { firstPassMs: Number(x.first_pass_ms) } : {}),
@@ -139,7 +150,7 @@ export class PgSuiteRuns {
         const out = await this.pool.query(
             `INSERT INTO runtime.runtime_suite_runs (suite_run_id, organization_id, environment_id, repository_id, mode, pr_number, pr_sha, merge_base, main_sha, requested_at, selection)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) ON CONFLICT (suite_run_id) DO NOTHING`,
-            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify(r.selection ?? {})],
+            [r.suiteRunId, r.organizationId, r.environmentId, r.repositoryId, r.mode, r.prNumber ?? null, r.prSha ?? null, r.mergeBase ?? null, r.mainSha, r.requestedAt, JSON.stringify({ ...r.selection, ...(r.manualCi ? { manualCi: true } : {}), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) })],
         );
         return { created: (out.rowCount ?? 0) > 0 };
     }
