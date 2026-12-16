@@ -53,7 +53,7 @@ export const GitlabTokenModal = (props: {
         mode: "all",
         defaultValues: {
             token: "",
-            selfhostUrl: undefined,
+            selfhostUrl: "",
         },
     });
 
