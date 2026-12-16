@@ -33,8 +33,10 @@ describe('LocalSandboxService grep - output over the stdout cap', () => {
 
     it('returns the matches captured before the cap instead of throwing', async () => {
         const out: string = await rc.grep('retrieve', '.');
+        const lines = out.split('\n');
 
-        expect(out).toContain('generated.txt:1:retrieve');
-        expect(out).toMatch(/output truncated/);
+        expect(lines[0]).toBe('./generated.txt:1:retrieve ' + 'x'.repeat(200));
+        expect(out.endsWith('\n[output truncated]')).toBe(true);
+        expect(lines[lines.length - 1]).toBe('[output truncated]');
     });
 });
