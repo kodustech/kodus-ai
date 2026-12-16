@@ -50,15 +50,17 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
     });
 
-    it('tells the agent that reviews resolve implemented threads', () => {
+    it('tells the agent that reviews resolve implemented threads and when to mention Kody', () => {
         const prompt = buildSystemPrompt('en-US');
 
         expect(prompt).toContain(
             'the review resolves the threads of suggestions it verifies as implemented',
         );
         expect(prompt).toContain(
-            "replying in Kody's own thread does not need to mention Kody",
+            "In Kody's own thread, mention Kody unless implicit replies are on and the thread is under its reply cap",
         );
+        expect(prompt).toContain('on Forgejo, always mention Kody');
+        expect(prompt).not.toContain('does not need to mention Kody');
     });
 
     it('requires reading the current code before confirming a fix', () => {
