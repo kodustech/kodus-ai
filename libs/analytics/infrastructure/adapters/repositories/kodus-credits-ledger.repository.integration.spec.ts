@@ -11,6 +11,7 @@ jest.mock(
         mongoMigrationClient: jest.fn(),
     }),
 );
+import { MONGO_LONG_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { KodusCreditsLedgerRepository } from './kodus-credits-ledger.repository';
@@ -197,6 +198,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
             const legacy = row(70);
             const recent = row(10, 9);
             await telemetry.collection.insertMany([old, long, legacy, recent]);
+            const aggregate = jest.spyOn(telemetry.collection, 'aggregate');
             const spans = await repo.findKodusRoutedSpans({
                 organizationId: 'org-1',
                 after: ago(90),
@@ -204,6 +206,69 @@ const TEST_DB = 'kodus_credits_ledger_it';
                 upTo: settledAt,
                 limit: 10,
             });
+            expect(aggregate.mock.calls).toEqual([
+                [
+                    [
+                        {
+                            $match: {
+                                'attributes.organizationId': 'org-1',
+                                'timestamp': { $gt: ago(90), $lte: settledAt },
+                                'attributes.tu.total': { $gt: 0 },
+                                '$expr': {
+                                    $regexMatch: {
+                                        input: {
+                                            $ifNull: [
+                                                {
+                                                    $getField: {
+                                                        field: 'gen_ai.response.model',
+                                                        input: '$attributes',
+                                                    },
+                                                },
+                                                '',
+                                            ],
+                                        },
+                                        regex: '^kodus:',
+                                    },
+                                },
+                            },
+                        },
+                        {
+                            $match: {
+                                $or: [
+                                    { kodusPublishedAt: { $gt: ago(15) } },
+                                    { kodusPublishedAt: null },
+                                    { timestamp: { $gt: ago(15) } },
+                                ],
+                            },
+                        },
+                        { $sort: { timestamp: 1 } },
+                        { $set: { journalId: { $toString: '$_id' } } },
+                        {
+                            $lookup: {
+                                from: 'kodus_credit_charges',
+                                localField: 'journalId',
+                                foreignField: 'spanId',
+                                as: 'charges',
+                            },
+                        },
+                        { $match: { 'charges.0': { $exists: false } } },
+                        { $limit: 10 },
+                        {
+                            $project: {
+                                '_id': 1,
+                                'correlationId': 1,
+                                'timestamp': 1,
+                                'attributes.teamId': 1,
+                                'attributes.prNumber': 1,
+                                'attributes.tu': 1,
+                                'attributes.kodusReceipt': 1,
+                            },
+                        },
+                    ],
+                    { maxTimeMS: MONGO_LONG_QUERY_MAX_TIME_MS },
+                ],
+            ]);
+            aggregate.mockRestore();
             expect(spans.map((s) => s._id)).toEqual([
                 long._id,
                 legacy._id,
