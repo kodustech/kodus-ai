@@ -16,6 +16,12 @@ function SignOutContent() {
     const searchParams = useSearchParams();
     const { removeQueries } = useReactQueryInvalidateQueries();
     const reason = searchParams?.get("reason");
+    // Only a path on this site, never another host.
+    const returnTo = searchParams?.get("callbackUrl");
+    const safeReturnTo =
+        returnTo?.startsWith("/") && !returnTo.startsWith("//")
+            ? returnTo
+            : null;
 
     useEffect(() => {
         const wipeOwnSetupCookie = async () => {
@@ -38,12 +44,11 @@ function SignOutContent() {
         };
 
         const redirectToSignInPage = async () => {
-            let callbackUrl = "/sign-in";
-
-            // Add reason to callback URL if present
-            if (reason) {
-                callbackUrl += `?reason=${reason}`;
-            }
+            const params = new URLSearchParams();
+            if (reason) params.set("reason", reason);
+            if (safeReturnTo) params.set("callbackUrl", safeReturnTo);
+            const query = params.toString();
+            const callbackUrl = query ? `/sign-in?${query}` : "/sign-in";
 
             const data = await signOut({
                 redirect: false,
@@ -65,7 +70,7 @@ function SignOutContent() {
         removeQueries();
 
         wipeOwnSetupCookie().finally(redirectToSignInPage);
-    }, [reason, router, removeQueries]);
+    }, [reason, safeReturnTo, router, removeQueries]);
 
     return (
         <Page.Root className="flex h-full w-full flex-row items-center justify-center gap-8">

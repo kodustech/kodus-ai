@@ -69,18 +69,6 @@ export default function GithubIntegrationClient({
         ? githubIntegrationReturnPath(installationId)
         : "/";
 
-    // No team to link to: keep the installation for the onboarding's Git
-    // step. A signed-in user without a workspace goes there now; a visitor
-    // creates an account or logs in first.
-    function deferToOnboarding(): void {
-        keepPendingGithubInstallation(installationId!);
-        if (signedIn) {
-            router.replace("/setup");
-            return;
-        }
-        setStep("needs-account");
-    }
-
     function copyLink() {
         navigator.clipboard.writeText(`${window.location.origin}${returnPath}`);
 
@@ -91,6 +79,18 @@ export default function GithubIntegrationClient({
     }
 
     useEffect(() => {
+        // No team to link to: keep the installation for the onboarding's Git
+        // step. A signed-in user without a workspace goes there now; a
+        // visitor creates an account or logs in first.
+        const deferToOnboarding = (): void => {
+            keepPendingGithubInstallation(installationId!);
+            if (signedIn) {
+                router.replace("/setup");
+                return;
+            }
+            setStep("needs-account");
+        };
+
         if (githubError) {
             setFailureMessage(githubAuthorizationErrorMessage(githubError));
             setStep("failed");
