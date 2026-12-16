@@ -148,6 +148,10 @@ export function countSubstantiveComments(entry: {
     ).length;
 }
 
+export interface GenerateKodyRulesOptions {
+    onlyWhereLearningEnabled?: boolean;
+}
+
 @Injectable()
 export class GenerateKodyRulesUseCase {
     private readonly logger = createLogger(GenerateKodyRulesUseCase.name);
@@ -201,7 +205,17 @@ export class GenerateKodyRulesUseCase {
         }
     }
 
-    async execute(body: GenerateKodyRulesDTO, organizationId: string) {
+    /**
+     * `onlyWhereLearningEnabled` keeps only the repositories whose
+     * `kodyRulesGeneratorEnabled` resolves on, for callers that run without
+     * asking (onboarding). The cron and the manual endpoint pick their
+     * repositories themselves.
+     */
+    async execute(
+        body: GenerateKodyRulesDTO,
+        organizationId: string,
+        options: GenerateKodyRulesOptions = {},
+    ) {
         let platformConfig: ParametersEntity<ParametersKey.PLATFORM_CONFIGS>;
         let organizationAndTeamData: OrganizationAndTeamData;
 
@@ -287,6 +301,28 @@ export class GenerateKodyRulesUseCase {
                 return [];
             }
 
+            const repositoriesToLearn = options.onlyWhereLearningEnabled
+                ? await this.keepRepositoriesWithLearningOn(
+                      organizationAndTeamData,
+                      filteredRepositories,
+                  )
+                : filteredRepositories;
+
+            if (repositoriesToLearn.length === 0) {
+                this.logger.log({
+                    message:
+                        'Kody Rules generation skipped: learning is off for every repository',
+                    context: GenerateKodyRulesUseCase.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryIds: filteredRepositories.map(
+                            (repo) => repo.id,
+                        ),
+                    },
+                });
+                return [];
+            }
+
             const findRulesUseCase = await this.moduleRef.resolve(
                 FindRulesInOrganizationByRuleFilterKodyRulesUseCase,
                 undefined,
@@ -350,7 +386,7 @@ export class GenerateKodyRulesUseCase {
                     organizationAndTeamData,
                 );
 
-            for (const repository of filteredRepositories) {
+            for (const repository of repositoriesToLearn) {
                 // Preferred path: ask the provider for the repo's recent
                 // comments directly, newest first, and stop once we have
                 // enough. Bounded by the sample we want rather than by how
@@ -913,6 +949,22 @@ export class GenerateKodyRulesUseCase {
         });
 
         return [];
+    }
+
+    private async keepRepositoriesWithLearningOn<T extends { id: string }>(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositories: T[],
+    ): Promise<T[]> {
+        const codeReviewConfig = await this.parametersService.findByKey(
+            ParametersKey.CODE_REVIEW_CONFIG,
+            organizationAndTeamData,
+        );
+        const resolveSettings = createKodyLearningSettingsResolver(
+            codeReviewConfig?.configValue,
+        );
+        return repositories.filter(
+            (repo) => resolveSettings(repo.id).kodyRulesGeneratorEnabled,
+        );
     }
 
     /**

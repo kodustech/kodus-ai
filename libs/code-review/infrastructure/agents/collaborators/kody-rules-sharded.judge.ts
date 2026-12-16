@@ -583,6 +583,10 @@ export interface ShardedJudgeResult {
     violations: ShardViolation[];
     shardsRun: number;
     shardsErrored: number;
+    /** Rules sent to the model in a shard that answered. */
+    evaluatedRuleUuids: string[];
+    /** Rules the model reported at least one violation of. */
+    firedRuleUuids: string[];
     /**
      * The terminal provider failure (an LlmErrorCategory) after which the
      * remaining shards were skipped without a call, if that happened.
@@ -1682,6 +1686,15 @@ export async function judgeKodyRulesSharded(
         if (suspectedFor && !stoppedFor) stoppedFor = suspectedFor;
     };
     const violations: ShardViolation[] = [];
+    const evaluated = new Set<string>();
+    const fired = new Set<string>();
+    const recordActivity = (
+        judged: Array<Partial<IKodyRule>>,
+        found: ShardViolation[],
+    ): void => {
+        for (const rule of judged) if (rule.uuid) evaluated.add(rule.uuid);
+        for (const v of found) if (v.ruleUuid) fired.add(v.ruleUuid);
+    };
     const referenceStats: ShardReferenceStats = {
         shards: 0,
         entries: 0,
@@ -1781,6 +1794,7 @@ export async function judgeKodyRulesSharded(
                 // anchor every violation to this file
                 providerAnswered();
                 const resolved = resolveShardViolations(vs, ruleUuids);
+                recordActivity(applicable, resolved);
                 const proposing = resolved.filter(proposesAChange);
                 if (proposing.length < resolved.length) {
                     logger?.warn({
@@ -1880,8 +1894,9 @@ export async function judgeKodyRulesSharded(
                 cachePrefixes: [],
             });
             // PR-level violations carry no relevantFile by design
-            for (const v of resolveShardViolations(vs, ruleUuids))
-                violations.push(v);
+            const resolved = resolveShardViolations(vs, ruleUuids);
+            recordActivity(prRules, resolved);
+            violations.push(...resolved);
         } catch (err) {
             shardsErrored++;
             logger?.warn({
@@ -1896,6 +1911,8 @@ export async function judgeKodyRulesSharded(
         violations,
         shardsRun,
         shardsErrored,
+        evaluatedRuleUuids: [...evaluated],
+        firedRuleUuids: [...fired],
         referenceStats,
         promptCacheStats,
         ...(stoppedFor ? { providerRefusal: stoppedFor } : {}),
