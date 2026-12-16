@@ -44,7 +44,6 @@ const INTENTIONALLY_UNGATED = new Set<string>([
     'user.controller.ts#show', // caller's own profile
     'user.controller.ts#saveMarketingSurvey', // caller's own marketing survey
     'auth.controller.ts#logout', // self logout
-    'auth.controller.ts#getHelpdeskToken', // helpdesk token for the caller
     'cli-auth.controller.ts#complete', // device-auth completion for the logged-in user
     'agent.controller.ts#conversation', // per-user agent conversation
     'ruleLike.controller.ts#setFeedback', // caller's own rule feedback
