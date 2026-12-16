@@ -136,6 +136,13 @@ services:
         environment:
             - API_CLOUD_MODE=true
             - DOTENV_CONFIG_PATH=/run/preview/preview.env
+            # The dev file's Runtime signing keys are public dev-only values,
+            # which a production image refuses to boot with
+            # (libs/runtime/contracts/production-secrets.ts). Empty turns
+            # what they sign for off: no Runtime runs inside this preview.
+            - API_RUNTIME_RUN_TOKEN_SECRET=
+            - API_RUNTIME_EVIDENCE_SIGNING_SECRET=
+            - API_RUNTIME_SECRET_SEAL_KEY=
             - RUN_MIGRATIONS=true
             - RUN_SEEDS=true
         volumes: !override
@@ -169,6 +176,8 @@ services:
         environment:
             - API_CLOUD_MODE=true
             - DOTENV_CONFIG_PATH=/run/preview/preview.env
+            - API_RUNTIME_RUN_TOKEN_SECRET=
+            - API_RUNTIME_SECRET_SEAL_KEY=
             - RUN_MIGRATIONS=false
             - RUN_SEEDS=false
         volumes: !override
