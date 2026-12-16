@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { createLogger } from '@libs/core/log/logger';
 import { reviewedCommitIn } from '@libs/code-review/utils/reviewed-commit';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import {
@@ -31,6 +32,7 @@ const RUNNING: readonly AutomationStatus[] = [
 
 @Injectable()
 export class GetPrDecisionUseCase {
+    private readonly logger = createLogger(GetPrDecisionUseCase.name);
     private readonly heads = new Map<
         string,
         { at: number; head: Promise<string | undefined> }
@@ -45,6 +47,9 @@ export class GetPrDecisionUseCase {
     /**
      * The decision of the latest run that stored one (looking back up to 50 runs), or null. A newer run that
      * stored none (skipped, failed early) must not hide the decision before it.
+     *
+     * With `executionId`, the decision that one run of this PR stored, or
+     * null when it is not among the PR's runs or has not decided.
      */
     async execute(params: {
         organizationId: string;
@@ -52,7 +57,10 @@ export class GetPrDecisionUseCase {
         repositoryId: string;
         repositoryName?: string;
         prNumber: number;
+        executionId?: string;
     }): Promise<PrDecisionView | null> {
+        if (params.executionId) return this.runDecision(params);
+
         let newestFinished: string | undefined;
         let reviewInProgress: boolean | undefined;
         let found: any;
@@ -132,6 +140,48 @@ export class GetPrDecisionUseCase {
             isLatestRun: found.uuid === newestFinished,
             reviewInProgress,
         };
+    }
+
+    /**
+     * What one run stored, as it stored it: never merged with another run's
+     * policies, and without the PR's live head, which describes the PR now.
+     * The run is read by its id within this organization, team, repository
+     * and PR, so an id from anywhere else finds nothing.
+     */
+    private async runDecision(params: {
+        organizationId: string;
+        teamId: string;
+        repositoryId: string;
+        prNumber: number;
+        executionId?: string;
+    }): Promise<PrDecisionView | null> {
+        const [run] =
+            (await this.executions.find({
+                uuid: params.executionId,
+                repositoryId: params.repositoryId,
+                pullRequestNumber: params.prNumber,
+                teamAutomation: {
+                    team: {
+                        uuid: params.teamId,
+                        organization: { uuid: params.organizationId },
+                    },
+                },
+            })) ?? [];
+        if (!run) {
+            this.logger.debug({
+                message: "Run not found among the pull request's runs",
+                context: GetPrDecisionUseCase.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    prNumber: params.prNumber,
+                    executionId: params.executionId,
+                },
+            });
+            return null;
+        }
+        return isDecidedRun(run) ? projectPrDecision(run) : null;
     }
 
     /**
