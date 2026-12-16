@@ -60,7 +60,10 @@ function errorOf(el: unknown): { error: string; ambiguous: boolean } {
     if (!declaration || !assertion || !caret) return { error: fallback, ambiguous: true };
     const offset = Number(assertion[1]) - Number(declaration[1]);
     const identity = [errors[0], locators[0], expected, source, offset, caret.indexOf('^')].join('\n');
-    const digest = createHash('sha256').update(identity).digest('base64url').slice(0, 22);
+    // Numeric runs in error signatures collapse to <n>. Encode each nibble as a letter
+    // so normalization preserves every bit of the 128-bit assertion fingerprint.
+    const digest = createHash('sha256').update(identity).digest('hex').slice(0, 32)
+        .replace(/[0-9]/g, digit => String.fromCharCode(103 + Number(digit)));
     const summary = errors[0] ?? locators[0] ?? source;
     return { error: truncateError(`[pw:relative:${digest}] ${summary}\n${text}`, MAX_ERROR_CHARS), ambiguous: false };
 }

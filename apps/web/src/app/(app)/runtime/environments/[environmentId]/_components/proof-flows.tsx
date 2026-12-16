@@ -504,7 +504,7 @@ function SpecRow({
                                         <span>{t.state}</span>
                                         <span>{t.policy}</span>
                                         {t.signature?.startsWith("[pw:") &&
-                                            !t.signature.startsWith("[pw:relative:") && (
+                                            !/^\[pw:relative:[a-p]{32}\]/.test(t.signature) && (
                                                 <span className="text-warning">
                                                     Older Playwright signature. Enroll the current failure again.
                                                 </span>

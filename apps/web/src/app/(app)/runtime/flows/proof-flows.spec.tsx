@@ -93,9 +93,9 @@ it("shows a quarantined test and requests its release", async () => {
         await screen.findByRole("button", { name: /Empty Flow/ }),
     ).toBeInTheDocument();
     expect(await screen.findByText("1 tests quarantined")).toBeInTheDocument();
-    expect(await screen.findByText(/Legacy spec quarantine/)).toBeInTheDocument();
-    const entry = screen.getByRole("spinbutton", { name: /Distinct commits/ });
-    const recovery = screen.getByRole("spinbutton", { name: /Clean main/ });
+    expect(await screen.findByText("Legacy spec quarantine no longer applies. Enroll individual tests to suppress known failures.")).toBeInTheDocument();
+    const entry = screen.getByRole("spinbutton", { name: "Distinct commits with a flaky failure before entry" });
+    const recovery = screen.getByRole("spinbutton", { name: "Clean main runs before release" });
     for (const field of [entry, recovery]) {
         fireEvent.change(field, { target: { value: "" } });
         expect(field).toHaveValue(null);
@@ -110,7 +110,7 @@ it("shows a quarantined test and requests its release", async () => {
     expect(await screen.findByText("owner")).toBeInTheDocument();
     expect(await screen.findByText(/active → quarantined/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Manage tests" }));
-    expect(screen.getByText(/Older Playwright signature/)).toBeInTheDocument();
+    expect(screen.getByText("Older Playwright signature. Enroll the current failure again.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
     await waitFor(() =>
         expect(request).toHaveBeenCalledWith(
