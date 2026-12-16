@@ -97,6 +97,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase — retired suggestionControl
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const stored = () => {

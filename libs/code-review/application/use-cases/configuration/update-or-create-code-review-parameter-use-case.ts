@@ -138,7 +138,10 @@ import {
 } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { routesForLegacyMode } from '@libs/code-review/domain/review-mode';
 import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
-import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
+import {
+    approvalPoliciesSchema,
+    type NamedApprovalPolicy,
+} from '@libs/core/infrastructure/config/types/general/approval-policies';
 import { REVIEW_SETTINGS_INHERITABLE_FIELDS } from '@libs/core/infrastructure/config/types/general/risk-assessment';
 import {
     hasRetiredSuggestionControl,
@@ -179,7 +182,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
         @Inject(LICENSE_SERVICE_TOKEN)
         private readonly licenseService: ILicenseService,
         private readonly telemetry: TelemetryService,
-        @Optional() private readonly codeManagement?: CodeManagementService,
+        private readonly codeManagement: CodeManagementService,
         // Without it no Ultra mode is saved: Ultra is in alpha.
         @Optional() private readonly ultraReviewGate?: UltraReviewGate,
     ) {}
@@ -342,6 +345,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                 });
             }
 
+            let approvalPolicies: NamedApprovalPolicy[] | undefined;
             if (configValue.approvalPolicies !== undefined) {
                 const parsed = approvalPoliciesSchema.safeParse(
                     configValue.approvalPolicies,
@@ -350,21 +354,7 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     throw new BadRequestException(
                         'Approval policies are invalid.',
                     );
-                const needsProvider = parsed.data.some(
-                    (policy) =>
-                        policy.labels?.length || policy.authorTeams?.length,
-                );
-                if (needsProvider) {
-                    const provider =
-                        await this.codeManagement?.getTypeIntegration(
-                            organizationAndTeamData,
-                        );
-                    const error = approvalPolicyProviderError(
-                        parsed.data,
-                        provider,
-                    );
-                    if (error) throw new BadRequestException(error);
-                }
+                approvalPolicies = parsed.data;
             }
 
             const codeReviewConfigs = await this.getCodeReviewConfigs(
@@ -375,6 +365,39 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
             const codeRepositories = await this.getFormattedRepositories(
                 organizationAndTeamData,
             );
+
+            if (
+                approvalPolicies?.some(
+                    (policy) =>
+                        policy.labels?.length || policy.authorTeams?.length,
+                )
+            ) {
+                // Same resolution as the approval preview: at a repository
+                // the hint picks its connection, so a team with GitHub and
+                // GitLab connected is not ambiguous there.
+                const repository =
+                    repositoryId && repositoryId !== 'global'
+                        ? {
+                              id: repositoryId,
+                              name:
+                                  codeReviewConfigs?.repositories?.find(
+                                      (repo) => repo.id === repositoryId,
+                                  )?.name ??
+                                  codeRepositories?.find(
+                                      (repo) => repo.id === repositoryId,
+                                  )?.name,
+                          }
+                        : undefined;
+                const provider = await this.codeManagement.getTypeIntegration(
+                    organizationAndTeamData,
+                    repository,
+                );
+                const error = approvalPolicyProviderError(
+                    approvalPolicies,
+                    provider,
+                );
+                if (error) throw new BadRequestException(error);
+            }
 
             if (Array.isArray(configValue?.customAgents)) {
                 const atDirectory =
