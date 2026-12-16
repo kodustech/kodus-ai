@@ -180,6 +180,17 @@ let azureWebhookPassSeq = 0;
 const azureWebhookPassInFlight = new Set<string>();
 const azureWebhookPassRerunRequested = new Set<string>();
 
+/**
+ * Azure thread states a person uses to close a finding: fixed, closed, won't
+ * fix and by design. Only active and pending threads are still open.
+ */
+const RESOLVED_THREAD_STATUSES = new Set<unknown>([
+    'fixed',
+    'closed',
+    'wontFix',
+    'byDesign',
+]);
+
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
     ICodeManagementService,
@@ -1458,9 +1469,9 @@ export class AzureReposService implements Omit<
                         body: note.content,
                         createdAt: note.publishedDate,
                         originalCommit: commitId,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: note.author?.id,
                             username: note.author?.uniqueName,
@@ -1562,9 +1573,9 @@ export class AzureReposService implements Omit<
                         commentType: note?.commentType,
                         body: note.content,
                         createdAt: note.publishedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         originalCommit: commitId,
                         author: {
                             id: note.author?.id,
@@ -2725,9 +2736,9 @@ export class AzureReposService implements Omit<
                         body: comment.content ?? '',
                         createdAt: comment.publishedDate,
                         updatedAt: comment.lastUpdatedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: comment.author?.id,
                             username: comment.author?.displayName,

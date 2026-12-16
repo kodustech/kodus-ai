@@ -20,6 +20,8 @@ import { FeatureBadge } from "/snippets/feature-badge.jsx";
 
 When a review is clean, Kody submits a review approval to your Git provider. It never merges the PR.
 
+A review is clean only when no finding Kody posted on the PR, in this review or an earlier one, is still open. A finding closes when its thread is resolved (on Azure Repos, also **Won't fix** or **By design**), or when Kody's implementation check finds the change was made. Resolve Kody's threads rather than deleting them: a deleted finding keeps automatic approval on hold.
+
 ## Enable automatic approval
 
 Open **Code review → Approval**, turn on **Automatic PR approval** and click **Save settings**. On workspaces with approval policies, approval also requires an enabled policy that matches the PR.
@@ -69,14 +71,14 @@ If an eligibility instruction fails, times out or lacks evidence, that policy ca
 
 ## Requirements that apply to every policy
 
-- The review must finish without blocking failures or unresolved findings. A failed PR-summary narrative alone does not invalidate a delivered clean review.
+- The review must finish without blocking failures, and no finding from any review of the PR may be open. A failed PR-summary narrative alone does not invalidate a delivered clean review.
 - If [risk assessment](/en/how_to_use/code_review/configs/risk) is on, risk found or an unavailable assessment blocks every policy.
 - Files listed under **Human approval** always block automatic approval, whatever the policies say.
 - The PR head and base must still match the reviewed snapshot. A newer failed or incomplete review prevents reuse of an older clean result.
 
 When risk assessment is off, the clean-review and policy requirements still apply. There is no per-policy risk bypass.
 
-Kody can reconsider a reviewed PR when a label changes or delivered line comments are resolved. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
+Kody can reconsider a reviewed PR when a label changes or delivered line comments are resolved. A clean review held only by earlier open findings is reconsidered at the next approval check after they close. PR-level findings require a new clean review. A custom-agent-only run never approves the whole PR.
 
 ## Decision comment
 
