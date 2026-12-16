@@ -79,7 +79,7 @@ import {
     formatTitleLine,
 } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
 import {
     isFileMatchingGlob,
@@ -1142,7 +1142,9 @@ export class GithubService
             await this.assertTokenIsNotConnected({
                 organizationAndTeamData: params.organizationAndTeamData,
                 integrationId: integration?.uuid,
-                tokenDigest: createHash('sha256').update(token).digest('hex'),
+                tokenDigest: createHmac('sha256', process.env.API_CRYPTO_KEY)
+                    .update(token)
+                    .digest('hex'),
                 host: normalizedHost,
             });
 
@@ -1213,8 +1215,9 @@ export class GithubService
                 );
             }
             if (
-                createHash('sha256').update(storedToken).digest('hex') ===
-                params.tokenDigest
+                createHmac('sha256', process.env.API_CRYPTO_KEY)
+                    .update(storedToken)
+                    .digest('hex') === params.tokenDigest
             ) {
                 heldByAnother = true;
                 break;
