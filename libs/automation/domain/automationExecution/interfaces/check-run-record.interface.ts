@@ -14,7 +14,8 @@ export interface CheckRunRecord {
     output?: { title: string; summary: string };
     /** Set once the platform accepted the conclusion. */
     concludedAt?: string;
-    concludedBy?: 'pipeline' | 'watchdog';
+    /** `platform`: found already concluded there, so nothing was posted. */
+    concludedBy?: 'pipeline' | 'watchdog' | 'platform';
     /** Failed watchdog attempts to post the conclusion. */
     sweepAttempts?: number;
 }

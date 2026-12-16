@@ -2,6 +2,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type {
     CreateCheckRunParams,
     FindCheckRunParams,
+    GetCheckRunParams,
     IChecksAdapter,
     UpdateCheckRunParams,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
@@ -10,7 +11,10 @@ import {
     CheckStatus,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { Injectable } from '@nestjs/common';
-import { repoCreateStatus } from '@llamaduck/forgejo-ts';
+import {
+    repoCreateStatus,
+    repoGetCombinedStatusByRef,
+} from '@llamaduck/forgejo-ts';
 import { ForgejoService } from '../forgejo.service';
 
 /**
@@ -116,6 +120,51 @@ export class ForgejoChecksService implements IChecksAdapter {
                 context: ForgejoChecksService.name,
                 error,
                 metadata: { repository: repository.name, headSha },
+            });
+            return null;
+        }
+    }
+
+    // The latest status under the Kodus context, from every PR on the commit.
+    async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
+        const { organizationAndTeamData, repository, checkRunId } = params;
+
+        const headSha = this.resolveHeadSha(params);
+        if (!headSha) {
+            return null;
+        }
+
+        try {
+            const authDetail = await this.forgejoService.getAuthDetails(
+                organizationAndTeamData,
+            );
+            if (!authDetail) {
+                return null;
+            }
+
+            const client = this.forgejoService.createForgejoClient(authDetail);
+
+            const { data } = await repoGetCombinedStatusByRef({
+                client,
+                throwOnError: true,
+                path: {
+                    owner: repository.owner,
+                    repo: repository.name,
+                    ref: headSha,
+                },
+            });
+
+            const status = data?.statuses?.find(
+                (entry) => entry.context === COMMIT_STATUS_CONTEXT,
+            );
+
+            return status?.status === statusStateMap[CheckStatus.IN_PROGRESS];
+        } catch (error) {
+            this.logger.warn({
+                message: 'Failed to read the Forgejo commit status',
+                context: ForgejoChecksService.name,
+                error,
+                metadata: { checkRunId, repository: repository.name },
             });
             return null;
         }
@@ -263,7 +312,9 @@ export class ForgejoChecksService implements IChecksAdapter {
      * Forgejo commit status IDs are numeric and not needed for updates;
      * we encode the SHA as `sha:<hash>` so updates can repost by SHA.
      */
-    private resolveHeadSha(params: UpdateCheckRunParams): string | null {
+    private resolveHeadSha(
+        params: Pick<UpdateCheckRunParams, 'checkRunId'>,
+    ): string | null {
         const { checkRunId } = params;
         if (typeof checkRunId === 'string' && checkRunId.startsWith('sha:')) {
             return checkRunId.slice(4);

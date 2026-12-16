@@ -62,6 +62,11 @@ interface CheckOutcome {
     output: { title: string; summary: string };
 }
 
+// What became of one attempt to conclude a stored check. `closed`: the
+// platform already shows a conclusion, whatever posted it, so nothing is
+// posted over it. `unknown`: the platform could not say.
+type PostResult = 'posted' | 'refused' | 'closed' | 'unknown' | 'no_check';
+
 const INTERRUPTED_OUTCOME: CheckOutcome = {
     conclusion: CheckConclusion.FAILURE,
     output: { title: 'Code Review Interrupted', summary: STALE_ERROR_MESSAGE },
@@ -252,38 +257,88 @@ export class StaleReviewWatchdogCronProvider {
 
     private async finalizeOrphanedCheck(
         execution: AutomationExecutionEntity,
-    ): Promise<'concluded' | 'refused' | 'already_concluded' | 'no_check'> {
+    ): Promise<
+        | 'concluded'
+        | 'refused'
+        | 'already_concluded'
+        | 'closed_on_platform'
+        | 'superseded'
+        | 'unknown'
+        | 'no_check'
+    > {
         const checkRun: CheckRunRecord | undefined =
             execution.dataExecution?.checkRun;
 
+        if (!checkRun?.id) {
+            return 'no_check';
+        }
+
         // The run posted its conclusion and died before its final write.
-        if (checkRun?.concludedAt) {
+        if (checkRun.concludedAt) {
             return 'already_concluded';
         }
 
         // A run that decided its conclusion before it died keeps it.
         const outcome = this.recordedOutcome(checkRun) ?? INTERRUPTED_OUTCOME;
-        const posted = await this.postConclusion(execution, outcome);
 
-        if (posted === null) {
+        // The "already running" gate lets a new review start before the
+        // reaper acts, and on the same commit it reuses this check. Left to
+        // the sweep below, which concludes it once no newer run owns it.
+        const superseded = await this.isCheckRunSuperseded(execution);
+        const result: PostResult | 'superseded' =
+            superseded === false
+                ? await this.postConclusion(execution, outcome)
+                : 'superseded';
+
+        if (result === 'no_check') {
             return 'no_check';
         }
+
+        const record: Partial<CheckRunRecord> =
+            result === 'posted'
+                ? this.concludedRecord(outcome)
+                : result === 'closed'
+                  ? this.closedRecord()
+                  : outcome;
 
         try {
             await this.automationExecutionService.mergeCheckRun(
                 execution.uuid,
-                posted ? this.concludedRecord(outcome) : outcome,
+                record,
             );
         } catch (error) {
             this.logger.warn({
                 message: 'Failed to record the conclusion of a reaped review',
                 context: StaleReviewWatchdogCronProvider.name,
                 error: error instanceof Error ? error : undefined,
-                metadata: { executionUuid: execution.uuid, posted },
+                metadata: { executionUuid: execution.uuid, result },
             });
         }
 
-        return posted ? 'concluded' : 'refused';
+        if (result === 'posted') {
+            return 'concluded';
+        }
+        return result === 'closed' ? 'closed_on_platform' : result;
+    }
+
+    // Null when it cannot be told, which the reaper treats as superseded:
+    // posting over a live review is worse than leaving it to the sweep.
+    private async isCheckRunSuperseded(
+        execution: AutomationExecutionEntity,
+    ): Promise<boolean | null> {
+        try {
+            return await this.automationExecutionService.isCheckRunSuperseded(
+                execution.uuid,
+            );
+        } catch (error) {
+            this.logger.warn({
+                message: 'Could not tell whether a newer review owns the check',
+                context: StaleReviewWatchdogCronProvider.name,
+                error: error instanceof Error ? error : undefined,
+                metadata: { executionUuid: execution.uuid },
+            });
+            return null;
+        }
     }
 
     private async concludeUnfinishedChecks(): Promise<void> {
@@ -307,7 +362,7 @@ export class StaleReviewWatchdogCronProvider {
             return;
         }
 
-        const tally = { concluded: 0, failed: 0, gaveUp: 0 };
+        const tally = { concluded: 0, alreadyClosed: 0, failed: 0, gaveUp: 0 };
 
         for (const execution of executions) {
             tally[await this.concludeUnfinishedCheck(execution)]++;
@@ -327,7 +382,7 @@ export class StaleReviewWatchdogCronProvider {
 
     private async concludeUnfinishedCheck(
         execution: AutomationExecutionEntity,
-    ): Promise<'concluded' | 'failed' | 'gaveUp'> {
+    ): Promise<'concluded' | 'alreadyClosed' | 'failed' | 'gaveUp'> {
         const dataExecution = execution.dataExecution || {};
         const checkRun: CheckRunRecord = dataExecution.checkRun;
         const recordedOutcome = this.recordedOutcome(checkRun);
@@ -348,9 +403,9 @@ export class StaleReviewWatchdogCronProvider {
         };
 
         try {
-            const posted = await this.postConclusion(execution, outcome);
+            const result = await this.postConclusion(execution, outcome);
 
-            if (posted) {
+            if (result === 'posted') {
                 await this.automationExecutionService.mergeCheckRun(
                     execution.uuid,
                     this.concludedRecord(outcome),
@@ -361,6 +416,23 @@ export class StaleReviewWatchdogCronProvider {
                     metadata,
                 });
                 return 'concluded';
+            }
+
+            // The run's own post landed but its record did not; the row's
+            // status is not what it posted (an org out of credits is posted
+            // SKIPPED and stored ERROR).
+            if (result === 'closed') {
+                await this.automationExecutionService.mergeCheckRun(
+                    execution.uuid,
+                    this.closedRecord(),
+                );
+                this.logger.log({
+                    message:
+                        'Found a review check already closed on the platform',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    metadata,
+                });
+                return 'alreadyClosed';
             }
 
             await this.automationExecutionService.mergeCheckRun(
@@ -380,7 +452,7 @@ export class StaleReviewWatchdogCronProvider {
             this.logger.warn({
                 message: 'Could not conclude a review check left open',
                 context: StaleReviewWatchdogCronProvider.name,
-                metadata: { ...metadata, missingData: posted === null },
+                metadata: { ...metadata, reason: result },
             });
             return 'failed';
         } catch (error) {
@@ -424,14 +496,18 @@ export class StaleReviewWatchdogCronProvider {
         };
     }
 
-    /**
-     * Posts the conclusion on the stored check. Null when the row lacks what
-     * the post needs; false when the platform refused it.
-     */
+    private closedRecord(): Partial<CheckRunRecord> {
+        return {
+            concludedAt: new Date().toISOString(),
+            concludedBy: 'platform',
+        };
+    }
+
+    /** Posts the conclusion on the stored check, only while it is open. */
     private async postConclusion(
         execution: AutomationExecutionEntity,
         outcome: CheckOutcome,
-    ): Promise<boolean | null> {
+    ): Promise<PostResult> {
         const dataExecution = execution.dataExecution || {};
         const checkRun: CheckRunRecord | undefined = dataExecution.checkRun;
         const platformType = dataExecution.platformType as PlatformType;
@@ -444,20 +520,32 @@ export class StaleReviewWatchdogCronProvider {
             !platformType ||
             !organizationAndTeamData
         ) {
-            return null;
+            return 'no_check';
         }
 
         const adapter = this.checksAdapterFactory.getAdapter(platformType);
+        const target = {
+            checkRunId: checkRun.id,
+            organizationAndTeamData,
+            repository: checkRun.repository,
+        };
 
         try {
-            return await adapter.updateCheckRun({
-                checkRunId: checkRun.id,
-                organizationAndTeamData,
-                repository: checkRun.repository,
+            const open = await adapter.isCheckRunOpen(target);
+            if (open === null) {
+                return 'unknown';
+            }
+            if (!open) {
+                return 'closed';
+            }
+
+            const posted = await adapter.updateCheckRun({
+                ...target,
                 status: CheckStatus.COMPLETED,
                 conclusion: outcome.conclusion,
                 output: outcome.output,
             });
+            return posted ? 'posted' : 'refused';
         } catch (error) {
             this.logger.warn({
                 message: 'Posting a review check conclusion failed',
@@ -469,7 +557,7 @@ export class StaleReviewWatchdogCronProvider {
                     platformType,
                 },
             });
-            return false;
+            return 'refused';
         }
     }
 

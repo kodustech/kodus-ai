@@ -162,6 +162,10 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         return this.automationExecutionRepository.findUnconcludedChecks(filter);
     }
 
+    isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        return this.automationExecutionRepository.isCheckRunSuperseded(uuid);
+    }
+
     mergeCheckRun(
         uuid: string,
         patch: Partial<CheckRunRecord>,

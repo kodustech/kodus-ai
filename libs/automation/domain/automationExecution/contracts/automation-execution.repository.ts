@@ -126,6 +126,9 @@ export interface IAutomationExecutionRepository {
     findUnconcludedChecks(
         filter: UnconcludedCheckFilter,
     ): Promise<AutomationExecutionEntity[]>;
+    // Whether a newer run owns this row's check (the scan above skips such
+    // rows): the stale-review reaper must not conclude it.
+    isCheckRunSuperseded(uuid: string): Promise<boolean>;
     // Merges into `dataExecution.checkRun` in one statement, so no other key
     // is rewritten. Leaves `updatedAt` alone. False when the row is missing.
     mergeCheckRun(

@@ -379,6 +379,86 @@ const MAX_ATTEMPTS = 12;
             });
         });
 
+        // The reaper's guard: the rule the scan above applies, for one row.
+        describe('isCheckRunSuperseded', () => {
+            it('is superseded while a newer run on the same PR is in progress', async () => {
+                if (!canRun) return;
+                const pr = nextPr++;
+                const stale = await seed({
+                    pullRequestNumber: pr,
+                    status: 'in_progress',
+                    createdMinutesAgo: 30,
+                    data: { checkRun: openCheck(81) },
+                });
+                await seed({
+                    pullRequestNumber: pr,
+                    status: 'in_progress',
+                    createdMinutesAgo: 8,
+                    updatedMinutesAgo: 0,
+                });
+
+                await expect(
+                    repository.isCheckRunSuperseded(stale),
+                ).resolves.toBe(true);
+            });
+
+            it('is superseded by a newer run on another PR that shares the check', async () => {
+                if (!canRun) return;
+                const shared = openCheck('sha:reaped-head');
+                const stale = await seed({
+                    status: 'in_progress',
+                    createdMinutesAgo: 30,
+                    data: { checkRun: shared },
+                });
+                await seed({
+                    status: 'success',
+                    createdMinutesAgo: 8,
+                    data: { checkRun: shared },
+                });
+
+                await expect(
+                    repository.isCheckRunSuperseded(stale),
+                ).resolves.toBe(true);
+            });
+
+            it('is not superseded by a finished newer run with a check of its own', async () => {
+                if (!canRun) return;
+                const pr = nextPr++;
+                const stale = await seed({
+                    pullRequestNumber: pr,
+                    status: 'in_progress',
+                    createdMinutesAgo: 30,
+                    data: { checkRun: openCheck(82) },
+                });
+                await seed({
+                    pullRequestNumber: pr,
+                    status: 'success',
+                    createdMinutesAgo: 8,
+                    data: { checkRun: openCheck(83) },
+                });
+
+                await expect(
+                    repository.isCheckRunSuperseded(stale),
+                ).resolves.toBe(false);
+            });
+
+            it('is not superseded with no newer run, nor for a missing row', async () => {
+                if (!canRun) return;
+                const stale = await seed({
+                    status: 'in_progress',
+                    createdMinutesAgo: 30,
+                    data: { checkRun: openCheck(84) },
+                });
+
+                await expect(
+                    repository.isCheckRunSuperseded(stale),
+                ).resolves.toBe(false);
+                await expect(
+                    repository.isCheckRunSuperseded(randomUUID()),
+                ).resolves.toBe(false);
+            });
+        });
+
         describe('mergeCheckRun', () => {
             it('merges into the stored check and leaves every other key alone', async () => {
                 if (!canRun) return;

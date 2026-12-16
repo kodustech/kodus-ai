@@ -35,6 +35,20 @@ import { createNestedConditions } from '@libs/core/infrastructure/repositories/m
 import { AutomationExecutionModel } from './schemas/automationExecution.model';
 import { TeamAutomationModel } from './schemas/teamAutomation.model';
 
+// A newer run on the same commit reuses the open GitHub check, and every
+// Forgejo run on a commit posts under the same id, from any PR on that
+// commit: that run owns the check now. A newer run still in progress on the
+// same PR may be about to. `automation_execution` is the row being judged.
+const NEWER_RUN_OWNS_CHECK = `EXISTS (
+    SELECT 1 FROM automation_execution newer
+    WHERE newer.team_automation_id = automation_execution.team_automation_id
+      AND newer."repositoryId" = automation_execution."repositoryId"
+      AND newer."createdAt" > automation_execution."createdAt"
+      AND ((newer."pullRequestNumber" = automation_execution."pullRequestNumber"
+            AND newer.status = :inProgress)
+           OR newer."dataExecution"->'checkRun'->>'id' = automation_execution."dataExecution"->'checkRun'->>'id')
+)`;
+
 // The written dataExecution, with the stored `checkRun` laid over it when
 // there is one.
 const KEEP_STORED_CHECK_RUN = `CASE WHEN "dataExecution"->'checkRun' IS NULL
@@ -207,10 +221,6 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     async findUnconcludedChecks(
         filter: UnconcludedCheckFilter,
     ): Promise<AutomationExecutionEntity[]> {
-        // A newer run on the same commit reuses the open GitHub check, and
-        // every Forgejo run on a commit posts under the same id, from any PR
-        // on that commit: that run owns the check now. A newer run still in
-        // progress on the same PR may be about to.
         const rows = await this.automationExecutionRepository
             .createQueryBuilder('automation_execution')
             .where('automation_execution.createdAt >= :createdAfter', {
@@ -237,23 +247,26 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 `COALESCE(("automation_execution"."dataExecution"->'checkRun'->>'sweepAttempts')::int, 0) < :maxAttempts`,
                 { maxAttempts: filter.maxAttempts },
             )
-            .andWhere(
-                `NOT EXISTS (
-                    SELECT 1 FROM automation_execution newer
-                    WHERE newer.team_automation_id = automation_execution.team_automation_id
-                      AND newer."repositoryId" = automation_execution."repositoryId"
-                      AND newer."createdAt" > automation_execution."createdAt"
-                      AND ((newer."pullRequestNumber" = automation_execution."pullRequestNumber"
-                            AND newer.status = :inProgress)
-                           OR newer."dataExecution"->'checkRun'->>'id' = automation_execution."dataExecution"->'checkRun'->>'id')
-                )`,
-                { inProgress: AutomationStatus.IN_PROGRESS },
-            )
+            .andWhere(`NOT ${NEWER_RUN_OWNS_CHECK}`, {
+                inProgress: AutomationStatus.IN_PROGRESS,
+            })
             .orderBy('automation_execution.createdAt', 'ASC')
             .limit(filter.limit)
             .getMany();
 
         return mapSimpleModelsToEntities(rows, AutomationExecutionEntity);
+    }
+
+    async isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        const count = await this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where('automation_execution.uuid = :uuid', { uuid })
+            .andWhere(NEWER_RUN_OWNS_CHECK, {
+                inProgress: AutomationStatus.IN_PROGRESS,
+            })
+            .getCount();
+
+        return count > 0;
     }
 
     async mergeCheckRun(
