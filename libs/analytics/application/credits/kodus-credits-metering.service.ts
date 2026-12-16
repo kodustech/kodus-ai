@@ -263,7 +263,9 @@ export class KodusCreditsMeteringService {
                         failed: summary.failed,
                     },
                 });
-                // Replay the same window after partial writes or a lost index.
+                // Keep this window for retry, but settle already journaled
+                // charges. The pending read verifies index readiness again.
+                await this.debitPending(organizationId, summary);
                 return summary;
             }
         }

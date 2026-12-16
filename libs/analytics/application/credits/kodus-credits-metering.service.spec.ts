@@ -336,6 +336,25 @@ describe('sweepOrganization — journaling', () => {
         expect(retried.debited).toBe(1);
     });
 
+    it('settles already journaled charges once while a persistent write failure holds the cursor', async () => {
+        const { service, chargeModel, sweepState, debit, charges } = harness({
+            spans: [span('broken')],
+            charges: [{
+                spanId: 'prior', organizationId: 'org-1', teamId: 'team-1',
+                modelId: 'kodus:model', amountUsd: 0.01,
+                status: 'pending', spanAt: minutesAgo(30),
+            }],
+        });
+        chargeModel.bulkWrite.mockRejectedValue(new Error('write refused'));
+        const first = await service.sweepOrganization('org-1', NOW);
+        const second = await service.sweepOrganization('org-1', NOW);
+        expect([first.failed, second.failed]).toEqual([1, 1]);
+        expect([first.debited, second.debited]).toEqual([1, 0]);
+        expect(charges[0].status).toBe('debited');
+        expect(debit).toHaveBeenCalledTimes(1);
+        expect(sweepState.cursor).toBeUndefined();
+    });
+
     it('on a capped read the cursor stops at the last span seen (no gap)', async () => {
         const spans = Array.from({ length: SWEEP_SPAN_CAP }, (_, i) =>
             span(`s${i}`, { at: minutesAgo(60 - (i % 50)) }),
