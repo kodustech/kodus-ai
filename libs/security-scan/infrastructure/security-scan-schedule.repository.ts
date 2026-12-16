@@ -18,6 +18,7 @@ export type SecurityScanScheduleSettings = Pick<
     | 'modelId'
     | 'teamId'
     | 'contextProfile'
+    | 'customInstructions'
     | 'analyses'
     | 'includeLinkedRepositories'
 > & {
@@ -119,6 +120,9 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             ...(settings.analyses && {
                                 analyses: settings.analyses,
                             }),
+                            ...(settings.customInstructions && {
+                                customInstructions: settings.customInstructions,
+                            }),
                             ...(settings.contextProfile !== undefined && {
                                 contextProfile: settings.contextProfile,
                             }),
@@ -150,6 +154,9 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             : { $setOnInsert: { enabled: true } }),
                         // Back to the Deep scan routing when no model is picked.
                         $unset: {
+                            ...(settings.customInstructions === '' && {
+                                customInstructions: '',
+                            }),
                             ...(!settings.modelId && { modelId: '' }),
                             // An explicit legacy profile replaces a previous multi-analysis selection.
                             ...(!settings.analyses &&
@@ -297,6 +304,9 @@ function toSchedule(doc: any): SecurityScanSchedule {
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
         ...(doc.analyses?.length && { analyses: doc.analyses }),
+        ...(doc.customInstructions && {
+            customInstructions: doc.customInstructions,
+        }),
         ...(doc.contextProfile && { contextProfile: doc.contextProfile }),
         ...(doc.includeLinkedRepositories && {
             includeLinkedRepositories: true,

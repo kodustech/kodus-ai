@@ -180,6 +180,10 @@ export interface SecurityScanRecord {
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    instructionReview?:
+        | { summary: string; limitations: string }
+        | { skipped: 'budget' | 'unavailable' };
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
     applicationReport?: import('../domain/application-report').ApplicationReport;

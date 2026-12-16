@@ -97,7 +97,12 @@ export function estimateScan(
         request(300, 300),
         request(2048, 4096),
     );
-    if (!tree.length) return { inventory };
+    const instructions = range(
+        request(1800, 768),
+        request(400, 250),
+        request(6000, 4096),
+    );
+    if (!tree.length) return { inventory, instructions };
     const blobs = new Map<string, string>();
     const sources = new Map<string, number | undefined>();
     for (const item of tree) {
@@ -173,5 +178,10 @@ export function estimateScan(
             ...range(scenario('typical'), scenario('low'), scenario('high')),
         };
     }
-    return { inventory, full: code(false), incremental: code(true) };
+    return {
+        inventory,
+        instructions,
+        full: code(false),
+        incremental: code(true),
+    };
 }

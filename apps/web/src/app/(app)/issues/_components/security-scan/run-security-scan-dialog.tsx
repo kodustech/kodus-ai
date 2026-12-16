@@ -47,6 +47,7 @@ import {
     ContextOptions,
     useAnalysisSelection,
 } from "../../../deep-scan/_components/application-context";
+import { CustomInstructions } from "../../../deep-scan/_components/custom-instructions";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { ScanCost } from "../../../deep-scan/_components/scan-cost";
@@ -140,6 +141,7 @@ const RunSecurityScanDialog = ({
     // Both optional: left empty, the scan covers the whole repository.
     const [maxUsd, setMaxUsd] = useState("");
     const [maxTokens, setMaxTokens] = useState("");
+    const [customInstructions, setCustomInstructions] = useState("");
     const [apiError, setApiError] = useState<string>();
     const [submitting, setSubmitting] = useState(false);
 
@@ -194,6 +196,9 @@ const RunSecurityScanDialog = ({
 
         try {
             await startSecurityScan({
+                ...(customInstructions.trim() && {
+                    customInstructions: customInstructions.trim(),
+                }),
                 teamId,
                 repositoryId,
                 analyses: choice.analyses,
@@ -280,6 +285,7 @@ const RunSecurityScanDialog = ({
                                 className="w-full"
                                 onChange={(v) => {
                                     setRepositoryId(v);
+                                    setCustomInstructions("");
                                     choice.setEnvironment("");
                                     setApiError(undefined);
                                 }}
@@ -464,6 +470,11 @@ const RunSecurityScanDialog = ({
                             </FormControl.Root>
                         )}
                     </div>
+                    <CustomInstructions
+                        value={customInstructions}
+                        onChange={setCustomInstructions}
+                        disabled={submitting}
+                    />
                     {apiError && (
                         <Alert variant="danger">
                             <XCircleIcon />
@@ -479,6 +490,7 @@ const RunSecurityScanDialog = ({
                     scope={
                         repositoryId && teamId && choice.valid
                             ? {
+                                  customInstructions: customInstructions.trim(),
                                   repositoryId,
                                   teamId,
                                   mode: choice.code ? mode : "incremental",

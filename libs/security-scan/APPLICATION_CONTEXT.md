@@ -4,6 +4,12 @@ Select one or more analyses for a run or a repository’s schedule. All selectio
 
 Starts and schedule saves accept a nonempty, unique `analyses` array drawn from `code`, `supply`, `infrastructure` and `cloud`. A cloud selection requires one to three comma-separated connection IDs or one legacy AWS environment name in `contextProfile`. Each repository has one schedule with a shared cadence for the selected analyses. Legacy runs without `analyses` include code and retain the inventory implied by their profile. Open a report in Overview or the corresponding analysis view to see coverage and revisions.
 
+## Custom instructions
+
+Add optional free text (up to 2,000 characters) to a run or schedule. A schedule copies its current text into each new run. To clear it, save an empty field. API clients can omit `customInstructions` to keep the existing schedule text. Leave out secrets and customer data. Schedule readers can see the text, and report readers with issue access can see the saved text and summary when the evidence is visible.
+
+The final report uses one additional model request within the same limit. It receives the topic, the first eight recorded finding titles, severities and locations at most, and the selected inventory samples and counts. The summary and its limitations appear in Overview and history. If the model fails or the budget runs out, the original results remain available. Instructions do not change what gets scanned, trace data across services or test signed-in sessions.
+
 ## Coverage
 
 - npm package-lock v2/v3 and pnpm lockfiles with importers and snapshots. The graph includes development dependencies. Peer contexts and workspace importers are collapsed, and unresolved links can leave the inventory incomplete. The SBOM represents lockfile evidence, not installed or deployed packages.

@@ -16,6 +16,7 @@ type Scope = {
     modelId?: string;
     contextProfile: string;
     linked: boolean;
+    customInstructions?: string;
 };
 
 const sorted = (values: string[]) => [...values].sort().join(",");
@@ -41,6 +42,9 @@ export function estimateCost(history: SecurityScan[], scope: Scope) {
             s.repository.id === scope.repositoryId &&
             (s.mode ?? "incremental") === scope.mode &&
             s.modelId === scope.modelId &&
+            (s.customInstructions ?? "") ===
+                (scope.customInstructions?.trim() ?? "") &&
+            !(s.instructionReview && "skipped" in s.instructionReview) &&
             !!s.includeLinkedRepositories === scope.linked &&
             sorted((s.contextProfile ?? "").split(",")) ===
                 sorted(scope.contextProfile.split(",")) &&
@@ -82,7 +86,12 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
     const inventory = scope.analyses.some((a) => a !== "code");
     const plan = code ? quote[scope.mode] : undefined;
     if (code && !plan) return;
+    const extra = scope.customInstructions?.trim()
+        ? quote.instructions
+        : undefined;
+    if (scope.customInstructions?.trim() && !extra) return;
     const parts = [
+        ...(extra ? [extra] : []),
         ...(plan ? [plan] : []),
         ...(inventory ? [quote.inventory] : []),
     ];
@@ -95,6 +104,7 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
                 plan.files.toLocaleString("en-US") +
                     (plan.files === 1 ? " file" : " files"),
             inventory && "Inventory review",
+            extra && "Custom report",
             plan?.unknownSizes ? "Some sizes assumed" : undefined,
         ]
             .filter(Boolean)

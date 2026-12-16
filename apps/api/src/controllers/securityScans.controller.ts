@@ -130,6 +130,16 @@ export class StartSecurityScanDto {
     @ArrayUnique()
     @IsIn(ANALYSES, { each: true })
     analyses?: Analysis[];
+
+    @ApiPropertyOptional({
+        description: 'Optional guidance for the final scan report.',
+    })
+    @IsOptional()
+    @IsString()
+    @Matches(/^[\s\S]{0,2000}$/, {
+        message: 'Custom instructions must fit within 2,000 characters.',
+    })
+    customInstructions?: string;
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -191,6 +201,16 @@ export class SaveSecurityScanScheduleDto {
     @ArrayUnique()
     @IsIn(ANALYSES, { each: true })
     analyses?: Analysis[];
+
+    @ApiPropertyOptional({
+        description: 'Optional guidance for the final scan report.',
+    })
+    @IsOptional()
+    @IsString()
+    @Matches(/^[\s\S]{0,2000}$/, {
+        message: 'Custom instructions must fit within 2,000 characters.',
+    })
+    customInstructions?: string;
 
     @ApiPropertyOptional({
         description:
@@ -398,6 +418,9 @@ export class SecurityScansController {
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
             analyses: body.analyses,
+            ...(body.customInstructions != null && {
+                customInstructions: body.customInstructions,
+            }),
         });
     }
 
@@ -470,6 +493,9 @@ export class SecurityScansController {
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
             analyses: body.analyses,
+            ...(body.customInstructions != null && {
+                customInstructions: body.customInstructions,
+            }),
             enabled: body.enabled,
             requestedBy: {
                 userId: this.request.user?.uuid,

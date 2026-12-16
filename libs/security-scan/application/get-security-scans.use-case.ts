@@ -86,7 +86,15 @@ export class GetSecurityScansUseCase {
             scope,
             Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 100) : 20,
         );
-        if (!records.some((r) => r.contractReport || r.applicationReport))
+        if (
+            !records.some(
+                (r) =>
+                    r.contractReport ||
+                    r.applicationReport ||
+                    r.customInstructions ||
+                    r.instructionReview,
+            )
+        )
             return records;
         const issues = await this.repositoryScope(
             organizationId,
@@ -116,7 +124,13 @@ export class GetSecurityScansUseCase {
         ) {
             throw new NotFoundException('Security scan not found.');
         }
-        if (!scan.contractReport && !scan.applicationReport) return scan;
+        if (
+            !scan.contractReport &&
+            !scan.applicationReport &&
+            !scan.instructionReview &&
+            !scan.customInstructions
+        )
+            return scan;
         const issues = await this.repositoryScope(
             organizationId,
             issueRepositoryIds ?? undefined,
@@ -139,6 +153,22 @@ export class GetSecurityScansUseCase {
             .map((allowed) => new Set(allowed.map(keyOf)));
         const visible = (repo: ScanRepositoryKey) =>
             allowedSets.every((allowed) => allowed.has(keyOf(repo)));
+        // List results omit the inventory sources. Never show derived text if
+        // the reader cannot see the underlying repositories and issues.
+        if (
+            !visible(scan.repository) ||
+            ((scan.includeLinkedRepositories ||
+                (scan.contextProfile &&
+                    scan.contextProfile !== 'repository')) &&
+                allowedSets.length)
+        ) {
+            const {
+                customInstructions: _instructions,
+                instructionReview: _review,
+                ...rest
+            } = scan;
+            scan = rest;
+        }
         if (
             scan.applicationReport &&
             (!visible(scan.repository) ||
@@ -148,7 +178,11 @@ export class GetSecurityScansUseCase {
                 (scan.contextProfile !== 'repository' &&
                     (scope !== undefined || issues !== undefined)))
         ) {
-            const { applicationReport: _hidden, ...rest } = scan;
+            const {
+                applicationReport: _hidden,
+                instructionReview: _review,
+                ...rest
+            } = scan;
             scan = rest;
         }
         if (!report) return scan;

@@ -5,7 +5,12 @@ import {
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
-import { SecurityScansController } from '../securityScans.controller';
+import { validateSync } from 'class-validator';
+import {
+    SecurityScansController,
+    StartSecurityScanDto,
+    SaveSecurityScanScheduleDto,
+} from '../securityScans.controller';
 import { SecurityScanSchedulesUseCase } from '@libs/security-scan/application/security-scan-schedules.use-case';
 
 describe('SecurityScansController.start', () => {
@@ -264,5 +269,19 @@ it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
             }),
         );
         expect(repositoryKeyOf).not.toHaveBeenCalled();
+    },
+);
+
+it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
+    'validates free text for %p',
+    (Dto) => {
+        const errors = (customInstructions: unknown) =>
+            validateSync(
+                Object.assign(new Dto(), { customInstructions }),
+            ).filter((e) => e.property === 'customInstructions');
+        expect(errors('a'.repeat(2000))).toHaveLength(0);
+        expect(errors('a'.repeat(2001))).toHaveLength(1);
+        expect(errors('😀'.repeat(1001))).toHaveLength(1);
+        expect(errors(['a'])).toHaveLength(1);
     },
 );

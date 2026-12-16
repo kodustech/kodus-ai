@@ -63,6 +63,7 @@ import {
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
 import { ContextOptions, useAnalysisSelection } from "./application-context";
+import { CustomInstructions } from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
@@ -434,6 +435,9 @@ const Composer = ({
     onCancel: () => void;
     onSaved: () => Promise<void>;
 }) => {
+    const [customInstructions, setCustomInstructions] = useState(
+        schedule?.customInstructions ?? "",
+    );
     const [repositoryId, setRepositoryId] = useState(
         schedule?.repository.id ?? "",
     );
@@ -500,6 +504,7 @@ const Composer = ({
         try {
             await saveSecurityScanSchedule({
                 teamId: owner,
+                customInstructions: customInstructions.trim(),
                 repositoryId,
                 cadence,
                 analyses: choice.analyses,
@@ -552,6 +557,7 @@ const Composer = ({
                     onChange={(v) => {
                         choice.setEnvironment("");
                         setRepositoryId(v);
+                        setCustomInstructions("");
                     }}>
                     {repositories.map((repo) => (
                         <SelectItem key={repo.id} value={String(repo.id)}>
@@ -602,6 +608,11 @@ const Composer = ({
                 />
             )}
 
+            <CustomInstructions
+                value={customInstructions}
+                onChange={setCustomInstructions}
+                disabled={saving}
+            />
             <div className={line}>
                 <span>Stop each run at</span>
                 <span

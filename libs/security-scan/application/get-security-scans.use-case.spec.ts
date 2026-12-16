@@ -232,3 +232,23 @@ it('withholds cloud evidence even when both restricted grants include the reposi
         (await useCase.get('org', id, undefined, null)).applicationReport,
     ).toEqual(applicationReport);
 });
+
+it('protects instructions and derived text on both list and detail without issue access', async () => {
+    const { useCase, scans } = setup();
+    const record = {
+        organizationId: 'org',
+        repository,
+        customInstructions: 'Topic',
+        instructionReview: { summary: 'Summary', limitations: 'Limited' },
+    };
+    scans.findRecent.mockResolvedValue([record] as never);
+    scans.findById.mockResolvedValue(record);
+    expect(await useCase.list('org', undefined, 20, null)).toEqual([record]);
+    expect(await useCase.list('org', undefined)).toEqual([
+        { organizationId: 'org', repository },
+    ]);
+    expect(await useCase.get('org', id, undefined)).toEqual({
+        organizationId: 'org',
+        repository,
+    });
+});

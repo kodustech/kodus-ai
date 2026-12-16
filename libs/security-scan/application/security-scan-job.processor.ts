@@ -1,5 +1,6 @@
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
+import { reviewInstructions, reportSampleSize } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
@@ -417,8 +418,16 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             if (!(await analyze(report, model, meter)))
                 return { stoppedByBudget: true };
             signal?.throwIfAborted();
+            const instructionReview = await reviewInstructions({
+                scan,
+                slot: model.slot,
+                meter,
+                report,
+                signal,
+            });
             await this.ownedUpdate(scan, jobId, {
                 status: SecurityScanStatus.COMPLETED,
+                ...(instructionReview && { instructionReview }),
                 finishedAt: new Date().toISOString(),
                 spend: meter.committedSpend(),
             });
@@ -648,6 +657,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // Whether this slice made (or grew) the plan: progress of its own.
         let planned = false;
         // Fingerprints already in the scan's reported list.
+        const reportSample = (scan.reported ?? []).slice(0, reportSampleSize);
         const onRecord = new Set(
             (scan.reported ?? [])
                 .map((r) => r.fingerprint)
@@ -838,6 +848,19 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         ],
                     };
                 }
+                const reported = [
+                    ...findings.map((f) =>
+                        toReported(f, fingerprintOf(scan, f)),
+                    ),
+                    // Seen by this scan as much as what it stored: a scan
+                    // that carries on this one's plan holds them too,
+                    // instead of resolving them in an area it inherits.
+                    ...(sighted ?? []).filter((s) => {
+                        if (onRecord.has(s.fingerprint!)) return false;
+                        onRecord.add(s.fingerprint!);
+                        return true;
+                    }),
+                ];
                 const recorded = await this.scans.recordUnit(
                     scan.uuid,
                     progress,
@@ -846,19 +869,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         outcome: counts,
                         ...(liveCoverage && { coverage: liveCoverage }),
                     },
-                    [
-                        ...findings.map((f) =>
-                            toReported(f, fingerprintOf(scan, f)),
-                        ),
-                        // Seen by this scan as much as what it stored: a scan
-                        // that carries on this one's plan holds them too,
-                        // instead of resolving them in an area it inherits.
-                        ...(sighted ?? []).filter((s) => {
-                            if (onRecord.has(s.fingerprint!)) return false;
-                            onRecord.add(s.fingerprint!);
-                            return true;
-                        }),
-                    ],
+                    reported,
                     jobId,
                 );
                 // Cancelled, or lost to another job, since the unit began.
@@ -867,6 +878,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         `Security scan ${scan.uuid} is no longer run by job ${jobId}`,
                     );
                 }
+                if (scan.customInstructions)
+                    reportSample.push(
+                        ...reported.slice(
+                            0,
+                            reportSampleSize - reportSample.length,
+                        ),
+                    );
             },
         });
 
@@ -1064,7 +1082,18 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             .clearIssuesCache(scan.organizationId)
             .catch(() => undefined);
 
+        const instructionReview = result.stoppedByBudget
+            ? undefined
+            : await reviewInstructions({
+                  scan,
+                  slot: model.slot,
+                  meter: foldingMeter,
+                  report: applicationReport ?? scan.applicationReport,
+                  findings: reportSample,
+                  signal,
+              });
         await this.ownedUpdate(scan, jobId, {
+            ...(instructionReview && { instructionReview }),
             status: result.stoppedByBudget
                 ? SecurityScanStatus.STOPPED_BY_BUDGET
                 : SecurityScanStatus.COMPLETED,

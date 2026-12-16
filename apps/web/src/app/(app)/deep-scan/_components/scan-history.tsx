@@ -31,6 +31,7 @@ import {
     SCAN_STATUS_LABEL,
 } from "../../issues/_components/security-scan/format";
 import { CancelScanButton } from "./cancel-scan-button";
+import { InstructionReview } from "./instruction-review";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     queued: <CircleDashedIcon className="text-info" />,
@@ -126,5 +127,6 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
             </span>
             <CancelScanButton scan={scan} size="xs" />
         </span>
+        <InstructionReview scan={scan} />
     </li>
 );

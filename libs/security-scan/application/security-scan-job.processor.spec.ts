@@ -225,6 +225,44 @@ describe('SecurityScanJobProcessor', () => {
         );
         scans.findById.mockImplementation(async () => record);
     }
+    it('adds a single optional report to an inventory run without changing inventory', async () => {
+        const { processor, scans } = setup(
+            {},
+            scanRecord({
+                analyses: ['supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+                customInstructions: 'Explain the release policy',
+            }),
+        );
+        await trackRecord(scans);
+        const review = { supply: 'No matching files.' };
+        const instructionReview = {
+            summary: 'No release records.',
+            limitations: 'No deployment evidence.',
+        };
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValueOnce(review as never)
+            .mockResolvedValueOnce(instructionReview as never);
+        try {
+            await processor.process('job-1');
+            expect(run).toHaveBeenCalledTimes(2);
+            expect(run.mock.calls[0][0].user).not.toContain(
+                'Explain the release policy',
+            );
+            expect(run.mock.calls[1][0].user).toContain(
+                'Explain the release policy',
+            );
+            expect(await scans.findById()).toMatchObject({
+                status: SecurityScanStatus.COMPLETED,
+                applicationReport: { review },
+                instructionReview,
+            });
+        } finally {
+            run.mockRestore();
+        }
+    });
     it.each(['supply', 'infrastructure'])(
         'reviews %s with the configured model without issue reconciliation',
         async (analysis) => {
@@ -2088,4 +2126,50 @@ describe('the reserve for folding duplicates at the end of a scan', () => {
         );
         expect(lastUpdate(scans).outcome.consolidated).toBe(1);
     });
+});
+
+it('keeps the base results if the optional summary fails and excludes raw descriptions', async () => {
+    const { processor, scans } = setup(
+        { result: finishedResult() },
+        scanRecord({
+            customInstructions: 'Summarize',
+            reported: [{ ...finding, description: 'Private description' }],
+        }),
+    );
+    const run = jest
+        .spyOn(LLM, 'run')
+        .mockRejectedValue(new Error('model unavailable'));
+    try {
+        await processor.process('job-1');
+        expect(lastUpdate(scans)).toMatchObject({
+            status: SecurityScanStatus.COMPLETED,
+            instructionReview: { skipped: 'unavailable' },
+        });
+        const call = run.mock.calls.find(
+            ([req]) => req.runName === 'deep-scan.instruction-review',
+        );
+        expect(call?.[0].user).toContain(finding.title);
+        expect(call?.[0].user).not.toContain('Private description');
+    } finally {
+        run.mockRestore();
+    }
+});
+
+it('avoids custom report calls after a budget stop', async () => {
+    const { processor, scans } = setup(
+        { result: finishedResult({ stoppedByBudget: true }) },
+        scanRecord({ customInstructions: 'Summarize' }),
+    );
+    const run = jest
+        .spyOn(LLM, 'run')
+        .mockRejectedValue(new Error('Unexpected request'));
+    try {
+        await processor.process('job-1');
+        expect(lastUpdate(scans).status).toBe(
+            SecurityScanStatus.STOPPED_BY_BUDGET,
+        );
+        expect(run).not.toHaveBeenCalled();
+    } finally {
+        run.mockRestore();
+    }
 });

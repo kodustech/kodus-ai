@@ -2,7 +2,7 @@
 import type { SecurityScan } from "@services/security-scans/types";
 import { render, screen } from "@testing-library/react";
 
-import { estimateCost, ScanCost } from "./scan-cost";
+import { estimateCost, fileEstimate, ScanCost } from "./scan-cost";
 
 const scope: Parameters<typeof estimateCost>[1] = {
     teamId: "t",
@@ -137,4 +137,30 @@ it("adds the inventory range once and warns when only the high scenario exceeds 
     );
     expect(screen.getByText("500–2K tokens")).toBeTruthy();
     expect(screen.getByText("May exceed limit of 1.5K tokens")).toBeTruthy();
+});
+
+it("charges one extra report only for nonblank instructions", () => {
+    const quote = {
+        inventory: { tokens: 100, usd: 1 },
+        instructions: { tokens: 30, usd: 2 },
+    };
+    const inventory = {
+        ...scope,
+        analyses: ["supply", "cloud"] as SecurityScan["analyses"] & string[],
+    };
+    expect(
+        fileEstimate(quote, { ...inventory, customInstructions: " " })?.tokens,
+    ).toBe(100);
+    expect(
+        fileEstimate(quote, {
+            ...inventory,
+            customInstructions: "Focus on storage",
+        }),
+    ).toMatchObject({ tokens: 130, usd: 3 });
+    expect(
+        estimateCost([scan(1)], {
+            ...scope,
+            customInstructions: "Focus on storage",
+        }),
+    ).toBeUndefined();
 });

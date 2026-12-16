@@ -85,6 +85,7 @@ export interface StartSecurityScanInput {
     /** The schedule starting it, when one does. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
 }
@@ -305,6 +306,9 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.customInstructions?.trim() && {
+                    customInstructions: input.customInstructions.trim(),
+                }),
                 ...(contextProfile && { contextProfile }),
                 ...(input.analyses && { analyses: input.analyses }),
                 ...(input.includeLinkedRepositories && {

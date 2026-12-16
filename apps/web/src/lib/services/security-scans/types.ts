@@ -90,6 +90,10 @@ export type SecurityScan = {
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    instructionReview?:
+        | { summary: string; limitations: string }
+        | { skipped: "budget" | "unavailable" };
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
     applicationReport?: {
@@ -152,6 +156,7 @@ export type StartSecurityScanPayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
 } & SecurityScanBudget;
@@ -167,6 +172,7 @@ export type SecurityScanSchedule = {
     mode: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
     enabled: boolean;
@@ -183,6 +189,7 @@ export type SaveScanSchedulePayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
     enabled?: boolean;
@@ -195,6 +202,7 @@ export type ScanUsage = { tokens: number; usd?: number };
 type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
 export type ScanEstimate = {
     inventory: UsageEstimate;
+    instructions?: UsageEstimate;
 } & Partial<
     Record<
         SecurityScanMode,

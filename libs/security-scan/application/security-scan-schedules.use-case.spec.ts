@@ -98,13 +98,18 @@ describe('SecurityScanSchedulesUseCase', () => {
         const { useCase, schedules, start } = setup();
         const createdBy = { userId: 'owner' };
         schedules.findDue.mockResolvedValue([
-            schedule({ includeLinkedRepositories: true, createdBy }),
+            schedule({
+                includeLinkedRepositories: true,
+                createdBy,
+                customInstructions: 'Summarize orders',
+            }),
         ]);
         expect(await useCase.runDue(now)).toBe(1);
         expect(start.execute).toHaveBeenCalledWith(
             expect.objectContaining({
                 includeLinkedRepositories: true,
                 requestedBy: createdBy,
+                customInstructions: 'Summarize orders',
             }),
         );
     });
