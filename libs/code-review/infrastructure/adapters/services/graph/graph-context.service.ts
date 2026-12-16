@@ -233,6 +233,14 @@ export class GraphContextService {
         try {
             await this.cli.install(sandbox);
 
+            // Drop any graph.json from a previous run before parsing: if the
+            // parse below fails, readGraphJson must not pick up the stale
+            // graph and rank files against it as if it were current.
+            await sandbox.run(
+                `cd ${sandbox.repoDir} && rm -f ${shSingleQuote(GRAPH_PATH)}`,
+                { timeoutMs: 5_000 },
+            );
+
             // File ranking (computeFileScores) reads graph.json for the
             // changed files. `context` writes only context.xml, so parse the
             // changed files here as best effort; a missing JSON falls back to

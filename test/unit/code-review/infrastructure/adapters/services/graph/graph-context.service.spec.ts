@@ -456,13 +456,53 @@ describe('GraphContextService', () => {
             const allRunCalls = mockSandbox.run.mock.calls.map(
                 (call) => call[0] as string,
             );
-            expect(
-                allRunCalls.some(
-                    (cmd) =>
-                        cmd.includes('parse --files') &&
-                        cmd.includes('.kodus-graph/graph.json'),
-                ),
-            ).toBe(true);
+            expect(allRunCalls).toContain(
+                [
+                    'export PATH="$HOME/.bun/bin:$PATH" 2>/dev/null || true',
+                    'cd /home/user/repo',
+                    `mkdir -p '.kodus-graph'`,
+                    `kodus-graph parse --files 'src/handler.ts' --repo-dir '.' --out '.kodus-graph/graph.json'`,
+                ].join(' && '),
+            );
+        });
+
+        it('removes a pre-existing graph.json so a failed parse cannot yield the old graph', async () => {
+            let graphExists = true;
+            mockSandbox.readFile.mockImplementation(async (path: string) => {
+                if (String(path).endsWith('.kodus-graph/graph.json')) {
+                    if (!graphExists) throw new Error('File not found');
+                    return graphJson;
+                }
+                return promptContent;
+            });
+            mockSandbox.run.mockImplementation(async (cmd: any) => {
+                const command = Array.isArray(cmd)
+                    ? cmd.join(' ')
+                    : String(cmd);
+                if (
+                    command.includes('rm -f') &&
+                    command.includes('.kodus-graph/graph.json')
+                ) {
+                    graphExists = false;
+                }
+                if (command.includes('kodus-graph parse --files')) {
+                    return { stdout: '', stderr: 'parse error', exitCode: 1 };
+                }
+                return { stdout: '', stderr: '', exitCode: 0 };
+            });
+            const changedFiles = createChangedFiles(['src/handler.ts'], {
+                withPatch: true,
+            });
+
+            const prompt = await service.generateContextLegacy(
+                mockSandbox,
+                changedFiles,
+            );
+
+            expect(prompt).toBe(promptContent);
+            await expect(
+                service.readGraphJson(mockSandbox),
+            ).resolves.toBeNull();
         });
     });
 
@@ -550,8 +590,8 @@ describe('GraphContextService', () => {
 
             expect(mockSandbox.run).toHaveBeenCalled();
             expect(mockSandbox.readFile).toHaveBeenCalledWith(
-                expect.stringContaining('graph.json'),
-                expect.any(Object),
+                '/home/user/repo/.kodus-graph/graph.json',
+                { timeoutMs: 10_000 },
             );
 
             expect(result).toEqual({
