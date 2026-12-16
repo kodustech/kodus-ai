@@ -62,14 +62,17 @@ export class BuildUsageSummaryUseCase {
     ): Promise<UsageSummaryReportContract> {
         const [totals, byModel] = await Promise.all([
             this.tokenUsageService.getSummary(query),
-            this.tokenUsageService.getSummaryByModel(query),
+            this.tokenUsageService.getSummaryByModel({
+                ...query,
+                splitCredentials: query.byok,
+            }),
         ]);
 
         const enrichedRows = mergePricedRows(
             await Promise.all(
                 byModel.map((row) => this.enrich(row, overrides)),
             ),
-            await this.legacyModels(query, byModel, routes),
+            routes,
         ).sort((a, b) => a.model.localeCompare(b.model));
 
         const totalCost = enrichedRows.reduce<CostBreakdown>(
@@ -116,32 +119,6 @@ export class BuildUsageSummaryUseCase {
         return report;
     }
 
-    private async legacyModels(
-        query: TokenUsageQueryContract,
-        rows: BaseUsageContract[],
-        routes?: LegacyRoutes,
-    ) {
-        // Only merged rows display a split. Avoid another index scan for the common case.
-        if (!routes?.gatewayIds.length) return new Set<string>();
-        const old = new Set(
-            rows
-                .filter(
-                    (r) =>
-                        !r.kodusCost &&
-                        r.model?.startsWith(
-                            'fireworks/accounts/fireworks/models/',
-                        ),
-                )
-                .map((r) => r.model),
-        );
-        if (!rows.some((r) => r.kodusCost && old.has(r.model)))
-            return new Set<string>();
-        return legacyKodusModels(
-            routes,
-            await this.tokenUsageService.getModelCredentialPairs(query),
-        );
-    }
-
     private overviewCacheKey(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
@@ -151,7 +128,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview:legacy-split-rates',
+            'usage:overview:credential-split',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -170,13 +147,16 @@ export class BuildUsageSummaryUseCase {
         overrides?: ManualPricingOverrides,
         routes?: LegacyRoutes,
     ): Promise<UsageOverviewReportContract> {
-        const overview = await this.tokenUsageService.getUsageOverview(query);
+        const overview = await this.tokenUsageService.getUsageOverview({
+            ...query,
+            splitCredentials: query.byok,
+        });
 
         const enrichedRows = mergePricedRows(
             await Promise.all(
                 overview.byModel.map((row) => this.enrich(row, overrides)),
             ),
-            await this.legacyModels(query, overview.byModel, routes),
+            routes,
         ).sort((a, b) => a.model.localeCompare(b.model));
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
@@ -272,10 +252,28 @@ function addCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
 // exactly one match and the Costs page does not drop either charge.
 function mergePricedRows(
     rows: EnrichedModelUsage[],
-    legacy: ReadonlySet<string>,
+    routes?: LegacyRoutes,
 ): EnrichedModelUsage[] {
     const merged = new Map<string, EnrichedModelUsage>();
-    for (const row of rows) {
+    const gateway = new Set(routes?.gatewayIds);
+    const legacy = routes ? legacyKodusModels(routes, []) : new Set<string>();
+    const own = new Map<string, number>();
+    const rates = new Map<
+        string,
+        Map<string, NonNullable<EnrichedModelUsage['kodusRates']>[number]>
+    >();
+    for (const { credentialId, ...row } of rows) {
+        const isLegacy =
+            row.model.startsWith('fireworks/accounts/fireworks/models/') &&
+            (credentialId ? gateway.has(credentialId) : legacy.has(row.model));
+        if (!row.kodusCost && !isLegacy)
+            own.set(row.model, (own.get(row.model) ?? 0) + row.cost.total);
+        if (row.kodusCost) {
+            const seen = rates.get(row.model) ?? new Map();
+            for (const rate of row.kodusRates ?? [])
+                seen.set(JSON.stringify(rate), rate);
+            rates.set(row.model, seen);
+        }
         const previous = merged.get(row.model);
         if (!previous) {
             merged.set(row.model, row);
@@ -290,12 +288,6 @@ function mergePricedRows(
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
-            ownKeyCostUsd: legacy.has(row.model)
-                ? undefined
-                : previous.kodusCost
-                  ? row.cost.total
-                  : previous.cost.total,
-            kodusRates: previous.kodusRates ?? row.kodusRates,
             kodusCacheSavings:
                 (previous.kodusCacheSavings ??
                     previous.catalogCacheSavings ??
@@ -305,6 +297,11 @@ function mergePricedRows(
                 ? row.pricingSource
                 : previous.pricingSource,
         });
+    }
+    for (const [model, seen] of rates) {
+        const row = merged.get(model)!;
+        if (seen.size) row.kodusRates = [...seen.values()];
+        row.ownKeyCostUsd = own.get(model);
     }
     return Array.from(merged.values());
 }

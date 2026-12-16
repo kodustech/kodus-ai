@@ -114,6 +114,65 @@ let available = false;
             expect(JSON.stringify(explained)).toContain('tu_cred_byok_v1');
         });
 
+        it('keeps same-day spend on each stamped key, even after rotation', async () => {
+            const id = 'fireworks/accounts/fireworks/models/glm-5p3';
+            const docs = ['own', 'old', 'new'].map((credentialId, i) => {
+                const doc = span({
+                    model: id,
+                    credentialId,
+                    isByok: true,
+                    input: 1000000,
+                    output: 0,
+                    total: 1000000,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                    reasoning: 0,
+                });
+                return {
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        ...(i > 0 && {
+                            kodusReceipt: {
+                                pricing: {
+                                    inputPerMillion: 1.4,
+                                    outputPerMillion: 4.4,
+                                },
+                            },
+                            kodusAmountUsd: 1.4,
+                        }),
+                    },
+                };
+            });
+            await model.collection.insertMany(docs as any[]);
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const query = {
+                organizationId: ORG,
+                start,
+                end,
+                byok: true,
+                models: id,
+                splitCredentials: true,
+            };
+            for (const rows of [
+                await repo.getDailyUsage(query),
+                await repo.getSummaryByModel(query),
+                (await repo.getUsageOverview(query)).byModel,
+            ]) {
+                expect(
+                    rows
+                        .map((r) => [r.credentialId, r.kodusCost?.total])
+                        .sort(),
+                ).toEqual([
+                    ['new', 1.4],
+                    ['old', 1.4],
+                    ['own', undefined],
+                ]);
+            }
+        });
+
         it('groups the serving rate before merging daily costs and the overview', async () => {
             const id = 'kimi-k3.1-pro';
             const docs = [0.5, 0.25].map((rate) => {

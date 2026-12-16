@@ -23,10 +23,8 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
     const makeUseCase = (
         byModel: BaseUsageContract[],
         rates: Record<string, any>,
-        pairs: { model: string; credentialId: string }[] = [],
     ) => {
         const tokenUsageService = {
-            getModelCredentialPairs: jest.fn().mockResolvedValue(pairs),
             getSummary: jest.fn().mockResolvedValue({
                 model: '',
                 input: 0,
@@ -69,6 +67,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         async (first, credentialId, expected, stamps) => {
             const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
             const old = {
+                credentialId: stamps[0],
                 model,
                 input: 60000000,
                 total: 60000000,
@@ -77,6 +76,7 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
             };
             const current = {
                 ...old,
+                credentialId: 'gateway',
                 input: 10000000,
                 total: 10000000,
                 kodusCost: {
@@ -99,7 +99,6 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
                         cacheWrite: zero,
                     },
                 },
-                stamps.map((id) => ({ model, credentialId: id })),
             );
             const routes = {
                 gatewayIds: ['gateway'],

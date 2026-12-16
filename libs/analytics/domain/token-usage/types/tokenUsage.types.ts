@@ -18,6 +18,8 @@ export type TokenUsageQueryContract = {
     /** Internal: PR numbers resolved from `repositoryId`. */
     prNumbers?: number[];
     byok: boolean;
+    /** Internal pricing dimension, removed before returning the report. */
+    splitCredentials?: boolean;
 };
 
 /** Token counts for a single tier bucket of calls. */
@@ -31,6 +33,7 @@ export interface TierUsage {
 }
 
 export interface BaseUsageContract {
+    credentialId?: string;
     /** Actual serving quotes for gateway calls, including fallback. */
     kodusCost?: CostBreakdown;
     kodusRates?: Array<{

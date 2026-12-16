@@ -5,6 +5,7 @@
  * The organization layer enforces cloud-only availability.
  */
 import { enabledOffering, endpoints } from './routes';
+import { KodusRouteUnavailable } from './route-error';
 import { gatewayFetch } from './gateway';
 import type { LanguageModel } from 'ai';
 import { z } from 'zod';
@@ -185,7 +186,7 @@ export const kodusModule: ProviderModule = {
                     kodusUpstreamKey(route.upstream),
                 )
             )
-                throw new Error(
+                throw new KodusRouteUnavailable(
                     'No configured Kodus upstream for ' + cfg.model,
                 );
             return up.module.build(

@@ -9,7 +9,6 @@ import { TokenUsageBreakdown } from '@libs/analytics/domain/token-usage/types/to
 import { ManualPricingOverrides } from '@libs/analytics/domain/token-usage/types/pricing.types';
 import { buildSpendLimitStatus } from '@libs/analytics/domain/spend-limit/spend-limit-status';
 import {
-    CredentialSpend,
     ModelSpend,
     MonthlySpendResult,
     RunRateProjection,
@@ -57,32 +56,67 @@ export class MonthlySpendUseCase {
             start,
             end,
             byok: true,
+            splitCredentials: true,
         });
 
-        // Usage-derived model→credential map: keys on the SAME `tu.model` the
-        // spend rows use, so attribution no longer drifts against the config
-        // model-NAME on versioned response models (the `unattributed` leak).
-        const pairs = await this.tokenUsageService.getModelCredentialPairs({
-            organizationId,
-            start,
-            end,
-            byok: true,
-        });
-        const byModel = await this.modelCostCalculator.spendByModel(
-            rows as CostUsageRow[],
-            overrides,
-            legacyKodusModels(legacyRoutes(byokConfig), pairs),
-        );
+        const routes = legacyRoutes(byokConfig);
+        const configured = new Map<string, string>();
+        if (isByokConfig(byokConfig))
+            for (const slot of byokConfig.models ?? []) {
+                const model = slot.model?.trim();
+                if (!model) continue;
+                const previous = configured.get(model);
+                configured.set(
+                    model,
+                    previous && previous !== slot.credentialId
+                        ? UNATTRIBUTED_CREDENTIAL
+                        : slot.credentialId,
+                );
+            }
+        // Never infer the owner of old calls from a later receipt. Preserve even
+        // retired credential IDs until both totals have been computed.
+        const groups = new Map<string, typeof rows>();
+        for (const row of rows) {
+            const id = row.credentialId || '';
+            const group = groups.get(id) ?? [];
+            group.push(row);
+            groups.set(id, group);
+        }
+        if (!groups.size) groups.set('', []);
+        const totals = new Map<string, ModelSpend>();
+        const credentials = new Map<string, number>();
+        for (const [id, group] of groups) {
+            const legacy = legacyKodusModels(
+                routes,
+                group
+                    .filter((r) => !r.kodusCost && id)
+                    .map((r) => ({ model: r.model, credentialId: id })),
+            );
+            const priced = await this.modelCostCalculator.spendByModel(
+                group,
+                overrides,
+                legacy,
+            );
+            for (const price of priced) {
+                const { model, spentUsd, kodusSpentUsd } = price;
+                const owner =
+                    id || configured.get(model) || UNATTRIBUTED_CREDENTIAL;
+                credentials.set(
+                    owner,
+                    (credentials.get(owner) ?? 0) + spentUsd,
+                );
+                const total = totals.get(model) ?? { model, spentUsd: 0 };
+                total.spentUsd += spentUsd;
+                if (kodusSpentUsd !== undefined)
+                    total.kodusSpentUsd =
+                        (total.kodusSpentUsd ?? 0) + kodusSpentUsd;
+                totals.set(model, total);
+            }
+        }
+        const byModel = [...totals.values()];
         const spentUsd = this.roundToCents(
             byModel.reduce((sum, m) => sum + m.spentUsd, 0),
         );
-
-        const usageCredByModel = new Map<string, string>();
-        for (const { model, credentialId } of pairs) {
-            if (model && credentialId && !usageCredByModel.has(model)) {
-                usageCredByModel.set(model, credentialId);
-            }
-        }
 
         return {
             organizationId,
@@ -90,69 +124,12 @@ export class MonthlySpendUseCase {
             spentUsd,
             tokenUsage: this.aggregateTokenUsage(rows),
             byModel,
-            byCredential: this.rollupByCredential(
-                byModel,
-                byokConfig,
-                usageCredByModel,
-            ),
+            byCredential: [...credentials].map(([credentialId, sum]) => ({
+                credentialId,
+                spentUsd: this.roundToCents(sum),
+            })),
             runRate: this.computeRunRate(spentUsd, now, start, monthMs),
         };
-    }
-
-    /**
-     * Per-credential scope, derived IN-APP: map each priced model-name back to
-     * its `credentialId` via the config, then sum spend per credential. The
-     * usage store has no credentialId dimension (it bakes only `tu.model`), so
-     * this is the smaller change — no new pipeline, no backfill.
-     *
-     * A2 APPROXIMATION: model-name is NOT guaranteed unique across credentials.
-     * `validateByokConfigRefs` only gates that each model's `credentialId`
-     * resolves and routing refs resolve — it does not forbid two models sharing
-     * a model-name string under different credentials. On such a collision the
-     * name's whole spend is attributed to the FIRST matching credential
-     * (first-wins), which is approximate but never throws. Exact per-credential
-     * attribution would need a `credentialId` baked onto the usage span plus a
-     * backfill — a deliberately-deferred follow-up, not this plan.
-     *
-     * Spend whose model-name matches no configured model lands in the
-     * `unattributed` bucket rather than being silently dropped.
-     */
-    private rollupByCredential(
-        byModel: ModelSpend[],
-        byokConfig?: BYOKConfig | null,
-        // Usage-derived `tu.model → credentialId` map (preferred): the usage
-        // stamped the credential on the span, so it keys on the SAME model-name
-        // the spend rows use. Falls back to the config name-map for spend from
-        // legacy usage that predates the stamped credentialId.
-        usageCredByModel: Map<string, string> = new Map(),
-    ): CredentialSpend[] {
-        const modelToCredential = new Map<string, string>();
-        if (isByokConfig(byokConfig)) {
-            for (const model of byokConfig.models ?? []) {
-                const name = model?.model?.trim();
-                // first-wins ⇒ approximate on a model-name collision (A2).
-                if (name && !modelToCredential.has(name)) {
-                    modelToCredential.set(name, model.credentialId);
-                }
-            }
-        }
-
-        const totals = new Map<string, number>();
-        for (const { model, spentUsd } of byModel) {
-            const credentialId =
-                usageCredByModel.get(model) ??
-                modelToCredential.get(model) ??
-                UNATTRIBUTED_CREDENTIAL;
-            totals.set(
-                credentialId,
-                (totals.get(credentialId) ?? 0) + spentUsd,
-            );
-        }
-
-        return [...totals.entries()].map(([credentialId, sum]) => ({
-            credentialId,
-            spentUsd: this.roundToCents(sum),
-        }));
     }
 
     /**

@@ -46,6 +46,7 @@ const DEAD_INDEXES = [
     'tu_cover_byok_v2',
     'tu_cover_sys_v2',
     'tu_cover_byok_v3',
+    'tu_cover_byok_v4',
     'tu_cover_sys_v3',
 ];
 
@@ -66,6 +67,7 @@ export async function ensureTokenUsageIndexes(
                 'attributes.tu.isByok': 1,
                 'timestamp': 1,
                 'attributes.tu.model': 1,
+                'attributes.tu.credentialId': 1,
                 'attributes.prNumber': 1,
                 'attributes.tu.area': 1,
                 'attributes.tu.route': 1,
@@ -73,7 +75,7 @@ export async function ensureTokenUsageIndexes(
                 ...SUM_KEYS,
             },
             options: {
-                name: 'tu_cover_byok_v4',
+                name: 'tu_cover_byok_v5',
                 partialFilterExpression: { 'attributes.tu.isByok': true },
             },
         },
@@ -116,7 +118,7 @@ export async function ensureTokenUsageIndexes(
         },
     ]);
     if (
-        !['tu_cover_byok_v4', 'tu_cover_sys_v4'].every((name) =>
+        !['tu_cover_byok_v5', 'tu_cover_sys_v4'].every((name) =>
             ensured.includes(COLLECTION + '.' + name),
         )
     )
@@ -139,7 +141,7 @@ export async function dropTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
     for (const name of [
-        'tu_cover_byok_v4',
+        'tu_cover_byok_v5',
         'tu_cover_sys_v4',
         'tu_cred_byok_v1',
     ]) {

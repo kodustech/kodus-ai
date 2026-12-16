@@ -90,6 +90,56 @@ afterEach(() => {
     global.fetch = realFetch;
 });
 
+it('allows an organization fallback when no platform key is configured', () => {
+    delete process.env.API_KODUS_PROVIDER_SILK_API_KEY;
+    delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+    let failure: unknown;
+    try {
+        kodusModule.build({
+            provider: 'kodus',
+            model: offer.id,
+        } as ProviderBuildConfig);
+    } catch (error) {
+        failure = error;
+    }
+    expect(classifyLLMError(failure).category).toBe(
+        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    );
+    expect(shouldFailoverToNextModel(failure)).toBe(true);
+});
+
+it('releases an aborted caller while another waits for the same directory', async () => {
+    const calls = mockProvider(200);
+    const provider = global.fetch;
+    const gate = Promise.withResolvers<void>();
+    let reads = 0;
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models')) {
+            reads++;
+            await gate.promise;
+        }
+        return provider(url, init);
+    };
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    const controller = new AbortController();
+    const first = request('', { ...payload, signal: controller.signal });
+    const second = request('', payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.abort();
+    try {
+        await expect(first).rejects.toBe(controller.signal.reason);
+        expect(calls()).toHaveLength(0);
+    } finally {
+        gate.resolve();
+    }
+    expect((await second).ok).toBe(true);
+    expect(reads).toBe(1);
+    expect(calls()).toHaveLength(1);
+});
+
 it('keeps the alpha closed until opted in', () => {
     delete process.env.API_KODUS_PROVIDER_MODELS;
     expect(() =>
@@ -166,6 +216,31 @@ it('does not retry invalid input or an aborted request', async () => {
         request('', { ...payload, signal: AbortSignal.abort() }),
     ).rejects.toThrow();
     expect(calls()).toHaveLength(1);
+});
+
+it('does not consume a half-open probe when aborted during directory refresh', async () => {
+    const calls = mockProvider(503);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    for (let i = 0; i < 5; i++)
+        await expect(request('', payload)).rejects.toThrow(/503/);
+    jest.advanceTimersByTime(61000);
+    const provider = global.fetch;
+    const gate = Promise.withResolvers<void>();
+    global.fetch = async (url, init) => {
+        await gate.promise;
+        return provider(url, init);
+    };
+    const controller = new AbortController();
+    const cancelled = request('', { ...payload, signal: controller.signal });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.abort();
+    await expect(cancelled).rejects.toBe(controller.signal.reason);
+    gate.resolve();
+    await expect(request('', payload)).rejects.toThrow(/503/);
+    expect(calls()).toHaveLength(6);
 });
 
 it('opens the circuit after five failures and retries after the cooldown', async () => {
@@ -334,6 +409,23 @@ it('serializes initial selection for simultaneous steps on a single receipt', as
     expect(calls().filter(([url]) => url.includes('refuseless'))).toHaveLength(
         2,
     );
+});
+
+it('skips a route that opened while requests were queued', async () => {
+    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+    const calls = mockProvider(503);
+    const request = gatewayFetch(
+        { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+        () => 'k',
+    );
+    const results = await Promise.allSettled(
+        Array.from({ length: 9 }, () => request('', payload)),
+    );
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(5);
+    expect(calls().filter(([url]) => url.includes('silkcompute'))).toHaveLength(
+        5,
+    );
+    expect(calls()).toHaveLength(9);
 });
 
 it('holds the permit until stream cancellation', async () => {

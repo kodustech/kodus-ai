@@ -18,6 +18,7 @@ import {
     type Vendor,
 } from './routes';
 
+const probes = new Set<Route>();
 const circuits = new Map<Route, { failures: number; retryAt: number }>();
 const catalogs = new Map<
     Vendor,
@@ -148,6 +149,23 @@ function failed(route: Route, reason: AlertReason) {
     });
 }
 
+// Stop waiting on behalf of this caller without cancelling other consumers.
+async function waitForShared<T>(
+    pending: Promise<T>,
+    signal?: AbortSignal | null,
+) {
+    if (!signal) return pending;
+    const cancelled = deferred<never>();
+    const abort = () => cancelled.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    try {
+        return await Promise.race([pending, cancelled.promise]);
+    } finally {
+        signal.removeEventListener('abort', abort);
+    }
+}
+
 const selecting = new WeakMap<object, Promise<void>>();
 
 // Only the platform's URLs, model IDs and credentials may reach this transport.
@@ -191,27 +209,41 @@ export function gatewayFetch(
                 continue;
             const key = keyFor(upstream);
             if (!key || !withinCap(offering.routes[0], route)) continue;
-            const circuit = circuits.get(route);
-            if (circuit && circuit.retryAt > Date.now()) {
-                retryAt = Math.min(retryAt, circuit.retryAt);
-                continue;
-            }
-            if (circuit && circuit.failures >= 5)
-                circuit.retryAt = Date.now() + 60_000;
+            const cooling = () => {
+                const until = circuits.get(route)?.retryAt ?? 0;
+                if (until <= Date.now() && !probes.has(route)) return false;
+                retryAt = Math.min(retryAt, Math.max(until, Date.now() + 1000));
+                return true;
+            };
+            if (cooling()) continue;
+            let probing = false;
             const signal = init.signal ?? undefined;
             signal?.throwIfAborted();
             const streamed = deferred<Response>();
             const limited = runWithKodusPlatformLimiter(
                 { upstream, abortSignal: signal },
                 async () => {
+                    // A preceding job can open the circuit while this one queues.
+                    if (cooling()) return null;
                     let verifiedAt: string;
                     try {
-                        verifiedAt = await verify(route, keyFor);
+                        verifiedAt = await waitForShared(
+                            verify(route, keyFor),
+                            signal,
+                        );
                     } catch {
+                        signal?.throwIfAborted();
                         failed(route, 'price unavailable');
                         return null;
                     }
                     signal?.throwIfAborted();
+                    // Only reserve a probe once both the queue and shared lookup
+                    // have completed. The permit owns it through body consumption.
+                    if (cooling()) return null;
+                    if ((circuits.get(route)?.failures ?? 0) >= 5) {
+                        probes.add(route);
+                        probing = true;
+                    }
                     const started = Date.now();
                     let reply: Response;
                     try {
@@ -332,7 +364,9 @@ export function gatewayFetch(
                     return reply;
                 },
                 'kodus-gateway',
-            );
+            ).finally(() => {
+                if (probing) probes.delete(route);
+            });
             const response = body.stream
                 ? await Promise.race([limited, streamed.promise])
                 : await limited;
@@ -371,19 +405,7 @@ export function gatewayFetch(
             init?.signal?.throwIfAborted();
             const pending = selecting.get(scope);
             if (pending) {
-                const signal = init?.signal;
-                if (!signal) {
-                    await pending;
-                    continue;
-                }
-                const cancelled = deferred<never>();
-                const abort = () => cancelled.reject(signal.reason);
-                signal.addEventListener('abort', abort, { once: true });
-                try {
-                    await Promise.race([pending, cancelled.promise]);
-                } finally {
-                    signal.removeEventListener('abort', abort);
-                }
+                await waitForShared(pending, init?.signal);
                 continue;
             }
             const lock = deferred<void>();

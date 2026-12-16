@@ -34,6 +34,7 @@ type RawAggRow = {
         cacheWritePerMillion?: number;
     };
     billed?: number;
+    credentialId?: string;
     model: string;
     /** Bracket index: 0 = default band, k = above the k-th input threshold. */
     tier: number;
@@ -228,7 +229,11 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         for (const row of rows) {
             // Pool different serving tariffs only after pricing each one.
             // A customer-owned model can have the same name as a gateway ID.
-            const key = JSON.stringify([keyOf(row), !!row.quote]);
+            const key = JSON.stringify([
+                keyOf(row),
+                !!row.quote,
+                row.credentialId,
+            ]);
             const cost = servingCost(row);
             const kodusCacheSavings =
                 row.quote && cost
@@ -264,6 +269,9 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 const modelThresholds = thresholds.get(row.model);
                 const base: BaseUsageContract = {
                     model: row.model,
+                    ...(row.credentialId !== undefined && {
+                        credentialId: row.credentialId,
+                    }),
                     ...(cost &&
                         row.quote && {
                             kodusCost: cost,
@@ -512,7 +520,13 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         query: TokenUsageQueryContract,
     ): Promise<BaseUsageContract[]> {
         const thresholds = await this._thresholds();
-        const rows = await this._tuRows(query, thresholds);
+        const split = query.byok && query.splitCredentials;
+        const rows = await this._tuRows(
+            query,
+            thresholds,
+            split ? { credentialId: '$attributes.tu.credentialId' } : {},
+            split ? { credentialId: '$_id.credentialId' } : {},
+        );
         return this._mergeTierRows(
             rows,
             thresholds,
@@ -525,10 +539,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         query: TokenUsageQueryContract,
     ): Promise<DailyUsageResultContract[]> {
         const thresholds = await this._thresholds();
+        const split = query.byok && query.splitCredentials;
         const rows = await this._tuRows(
             query,
             thresholds,
             {
+                ...(split && { credentialId: '$attributes.tu.credentialId' }),
                 date: {
                     $dateToString: {
                         format: '%Y-%m-%d',
@@ -537,7 +553,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     },
                 },
             },
-            { date: '$_id.date' },
+            {
+                date: '$_id.date',
+                ...(split && { credentialId: '$_id.credentialId' }),
+            },
         );
 
         const merged = this._mergeTierRows<DailyUsageResultContract>(
@@ -847,11 +866,13 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         // Project only index fields → $facet works on a lean covered stream.
         // Tier is derived here (from the catalog thresholds) instead of read
         // from a baked field, so it can't drift when pricing tiers change.
+        const split = query.byok && query.splitCredentials;
         const projectTu = {
             $project: {
                 _id: 0,
                 model: '$attributes.tu.model',
                 tier: this._bracketExpr(distinct),
+                ...(split && { credentialId: '$attributes.tu.credentialId' }),
                 quote: '$attributes.kodusReceipt.pricing',
                 billed: '$attributes.kodusAmountUsd',
                 pr: '$attributes.prNumber',
@@ -935,7 +956,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             projectTu,
             {
                 $facet: {
-                    byModel: groupProject({}, {}),
+                    byModel: groupProject(
+                        split ? { credentialId: '$credentialId' } : {},
+                        split ? { credentialId: '$_id.credentialId' } : {},
+                    ),
                     daily: groupProject(
                         { date: '$date' },
                         { date: '$_id.date' },
