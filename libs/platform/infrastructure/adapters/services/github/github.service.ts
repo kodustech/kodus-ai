@@ -5559,6 +5559,7 @@ export class GithubService
             prNumber,
             lastCommit,
             keepRemovedFiles,
+            includeAllCompareHunks,
         } = params;
 
         const githubAuthDetail = await this.getGithubAuthDetails(
@@ -5639,6 +5640,10 @@ export class GithubService
         // branch brought in, and a line comment there is rejected with 422;
         // `pulls.listFiles` holds the PR's diff against the current base, so
         // its hunks are the lines a comment can sit on (#2838).
+        //
+        // Implementation tracking reads the compare as it is: a push can
+        // revert a reviewed change back to base, and that hunk is no longer
+        // in the current PR diff (#2838).
         const files: Array<{
             filename: string;
             status: string;
@@ -5655,7 +5660,7 @@ export class GithubService
             }
 
             let patch = patchOf(file);
-            if (inPr && patch) {
+            if (inPr && patch && !includeAllCompareHunks) {
                 const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
                 const ranges = hunkNewRanges(prPatch);
                 if (ranges.length) {

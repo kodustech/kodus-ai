@@ -70,13 +70,18 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
         return { service, logger, compareCommitsWithBasehead };
     };
 
-    const read = (service: GithubService, keepRemovedFiles?: boolean) =>
+    const read = (
+        service: GithubService,
+        keepRemovedFiles?: boolean,
+        includeAllCompareHunks?: boolean,
+    ) =>
         service.getChangedFilesSinceLastCommit({
             organizationAndTeamData: { organizationId: 'org-1', teamId: 't' },
             repository: { id: '1', name: 'repo' },
             prNumber: 7,
             lastCommit: { sha: 'reviewed-sha' },
             ...(keepRemovedFiles ? { keepRemovedFiles } : {}),
+            ...(includeAllCompareHunks ? { includeAllCompareHunks } : {}),
         });
 
     it('keeps the compare files that belong to the PR', async () => {
@@ -194,6 +199,20 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
             );
 
             await expect(read(service)).resolves.toEqual([]);
+        });
+
+        // A revert of a reviewed change back to base is no longer in the PR
+        // diff, but the implementation check has to see it (#2838).
+        it('keeps a hunk outside the PR diff when the caller tracks reverts', async () => {
+            const { service } = makeService(
+                [{ ...file('zz/own.ts'), patch: merged }],
+                [{ filename: 'zz/own.ts', patch: owned }],
+            );
+
+            const files = await read(service, false, true);
+
+            expect(files).toHaveLength(1);
+            expect(files[0].patch).toBe(merged);
         });
     });
 });

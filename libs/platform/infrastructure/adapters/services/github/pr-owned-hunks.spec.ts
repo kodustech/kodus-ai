@@ -41,7 +41,7 @@ describe('pr-owned hunks', () => {
         ).toBe(owned);
     });
 
-    it('considers a hunk that overlaps the edge of a range', () => {
+    it('clips lines outside the range at the edge of an overlapping hunk', () => {
         const compare = patch(
             '@@ -8,4 +8,6 @@',
             ' a',
@@ -51,7 +51,39 @@ describe('pr-owned hunks', () => {
             ' e',
             ' f',
         );
-        // The PR owns lines 1-10; the compare hunk starts at 8 and runs past it.
-        expect(keepHunksWithin(compare, [[1, 10]])).toBe(compare);
+        // The PR owns lines 1-10; the compare hunk runs from 8 past it.
+        expect(keepHunksWithin(compare, [[1, 10]])).toBe(
+            patch('@@ -8,2 +8,3 @@', ' a', '+b', ' c'),
+        );
+    });
+
+    it('drops a merged-in addition inside an overlapping hunk', () => {
+        const compare = patch(
+            '@@ -1,2 +1,4 @@',
+            ' a',
+            '+added by the pull request',
+            '+came in with the merge',
+            ' b',
+        );
+        expect(keepHunksWithin(compare, [[1, 2]])).toBe(
+            patch('@@ -1,1 +1,2 @@', ' a', '+added by the pull request'),
+        );
+    });
+
+    it('splits an overlapping hunk around a gap between PR ranges', () => {
+        const compare = patch(
+            '@@ -1,3 +1,5 @@',
+            ' a',
+            '+merged one',
+            ' b',
+            '+merged two',
+            ' c',
+        );
+        expect(
+            keepHunksWithin(compare, [
+                [1, 1],
+                [5, 5],
+            ]),
+        ).toBe(patch('@@ -1,1 +1,1 @@', ' a', '@@ -3,1 +5,1 @@', ' c'));
     });
 });
