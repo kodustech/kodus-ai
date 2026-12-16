@@ -4,16 +4,22 @@ import { PlatformType } from '@libs/core/domain/enums';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { createLogger } from '@libs/core/log/logger';
 import {
+    Claim,
+    DistributedLockService,
+} from '@libs/core/workflow/infrastructure/distributed-lock.service';
+import {
     IIntegrationService,
     INTEGRATION_SERVICE_TOKEN,
 } from '@libs/integrations/domain/integrations/contracts/integration.service.contracts';
-import { NotificationRateLimiter } from '@libs/notifications/application/notification-rate-limiter.service';
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
-/** One notice per connection a day while its credential stays rejected. */
-export const CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS = 24 * 60 * 60;
+/**
+ * One notice a day per connection and status while the refusal lasts; a 403
+ * can be one repository's, so it is counted per repository.
+ */
+export const CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const PLATFORM_LABELS: Partial<Record<PlatformType, string>> = {
     [PlatformType.GITHUB]: 'GitHub',
@@ -54,7 +60,8 @@ export class CodeHostCredentialAlertService {
         @Inject(INTEGRATION_SERVICE_TOKEN)
         private readonly integrationService: IIntegrationService,
         private readonly notificationService: NotificationService,
-        private readonly rateLimiter: NotificationRateLimiter,
+        // Shared by every worker process, unlike the in-memory cache.
+        private readonly locks: DistributedLockService,
     ) {}
 
     /** Never throws: a failed notice must not change the review's outcome. */
@@ -107,11 +114,35 @@ export class CodeHostCredentialAlertService {
                 return;
             }
 
-            const cooldownKey = `notif-rate:code_host_credential_rejected:${organizationId}:${integrationId ?? organizationAndTeamData.teamId}:${platformType}`;
-            const notified = await this.rateLimiter.shouldEmit(
-                cooldownKey,
-                CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS,
-            );
+            const claimKey = [
+                'notif:code_host_credential_rejected',
+                organizationId,
+                integrationId ?? organizationAndTeamData.teamId,
+                platformType,
+                status,
+                ...(status === 403 && repository
+                    ? [repository.id ?? repository.fullName ?? repository.name]
+                    : []),
+            ].join(':');
+            let claim: Claim | null = null;
+            let notified: boolean;
+            try {
+                claim = await this.locks.claim(
+                    claimKey,
+                    CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS,
+                );
+                notified = claim !== null;
+            } catch (error) {
+                // A duplicate notice beats none for a critical event.
+                this.logger.warn({
+                    message:
+                        'Could not claim the notice window of a rejected credential; telling the owners anyway',
+                    context: CodeHostCredentialAlertService.name,
+                    error,
+                    metadata: { ...metadata, integrationId, claimKey },
+                });
+                notified = true;
+            }
 
             if (notified) {
                 try {
@@ -128,7 +159,7 @@ export class CodeHostCredentialAlertService {
                     });
                 } catch (error) {
                     // Nothing was written: the next refusal must try again.
-                    await this.rateLimiter.release(cooldownKey);
+                    await claim?.release().catch(() => false);
                     throw error;
                 }
             }

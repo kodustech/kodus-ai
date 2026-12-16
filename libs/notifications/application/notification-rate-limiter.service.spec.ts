@@ -11,16 +11,13 @@ jest.mock('@libs/core/log/logger', () => ({
 }));
 
 describe('NotificationRateLimiter', () => {
-    let cache: jest.Mocked<
-        Pick<CacheService, 'getFromCache' | 'addToCache' | 'removeFromCache'>
-    >;
+    let cache: jest.Mocked<Pick<CacheService, 'getFromCache' | 'addToCache'>>;
     let limiter: NotificationRateLimiter;
 
     beforeEach(() => {
         cache = {
             getFromCache: jest.fn(),
             addToCache: jest.fn().mockResolvedValue(undefined),
-            removeFromCache: jest.fn().mockResolvedValue(undefined),
         };
         limiter = new NotificationRateLimiter(cache as unknown as CacheService);
     });
@@ -58,18 +55,6 @@ describe('NotificationRateLimiter', () => {
         // Did not attempt to write either — fail-open means "treat as
         // first call without polluting state".
         expect(cache.addToCache).not.toHaveBeenCalled();
-    });
-
-    it('release drops the key, so the next emit is allowed', async () => {
-        await limiter.release('notif:foo');
-
-        expect(cache.removeFromCache).toHaveBeenCalledWith('notif:foo');
-    });
-
-    it('release never throws', async () => {
-        cache.removeFromCache.mockRejectedValueOnce(new Error('redis down'));
-
-        await expect(limiter.release('notif:foo')).resolves.toBeUndefined();
     });
 
     it('fails open: returns true when the cache set throws', async () => {

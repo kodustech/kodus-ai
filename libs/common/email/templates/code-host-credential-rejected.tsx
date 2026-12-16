@@ -47,8 +47,7 @@ function CodeHostCredentialRejectedEmail({
                 </Text>
             ) : null}
             <Text style={mutedText}>
-                You will get this email at most once a day per connection while
-                this lasts.
+                You will get this email at most once a day while this lasts.
             </Text>
         </BrandLayout>
     );

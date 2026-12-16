@@ -3,7 +3,7 @@ import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
 import {
-    CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS,
+    CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS,
     CodeHostCredentialAlertService,
 } from './code-host-credential-alert.service';
 
@@ -15,7 +15,10 @@ const makeService = (opts: {
     /** The connection's auth record cannot be read. */
     authDetails?: 'missing' | 'throws';
     resolveFails?: boolean;
-    allowed?: boolean;
+    /** Another process already took the window. */
+    held?: boolean;
+    /** The lock table cannot be reached. */
+    claimFails?: boolean;
     emitFails?: boolean;
 }) => {
     const integrationService = {
@@ -46,21 +49,39 @@ const makeService = (opts: {
             ? jest.fn().mockRejectedValue(new Error('smtp down'))
             : jest.fn().mockResolvedValue(undefined),
     };
-    const rateLimiter = {
-        shouldEmit: jest.fn().mockResolvedValue(opts.allowed ?? true),
-        release: jest.fn().mockResolvedValue(undefined),
+    // The lock table, shared by every process: a key taken stays taken
+    // until its window ends or it is released.
+    const taken = new Set<string>();
+    const release = jest.fn();
+    const locks = {
+        claim: jest.fn(async (key: string) => {
+            if (opts.claimFails) {
+                throw new Error('db down');
+            }
+            if (opts.held || taken.has(key)) {
+                return null;
+            }
+            taken.add(key);
+            return {
+                release: async () => {
+                    release(key);
+                    return taken.delete(key);
+                },
+            };
+        }),
     };
     const service = new CodeHostCredentialAlertService(
         integrationService as any,
         notificationService as any,
-        rateLimiter as any,
+        locks as any,
     );
     const logger = (service as any).logger;
     return {
         service,
         integrationService,
         notificationService,
-        rateLimiter,
+        locks,
+        release,
         logger,
     };
 };
@@ -84,12 +105,8 @@ const report = (
 
 describe('CodeHostCredentialAlertService', () => {
     it('tells the owners once, naming the host, the status, the repository and the connection', async () => {
-        const {
-            service,
-            notificationService,
-            rateLimiter,
-            integrationService,
-        } = makeService({ integrationId: 'int-1' });
+        const { service, notificationService, locks, integrationService } =
+            makeService({ integrationId: 'int-1' });
 
         await report(service);
 
@@ -99,11 +116,11 @@ describe('CodeHostCredentialAlertService', () => {
             platform: PlatformType.BITBUCKET,
             repository: { id: 'repo-1', name: 'api', fullName: 'acme/api' },
         });
-        expect(rateLimiter.shouldEmit).toHaveBeenCalledWith(
-            'notif-rate:code_host_credential_rejected:org-1:int-1:BITBUCKET',
-            CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS,
+        expect(locks.claim).toHaveBeenCalledWith(
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:401',
+            CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS,
         );
-        expect(CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS).toBe(24 * 60 * 60);
+        expect(CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
         expect(notificationService.emit).toHaveBeenCalledWith({
             event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
             organizationId: 'org-1',
@@ -117,25 +134,86 @@ describe('CodeHostCredentialAlertService', () => {
         });
     });
 
-    it('stays quiet inside the cooldown', async () => {
-        const { service, notificationService } = makeService({
+    it('stays quiet while another process holds the window', async () => {
+        const { service, notificationService, logger } = makeService({
             integrationId: 'int-1',
-            allowed: false,
+            held: true,
         });
 
         await report(service);
 
         expect(notificationService.emit).not.toHaveBeenCalled();
+        expect(logger.warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: 'Code host rejected the credential',
+                metadata: expect.objectContaining({ notified: false }),
+            }),
+        );
+    });
+
+    it('keys a 403 by repository, so neither another repository nor a 401 waits behind it', async () => {
+        const { service, notificationService, locks } = makeService({
+            integrationId: 'int-1',
+        });
+        const repoA = { id: 'repo-a', name: 'a', fullName: 'acme/a' };
+        const repoB = { id: 'repo-b', name: 'b', fullName: 'acme/b' };
+
+        await report(service, { status: 403, repository: repoA });
+        await report(service, { status: 403, repository: repoB });
+        await report(service, { status: 401, repository: repoA });
+        await report(service, { status: 403, repository: repoA });
+        await report(service, { status: 401, repository: repoB });
+
+        expect(locks.claim.mock.calls.map(([key]) => key)).toEqual([
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:403:repo-a',
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:403:repo-b',
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:401',
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:403:repo-a',
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:401',
+        ]);
+        expect(
+            notificationService.emit.mock.calls.map(([n]) => [
+                n.payload.httpStatus,
+                n.payload.repoName,
+            ]),
+        ).toEqual([
+            [403, 'acme/a'],
+            [403, 'acme/b'],
+            [401, 'acme/a'],
+        ]);
+    });
+
+    it('still tells the owners when the window cannot be claimed, and says so', async () => {
+        const { service, notificationService, logger } = makeService({
+            integrationId: 'int-1',
+            claimFails: true,
+        });
+
+        await report(service);
+
+        expect(notificationService.emit).toHaveBeenCalledTimes(1);
+        expect(logger.warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message:
+                    'Could not claim the notice window of a rejected credential; telling the owners anyway',
+                metadata: expect.objectContaining({
+                    claimKey:
+                        'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:401',
+                }),
+            }),
+        );
     });
 
     it("does not tell the customer when GitHub refuses the GitHub App's own credential", async () => {
-        const { service, notificationService, rateLimiter, logger } =
-            makeService({ integrationId: 'int-1', authMode: AuthMode.OAUTH });
+        const { service, notificationService, locks, logger } = makeService({
+            integrationId: 'int-1',
+            authMode: AuthMode.OAUTH,
+        });
 
         await report(service, { platformType: PlatformType.GITHUB });
 
         expect(notificationService.emit).not.toHaveBeenCalled();
-        expect(rateLimiter.shouldEmit).not.toHaveBeenCalled();
+        expect(locks.claim).not.toHaveBeenCalled();
         expect(logger.error).toHaveBeenCalledWith(
             expect.objectContaining({
                 metadata: expect.objectContaining({
@@ -225,29 +303,32 @@ describe('CodeHostCredentialAlertService', () => {
     });
 
     it('falls back to the team when the connection cannot be resolved', async () => {
-        const { service, notificationService, rateLimiter } = makeService({
+        const { service, notificationService, locks } = makeService({
             resolveFails: true,
         });
 
         await report(service);
 
-        expect(rateLimiter.shouldEmit).toHaveBeenCalledWith(
-            'notif-rate:code_host_credential_rejected:org-1:team-1:BITBUCKET',
-            CODE_HOST_CREDENTIAL_ALERT_COOLDOWN_SECONDS,
+        expect(locks.claim).toHaveBeenCalledWith(
+            'notif:code_host_credential_rejected:org-1:team-1:BITBUCKET:401',
+            CODE_HOST_CREDENTIAL_ALERT_WINDOW_MS,
         );
         expect(notificationService.emit).toHaveBeenCalled();
     });
 
-    it('never throws into the review, and frees the cooldown when the notice could not be written', async () => {
-        const { service, logger, rateLimiter } = makeService({
+    it('never throws into the review, and frees the window when the notice could not be written', async () => {
+        const { service, logger, release, locks } = makeService({
             integrationId: 'int-1',
             emitFails: true,
         });
 
         await expect(report(service)).resolves.toBeUndefined();
-        expect(rateLimiter.release).toHaveBeenCalledWith(
-            'notif-rate:code_host_credential_rejected:org-1:int-1:BITBUCKET',
+        expect(release).toHaveBeenCalledWith(
+            'notif:code_host_credential_rejected:org-1:int-1:BITBUCKET:401',
         );
+        await report(service);
+        expect(locks.claim).toHaveBeenCalledTimes(2);
+        expect(release).toHaveBeenCalledTimes(2);
         expect(logger.error).toHaveBeenCalledWith(
             expect.objectContaining({
                 message:
