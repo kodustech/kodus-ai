@@ -263,6 +263,8 @@ export class KodusCreditsMeteringService {
                         failed: summary.failed,
                     },
                 });
+                // Replay the same window after partial writes or a lost index.
+                return summary;
             }
         }
 

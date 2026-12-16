@@ -131,10 +131,36 @@ const TEST_DB = 'kodus_credits_ledger_it';
                 ]);
                 await new KodusChargeSpanIndex2026121600000000().up();
                 expect(close).toHaveBeenCalledTimes(1);
-                expect(log).toHaveBeenCalledWith(
-                    '[release-indexes] ERROR kodus_credit_charges.spanId_1 not built (code 11000), fix by hand: existing documents break this unique index; deduplicate them',
+                expect(log.mock.calls).toEqual([
+                    [
+                        '[release-indexes] ERROR kodus_credit_charges.spanId_1 not built (code 11000), fix by hand: existing documents break this unique index; deduplicate them',
+                    ],
+                ]);
+                const unsafe = isolated.model(
+                    KodusCreditChargeModel.name,
+                    KodusCreditChargeModelSchema,
+                );
+                const repo = new KodusCreditsLedgerRepository(
+                    {} as any,
+                    unsafe,
+                    {} as any,
+                );
+                const entry = charge('another', 'org-1', 'pending') as any;
+                await expect(repo.journalCharges([entry])).rejects.toThrow(
+                    new Error('Kodus credits require a unique spanId index'),
+                );
+                await expect(
+                    repo.findPendingCharges('org-1', 5),
+                ).rejects.toThrow(
+                    new Error('Kodus credits require a unique spanId index'),
                 );
                 expect(await charges.countDocuments()).toBe(2);
+                await charges.deleteOne({ spanId: 'private-duplicate' });
+                await charges.createIndex({ spanId: 1 }, { unique: true });
+                await repo.journalCharges([entry]);
+                expect(
+                    await charges.countDocuments({ spanId: 'another' }),
+                ).toBe(1);
             } finally {
                 log.mockRestore();
                 await isolated.dropDatabase();
@@ -142,6 +168,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
         });
 
         it('keeps a full overlap from hiding new and late spans', async () => {
+            await model.collection.createIndex({ spanId: 1 }, { unique: true });
             const telemetry = connection.model(
                 'OverlapSpan',
                 new mongoose.Schema({}, { strict: false }),

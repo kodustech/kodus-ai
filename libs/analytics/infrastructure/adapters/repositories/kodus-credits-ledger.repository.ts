@@ -46,6 +46,25 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         private readonly sweepStateModel: Model<KodusCreditSweepStateModel>,
     ) {}
 
+    // Migrations can finish after a refused build. Do not cache success:
+    // a dropped index must suspend billing until operators restore uniqueness.
+    private async requireSpanIndex(): Promise<void> {
+        const indexes = await this.chargeModel.collection.indexes();
+        if (
+            !indexes.some(
+                (index) =>
+                    index.unique === true &&
+                    !index.partialFilterExpression &&
+                    !index.sparse &&
+                    !index.buildUUID &&
+                    Object.keys(index.key).length === 1 &&
+                    index.key.spanId === 1,
+            )
+        ) {
+            throw new Error('Kodus credits require a unique spanId index');
+        }
+    }
+
     async getSweepCursor(organizationId: string): Promise<Date | undefined> {
         const state = await this.sweepStateModel
             .findOne({ organizationId })
@@ -72,6 +91,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         upTo: Date;
         limit: number;
     }): Promise<KodusRoutedSpan[]> {
+        await this.requireSpanIndex();
         // An aggregation, not `find()`: the pipeline is handed to the driver
         // untouched (no schema casting of `$expr` / the undeclared
         // `timestamp` path), as every other telemetry read in libs/analytics.
@@ -118,6 +138,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
     async journalCharges(
         entries: KodusCreditChargeEntry[],
     ): Promise<JournalResult> {
+        await this.requireSpanIndex();
         // Unordered, one upsert per span: the journal is idempotent on
         // spanId, so a re-read of an overlap window inserts nothing.
         return (await this.chargeModel.bulkWrite(
@@ -136,6 +157,7 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         organizationId: string,
         limit: number,
     ): Promise<KodusCreditCharge[]> {
+        await this.requireSpanIndex();
         return (await this.chargeModel
             .find({ organizationId, status: 'pending' })
             .sort({ spanAt: 1 })

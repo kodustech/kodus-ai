@@ -65,7 +65,10 @@ function harness(opts: {
         aggregate: jest.fn(() => chain(opts.spans ?? [])),
     };
     const chargeModel = {
-        collection: { name: 'kodus_credit_charges' },
+        collection: {
+            name: 'kodus_credit_charges',
+            indexes: async () => [{ key: { spanId: 1 }, unique: true }],
+        },
         updateOne: jest.fn(async (filter: any, update: any) => {
             const exists = charges.some((c) => c.spanId === filter.spanId);
             if (exists) return { upsertedCount: 0, matchedCount: 1 };
@@ -294,6 +297,29 @@ describe('sweepOrganization — journaling', () => {
         const filter = (telemetryModel.aggregate.mock.calls[0] as any[])[0][0].$match;
         expect(filter.timestamp.$gt.getTime()).toBe(cursor.getTime() - SWEEP_OVERLAP_MS);
         expect(sweepState.cursor!.getTime()).toBe(NOW.getTime() - SWEEP_SETTLE_MS);
+    });
+
+    it('does not advance the sweep or debit when span uniqueness is missing', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        chargeModel.collection.indexes = async () => [];
+        await expect(service.sweepOrganization('org-1', NOW)).rejects.toThrow(
+            new Error('Kodus credits require a unique spanId index'),
+        );
+        expect(sweepState.cursor).toBeUndefined();
+        expect(chargeModel.bulkWrite).not.toHaveBeenCalled();
+        expect(debit).not.toHaveBeenCalled();
+    });
+
+    it('retries the window if journaling fails after reading the spans', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        chargeModel.bulkWrite.mockRejectedValueOnce(new Error('index removed'));
+        const failed = await service.sweepOrganization('org-1', NOW);
+        expect(failed.failed).toBe(1);
+        expect(sweepState.cursor).toBeUndefined();
+        expect(debit).not.toHaveBeenCalled();
+        const retried = await service.sweepOrganization('org-1', NOW);
+        expect(retried.journaled).toBe(1);
+        expect(retried.debited).toBe(1);
     });
 
     it('on a capped read the cursor stops at the last span seen (no gap)', async () => {
