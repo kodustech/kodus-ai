@@ -676,6 +676,37 @@ describe('StaleReviewWatchdogCronProvider', () => {
             ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 5 });
         });
 
+        it('posts nothing through an adapter that cannot read a check', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished(),
+            ]);
+            delete (checksAdapter as Partial<typeof checksAdapter>)
+                .isCheckRunOpen;
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 1 });
+            expect(logger.warn).toHaveBeenCalledWith({
+                message: 'Could not conclude a review check left open',
+                context: 'StaleReviewWatchdogCronProvider',
+                metadata: {
+                    executionUuid: 'finished-uuid-1',
+                    checkRunId: 654321,
+                    platformType: PlatformType.GITHUB,
+                    organizationId: 'org-1',
+                    pullRequestNumber: undefined,
+                    status: AutomationStatus.ERROR,
+                    conclusion: CheckConclusion.FAILURE,
+                    source: 'derived',
+                    attempt: 1,
+                    reason: 'unknown',
+                },
+            });
+        });
+
         it('posts a Forgejo status through its own adapter', async () => {
             automationExecutionService.findUnconcludedChecks.mockResolvedValue([
                 finished({

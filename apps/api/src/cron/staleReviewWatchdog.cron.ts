@@ -531,7 +531,9 @@ export class StaleReviewWatchdogCronProvider {
         };
 
         try {
-            const open = await adapter.isCheckRunOpen(target);
+            const open = adapter.isCheckRunOpen
+                ? await adapter.isCheckRunOpen(target)
+                : null;
             if (open === null) {
                 return 'unknown';
             }
