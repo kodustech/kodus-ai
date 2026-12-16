@@ -18,7 +18,7 @@ import {
     type Vendor,
 } from './routes';
 
-const PROBE_LEASE_MS = 60_000;
+const PROBE_IDLE_MS = 180_000;
 const PROBE_RECHECK_MS = 20_000;
 type Probe = { expires: number };
 const probes = new Map<Route, Probe>();
@@ -213,6 +213,7 @@ export function gatewayFetch(
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;
+        let probeAt = Infinity;
         for (const route of candidates) {
             const { upstream, model } = route;
             if (
@@ -232,12 +233,16 @@ export function gatewayFetch(
                     Math.min(probe?.expires ?? 0, now + PROBE_RECHECK_MS),
                 );
                 if (until <= now) return false;
-                if (circuit?.rateLimited) retryAt = Math.min(retryAt, until);
+                if (probe && !circuit?.rateLimited)
+                    probeAt = Math.min(probeAt, until);
+                else if (circuit?.rateLimited)
+                    retryAt = Math.min(retryAt, until);
                 else resumeAt = Math.min(resumeAt, until);
                 return true;
             };
             if (cooling()) continue;
             let probe: Probe | undefined;
+            let progress: (() => void) | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
             const current = () => !probe || probes.get(route) === probe;
             const fail = (reason: AlertReason) => {
@@ -260,6 +265,7 @@ export function gatewayFetch(
                     } catch (error) {
                         signal?.throwIfAborted();
                         if (error instanceof DirectoryFailure) {
+                            resumeAt = Math.min(resumeAt, Date.now() + 2000);
                             if (error.counted.has(route)) return null;
                             error.counted.add(route);
                         }
@@ -271,26 +277,33 @@ export function gatewayFetch(
                     // have completed. The permit owns it through body consumption.
                     if (cooling()) return null;
                     if ((circuits.get(route)?.failures ?? 0) >= 5) {
-                        probe = { expires: Date.now() + PROBE_LEASE_MS };
+                        probe = { expires: Date.now() + PROBE_IDLE_MS };
                         probes.set(route, probe);
                         const controller = new AbortController();
                         signal = signal
                             ? AbortSignal.any([signal, controller.signal])
                             : controller.signal;
-                        deadline = setTimeout(() => {
-                            if (current()) {
-                                // The expired lease already held the route for a full
-                                // cooldown. Keep it half-open for a single fresh probe.
-                                if (!signal?.aborted)
-                                    failed(route, 'transport', 0);
-                                probes.delete(route);
-                            }
-                            controller.abort(
-                                new KodusRouteUnavailable(
-                                    'Kodus recovery probe expired',
-                                ),
-                            );
-                        }, PROBE_LEASE_MS);
+                        // Keep the permit while a healthy completion is progressing.
+                        progress = () => {
+                            if (!probe || !current() || signal?.aborted) return;
+                            probe.expires = Date.now() + PROBE_IDLE_MS;
+                            if (deadline) clearTimeout(deadline);
+                            deadline = setTimeout(() => {
+                                if (current()) {
+                                    // The expired lease already held the route for a full
+                                    // cooldown. Keep it half-open for a single fresh probe.
+                                    if (!signal?.aborted)
+                                        failed(route, 'transport', 0);
+                                    probes.delete(route);
+                                }
+                                controller.abort(
+                                    new KodusRouteUnavailable(
+                                        'Kodus recovery probe expired',
+                                    ),
+                                );
+                            }, PROBE_IDLE_MS);
+                        };
+                        progress();
                     }
                     const started = Date.now();
                     let reply: Response;
@@ -320,6 +333,7 @@ export function gatewayFetch(
                             'Unconfirmed Kodus completion',
                         );
                     }
+                    progress?.();
                     if (reply.status === 429) {
                         fail('rate limited');
                         void throttled?.body?.cancel().catch(() => undefined);
@@ -352,7 +366,22 @@ export function gatewayFetch(
                     if (reply.ok && body.stream) {
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
-                        const reading = reply.arrayBuffer();
+                        const reading = progress
+                            ? new Response(
+                                  reply.body.pipeThrough(
+                                      new TransformStream<
+                                          Uint8Array,
+                                          Uint8Array
+                                      >({
+                                          transform(chunk, controller) {
+                                              progress?.();
+                                              controller.enqueue(chunk);
+                                          },
+                                      }),
+                                      { signal },
+                                  ),
+                              ).arrayBuffer()
+                            : reply.arrayBuffer();
                         const bytes = await (
                             probe ? waitForShared(reading, signal) : reading
                         ).catch(() => {
@@ -398,6 +427,10 @@ export function gatewayFetch(
                             Uint8Array,
                             Uint8Array
                         >({
+                            transform(chunk, controller) {
+                                progress?.();
+                                controller.enqueue(chunk);
+                            },
                             start(controller) {
                                 bridgeController = controller;
                             },
@@ -466,6 +499,11 @@ export function gatewayFetch(
                         ),
                     },
                 },
+            );
+        if (probeAt < resumeAt)
+            throw new KodusRouteCooling(
+                Math.max(1, probeAt - Date.now()),
+                true,
             );
         if (Number.isFinite(resumeAt))
             throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));

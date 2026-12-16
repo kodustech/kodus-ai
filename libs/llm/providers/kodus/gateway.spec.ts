@@ -1,3 +1,7 @@
+import { z } from 'zod';
+import { LLM } from '../../llm';
+import { RateLimitPausedClock } from '../../rate-limit-window';
+import '../../providers';
 import { classifyLLMError, LlmErrorCategory } from '../../error-classifier';
 import type { NormalizedModel } from '../../byok-config';
 import {
@@ -75,7 +79,7 @@ beforeEach(() => {
         doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
     });
     jest.setSystemTime(Date.now() + offset);
-    offset += 120000;
+    offset += 600000;
     process.env = {
         ...original,
         API_KODUS_PROVIDER_MODELS: offer.id,
@@ -266,7 +270,50 @@ it.each([401, 503])(
     },
 );
 
-it('lets a second probe take over after 60s and ignores a stale completion', async () => {
+it.each([false, true])(
+    'allows a slow recovering provider to finish (stream %s)',
+    async (stream) => {
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
+        );
+        mockProvider(503);
+        for (let i = 0; i < 5; i++)
+            await expect(request('', payload)).rejects.toThrow(/503/);
+        jest.advanceTimersByTime(61000);
+        mockProvider(200);
+        const provider = global.fetch;
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return provider(url, init);
+            await new Promise((resolve) => setTimeout(resolve, 90000));
+            const parts = stream
+                ? ['x', 'x', 'x', 'x']
+                : ['{"', 'answer', '":"OK', '"}'];
+            return new Response(
+                new ReadableStream({
+                    async start(controller) {
+                        for (let i = 0; i < 4; i++) {
+                            await new Promise((resolve) =>
+                                setTimeout(resolve, 70000),
+                            );
+                            controller.enqueue(
+                                new TextEncoder().encode(parts[i]),
+                            );
+                        }
+                        controller.close();
+                    },
+                }),
+            );
+        };
+        const result = request('', { body: JSON.stringify({ stream }) }).then(
+            (r) => r.text(),
+        );
+        await jest.advanceTimersByTimeAsync(380000);
+        expect(await result).toContain(stream ? 'xxxx' : 'OK');
+    },
+);
+
+it('lets a second probe take over after 180s idle and ignores a stale completion', async () => {
     process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
     const calls = mockProvider();
     const request = gatewayFetch(
@@ -292,7 +339,7 @@ it('lets a second probe take over after 60s and ignores a stale completion', asy
     const blocked = await request('', payload);
     expect(blocked.headers.get('retry-after')).toBe('20');
     expect(probes).toBe(1);
-    jest.advanceTimersByTime(61000);
+    jest.advanceTimersByTime(181000);
     await active;
     const replacement = request('', payload);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -326,7 +373,7 @@ it('releases the sole probe permit even if the stream reader never pulls', async
         body: JSON.stringify({ stream: true }),
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    await jest.advanceTimersByTimeAsync(61000);
+    await jest.advanceTimersByTimeAsync(181000);
     expect((await request('', payload)).status).toBe(200);
     expect(calls()).toHaveLength(2);
     await expect(stalled.text()).rejects.toThrow(
@@ -497,10 +544,7 @@ it('coalesces failed directory reads but retries the next lookup', async () => {
     await Promise.all(
         [1, 2].map(() =>
             expect(request('', payload)).rejects.toThrow(
-                new Error(
-                    'No available Kodus route within the verified price limit for ' +
-                        offer.id,
-                ),
+                new Error('Kodus route cooling down'),
             ),
         ),
     );
@@ -739,4 +783,103 @@ it('counts deadline failures and opens the circuit without counting user cancell
     }
     expect((await request('', payload)).status).toBe(200);
     expect(attempts).toBe(6);
+});
+
+it.each(['agent', 'text', 'structured', 'concurrent'])(
+    'resumes %s through LLM.run without charging the evidence budget',
+    async (door) => {
+        delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+
+        mockProvider(200);
+        const single = gatewayFetch(offer, (vendor) =>
+            vendor === 'silk' ? 'k' : undefined,
+        );
+        await single('', payload);
+        mockProvider(503);
+        for (let i = 0; i < 5; i++)
+            await expect(single('', payload)).rejects.toThrow(/503/);
+        await jest.advanceTimersByTimeAsync(3000);
+        const calls = mockProvider(200);
+        const provider = global.fetch;
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return provider(url, init);
+            await new Promise((resolve) =>
+                setTimeout(resolve, door === 'concurrent' ? 125000 : 35000),
+            );
+            const answer = await provider(url, init);
+            if (door !== 'structured') return answer;
+            const json = await answer.json();
+            json.choices[0].message.content = '{"ok":true}';
+            return Response.json(json);
+        };
+        const clock = new RateLimitPausedClock();
+        const params = {
+            byokConfig: {
+                provider: 'kodus',
+                model: offer.id,
+            } as NormalizedModel,
+            runName: 'gateway-recovery',
+            signal: clock.timeoutSignal(door === 'concurrent' ? 300000 : 90000),
+        };
+        const result = clock.run(() =>
+            door === 'concurrent'
+                ? Promise.all(
+                      [1, 2].map(() => LLM.run({ ...params, user: 'ping' })),
+                  )
+                : door === 'agent'
+                  ? LLM.run({
+                        ...params,
+                        messages: [{ role: 'user', content: 'ping' }],
+                        loop: { tools: {}, maxSteps: 1 },
+                    })
+                  : door === 'structured'
+                    ? LLM.run({
+                          ...params,
+                          user: 'ping',
+                          schema: z.object({ ok: z.boolean() }),
+                      })
+                    : LLM.run({ ...params, user: 'ping' }),
+        );
+        const settled = expect(result).resolves.toBeDefined();
+        await jest.advanceTimersByTimeAsync(
+            door === 'concurrent' ? 330000 : 98000,
+        );
+        await settled;
+        expect(calls()).toHaveLength(door === 'concurrent' ? 2 : 1);
+        expect(params.signal.aborted).toBe(false);
+    },
+);
+
+it('retries a shared directory outage before dispatching exactly once per agent', async () => {
+    delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+    const calls = mockProvider(200);
+    const provider = global.fetch;
+    let lookups = 0;
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models') && ++lookups === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return new Response(null, { status: 503 });
+        }
+        return provider(url, init);
+    };
+    const runs = Promise.all(
+        Array.from({ length: 3 }, () =>
+            LLM.run({
+                byokConfig: {
+                    provider: 'kodus',
+                    model: offer.id,
+                } as NormalizedModel,
+                messages: [{ role: 'user', content: 'ping' }],
+                loop: { tools: {}, maxSteps: 1 },
+                runName: 'directory-recovery',
+            }),
+        ),
+    );
+    const result = expect(runs).resolves.toHaveLength(3);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(calls()).toHaveLength(0);
+    await jest.advanceTimersByTimeAsync(2500);
+    await result;
+    expect(lookups).toBe(2);
+    expect(calls()).toHaveLength(3);
 });

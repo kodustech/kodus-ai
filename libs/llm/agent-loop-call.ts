@@ -1,4 +1,4 @@
-import { KodusRouteCooling } from './providers/kodus/route-error';
+import { KodusRouteCooling, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -171,7 +171,7 @@ async function stepRetries<T>(
     const errors: unknown[] = [];
     const budget = newWindowBudget(limit.key, limit.totalMs);
     let attempts = 0;
-    let cooldownWait = 0;
+    const cooldown = new KodusWaitBudget(RATE_LIMIT_WINDOW_BUDGET_MS);
     let backoffs = 0;
     let backoffMs = AGENT_STEP_FIRST_BACKOFF_MS;
     const attempt = async () => {
@@ -209,10 +209,9 @@ async function stepRetries<T>(
             if (
                 err instanceof KodusRouteCooling &&
                 (limit.completed || limit.totalMs === undefined) &&
-                cooldownWait + err.retryAfterMs <= RATE_LIMIT_WINDOW_BUDGET_MS
+                cooldown.take(err)
             ) {
-                cooldownWait += err.retryAfterMs;
-                await sleep(err.retryAfterMs, signal);
+                await waitRateLimitWindow(err.retryAfterMs, signal, err);
                 continue;
             }
             // Preserve the final slot decision even after a rate-limit wait.

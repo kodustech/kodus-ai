@@ -13,6 +13,10 @@
  * on a transient (5xx/network) blip; it never touches a 2nd model.
  * (Reliability caveat accepted 2026-07-29; resilience is re-addressed in Phase 5.)
  */
+import {
+    KodusRouteCooling,
+    KodusWaitBudget,
+} from './providers/kodus/route-error';
 import { reportUsage, reportUsageFromError } from '@libs/llm/usage-meter';
 import {
     Output,
@@ -745,13 +749,36 @@ async function runReviewCallOnce<T>(
             organizationId,
         })?.isInCooldown();
     const handToFallback = () => hasFallback && slotInCooldown();
+    const cooldown = new KodusWaitBudget(RATE_LIMIT_WINDOW_BUDGET_MS);
     const call = (...args: Parameters<typeof request>): Promise<T> =>
-        retryThroughNamedWindows(() => request(...args), {
-            provider: mainSlot?.provider,
-            budget: windowBudget,
-            mayWait: () => !handToFallback(),
-            signal: callSignal,
-        });
+        retryThroughNamedWindows(
+            async () => {
+                for (;;) {
+                    try {
+                        return await request(...args);
+                    } catch (err) {
+                        if (
+                            hasFallback ||
+                            !(err instanceof KodusRouteCooling) ||
+                            !cooldown.take(err)
+                        )
+                            throw err;
+
+                        await waitRateLimitWindow(
+                            err.retryAfterMs,
+                            callSignal,
+                            err,
+                        );
+                    }
+                }
+            },
+            {
+                provider: mainSlot?.provider,
+                budget: windowBudget,
+                mayWait: () => !handToFallback(),
+                signal: callSignal,
+            },
+        );
 
     // A 429 that reaches here either spent the call's window budget (it is
     // marked exhausted and goes to the fallback) or named no window. The
