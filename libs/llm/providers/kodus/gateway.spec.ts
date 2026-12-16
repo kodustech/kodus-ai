@@ -298,7 +298,11 @@ it('lets a second probe take over after 60s and ignores a stale completion', asy
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(probes).toBe(2);
     first.resolve(success());
-    expect((await request('', payload)).headers.get('retry-after')).toBe('20');
+    // The timeout has superseded the original rate limit. The replacement
+    // remains exclusive, but the caller can now use its configured fallback.
+    await expect(request('', payload)).rejects.toThrow(
+        new Error('Kodus route cooling down'),
+    );
     expect(probes).toBe(2);
     next.resolve(success());
     expect((await replacement).status).toBe(200);

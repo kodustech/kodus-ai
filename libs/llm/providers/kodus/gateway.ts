@@ -147,7 +147,7 @@ async function verify(route: Route, keyFor: KeyFor) {
     return new Date(cached.until - 60_000).toISOString();
 }
 
-function failed(route: Route, reason: AlertReason) {
+function failed(route: Route, reason: AlertReason, cooldownMs = 60_000) {
     const failures = (circuits.get(route)?.failures ?? 0) + 1;
     if (
         failures >= 5 ||
@@ -158,7 +158,7 @@ function failed(route: Route, reason: AlertReason) {
     circuits.set(route, {
         failures,
         rateLimited: reason === 'rate limited',
-        retryAt: failures >= 5 ? Date.now() + 60_000 : 0,
+        retryAt: failures >= 5 ? Date.now() + cooldownMs : 0,
     });
 }
 
@@ -278,7 +278,13 @@ export function gatewayFetch(
                             ? AbortSignal.any([signal, controller.signal])
                             : controller.signal;
                         deadline = setTimeout(() => {
-                            if (current()) probes.delete(route);
+                            if (current()) {
+                                // The expired lease already held the route for a full
+                                // cooldown. Keep it half-open for a single fresh probe.
+                                if (!signal?.aborted)
+                                    failed(route, 'transport', 0);
+                                probes.delete(route);
+                            }
                             controller.abort(
                                 new KodusRouteUnavailable(
                                     'Kodus recovery probe expired',
