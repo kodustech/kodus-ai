@@ -43,7 +43,9 @@ describe("the /github-integration page", () => {
             (e) => e === sessionRedirect,
         );
 
-        await expect(page("42")).rejects.toThrow("NEXT_REDIRECT");
+        // The page's own redirect, not the session's one passing through.
+        await expect(page("42")).rejects.toEqual(new Error("NEXT_REDIRECT"));
+        expect(redirect).toHaveBeenCalledTimes(1);
         expect(redirect).toHaveBeenCalledWith(
             "/sign-out?callbackUrl=%2Fgithub-integration%3Finstallation_id%3D42",
         );

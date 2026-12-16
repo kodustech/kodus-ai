@@ -10,18 +10,14 @@ import { signOut } from "next-auth/react";
 import { deleteFiltersInLocalStorage } from "src/app/(app)/issues/_constants";
 import { getSetupCookieName } from "src/app/(setup)/setup/_config/setup-progress-cookie";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
+import { sameSitePath } from "src/core/utils/same-site-path";
 
 function SignOutContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const { removeQueries } = useReactQueryInvalidateQueries();
     const reason = searchParams?.get("reason");
-    // Only a path on this site, never another host.
     const returnTo = searchParams?.get("callbackUrl");
-    const safeReturnTo =
-        returnTo?.startsWith("/") && !returnTo.startsWith("//")
-            ? returnTo
-            : null;
 
     useEffect(() => {
         const wipeOwnSetupCookie = async () => {
@@ -46,7 +42,9 @@ function SignOutContent() {
         const redirectToSignInPage = async () => {
             const params = new URLSearchParams();
             if (reason) params.set("reason", reason);
-            if (safeReturnTo) params.set("callbackUrl", safeReturnTo);
+            // Only a path on this site, never another host.
+            const back = sameSitePath(returnTo, window.location.origin);
+            if (back) params.set("callbackUrl", back);
             const query = params.toString();
             const callbackUrl = query ? `/sign-in?${query}` : "/sign-in";
 
@@ -70,7 +68,7 @@ function SignOutContent() {
         removeQueries();
 
         wipeOwnSetupCookie().finally(redirectToSignInPage);
-    }, [reason, safeReturnTo, router, removeQueries]);
+    }, [reason, returnTo, router, removeQueries]);
 
     return (
         <Page.Root className="flex h-full w-full flex-row items-center justify-center gap-8">
