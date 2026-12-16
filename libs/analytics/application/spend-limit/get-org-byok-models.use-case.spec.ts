@@ -38,6 +38,7 @@ describe('GetOrgByokModelsUseCase', () => {
         orgParams.findByKey.mockResolvedValue({ configValue: config });
         expect(await useCase.pricingScope(ORG)).toMatchObject({
             editable: [],
+            gatewayOnly: new Set([id]),
             kodus: [
                 {
                     model: id,
@@ -48,7 +49,10 @@ describe('GetOrgByokModelsUseCase', () => {
         });
         config.credentials.push({ id: 'own', provider: 'openai' });
         config.models.push({ id: 'own-model', credentialId: 'own', model: id });
-        expect((await useCase.pricingScope(ORG)).editable).toEqual([id]);
+        expect(await useCase.pricingScope(ORG)).toMatchObject({
+            editable: [id],
+            gatewayOnly: new Set(),
+        });
     });
 
     it('collects every configured v2 model plus per-repo/directory overrides, deduped', async () => {

@@ -37,7 +37,7 @@ describe('ConfigureSpendLimitUseCase', () => {
                 organizationAndTeamData: ORG,
                 enabled: true,
                 monthlyLimitUsd: 50,
-                gatewayOnly: ['glm'],
+                gatewayOnly: new Set(['glm']),
                 modelPricing: modelPricing as any,
             });
             expect(config.modelPricing).toEqual({ glm });

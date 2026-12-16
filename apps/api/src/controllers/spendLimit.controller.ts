@@ -103,10 +103,13 @@ export class SpendLimitController {
     })
     async update(@Body() dto: UpdateSpendLimitDto) {
         const organizationAndTeamData = this.resolveOrg(dto.teamId);
-        const { editable: models, kodus } =
-            await this.getOrgByokModelsUseCase.pricingScope(
-                organizationAndTeamData,
-            );
+        const {
+            editable: models,
+            kodus,
+            gatewayOnly,
+        } = await this.getOrgByokModelsUseCase.pricingScope(
+            organizationAndTeamData,
+        );
 
         try {
             const missing = kodus.filter((m) => !m.priced);
@@ -120,9 +123,7 @@ export class SpendLimitController {
                 monthlyLimitUsd: dto.monthlyLimitUsd,
                 scope: dto.scope,
                 modelPricing: dto.modelPricing,
-                gatewayOnly: kodus
-                    .map((m) => m.model)
-                    .filter((id) => !models.includes(id)),
+                gatewayOnly,
                 models,
             });
         } catch (error) {

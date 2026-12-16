@@ -46,16 +46,17 @@ export class GetSpendLimitConfigUseCase {
         const config = await this.configService.getConfig(
             organizationAndTeamData,
         );
-        const { editable: models, kodus } =
-            await this.getOrgByokModels.pricingScope(organizationAndTeamData);
-        const overrides = !kodus.length
+        const {
+            editable: models,
+            kodus,
+            gatewayOnly,
+        } = await this.getOrgByokModels.pricingScope(organizationAndTeamData);
+        const overrides = !gatewayOnly.size
             ? config?.modelPricing
             : config?.modelPricing &&
               Object.fromEntries(
                   Object.entries(config.modelPricing).filter(
-                      ([id]) =>
-                          models.includes(id) ||
-                          !kodus.some((m) => m.model === id),
+                      ([id]) => !gatewayOnly.has(id),
                   ),
               );
         const resolved = await this.pricingResolver.resolveMany(

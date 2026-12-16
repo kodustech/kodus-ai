@@ -28,7 +28,7 @@ export interface ConfigureSpendLimitInput {
      * when disabling.
      */
     models?: string[];
-    gatewayOnly?: string[];
+    gatewayOnly?: ReadonlySet<string>;
 }
 
 /**
@@ -67,9 +67,9 @@ export class ConfigureSpendLimitUseCase {
 
         // Historical customer-key usage still needs its manual price after a
         // switch to Kodus. A budget edit cannot overwrite that hidden price.
-        const locked = new Set(input.gatewayOnly);
+        const locked = input.gatewayOnly;
         const modelPricing =
-            input.modelPricing && locked.size
+            input.modelPricing && locked?.size
                 ? Object.fromEntries([
                       ...Object.entries(input.modelPricing).filter(
                           ([id]) => !locked.has(id),

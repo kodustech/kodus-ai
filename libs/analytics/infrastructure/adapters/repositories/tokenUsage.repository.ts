@@ -224,6 +224,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         finalize: (base: BaseUsageContract, row: RawAggRow) => T,
     ): T[] {
         const grouped = new Map<string, T>();
+        const seenRates = new Set<string>();
         for (const row of rows) {
             // Pool different serving tariffs only after pricing each one.
             // A customer-owned model can have the same name as a gateway ID.
@@ -246,6 +247,19 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 cacheRead: row.cacheRead,
                 cacheWrite: row.cacheWrite,
             };
+            // Deduplicate only the display rates. Every row still contributes cost.
+            let newRate = false;
+            if (cost && row.quote) {
+                const rateKey = JSON.stringify([
+                    key,
+                    row.quote.inputPerMillion,
+                    row.quote.outputPerMillion,
+                    row.quote.cacheReadPerMillion,
+                    row.quote.cacheWritePerMillion,
+                ]);
+                newRate = !seenRates.has(rateKey);
+                seenRates.add(rateKey);
+            }
             if (!existing) {
                 const modelThresholds = thresholds.get(row.model);
                 const base: BaseUsageContract = {
@@ -275,22 +289,8 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 grouped.set(key, finalize(base, row));
             } else {
                 if (cost && existing.kodusCost) {
-                    const quote = row.quote;
-                    if (
-                        quote &&
-                        !existing.kodusRates?.some(
-                            (rate) =>
-                                rate.inputPerMillion ===
-                                    quote.inputPerMillion &&
-                                rate.outputPerMillion ===
-                                    quote.outputPerMillion &&
-                                rate.cacheReadPerMillion ===
-                                    quote.cacheReadPerMillion &&
-                                rate.cacheWritePerMillion ===
-                                    quote.cacheWritePerMillion,
-                        )
-                    )
-                        existing.kodusRates?.push(quote);
+                    if (newRate && row.quote)
+                        existing.kodusRates?.push(row.quote);
                     existing.kodusCacheSavings =
                         (existing.kodusCacheSavings ?? 0) + kodusCacheSavings;
                     for (const component of Object.keys(

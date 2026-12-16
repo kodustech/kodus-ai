@@ -101,6 +101,9 @@ export class GetOrgByokModelsUseCase {
         const editable = models.filter(
             (id) => !gateway.has(id) || customer.has(id),
         );
-        return { models, editable, kodus };
+        const gatewayOnly = new Set(
+            [...gateway].filter((id) => !customer.has(id)),
+        );
+        return { models, editable, kodus, gatewayOnly };
     }
 }

@@ -13,7 +13,11 @@ describe('GetSpendLimitConfigUseCase', () => {
         getOrgByokModels = {
             pricingScope: jest
                 .fn()
-                .mockResolvedValue({ editable: [], kodus: [] }),
+                .mockResolvedValue({
+                    editable: [],
+                    gatewayOnly: new Set(),
+                    kodus: [],
+                }),
         };
         pricingResolver = { resolveMany: jest.fn().mockResolvedValue([]) };
         useCase = new GetSpendLimitConfigUseCase(
@@ -29,6 +33,7 @@ describe('GetSpendLimitConfigUseCase', () => {
         });
         getOrgByokModels.pricingScope.mockResolvedValue({
             editable: [],
+            gatewayOnly: new Set(['gateway']),
             kodus: [{ model: 'gateway', priced: false, kodus: true }],
         });
         expect(await useCase.execute(ORG)).toMatchObject({
@@ -85,6 +90,7 @@ describe('GetSpendLimitConfigUseCase', () => {
         });
         getOrgByokModels.pricingScope.mockResolvedValue({
             editable: ['gpt-x', 'custom'],
+            gatewayOnly: new Set(),
             kodus: [],
         });
         pricingResolver.resolveMany.mockResolvedValue([
@@ -108,6 +114,7 @@ describe('GetSpendLimitConfigUseCase', () => {
     it('attaches catalog rates (from a catalog-only resolve) for reverting overrides', async () => {
         getOrgByokModels.pricingScope.mockResolvedValue({
             editable: ['custom'],
+            gatewayOnly: new Set(),
             kodus: [],
         });
         const catalogRates = {
@@ -158,6 +165,7 @@ describe('GetSpendLimitConfigUseCase', () => {
     it('flags priceable=false when any model has no price', async () => {
         getOrgByokModels.pricingScope.mockResolvedValue({
             editable: ['gpt-x', 'mystery'],
+            gatewayOnly: new Set(),
             kodus: [],
         });
         pricingResolver.resolveMany.mockResolvedValue([
