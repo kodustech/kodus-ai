@@ -1069,6 +1069,8 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             body: string;
             suggestion?: ISuggestionByPR;
+            /** Azure Repos opens the thread closed; others ignore it. */
+            resolved?: boolean;
         },
         type?: PlatformType,
     ) {

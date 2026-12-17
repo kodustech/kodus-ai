@@ -169,6 +169,97 @@ describe('CodeReviewHandlerService - skip feedback control', () => {
         );
     });
 
+    it('says why a review was skipped, in a note that needs no answer', async () => {
+        mockPipelineExecute.mockResolvedValue(
+            createSkippedPipelineResult({
+                platformType: PlatformType.AZURE_REPOS,
+                statusInfo: {
+                    status: AutomationStatus.SKIPPED,
+                    message:
+                        'Too many files changed — split the PR or add ignore paths (Count: 412, Limit: 350)',
+                },
+            }),
+        );
+
+        await service.handlePullRequest(
+            organizationAndTeamData as any,
+            repository as any,
+            'main',
+            pullRequest as any,
+            PlatformType.AZURE_REPOS,
+            'team-automation-id',
+            'webhook',
+            'opened',
+            'execution-id',
+        );
+
+        expect(mockCodeManagement.createIssueComment).toHaveBeenCalledTimes(1);
+        const params = mockCodeManagement.createIssueComment.mock.calls[0][0];
+        expect(params.body).toContain('Kody skipped this review');
+        expect(params.body).toContain('Count: 412, Limit: 350');
+        expect(params.resolved).toBe(true);
+    });
+
+    it('shows PR-supplied text in a skip reason as text, not markup', async () => {
+        mockPipelineExecute.mockResolvedValue(
+            createSkippedPipelineResult({
+                statusInfo: {
+                    status: AutomationStatus.SKIPPED,
+                    message:
+                        'All files ignored (Ignored: [x](https://evil.test) <img src=x> @team)',
+                },
+            }),
+        );
+
+        await service.handlePullRequest(
+            organizationAndTeamData as any,
+            repository as any,
+            'main',
+            pullRequest as any,
+            PlatformType.BITBUCKET,
+            'team-automation-id',
+            'webhook',
+            'opened',
+            'execution-id',
+        );
+
+        const { body } = mockCodeManagement.createIssueComment.mock.calls[0][0];
+        expect(body).not.toContain('[x](https://evil.test)');
+        expect(body).not.toContain('<img');
+        expect(body).not.toMatch(/@team/);
+        expect(body).toContain('&lt;img src=x&gt;');
+    });
+
+    it('shows a failed review without the raw error', async () => {
+        mockPipelineExecute.mockResolvedValue(
+            createSkippedPipelineResult({
+                platformType: PlatformType.AZURE_REPOS,
+                statusInfo: {
+                    status: AutomationStatus.ERROR,
+                    message:
+                        'Code review failed (Error: connect ECONNREFUSED 10.0.0.5:5432)',
+                },
+            }),
+        );
+
+        await service.handlePullRequest(
+            organizationAndTeamData as any,
+            repository as any,
+            'main',
+            pullRequest as any,
+            PlatformType.AZURE_REPOS,
+            'team-automation-id',
+            'webhook',
+            'opened',
+            'execution-id',
+        );
+
+        const params = mockCodeManagement.createIssueComment.mock.calls[0][0];
+        expect(params.body).toContain('could not finish this review');
+        expect(params.body).not.toContain('ECONNREFUSED');
+        expect(params.resolved).toBe(true);
+    });
+
     it('removes current reaction when notification is already handled', async () => {
         mockPipelineExecute.mockResolvedValue(
             createSkippedPipelineResult({

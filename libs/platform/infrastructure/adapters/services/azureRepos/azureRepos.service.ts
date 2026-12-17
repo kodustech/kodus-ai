@@ -2358,10 +2358,16 @@ export class AzureReposService implements Omit<
         repository: { name: string; id: string };
         prNumber: number;
         body: string;
+        resolved?: boolean;
     }): Promise<any | null> {
         try {
-            const { organizationAndTeamData, repository, prNumber, body } =
-                params;
+            const {
+                organizationAndTeamData,
+                repository,
+                prNumber,
+                body,
+                resolved,
+            } = params;
 
             const { orgName, token } = await this.getAuthDetails(
                 organizationAndTeamData,
@@ -2380,6 +2386,7 @@ export class AzureReposService implements Omit<
                     repositoryId: repository.id,
                     prId: prNumber,
                     comment: body,
+                    resolved,
                 });
 
             if (!comment?.comments?.[0]?.id) {
