@@ -262,36 +262,51 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefForApproval', 
             mayAllowNoComments: true,
         });
 
-        const conditions = [
-            ...queryBuilder.where.mock.calls,
-            ...queryBuilder.andWhere.mock.calls,
-        ].map(([condition]) => condition);
-        expect(conditions).not.toContainEqual(
-            expect.stringContaining('createdAt BETWEEN'),
+        expect(queryBuilder.where.mock.calls).toEqual([
+            ['success.team_automation_id = :teamAutomationId'],
+        ]);
+        expect(queryBuilder.andWhere.mock.calls).toEqual([
+            ['success.status IN (:...reviewStatuses)'],
+            ['"success"."repositoryId" IS NOT NULL'],
+            ['"success"."pullRequestNumber" IS NOT NULL'],
+            ['"success"."repositoryId" = :repositoryId'],
+            ['"success"."pullRequestNumber" = :pullRequestNumber'],
+            ['NOT EXISTS ((SELECT 1))'],
+        ]);
+        expect(subQuery.select).toHaveBeenCalledWith('1');
+        expect(subQuery.where.mock.calls).toEqual([
+            ['in_progress.team_automation_id = :teamAutomationId'],
+        ]);
+        expect(subQuery.andWhere.mock.calls).toEqual([
+            ['in_progress.status = :inProgressStatus'],
+            ['"in_progress"."repositoryId" IS NOT NULL'],
+            ['"in_progress"."pullRequestNumber" IS NOT NULL'],
+            ['"in_progress"."repositoryId" = "success"."repositoryId"'],
+            [
+                '"in_progress"."pullRequestNumber" = "success"."pullRequestNumber"',
+            ],
+        ]);
+        expect(queryBuilder.groupBy).toHaveBeenCalledWith(
+            '"success"."repositoryId"',
         );
-        expect(conditions).toEqual(
-            expect.arrayContaining([
-                'success.team_automation_id = :teamAutomationId',
-                'success.status IN (:...reviewStatuses)',
-                '"success"."repositoryId" = :repositoryId',
-                '"success"."pullRequestNumber" = :pullRequestNumber',
-                expect.stringContaining('NOT EXISTS'),
-            ]),
+        expect(queryBuilder.addGroupBy).toHaveBeenCalledWith(
+            '"success"."pullRequestNumber"',
         );
-        expect(subQuery.where).toHaveBeenCalledWith(
-            'in_progress.team_automation_id = :teamAutomationId',
-        );
-        expect(queryBuilder.setParameters).toHaveBeenCalledWith(
-            expect.objectContaining({
-                teamAutomationId: 'team-automation-1',
-                repositoryId: 'repo-1',
-                pullRequestNumber: 7,
-                inProgressStatus: AutomationStatus.IN_PROGRESS,
-            }),
-        );
+        expect(queryBuilder.setParameters).toHaveBeenCalledTimes(1);
+        expect(queryBuilder.setParameters).toHaveBeenCalledWith({
+            repositoryId: 'repo-1',
+            pullRequestNumber: 7,
+            teamAutomationId: 'team-automation-1',
+            reviewStatuses: [
+                AutomationStatus.SUCCESS,
+                AutomationStatus.PARTIAL_ERROR,
+            ],
+            inProgressStatus: AutomationStatus.IN_PROGRESS,
+            allowNoCommentKinds: ['approve', 'hold', 'out-of-scope'],
+        });
     });
 
-    it('answers null when the PR has no finished review, or one is running', async () => {
+    it('answers null when the query finds no eligible PR', async () => {
         const { repository } = makeRepository();
 
         await expect(
