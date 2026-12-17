@@ -1,3 +1,6 @@
+import type { BaseUsageContract } from '@libs/analytics/domain/token-usage/types/tokenUsage.types';
+import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
+import { kodusUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
 import { BYOKConfig, isByokConfig } from '@libs/llm/byok-config';
 
 // OpenAI-compatible customer endpoints can use the full Fireworks ID too.
@@ -50,4 +53,54 @@ export function withReceiptEvidence(
     for (const row of rows)
         if (row.credentialId && row.kodusCost) gatewayIds.add(row.credentialId);
     return { gatewayIds: [...gatewayIds], slots: routes?.slots ?? [] };
+}
+
+// Apply the wallet's fallback only when the stamped credential proves
+// gateway ownership. Model names alone can also belong to customer keys.
+export function unquotedGatewayPrice(
+    row: BaseUsageContract,
+    routes: LegacyRoutes,
+) {
+    if (
+        row.kodusCost ||
+        !row.credentialId ||
+        !routes.gatewayIds.includes(row.credentialId)
+    )
+        return;
+    const p = row.model.startsWith('fireworks/accounts/fireworks/models/')
+        ? kodusModelPricing(row.model)
+        : undefined;
+    if (!p)
+        return {
+            kodusCost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+            },
+            pricingSource: 'missing' as const,
+        };
+    const read = row.cacheRead ?? 0;
+    const write = row.cacheWrite ?? 0;
+    const cacheRead =
+        (read * (p.cacheReadPerMillion ?? p.inputPerMillion)) / 1e6;
+    return {
+        kodusCost: {
+            input:
+                (Math.max(0, row.input - read - write) * p.inputPerMillion) /
+                1e6,
+            output: (row.output * p.outputPerMillion) / 1e6,
+            cacheRead,
+            cacheWrite:
+                (write * (p.cacheWritePerMillion ?? p.inputPerMillion)) / 1e6,
+            total: kodusUsageCostUsd(row, p),
+        },
+        kodusRates: [p],
+        kodusCacheSavings: Math.max(
+            0,
+            (read * p.inputPerMillion) / 1e6 - cacheRead,
+        ),
+        pricingSource: 'catalog' as const,
+    };
 }

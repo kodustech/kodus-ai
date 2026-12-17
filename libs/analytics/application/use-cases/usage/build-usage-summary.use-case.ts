@@ -2,6 +2,7 @@ import {
     LegacyRoutes,
     legacyKodusModels,
     withReceiptEvidence,
+    unquotedGatewayPrice,
 } from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -72,12 +73,7 @@ export class BuildUsageSummaryUseCase {
             }),
         ]);
 
-        const enrichedRows = mergePricedRows(
-            await Promise.all(
-                byModel.map((row) => this.enrich(row, overrides)),
-            ),
-            routes,
-        ).sort((a, b) => a.model.localeCompare(b.model));
+        const enrichedRows = await this.priceRows(byModel, overrides, routes);
 
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
@@ -156,12 +152,11 @@ export class BuildUsageSummaryUseCase {
             splitCredentials: query.byok,
         });
 
-        const enrichedRows = mergePricedRows(
-            await Promise.all(
-                overview.byModel.map((row) => this.enrich(row, overrides)),
-            ),
+        const enrichedRows = await this.priceRows(
+            overview.byModel,
+            overrides,
             routes,
-        ).sort((a, b) => a.model.localeCompare(b.model));
+        );
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
             zeroCost(),
@@ -179,6 +174,25 @@ export class BuildUsageSummaryUseCase {
             byTaskArea: overview.byTaskArea,
             byTaskModelSpan: overview.byTaskModelSpan,
         };
+    }
+
+    private async priceRows(
+        rows: BaseUsageContract[],
+        overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
+    ) {
+        const evidence = withReceiptEvidence(routes, rows);
+        const enriched = await Promise.all(
+            rows.map((row) => {
+                const price = unquotedGatewayPrice(row, evidence);
+                return price
+                    ? { ...row, ...price, cost: price.kodusCost }
+                    : this.enrich(row, overrides);
+            }),
+        );
+        return mergePricedRows(enriched, evidence).sort((a, b) =>
+            a.model.localeCompare(b.model),
+        );
     }
 
     private async enrich(
@@ -259,7 +273,7 @@ function mergePricedRows(
     routes?: LegacyRoutes,
 ): EnrichedModelUsage[] {
     const merged = new Map<string, EnrichedModelUsage>();
-    const gateway = new Set(withReceiptEvidence(routes, rows).gatewayIds);
+    const gateway = new Set(routes?.gatewayIds);
     const legacy = routes ? legacyKodusModels(routes, []) : new Set<string>();
     const own = new Map<string, number>();
     const rates = new Map<

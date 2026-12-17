@@ -14,13 +14,83 @@ import {
     LogLevel,
     MongoDBExporterConfig,
     MongoDBLogItem,
-    MongoDBTelemetryItem,
+    MongoDBTelemetryItem as TelemetryItem,
     ObservabilityStorageConfig,
 } from '../flow-types';
 import { promises as fs } from 'fs';
 import { EOL, tmpdir } from 'os';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
+import { ObjectId } from 'mongodb';
+
+type MongoDBTelemetryItem = Omit<TelemetryItem, '_id'> & {
+    _id?: ObjectId | string;
+};
+
+function isKodusUsage(attributes: TraceItem['attributes']): boolean {
+    const label = attributes?.['gen_ai.response.model'];
+    return typeof label === 'string' && label.startsWith('kodus:');
+}
+
+// The sanitizer replaces nested values once the byte budget runs out.
+// Give billing metadata first access to that same budget. Never reconstruct
+// a missing receipt or bypass redaction and validation with a raw copy.
+function sanitizeSpan(attributes: TraceItem['attributes']) {
+    try {
+        if (!isKodusUsage(attributes)) return deepSanitize(attributes);
+        const first: TraceItem['attributes'] = {};
+        for (const key of [
+            'gen_ai.response.model',
+            GEN_AI.USAGE_TOTAL_TOKENS,
+            'organizationId',
+            'teamId',
+            'tu',
+            'kodusReceipt',
+            'kodusAmountUsd',
+        ]) {
+            if (Object.hasOwn(attributes, key)) first[key] = attributes[key];
+        }
+        return deepSanitize({ ...first, ...attributes });
+    } catch {
+        // Preserve the sanitizer's handling of hostile getters.
+        return deepSanitize(attributes);
+    }
+}
+
+function walDate(value: unknown): Date {
+    if (typeof value !== 'string') throw new Error('Invalid WAL date');
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()) || date.toISOString() !== value)
+        throw new Error('Invalid WAL date');
+    return date;
+}
+
+type InsertFailure = {
+    writeErrors?: Array<{ index: number; code?: number; errmsg?: string }>;
+    result?: {
+        insertedIds?: Record<string, unknown>;
+        getWriteConcernError?: () => unknown;
+    };
+};
+
+// A replay may meet its own already committed _id. Other unique indexes
+// and other spans must still go through normal failure handling.
+function committedKodusRetries(error: unknown, batch: MongoDBTelemetryItem[]) {
+    const failure = error as InsertFailure;
+    const committed = new Set<number>();
+    if (!Array.isArray(failure?.writeErrors)) return committed;
+    for (const { index, code, errmsg } of failure.writeErrors) {
+        const item = batch[index];
+        if (
+            code === 11000 &&
+            errmsg?.includes('index: _id_ dup key') &&
+            item?._id instanceof ObjectId &&
+            isKodusUsage(item.attributes)
+        )
+            committed.add(index);
+    }
+    return committed;
+}
 
 /** Severity order for the Mongo log store, matching Pino's. Used to honor the
  *  SAME `API_LOG_LEVEL` the console respects, so the store doesn't fill with
@@ -140,8 +210,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     private stampKodusPublication(batch: MongoDBTelemetryItem[]): void {
         const kodusPublishedAt = new Date(Date.now());
         for (const item of batch) {
-            const label = item.attributes?.['gen_ai.response.model'];
-            if (typeof label === 'string' && label.startsWith('kodus:')) {
+            if (isKodusUsage(item.attributes)) {
                 Object.assign(item, { kodusPublishedAt });
             }
         }
@@ -258,6 +327,18 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                 if (!trimmed) continue;
                 try {
                     const item = JSON.parse(trimmed) as MongoDBTelemetryItem;
+                    if (isKodusUsage(item.attributes)) {
+                        item.timestamp = walDate(item.timestamp);
+                        if (item.createdAt != null)
+                            item.createdAt = walDate(item.createdAt);
+                        // BSON ObjectIds become hex strings in the JSONL file.
+                        item._id =
+                            item._id == null
+                                ? new ObjectId()
+                                : ObjectId.createFromHexString(
+                                      String(item._id),
+                                  );
+                    }
                     this.criticalTelemetryBuffer.push(item);
                     recovered++;
                 } catch (parseError) {
@@ -1160,7 +1241,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             // Same circular-ref / BSON-safety guard as exportLog — span
             // attributes can carry rich payloads (LLM input/output, MCP
             // tool args) that occasionally contain self-references.
-            attributes: deepSanitize(item.attributes),
+            attributes: sanitizeSpan(item.attributes),
             status: item.status.code as any,
             error: item.status.message
                 ? {
@@ -1176,6 +1257,9 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         if (isCritical) {
             // Span crítico (LLM = billing): NUNCA descarta + WAL
+            // Allocate before WAL serialization, once per actual call.
+            if (isKodusUsage(telemetryItem.attributes))
+                telemetryItem._id = new ObjectId();
             this.criticalTelemetryBuffer.push(telemetryItem);
 
             // WAL: Persiste localmente (async, não bloqueia)
@@ -1430,6 +1514,8 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     private extractRebufferable<T extends { _id?: unknown }>(
         error: unknown,
         originalBatch: T[],
+        preserveId?: (item: T) => boolean,
+        committed?: Set<number>,
     ): T[] {
         const insertedIndices = new Set<number>();
         const err = error as {
@@ -1461,9 +1547,13 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         const survivors: T[] = [];
         originalBatch.forEach((item, idx) => {
-            if (insertedIndices.has(idx)) {
+            if (insertedIndices.has(idx) || committed?.has(idx)) {
                 return;
             } // already committed
+            if (preserveId?.(item)) {
+                survivors.push(item);
+                return;
+            }
             if (haveSignal && !knownFailedIndices.has(idx)) {
                 // Unclear status: with explicit signal present but this
                 // index not marked failed, treat as "may have committed
@@ -1803,10 +1893,31 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                     const handedOff = await this.beginWalHandoff();
                     try {
                         this.stampKodusPublication(criticalToFlush);
-                        await this.collections.telemetry.insertMany(
-                            criticalToFlush,
-                            { ordered: false },
-                        );
+                        try {
+                            await this.collections.telemetry.insertMany(
+                                criticalToFlush,
+                                { ordered: false },
+                            );
+                        } catch (error) {
+                            const duplicates = committedKodusRetries(
+                                error,
+                                criticalToFlush,
+                            );
+                            const result = (error as InsertFailure)?.result;
+                            if (
+                                !duplicates.size ||
+                                result?.getWriteConcernError?.() ||
+                                !criticalToFlush.every(
+                                    (_, i) =>
+                                        duplicates.has(i) ||
+                                        Object.hasOwn(
+                                            result?.insertedIds ?? {},
+                                            i,
+                                        ),
+                                )
+                            )
+                                throw error;
+                        }
                         this.recordSuccess();
 
                         // P0 #1: success → remove only the IN-FLIGHT WAL
@@ -1848,14 +1959,13 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                         );
 
                         // Re-buffer ONLY items the server didn't commit.
-                        // `_id` is stripped so retry asks Mongo to generate
-                        // a fresh id — kills the E11000 loop from issue
-                        // #1106. Critical spans are never dropped on full
-                        // success; here partial commits drop the committed
-                        // half (intentionally — they're already persisted).
+                        // Keep Kodus IDs on ambiguous writes. A later _id
+                        // conflict proves the original write already landed.
                         const toRetry = this.extractRebufferable(
                             error,
                             criticalToFlush,
+                            (item) => isKodusUsage(item.attributes),
+                            committedKodusRetries(error, criticalToFlush),
                         );
                         if (toRetry.length > 0) {
                             this.criticalTelemetryBuffer.unshift(...toRetry);

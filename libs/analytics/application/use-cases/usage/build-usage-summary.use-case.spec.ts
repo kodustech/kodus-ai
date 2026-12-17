@@ -1,3 +1,7 @@
+import { PricingResolver } from './pricing-resolver';
+import { MonthlySpendUseCase } from './monthly-spend.use-case';
+import { ModelCostCalculator } from './model-cost-calculator';
+import { kodusModelUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
 import { BuildUsageSummaryUseCase } from './build-usage-summary.use-case';
 import {
     BaseUsageContract,
@@ -57,6 +61,101 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
     };
 
     it.each([
+        'fireworks/accounts/fireworks/models/glm-5p3-flash',
+        'glm-5.3-flash',
+    ])(
+        'matches the wallet only for confirmed Kodus credentials on %s',
+        async (model) => {
+            const row = {
+                model,
+                input: 1_000_000,
+                output: 0,
+                total: 1_000_000,
+                cacheRead: 500_000,
+                outputReasoning: 0,
+            };
+            const byModel = ['gateway', 'customer', undefined].map(
+                (credentialId) => ({ ...row, credentialId }),
+            );
+            const service = {
+                getSummary: async () => ({}),
+                getDailyUsage: async () => byModel,
+                getUsageOverview: async () => ({ byModel }),
+                getSummaryByModel: async () => byModel,
+            } as any;
+            const resolver = new PricingResolver({ execute: jest.fn() } as any);
+            const cache = {
+                getFromCache: jest.fn(),
+                addToCache: jest.fn(),
+            } as any;
+            const summary = new BuildUsageSummaryUseCase(
+                service,
+                resolver,
+                cache,
+            );
+            const monthly = new MonthlySpendUseCase(
+                service,
+                new ModelCostCalculator(resolver),
+            );
+            const overrides = {
+                [model]: {
+                    input: 9e-6,
+                    output: 0,
+                    cacheRead: 1e-6,
+                    cacheWrite: 0,
+                },
+            };
+            const config = {
+                version: 2,
+                credentials: [
+                    { id: 'gateway', provider: 'kodus' },
+                    { id: 'customer', provider: 'openai_compatible' },
+                ],
+                models: [{ credentialId: 'customer', model }],
+            } as any;
+            const routes = {
+                gatewayIds: ['gateway'],
+                slots: [{ credentialId: 'customer', model }],
+            };
+            const query = {
+                organizationId: 'org',
+                byok: true,
+                start: new Date(0),
+                end: new Date(),
+            } as any;
+            const gateway = model.includes('/')
+                ? kodusModelUsageCostUsd(model, row)!
+                : 0;
+            const report = await summary.execute(query, overrides, routes);
+            const overview = await summary.executeOverview(
+                query,
+                overrides,
+                routes,
+            );
+            expect(overview.summary.byModel).toEqual(report.byModel);
+            expect(report.totalCost.total).toBe(10 + gateway);
+            expect(report.byModel[0].ownKeyCostUsd).toBe(10);
+            expect(report.byModel[0].pricingSource).toBe(
+                gateway ? 'manual' : 'missing',
+            );
+            const spend = await monthly.getMonthToDateSpend(
+                'org',
+                new Date(),
+                overrides,
+                config,
+            );
+            expect(spend.byModel).toEqual([
+                { model, spentUsd: 10 + gateway, kodusSpentUsd: gateway },
+            ]);
+            expect(spend.byCredential.map((item) => item.spentUsd)).toEqual([
+                gateway,
+                5,
+                5,
+            ]);
+        },
+    );
+
+    it.each([
         [true, 'gateway', undefined, []],
         [false, 'gateway', undefined, []],
         [false, 'own', 9, []],
@@ -87,7 +186,13 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
                     cacheWrite: 0,
                     total: 1.5,
                 },
-                kodusRates: [{ inputPerMillion: 0.15, outputPerMillion: 0.5 }],
+                kodusRates: [
+                    {
+                        inputPerMillion: 0.15,
+                        outputPerMillion: 0.5,
+                        cacheReadPerMillion: 0.03,
+                    },
+                ],
             };
             const zero = { default: 0 };
             const useCase = makeUseCase(

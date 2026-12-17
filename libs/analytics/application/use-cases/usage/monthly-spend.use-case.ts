@@ -2,6 +2,7 @@ import {
     legacyRoutes,
     legacyKodusModels,
     withReceiptEvidence,
+    unquotedGatewayPrice,
 } from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -69,7 +70,8 @@ export class MonthlySpendUseCase {
         for (const row of rows) {
             const id = row.credentialId || '';
             const group = groups.get(id) ?? [];
-            group.push(row);
+            const price = unquotedGatewayPrice(row, routes);
+            group.push(price ? { ...row, kodusCost: price.kodusCost } : row);
             groups.set(id, group);
         }
         if (!groups.size) groups.set('', []);

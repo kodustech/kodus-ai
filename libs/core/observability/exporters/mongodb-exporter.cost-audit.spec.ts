@@ -21,6 +21,8 @@ jest.mock('@libs/core/log/logger', () => ({
 }));
 
 import { randomUUID } from 'crypto';
+import { ObjectId } from 'mongodb';
+import { readReceipt } from '@libs/llm/providers/kodus/receipt';
 import { promises as fs, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -43,16 +45,16 @@ function telemetryCollection() {
             const hook = failNext;
             failNext = undefined;
             const error = hook?.(batch);
-            const writeErrors: Array<{ index: number }> = [];
+            const writeErrors: Array<{ index: number; code?: number; errmsg?: string }> = [];
             const insertedIds: Record<number, string> = {};
             batch.forEach((doc, index) => {
                 doc._id ??= randomUUID();
                 const refusedByHook = (error as any)?.refuse?.includes(index);
-                if (refusedByHook || docs.some((d) => d._id === doc._id)) {
-                    writeErrors.push({ index });
+                if (refusedByHook || docs.some((d) => d._id === String(doc._id))) {
+                    writeErrors.push(refusedByHook ? { index } : { index, code: 11000, errmsg: 'E11000 duplicate key error index: _id_ dup key' });
                     return;
                 }
-                docs.push(structuredClone(doc));
+                docs.push(structuredClone({ ...doc, _id: String(doc._id) }));
                 insertedIds[index] = doc._id;
             });
             // A bulk error names what it refused and what it committed, as the driver reports it.
@@ -177,4 +179,143 @@ it('refreshes the Kodus publication time after a buffered insert fails', async (
     } finally {
         now.mockRestore();
     }
+});
+
+const receipt = {
+    selection: 'deepseek-v4.1-flash-1017',
+    model: 'deepseek-v4.1-flash-fast',
+    upstream: 'refuseless',
+    fallback: true,
+    verifiedAt: '2026-11-10T11:59:00.000Z',
+    pricing: {
+        inputPerMillion: 0.01,
+        outputPerMillion: 0.08,
+        cacheReadPerMillion: 0.002,
+    },
+};
+
+function kodusSpan(callId: string) {
+    const span = billingSpan(callId);
+    return {
+        ...span,
+        attributes: {
+            ...span.attributes,
+            'gen_ai.response.model': 'kodus:' + receipt.selection,
+            'tu': {
+                model: receipt.selection,
+                input: 1000,
+                output: 100,
+                total: 1100,
+            },
+            'kodusReceipt': receipt,
+        },
+    };
+}
+
+it.each([false, true])(
+    'deduplicates a committed Kodus span after a lost acknowledgement (restart %s)',
+    async (restart) => {
+        const collection = telemetryCollection();
+        const before = exporter(collection);
+        const span = kodusSpan('same');
+        before.exportTelemetry(span);
+        await untilWalHas(1);
+        collection.failNextWith(() => new Error('lost acknowledgement'));
+        await before.flushTelemetry();
+        const after = restart ? exporter(collection) : before;
+        if (restart) await after.recoverFromWal();
+        const [recovered] = after.criticalTelemetryBuffer;
+        expect(recovered._id).toBeInstanceOf(ObjectId);
+        expect(recovered._id.toHexString()).toBe(collection.docs[0]._id);
+        // A separate call with identical content is still independently billable.
+        after.exportTelemetry(span);
+        await untilWalHas(restart ? 1 : 2);
+        await after.flushTelemetry();
+        expect(after.criticalTelemetryBuffer).toEqual([]);
+        expect(after.failureCount).toBe(0);
+        expect(copiesOf(collection, 'same')).toBe(2);
+        expect(await linesOf(after.walPath)).toBe(0);
+        expect(await linesOf(after.walProcessingPath)).toBe(0);
+    },
+);
+
+it('keeps the serving quote and event date on a high-volume span recovered from WAL', async () => {
+    const collection = telemetryCollection();
+    const before = exporter();
+    const span = kodusSpan('recovered');
+    before.exportTelemetry({
+        ...span,
+        attributes: {
+            extras: Array.from({ length: 64 }, () => 'x'.repeat(4096)),
+            ...span.attributes,
+            password: 'never-store',
+        },
+    });
+    await untilWalHas(1);
+    const createdAt = before.criticalTelemetryBuffer[0].createdAt;
+    const after = exporter(collection);
+    await after.recoverFromWal();
+    await after.flushTelemetry();
+    expect(collection.docs).toHaveLength(1);
+    const [document] = collection.docs;
+    expect(document).toMatchObject({
+        timestamp: new Date(span.startTime),
+        createdAt,
+        attributes: { tu: span.attributes.tu, password: '[REDACTED]' },
+    });
+    expect(
+        readReceipt(document.attributes.kodusReceipt, receipt.selection),
+    ).toEqual(receipt);
+});
+
+it('does not invent a price or substitute today for invalid WAL data', async () => {
+    const collection = telemetryCollection();
+    const after = exporter(collection);
+    const span = kodusSpan('invalid');
+    const raw = {
+        ...span,
+        timestamp: new Date(span.startTime),
+        attributes: { ...span.attributes, kodusReceipt: '[budget spent]' },
+    };
+    await fs.writeFile(
+        after.walPath,
+        [raw, { ...raw, timestamp: null }, { ...raw, timestamp: 'not a date' }]
+            .map((row) => JSON.stringify(row))
+            .join('\n'),
+    );
+    await after.recoverFromWal();
+    await after.flushTelemetry();
+    expect(collection.docs).toHaveLength(1);
+    expect(collection.docs[0].attributes.kodusReceipt).toBe('[budget spent]');
+    expect(
+        readReceipt(
+            collection.docs[0].attributes.kodusReceipt,
+            receipt.selection,
+        ),
+    ).toBeUndefined();
+});
+
+it('retries only the genuinely refused span in a batch with a committed Kodus replay', async () => {
+    const collection = telemetryCollection();
+    const e = exporter(collection);
+    e.exportTelemetry(kodusSpan('committed'));
+    await untilWalHas(1);
+    collection.failNextWith(() => new Error('lost acknowledgement'));
+    await e.flushTelemetry();
+    e.exportTelemetry(kodusSpan('refused'));
+    await untilWalHas(2);
+    const pendingId = e.criticalTelemetryBuffer[1]._id;
+    collection.failNextWith(() =>
+        Object.assign(new Error('write conflict'), { refuse: [1] }),
+    );
+    await e.flushTelemetry();
+    expect(
+        e.criticalTelemetryBuffer.map((item: { _id: ObjectId }) => item._id),
+    ).toEqual([pendingId]);
+    await e.flushTelemetry();
+    expect(e.criticalTelemetryBuffer).toEqual([]);
+    expect(copiesOf(collection, 'committed')).toBe(1);
+    expect(copiesOf(collection, 'refused')).toBe(1);
+    expect(await linesOf(e.walPath)).toBe(0);
+    expect(await linesOf(e.walProcessingPath)).toBe(0);
 });
