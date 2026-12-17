@@ -117,6 +117,16 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
             expect(await freeSlots(db, bystander)).toBe(4);
         }));
 
+    // Dev stack 2026-12-17: the fleet failed a side's demand account_too_small and the durable path said only `unavailable`.
+    it("a side whose host the fleet gave up is refused for good with the fleet's reason", () =>
+        isolated(HOST, async (db, _s, org) => {
+            const req = pair(org, 'r-8');
+            const d = directory(db);
+            expect(await d.reserve(sideOf(req, 'base'))).toMatchObject({ status: 'refused', reason: 'no_capacity' });
+            await db.query(`UPDATE runtime.runtime_pool_demand SET failed_at = now(), failure = 'account_too_small' WHERE bound_key = $1`, [`run:${org}/r-8/base`]);
+            expect(await d.reserve(sideOf(req, 'base'))).toEqual({ status: 'refused', reason: 'host:account_too_small', retryable: false });
+        }));
+
     // Behavior: once each host registered, a side lands on its own host, takes one slot, and both sides are in one pool.
     it('a side lands on its own host and takes one slot there; both hosts are in the same pool', () =>
         isolated(HOST, async (db, s, org) => {

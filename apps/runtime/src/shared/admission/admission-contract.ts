@@ -56,7 +56,18 @@ export type AdmissionReason =
     | 'cancelled'
     | 'completed'
     | 'unavailable'
-    | 'member_cleanup_pending';
+    | 'member_cleanup_pending'
+    | HostFailedReason;
+
+/**
+ * The host the fleet was asked for gave up (the demand's failure, fleet-store.ts HOST_FAILURES, such as
+ * `account_too_small` or `provider_refused`): `host:<failure>`, so the worker ends the Run or the setup with the same
+ * host_unavailable words as the placement path (run/host-failure-words.ts), never a bare `unavailable`.
+ */
+export type HostFailedReason = `host:${string}`;
+export const hostFailedReason = (failure: string): HostFailedReason => `host:${failure}`;
+/** The fleet's failure a refusal carries, or undefined for any other refusal. */
+export const hostFailureOfAdmission = (reason: string | null | undefined): string | undefined => (reason?.startsWith('host:') && reason.length > 5 ? reason.slice(5) : undefined);
 
 export interface PhysicalAdmissionRequest extends AdmissionIdentity {
     executionId: string;

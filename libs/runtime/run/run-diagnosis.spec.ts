@@ -91,6 +91,15 @@ describe('diagnoseRun', () => {
         );
     });
 
+    // The projection keeps a host failure's message in logTail, not errorLine (it has no "error" in it): before, every real
+    // host failure read as the generic one, whatever the fleet's reason.
+    it('reads the host failure from the log tail, where the projection keeps the message', () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 'The machine for this could not be started', logTail: [hostFailureMessage('account_too_small')] } }));
+        expect(d.cause).toBe('host_account_too_small');
+        const setup = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: "The environment's setup failed, so this Run had nothing to start from", logTail: [hostFailureMessage('template_failed')] } }));
+        expect(setup.cause).toBe('setup_failed');
+    });
+
     it('treats an unknown host reason as a generic host failure', () => {
         expect(diagnoseRun(host('something_new')).cause).toBe('host_unavailable');
     });

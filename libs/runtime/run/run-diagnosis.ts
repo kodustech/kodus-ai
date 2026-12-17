@@ -78,7 +78,8 @@ export interface RunDiagnosisInput {
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
     uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
-    bootFailure?: { signature: string; title: string; errorLine?: string };
+    /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
+    bootFailure?: { signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
     errorCause?: string;
     budgetCause?: string;
@@ -91,7 +92,7 @@ const minutes = (ms: number) => {
     return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${m} ${m === 1 ? 'minute' : 'minutes'}`;
 };
 
-const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>) => hostFailureOfText(`${b.errorLine ?? ''} ${b.title}`);
+const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>) => hostFailureOfText([b.errorLine ?? '', b.title, ...(b.logTail ?? [])].join(' '));
 
 const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     const out: RunDiagnosisPhases = {};
@@ -162,7 +163,7 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             return { verdict: 'Nothing to test', cause: 'nothing_to_test', causeText: 'the pull request changes nothing that runs', fix: 'Nothing to fix.' };
         case 'could_not_boot': {
             const b = i.bootFailure;
-            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED)) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_FAILURE_WORDS.template_failed.cause, fix: HOST_FAILURE_WORDS.template_failed.fix };
+            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED) || b?.logTail?.some((l) => l.startsWith(SETUP_FAILED))) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_FAILURE_WORDS.template_failed.cause, fix: HOST_FAILURE_WORDS.template_failed.fix };
             if (b?.signature === 'host_unavailable') {
                 const r = hostReasonOf(b);
                 if (r) return { verdict: HOST_VERDICT, cause: `host_${r}`, causeText: HOST_FAILURE_WORDS[r].cause, fix: HOST_FAILURE_WORDS[r].fix };

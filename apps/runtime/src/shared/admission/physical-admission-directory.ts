@@ -9,6 +9,7 @@ import type {
     PhysicalAdmissionResult,
     PhysicalAdmissionTicket,
 } from './admission-contract';
+import { hostFailedReason } from './admission-contract';
 import { claimIdFor } from '../claim-id';
 import {
     DEFAULT_ORG_SHARED_CLAIM_CAP,
@@ -164,7 +165,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
                 this.opts.sharedClaimCap ?? DEFAULT_ORG_SHARED_CLAIM_CAP;
             if (perRun) {
                 const demand = await recordPoolDemand(db, { poolId: first!, boundKey: key!, organizationId: req.organizationId, ...(req.kind === 'run' ? { runId: req.key } : { environmentId: req.environmentId }), sizeMb: req.size?.memoryMb });
-                if (demand.failure) return { status: 'refused', reason: 'unavailable', retryable: false };
+                // The fleet gave the host up (account_too_small, provider_refused, ...): its reason goes with the refusal.
+                if (demand.failure) return { status: 'refused', reason: hostFailedReason(demand.failure), retryable: false };
             }
             const candidates = await db.query(
                 `WITH eligible AS (

@@ -11,7 +11,8 @@ import { ATTR, RuntimeMetrics, withRunSpan } from '@libs/runtime/telemetry';
 import { COMMAND_STORE, RUNTIME_CONFIG, RUNTIME_RUN_PROJECTION_STORE, WorkerConfig } from '../../shared/config';
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
-import { admissionWaitMs, type AdmissionReason, type AdmissionRecord, type AdmissionRef } from '../../shared/admission/admission-contract';
+import { admissionWaitMs, hostFailureOfAdmission, type AdmissionReason, type AdmissionRecord, type AdmissionRef } from '../../shared/admission/admission-contract';
+import { capacityBlocked } from '../env/hub-environment-runtime';
 import type { TimeoutCause } from '@libs/runtime/contracts/enums';
 import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun } from '../run/run-orchestrator';
 import type { ForkApprovalMessage, RunDeps } from '../run/ports';
@@ -74,13 +75,34 @@ export const admissionAttemptWorkflowId = (ref: AdmissionRef, generation: number
 
 interface SetupWorkflowOptions {
     admissionRef?: AdmissionRef;
-    admissionBlocker?: { kind: 'resources' | 'platform'; signature: string; message: string };
+    admissionBlocker?: { kind: 'resources' | 'platform' | 'capacity'; signature: string; message: string };
 }
 const runRef = (req: Pick<RuntimeRunRequested, 'organizationId' | 'runId'>): AdmissionRef => ({ organizationId: req.organizationId, kind: 'run', key: req.runId });
 const terminalAdmission = (reason: AdmissionReason): StopState => reason === 'deadline' || reason === 'attempt_limit' ? 'timed_out' : reason === 'cancelled' ? 'cancelled' : 'errored';
 /** A Run the admission ended at its deadline or attempt limit never got room: Kodus's capacity, not a slow Run. */
 const admissionTimeoutCause = (state: StopState): TimeoutCause | undefined => (state === 'timed_out' ? 'capacity' : undefined);
 const admissionMessage = (reason: string) => `Runtime admission: ${reason}; Run again`;
+
+/**
+ * A refusal because the fleet gave the host up (`host:<failure>`): the host_unavailable blocker the placement path
+ * gives for the same failure (hub-environment-runtime.ts refusalBlocker), so the Run and the setup say the same words
+ * (run/host-failure-words.ts) whichever path placed them. Undefined for any other refusal.
+ */
+export function hostFailedBlocked(reason: string): ReturnType<typeof capacityBlocked> | undefined {
+    const failure = hostFailureOfAdmission(reason);
+    return failure ? capacityBlocked({ refused: 'host_unavailable', pool: '', reason: failure }) : undefined;
+}
+
+/** The setup's blocker for a host the fleet gave up: host_unavailable, kind capacity, with the host's words. */
+function hostFailedBlocker(reason: string): { kind: 'capacity'; signature: string; message: string } | undefined {
+    const b = hostFailedBlocked(reason)?.blockers[0];
+    return b ? { kind: 'capacity', signature: b.signature, message: b.message } : undefined;
+}
+
+/** The Run's env with every acquire answered by `blocked`: nothing is sent to a cell, the Run ends as a blocked boot does. */
+export function blockedEnv<E extends RunDeps['env']>(env: E, blocked: ReturnType<typeof capacityBlocked>): E {
+    return Object.assign(Object.create(env) as E, { acquire: async () => blocked });
+}
 const stoppedRequest = (req: RuntimeRunRequested): StoppedRun => ({ runId: req.runId, organizationId: req.organizationId, attempt: req.attempt, correlationId: req.correlationId, headSha: req.pullRequest.headSha });
 export class AdmissionInputConflictError extends Error {
     readonly code = 'admission_conflict';
@@ -465,6 +487,15 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         };
         try {
             if (decision.status === 'refused') {
+                // The Run's host could not be made (account_too_small, provider_refused, ...): it ends could_not_boot with the
+                // host's own words, as on the placement path, not errored "Runtime admission: unavailable".
+                const hostFailed = hostFailedBlocked(decision.reason);
+                if (hostFailed) {
+                    const deps = this.depsFactory.forRun(req);
+                    const result = await runRuntimeRun(req, { ...deps, env: blockedEnv(deps.env, hostFailed), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal }, { ...opts, noCapacityWait: true, onRunEnded: finishOnce });
+                    completed = true;
+                    return result;
+                }
                 const state = terminalAdmission(decision.reason);
                 await finalizeStoppedRun({ ...this.depsFactory.forStop(req), step: dbosStep }, stoppedRequest(req), state, admissionMessage(decision.reason), admissionTimeoutCause(state), state === 'errored' ? 'no_capacity' : undefined);
                 completed = true;
@@ -543,7 +574,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             }
             const options = decision.status === 'ready'
                 ? { admissionTicket: decision.ticket, noCapacityWait: true }
-                : { admissionBlocker: { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };
+                : { admissionBlocker: hostFailedBlocker(decision.reason) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };
             const result = await this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, options);
             completed = true;
             return result;
