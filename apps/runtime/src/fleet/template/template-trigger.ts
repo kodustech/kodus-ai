@@ -329,7 +329,11 @@ export class TemplateBuildTrigger {
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
                 if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter)) {
-                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch(() => null);
+                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch((err: unknown) => {
+                        // The hold is still logged; only its cause could not be read.
+                        this.d.log?.('template.held_failure_unread', { environmentId, poolId, error: err instanceof Error ? err.message : String(err) });
+                        return null;
+                    });
                     this.d.log?.('template.held', { environmentId, poolId, ...(failure ? { failure } : {}) });
                     return;
                 }

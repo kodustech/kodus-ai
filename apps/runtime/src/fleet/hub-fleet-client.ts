@@ -42,12 +42,8 @@ function sealCountsOf(text: string): SealCounts {
 /** The cell's own nack code the hub put in its 409 (`{ code: 'refused', cellCode }`), when there is one. */
 /** A failed bake's error text the hub relays from the cell's seal nack (`cellDetail`), already redacted and on one line there. */
 function cellDetailOf(text: string): string | undefined {
-    try {
-        const b = JSON.parse(text) as { cellDetail?: unknown };
-        return typeof b.cellDetail === 'string' && b.cellDetail.length > 0 ? b.cellDetail.slice(0, MAX_BAKE_FAILURE_DETAIL) : undefined;
-    } catch {
-        return undefined;
-    }
+    const b = refusalBody(text);
+    return typeof b.cellDetail === 'string' && b.cellDetail.length > 0 ? b.cellDetail.slice(0, MAX_BAKE_FAILURE_DETAIL) : undefined;
 }
 
 /** The seal refused for a bake that ended with no image: the message is `bake_failed_<reason>`, `detail` the cell's error text when the hub relayed it. */
@@ -60,13 +56,18 @@ export class BakeFailedError extends Error {
     }
 }
 
-function cellCodeOf(text: string): string | undefined {
+/** The hub's 409 body; a body that is not JSON carries neither the cell's code nor its detail. */
+function refusalBody(text: string): { cellCode?: unknown; cellDetail?: unknown } {
     try {
-        const b = JSON.parse(text) as { cellCode?: unknown };
-        return typeof b.cellCode === 'string' && /^[a-z_]{1,64}$/.test(b.cellCode) ? b.cellCode : undefined;
+        return JSON.parse(text) as { cellCode?: unknown; cellDetail?: unknown };
     } catch {
-        return undefined;
+        return {};
     }
+}
+
+function cellCodeOf(text: string): string | undefined {
+    const b = refusalBody(text);
+    return typeof b.cellCode === 'string' && /^[a-z_]{1,64}$/.test(b.cellCode) ? b.cellCode : undefined;
 }
 
 export function fleetPost(opts: { tls?: { cert: string; key: string; ca: string }; testOnlyToken?: string; timeoutMs?: number }): Post {
