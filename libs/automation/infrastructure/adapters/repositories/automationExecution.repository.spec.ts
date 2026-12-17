@@ -239,6 +239,71 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
     });
 });
 
+describe('AutomationExecutionRepository.findEligiblePullRequestRefForApproval', () => {
+    it('reads one PR with no period, under the same review and in-progress rules', async () => {
+        const { repository, queryBuilder, subQuery } = makeRepository();
+        queryBuilder.getRawMany.mockResolvedValue([
+            {
+                repositoryId: 'repo-1',
+                pullRequestNumber: '7',
+                mayAllowNoComments: true,
+            },
+        ]);
+
+        await expect(
+            repository.findEligiblePullRequestRefForApproval(
+                'team-automation-1',
+                'repo-1',
+                7,
+            ),
+        ).resolves.toEqual({
+            repositoryId: 'repo-1',
+            pullRequestNumber: 7,
+            mayAllowNoComments: true,
+        });
+
+        const conditions = [
+            ...queryBuilder.where.mock.calls,
+            ...queryBuilder.andWhere.mock.calls,
+        ].map(([condition]) => condition);
+        expect(conditions).not.toContainEqual(
+            expect.stringContaining('createdAt BETWEEN'),
+        );
+        expect(conditions).toEqual(
+            expect.arrayContaining([
+                'success.team_automation_id = :teamAutomationId',
+                'success.status IN (:...reviewStatuses)',
+                '"success"."repositoryId" = :repositoryId',
+                '"success"."pullRequestNumber" = :pullRequestNumber',
+                expect.stringContaining('NOT EXISTS'),
+            ]),
+        );
+        expect(subQuery.where).toHaveBeenCalledWith(
+            'in_progress.team_automation_id = :teamAutomationId',
+        );
+        expect(queryBuilder.setParameters).toHaveBeenCalledWith(
+            expect.objectContaining({
+                teamAutomationId: 'team-automation-1',
+                repositoryId: 'repo-1',
+                pullRequestNumber: 7,
+                inProgressStatus: AutomationStatus.IN_PROGRESS,
+            }),
+        );
+    });
+
+    it('answers null when the PR has no finished review, or one is running', async () => {
+        const { repository } = makeRepository();
+
+        await expect(
+            repository.findEligiblePullRequestRefForApproval(
+                'team-automation-1',
+                'repo-1',
+                7,
+            ),
+        ).resolves.toBeNull();
+    });
+});
+
 describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataKey', () => {
     const params = {
         teamAutomationId: 'ta-1',

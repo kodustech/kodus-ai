@@ -200,6 +200,34 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
                 'idx_org_kody_change_request',
             );
         });
+
+        it('narrows the list to one PR when asked about it', async () => {
+            const query: any = {};
+            query.lean = jest.fn().mockReturnValue(query);
+            query.hint = jest.fn().mockReturnValue(query);
+            query.maxTimeMS = jest.fn().mockReturnValue(query);
+            query.exec = jest.fn().mockResolvedValue([]);
+            model.find = jest.fn().mockReturnValue(query);
+
+            await repo.findOpenPullRequestsWithKodyChangeRequest('org-A', {
+                repositoryId: 'repo-alpha',
+                number: 7,
+            });
+
+            expect(model.find).toHaveBeenCalledWith(
+                {
+                    'organizationId': 'org-A',
+                    'kodyChangeRequest.requestedAt': { $exists: true },
+                    'status': 'open',
+                    'repository.id': 'repo-alpha',
+                    'number': 7,
+                },
+                expect.any(Object),
+            );
+            expect(query.hint).toHaveBeenCalledWith(
+                'idx_org_kody_change_request',
+            );
+        });
     });
 
     describe('setApprovalReasonDeliveryFailure', () => {

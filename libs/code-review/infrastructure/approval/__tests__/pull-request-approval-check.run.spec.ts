@@ -130,6 +130,9 @@ describe('PullRequestApprovalCheckService', () => {
 
         const distributedLockService = {
             acquire: jest.fn().mockResolvedValue(lock),
+            claim: jest.fn().mockResolvedValue({
+                release: jest.fn().mockResolvedValue(true),
+            }),
         } as any;
         const conditionalApprovalAccess = {
             isEnabled: jest.fn().mockResolvedValue(true),
@@ -321,7 +324,7 @@ describe('PullRequestApprovalCheckService', () => {
 
         it('leaves a hold for the next run after the write deadline but still posts an approval', async () => {
             const { cron, deps } = makeCron();
-            (cron as any).reasonWriteDeadline = Date.now() - 1;
+            (cron as any).idlePass.reasonWriteDeadline = Date.now() - 1;
 
             await (cron as any).postConditionalApprovalReason(
                 request,
@@ -1569,7 +1572,7 @@ describe('PullRequestApprovalCheckService', () => {
             });
             // Each pass is its own cron run, with its own reassessment budget.
             const nextRun = () => {
-                (cron as any).riskReassessments = {
+                (cron as any).idlePass.riskReassessments = {
                     total: 0,
                     byOrg: new Map(),
                 };

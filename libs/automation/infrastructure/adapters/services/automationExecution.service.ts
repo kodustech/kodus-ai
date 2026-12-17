@@ -5,6 +5,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import {
     AUTOMATION_EXECUTION_REPOSITORY_TOKEN,
+    type EligibleApprovalRef,
     type LatestExecutionOptions,
     IAutomationExecutionRepository,
 } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
@@ -279,17 +280,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         startDate: Date,
         endDate: Date,
         teamAutomationId: string,
-    ): Promise<
-        Array<{
-            repositoryId: string;
-            pullRequestNumber: number;
-            mayAllowNoComments: boolean;
-        }>
-    > {
+    ): Promise<EligibleApprovalRef[]> {
         return this.automationExecutionRepository.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId(
             startDate,
             endDate,
             teamAutomationId,
+        );
+    }
+
+    findEligiblePullRequestRefForApproval(
+        teamAutomationId: string,
+        repositoryId: string,
+        pullRequestNumber: number,
+    ): Promise<EligibleApprovalRef | null> {
+        return this.automationExecutionRepository.findEligiblePullRequestRefForApproval(
+            teamAutomationId,
+            repositoryId,
+            pullRequestNumber,
         );
     }
 

@@ -239,9 +239,11 @@ export class PullRequestsService implements IPullRequestsService {
 
     findOpenPullRequestsWithKodyChangeRequest(
         organizationId: string,
+        pullRequest?: { repositoryId: string; number: number },
     ): Promise<IPullRequestWithKodyChangeRequest[]> {
         return this.pullRequestsRepository.findOpenPullRequestsWithKodyChangeRequest(
             organizationId,
+            pullRequest,
         );
     }
 
