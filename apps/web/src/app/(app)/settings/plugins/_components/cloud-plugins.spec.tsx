@@ -345,9 +345,9 @@ it("waits for AWS before turning on a module added to a connected account, and t
         {
             ...stack,
             change: {
-                added: ["cost"],
+                added: ["threats"],
                 removed: [],
-                waiting: ["cost"],
+                waiting: ["threats"],
                 deploy: true,
             },
         },
@@ -355,14 +355,14 @@ it("waits for AWS before turning on a module added to a connected account, and t
             verified: true,
             observed: 0,
             total: 0,
-            modules: { posture: true, cost: false },
-            waiting: ["cost"],
+            modules: { posture: true, threats: false },
+            waiting: ["threats"],
         },
         {
             verified: true,
             observed: 0,
             total: 0,
-            modules: { posture: true, cost: true },
+            modules: { posture: true, threats: true },
             waiting: [],
         },
     );
@@ -389,14 +389,14 @@ it("waits for AWS before turning on a module added to a connected account, and t
             .getByRole("radio", { name: /Terraform/ })
             .getAttribute("aria-checked"),
     ).toBe("true");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Cost/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
     fireEvent.click(screen.getByText("Save changes"));
-    await screen.findByText("Cost: waiting for AWS");
+    await screen.findByText("Threats: waiting for AWS");
     expect(mockSave).toHaveBeenCalledWith("team", {
         operation: "update",
         id,
         config: {
-            modules: { posture: true, cost: true },
+            modules: { posture: true, threats: true },
             iac: { kind: "terraform", repositories: [{ id: "repo" }] },
         },
     });
@@ -410,10 +410,10 @@ it("waits for AWS before turning on a module added to a connected account, and t
     fireEvent.click(open);
     fireEvent.focus(window);
     await screen.findByText(/not granted yet/);
-    expect(screen.getByText("Cost: waiting for AWS")).toBeTruthy();
+    expect(screen.getByText("Threats: waiting for AWS")).toBeTruthy();
     fireEvent.click(screen.getByText("Test again"));
     await screen.findByText(/Every module you chose is active/);
-    expect(screen.queryByText("Cost: waiting for AWS")).toBeNull();
+    expect(screen.queryByText("Threats: waiting for AWS")).toBeNull();
     expect(screen.queryByText("Update the grants")).toBeNull();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
@@ -489,7 +489,8 @@ it("checks a connected account from the sheet and points to Deep scan for what t
                               modules: {
                                   posture: "read",
                                   threats: "denied",
-                                  cost: "read",
+                                  // Stored before the cost module was removed: not shown.
+                                  cost: "denied",
                               },
                               posture: {
                                   buckets: 3,
@@ -518,6 +519,13 @@ it("checks a connected account from the sheet and points to Deep scan for what t
                                   },
                               ],
                           },
+                          ignored: [
+                              {
+                                  key: "cost:Cost anomaly: Amazon EC2",
+                                  reason: "Expected",
+                                  at: new Date().toISOString(),
+                              },
+                          ],
                       }
                     : { status: "none" };
             throw new Error("unexpected " + operation);
@@ -531,19 +539,21 @@ it("checks a connected account from the sheet and points to Deep scan for what t
                 name: "Prod",
                 count: 0,
                 verified: true,
-                modules: ["posture", "threats", "cost"],
+                modules: ["posture", "threats"],
             },
         ],
         refetch: jest.fn(),
     });
     render(<CloudPlugins />);
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
-    expect(screen.getByText(/at most once a day/)).toBeTruthy();
+    expect(screen.queryByText(/Cost Explorer/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: /Check now/ }));
     await screen.findByText("Exposed to anyone");
     expect(mockSave).toHaveBeenCalledWith("team", { operation: "check", id });
     expect(screen.getByText(/3 of 3 buckets/)).toBeTruthy();
     expect(screen.getByText(/AWS refused the Threats read/)).toBeTruthy();
+    expect(screen.queryByText(/Cost/)).toBeNull();
+    expect(screen.queryByText(/Not acted on/)).toBeNull();
     expect(
         screen
             .getByRole("link", { name: /See what to fix first in Deep scan/ })
@@ -577,7 +587,7 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
                 name: "Prod",
                 count: 0,
                 verified: true,
-                modules: ["posture", "threats", "cost"],
+                modules: ["posture", "threats"],
             },
         ],
         refetch: jest.fn(),

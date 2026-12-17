@@ -65,11 +65,6 @@ export function ModuleFields({
                             "Threats",
                             "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
                         ],
-                        [
-                            "cost",
-                            "Cost",
-                            "Cost anomalies and cost per service. AWS charges your account US$0.01 per Cost Explorer request; Kodus reads at most once a day.",
-                        ],
                     ] as const
                 ).map(([name, label, hint]) => (
                     <Choice
@@ -265,7 +260,6 @@ export function sourceConfig(form: FormData) {
         modules: {
             posture: true as const,
             ...(form.get("threats") ? { threats: true } : {}),
-            ...(form.get("cost") ? { cost: true } : {}),
         },
         iac:
             form.get("iacKind") === "terraform"

@@ -13,6 +13,7 @@ import {
 import {
     cloudRequest,
     providers,
+    type CloudModule,
     type Connection,
     type Provider,
 } from "@services/security-scans/cloud";
@@ -76,7 +77,7 @@ type TestResult = {
     verified: boolean;
     observed: number;
     total: number;
-    modules?: Partial<Record<"posture" | "threats" | "cost", boolean>>;
+    modules?: Partial<Record<CloudModule, boolean>>;
     /** Requested modules the cloud has not granted yet. */
     waiting?: string[];
 };
@@ -279,7 +280,6 @@ export function SetupSheet({
                                 const form = new FormData(event.currentTarget);
                                 const {
                                     threats: _threats,
-                                    cost: _cost,
                                     iacKind: _iacKind,
                                     iacRepositories: _iacRepositories,
                                     iacPath: _iacPath,

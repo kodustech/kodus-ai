@@ -292,16 +292,5 @@ export function awsPolicies(p: AwsConfig) {
                 },
             ]),
         });
-    if (modules.includes('cost'))
-        policies.push({
-            PolicyName: 'Cost',
-            PolicyDocument: doc([
-                {
-                    Effect: 'Allow',
-                    Action: ['ce:GetAnomalies', 'ce:GetCostAndUsage'],
-                    Resource: '*',
-                },
-            ]),
-        });
     return policies;
 }

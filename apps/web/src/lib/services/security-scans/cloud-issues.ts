@@ -7,7 +7,6 @@ export const kinds = [
     "account",
     "vulnerability",
     "hygiene",
-    "cost",
 ] as const;
 export type Kind = (typeof kinds)[number];
 
@@ -32,10 +31,6 @@ export const kindCopy: Record<Kind, { title: string; why: string }> = {
         title: "Recovery and audit",
         why: "Settings that matter after an incident: versioning, encryption, access logs.",
     },
-    cost: {
-        title: "Cost anomalies",
-        why: "Spend above what the account usually spends.",
-    },
 };
 
 const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
@@ -54,8 +49,6 @@ export type Issue = {
     commandLabel?: string;
     package?: string;
     fixedIn?: string;
-    /** Cost anomalies: summed spend above the expected. */
-    impact?: number;
     /** Each affected resource, with its own fix command when there is one. */
     resources: {
         id: string;
@@ -67,10 +60,17 @@ export type Issue = {
     }[];
 };
 
+/** Cost findings of reports stored before the cost module was removed. */
+function retired(f: AccountFinding) {
+    return (
+        (f.module as string) === "cost" ||
+        (f.kind as string | undefined) === "cost"
+    );
+}
+
 /** A finding from a check before kinds were recorded. */
 function kindOf(f: AccountFinding): Kind {
     if (f.kind) return f.kind;
-    if (f.module === "cost") return "cost";
     if (f.source === "GuardDuty") return "threat";
     if (f.title === "Bucket is public") return "exposure";
     if (f.module === "posture") return "hygiene";
@@ -84,6 +84,7 @@ function kindOf(f: AccountFinding): Kind {
 export function groupIssues(findings: AccountFinding[]): Issue[] {
     const byKey = new Map<string, Issue>();
     for (const f of findings) {
+        if (retired(f)) continue;
         const kind = kindOf(f);
         // Older checks kept no package: the title reads "CVE-… - zlib".
         const pkg =
@@ -112,7 +113,6 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
             issue.severity = f.severity;
         issue.fixedIn ||= f.fixedIn;
         if (!issue.fix?.text && f.fix?.text) issue.fix = f.fix;
-        if (f.impact) issue.impact = (issue.impact ?? 0) + f.impact;
         if (
             !issue.resources.some(
                 (r) => r.id === f.resource && r.title === f.title,

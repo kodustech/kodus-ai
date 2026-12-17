@@ -40,31 +40,29 @@ it("groups findings of a check made before kinds were kept", () => {
             source: "Security Hub",
             detail: "Security Hub",
         },
+        // Stored before the cost module was removed: dropped.
         {
             module: "cost",
             severity: "low",
             title: "Cost anomaly: AWS WAF",
             resource: "account",
             source: "Cost Explorer",
-            impact: 0.5,
-        },
+        } as never,
         {
-            module: "cost",
+            module: "threats",
             severity: "low",
-            title: "Cost anomaly: AWS WAF",
+            title: "Cost anomaly: Amazon EC2",
             resource: "account",
             source: "Cost Explorer",
-            impact: 0.25,
-        },
+            kind: "cost",
+        } as never,
     ]);
     expect(issues.map((i) => [i.kind, i.title, i.resources.length])).toEqual([
         ["exposure", "Bucket is public", 1],
         ["account", "Hardware MFA should be enabled for the root user", 1],
         ["vulnerability", "zlib", 2],
         ["hygiene", "Versioning is off", 1],
-        ["cost", "Cost anomaly: AWS WAF", 1],
     ]);
-    expect(issues.find((i) => i.kind === "cost")?.impact).toBe(0.75);
     expect(fixFirst(issues).map((i) => i.title)).toEqual([
         "Bucket is public",
         "Hardware MFA should be enabled for the root user",

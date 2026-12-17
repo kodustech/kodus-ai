@@ -8,7 +8,7 @@ import { agentPrompt } from "@services/security-scans/agent-prompt";
 import {
     cloudRequest,
     type AccountCheck,
-    type AccountReport,
+    type CloudModule,
     type Connection,
 } from "@services/security-scans/cloud";
 import {
@@ -33,22 +33,23 @@ import { severityColorVar } from "src/core/components/system/issue-severity-leve
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
-const moduleOf: Record<Kind, "posture" | "threats" | "cost"> = {
+const moduleOf: Record<Kind, CloudModule> = {
     threat: "threats",
     exposure: "posture",
     account: "threats",
     vulnerability: "threats",
     hygiene: "posture",
-    cost: "cost",
 };
-const moduleNames = { posture: "Posture", threats: "Threats", cost: "Cost" };
+const moduleNames: Record<CloudModule, string> = {
+    posture: "Posture",
+    threats: "Threats",
+};
 const empty: Record<Kind, string> = {
     threat: "No signs of an attack.",
     exposure: "Nothing exposed to anyone.",
     account: "No failed security controls.",
     vulnerability: "No critical, high or medium CVEs.",
     hygiene: "Versioning, encryption and access logs are on.",
-    cost: "No cost anomalies in the last 30 days.",
 };
 function ago(iso: string, now: number) {
     const minutes = Math.round((now - Date.parse(iso)) / 60_000);
@@ -57,11 +58,6 @@ function ago(iso: string, now: number) {
     const hours = Math.round(minutes / 60);
     return hours < 24 ? hours + " h ago" : Math.round(hours / 24) + " d ago";
 }
-const money = (amount: number, unit: string) =>
-    new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency: unit || "USD",
-    }).format(amount);
 const plural = (n: number, one: string, many = one + "s") =>
     n + " " + (n === 1 ? one : many);
 /** Provider links are kept only on AWS or NVD by the API; checked again here. */
@@ -100,13 +96,17 @@ export function AccountCheckPanel({
     const check = query.data;
     const running = starting || check?.status === "running";
     const report = check && "report" in check ? check.report : undefined;
-    const ignored = (check && "ignored" in check && check.ignored) || [];
-    const modules = connection.modules ?? [];
+    // Cost issues ignored before the cost module was removed are not shown.
+    const ignored = (
+        (check && "ignored" in check && check.ignored) ||
+        []
+    ).filter((i) => !i.key.startsWith("cost:"));
     const all = report ? groupIssues(report.findings) : [];
     const skipped = new Set(ignored.map((i) => i.key));
     const issues = all.filter((i) => !skipped.has(i.key));
     const denied = report
-        ? (Object.keys(report.modules) as (keyof typeof moduleNames)[]).filter(
+        ? // Reports stored before the cost module was removed may still name it.
+          (Object.keys(moduleNames) as CloudModule[]).filter(
               (m) => report.modules[m] === "denied",
           )
         : [];
@@ -193,12 +193,6 @@ export function AccountCheckPanel({
                           : "Check now"}
                 </Button>
             </div>
-            {!report && modules.includes("cost") && (
-                <p className="text-text-secondary text-xs leading-5">
-                    Cost Explorer is read at most once a day per connection (AWS
-                    charges US$0.01 per request, about US$0.02 a read).
-                </p>
-            )}
             {(error || check?.status === "failed") && (
                 <p role="alert" className="text-danger text-xs">
                     {error || "The last check failed. Try again."}
@@ -265,11 +259,8 @@ export function AccountCheckPanel({
                                             : keys.filter((x) => x !== key),
                                     )
                                 }
-                                onIgnore={ignore}>
-                                {k === "cost" && report.cost && (
-                                    <CostSummary cost={report.cost} />
-                                )}
-                            </KindSection>
+                                onIgnore={ignore}
+                            />
                         ))}
                     {ignored.length > 0 && (
                         <details className="group/ignored rounded-lg border">
@@ -497,8 +488,6 @@ export function IssueRow({
                     </span>
                     <span className="text-text-secondary shrink-0 text-xs">
                         {[
-                            issue.impact !== undefined &&
-                                "about " + money(issue.impact, "USD"),
                             cves.length > 0 && plural(cves.length, "CVE"),
                             plural(issue.resources.length, "resource"),
                         ]
@@ -547,7 +536,7 @@ export function IssueRow({
                             </a>
                         )}
                     </div>
-                    {issue.kind !== "cost" && issue.kind !== "account" && (
+                    {issue.kind !== "account" && (
                         <Button
                             size="xs"
                             variant="cancel"
@@ -663,42 +652,5 @@ export function IssueRow({
                 </div>
             </details>
         </li>
-    );
-}
-
-function CostSummary({ cost }: { cost: NonNullable<AccountReport["cost"]> }) {
-    return (
-        <div className="space-y-2 rounded-lg border p-3 text-xs">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p>
-                    <span className="text-base font-semibold tabular-nums">
-                        {money(cost.total, cost.unit)}
-                    </span>{" "}
-                    <span className="text-text-secondary">
-                        spent from {cost.start} to {cost.end}
-                    </span>
-                </p>
-                {!!cost.credits && (
-                    <p className="text-text-secondary">
-                        Credits and refunds {money(cost.credits, cost.unit)} ·
-                        billed{" "}
-                        {money(
-                            cost.billed ?? cost.total + cost.credits,
-                            cost.unit,
-                        )}
-                    </p>
-                )}
-            </div>
-            <ul className="text-text-secondary space-y-0.5">
-                {cost.services.slice(0, 5).map((s) => (
-                    <li key={s.name} className="flex justify-between gap-3">
-                        <span className="truncate">{s.name}</span>
-                        <span className="tabular-nums">
-                            {money(s.amount, cost.unit)}
-                        </span>
-                    </li>
-                ))}
-            </ul>
-        </div>
     );
 }

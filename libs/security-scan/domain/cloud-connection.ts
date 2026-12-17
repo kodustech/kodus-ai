@@ -38,19 +38,32 @@ const common = {
 };
 /**
  * What a connection may read. Posture (storage settings) is always on; AWS can
- * add threats (Security Hub, GuardDuty) and cost (Cost Explorer). The template
- * grants exactly the enabled modules.
+ * add threats (Security Hub, GuardDuty). The template grants exactly the
+ * enabled modules.
  */
-export const cloudModules = ['posture', 'threats', 'cost'] as const;
+export const cloudModules = ['posture', 'threats'] as const;
 export type CloudModule = (typeof cloudModules)[number];
+type AwsModules = { posture?: true; threats?: boolean };
+/** Connections stored with the retired cost module parse without it; any other unknown module is refused. */
+function withoutCost(value: AwsModules | undefined) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return value;
+    const { cost: _retired, ...rest } = value as AwsModules & {
+        cost?: unknown;
+    };
+    return rest;
+}
 const awsModules = z
-    .object({
-        posture: z.literal(true).default(true),
-        threats: z.boolean().default(false),
-        cost: z.boolean().default(false),
-    })
-    .strict()
-    .default({ posture: true, threats: false, cost: false });
+    .preprocess(
+        withoutCost,
+        z
+            .object({
+                posture: z.literal(true).default(true),
+                threats: z.boolean().default(false),
+            })
+            .strict(),
+    )
+    .default({ posture: true, threats: false });
 const postureOnly = z
     .object({ posture: z.literal(true).default(true) })
     .strict()

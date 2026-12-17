@@ -20,11 +20,6 @@ import {
     GetFindingsCommand as GetGuardDutyFindingsCommand,
 } from '@aws-sdk/client-guardduty';
 import {
-    CostExplorerClient,
-    GetAnomaliesCommand,
-    GetCostAndUsageCommand,
-} from '@aws-sdk/client-cost-explorer';
-import {
     modulesOf,
     type CloudConnection,
     type CloudModule,
@@ -42,7 +37,7 @@ export type AccountFinding = {
     severity: Severity;
     title: string;
     resource: string;
-    source: 'S3' | 'Security Hub' | 'GuardDuty' | 'Cost Explorer';
+    source: 'S3' | 'Security Hub' | 'GuardDuty';
     detail?: string;
     observedAt?: string;
     /** What acting on it means, worst first: see `FindingKind`. */
@@ -52,8 +47,6 @@ export type AccountFinding = {
     /** A vulnerable package and the version that fixes it. */
     package?: string;
     fixedIn?: string;
-    /** Cost anomalies: spend above the expected, in the report's unit. */
-    impact?: number;
     /** Where the resource is declared in the connection's Terraform. */
     code?: { repository: string; file: string; line: number; address: string };
 };
@@ -63,10 +56,9 @@ export type AccountFinding = {
  * - account: a failed security control of the account.
  * - vulnerability: a known CVE in a package of an image, function or host.
  * - hygiene: recovery and audit settings (versioning, encryption, logs).
- * - cost: spend above the expected.
  */
 export type FindingKind =
-    'threat' | 'exposure' | 'account' | 'vulnerability' | 'hygiene' | 'cost';
+    'threat' | 'exposure' | 'account' | 'vulnerability' | 'hygiene';
 export type ModuleRead = 'read' | 'denied' | 'off';
 export type AccountReport = {
     checkedAt: string;
@@ -74,21 +66,6 @@ export type AccountReport = {
     findings: AccountFinding[];
     posture?: { buckets: number; checked: number; truncated: boolean };
     threats?: { source: 'Security Hub' | 'GuardDuty' | 'none' };
-    cost?: {
-        start: string;
-        end: string;
-        unit: string;
-        /** Spend before credits and refunds. */
-        total: number;
-        /** Credits and refunds in the period, zero or negative. */
-        credits?: number;
-        /** What the account pays: total plus credits. */
-        billed?: number;
-        services: { name: string; amount: number }[];
-        anomalies: number;
-    };
-    /** When Cost Explorer was last called for this report's cost. */
-    costReadAt?: string;
     /**
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
@@ -100,9 +77,6 @@ export type AccountReport = {
      */
     code?: { files: number; mapped: number; partial: boolean };
 };
-/** Cost Explorer is read at most once a day per connection. */
-export const COST_TTL_MS = 24 * 60 * 60 * 1000;
-
 /** Buckets checked per run; larger accounts say how many were left out. */
 export const MAX_BUCKETS = 100;
 const POSTURE_CONCURRENCY = 8;
@@ -117,12 +91,11 @@ const order: Record<Severity, number> = {
 /**
  * Reads what the connection's modules allow in its account, read-only, and
  * returns findings. A module the cloud refuses is reported as denied, never
- * as clean. A cost read from the last day is reused, so Cost Explorer
- * (US$0.01 a request) is called at most once a day.
+ * as clean.
  */
 export async function readAccount(
     profile: CloudConnection,
-    options: { previous?: AccountReport; signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal } = {},
 ): Promise<AccountReport> {
     const enabled = modulesOf(profile);
     const report: AccountReport = {
@@ -157,23 +130,6 @@ export async function readAccount(
             tasks.push(posture(profile, credentials, signal, report));
         if (enabled.includes('threats'))
             tasks.push(threats(profile, credentials, signal, report));
-        if (enabled.includes('cost')) {
-            const previous = options.previous;
-            if (
-                // A cost read before credits were kept apart is read again.
-                previous?.cost?.credits !== undefined &&
-                Date.now() -
-                    Date.parse(previous.costReadAt ?? previous.checkedAt) <
-                    COST_TTL_MS
-            ) {
-                report.cost = previous.cost;
-                report.costReadAt = previous.costReadAt ?? previous.checkedAt;
-                report.modules.cost = 'read';
-                report.findings.push(
-                    ...previous.findings.filter((f) => f.module === 'cost'),
-                );
-            } else tasks.push(cost(credentials, signal, report));
-        }
         await Promise.all(tasks);
     } catch {
         for (const m of enabled) report.modules[m] ??= 'denied';
@@ -550,115 +506,6 @@ function hubFinding(f: AwsSecurityFinding): AccountFinding {
     };
 }
 
-const CREDIT_TYPES = new Set(['Credit', 'Refund']);
-
-async function cost(
-    credentials: Credentials,
-    abortSignal: AbortSignal,
-    report: AccountReport,
-) {
-    // Cost Explorer answers in us-east-1 only; each request costs the account US$0.01.
-    const ce = new CostExplorerClient({
-        region: 'us-east-1',
-        credentials,
-        maxAttempts: 1,
-    });
-    try {
-        const start = day(-30);
-        const end = day(0);
-        // Grouped by record type too, so credits and refunds (negative) are
-        // not netted into the services: an account on credits would read ~0.
-        // Each page is one more US$0.01 request: at most 3.
-        const totals = new Map<string, number>();
-        let credits = 0;
-        let unit = 'USD';
-        let token: string | undefined;
-        for (let page = 0; page < 3; page++) {
-            const usage = await ce.send(
-                new GetCostAndUsageCommand({
-                    TimePeriod: { Start: start, End: end },
-                    Granularity: 'MONTHLY',
-                    Metrics: ['UnblendedCost'],
-                    GroupBy: [
-                        { Type: 'DIMENSION', Key: 'SERVICE' },
-                        { Type: 'DIMENSION', Key: 'RECORD_TYPE' },
-                    ],
-                    ...(token ? { NextPageToken: token } : {}),
-                }),
-                { abortSignal },
-            );
-            for (const period of usage.ResultsByTime ?? [])
-                for (const g of period.Groups ?? []) {
-                    const m = g.Metrics?.UnblendedCost;
-                    const amount = Number(m?.Amount ?? 0);
-                    unit = m?.Unit ?? unit;
-                    if (CREDIT_TYPES.has(g.Keys?.[1] ?? '')) {
-                        credits += amount;
-                        continue;
-                    }
-                    const name = untrusted(g.Keys?.[0]) || 'Other';
-                    totals.set(name, (totals.get(name) ?? 0) + amount);
-                }
-            token = usage.NextPageToken;
-            if (!token) break;
-        }
-        const { Anomalies = [] } = await ce.send(
-            new GetAnomaliesCommand({
-                DateInterval: { StartDate: start },
-                MaxResults: 20,
-            }),
-            { abortSignal },
-        );
-        const services = [...totals.entries()]
-            .map(([name, amount]) => ({ name, amount: round(amount) }))
-            .sort((a, b) => b.amount - a.amount);
-        const total = round(services.reduce((sum, s) => sum + s.amount, 0));
-        report.cost = {
-            start,
-            end,
-            unit,
-            total,
-            credits: round(credits),
-            billed: round(total + credits),
-            services: services.slice(0, 10),
-            anomalies: Anomalies.length,
-        };
-        for (const a of Anomalies) {
-            const impact = round(a.Impact?.TotalImpact ?? 0);
-            const cause = a.RootCauses?.[0];
-            report.findings.push({
-                module: 'cost',
-                severity:
-                    impact >= 1000 ? 'high' : impact >= 100 ? 'medium' : 'low',
-                title:
-                    'Cost anomaly: ' +
-                    (untrusted(cause?.Service) ||
-                        untrusted(a.DimensionValue) ||
-                        'unknown service'),
-                resource:
-                    [untrusted(cause?.Region), untrusted(cause?.UsageType)]
-                        .filter(Boolean)
-                        .join(' · ') || 'account',
-                source: 'Cost Explorer',
-                detail: `About ${impact} ${unit} above the expected spend since ${a.AnomalyStartDate?.slice(0, 10) ?? start}.`,
-                observedAt: a.AnomalyEndDate ?? a.AnomalyStartDate,
-                kind: 'cost',
-                impact,
-                fix: {
-                    text: 'Open the anomaly to see the usage type behind it. Expected growth: mark it as accurate so the monitor learns.',
-                    url: 'https://us-east-1.console.aws.amazon.com/costmanagement/home#/anomaly-detection/overview',
-                },
-            });
-        }
-        report.costReadAt = new Date().toISOString();
-        report.modules.cost = 'read';
-    } catch {
-        report.modules.cost = 'denied';
-    } finally {
-        ce.destroy();
-    }
-}
-
 function label(value?: string): Severity {
     if (value === 'CRITICAL') return 'critical';
     if (value === 'HIGH') return 'high';
@@ -675,12 +522,4 @@ export function untrusted(value?: string | null) {
             .trim()
             .slice(0, 300)
     );
-}
-function round(n: number) {
-    return Math.round(n * 100) / 100;
-}
-function day(offset: number) {
-    return new Date(Date.now() + offset * 86_400_000)
-        .toISOString()
-        .slice(0, 10);
 }

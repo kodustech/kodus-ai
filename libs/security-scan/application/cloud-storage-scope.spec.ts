@@ -87,7 +87,7 @@ describe('storage scope of a connection', () => {
         expect(list.map((p) => p.PolicyName)).toEqual(['Posture', 'NoData']);
     });
 
-    it('grants threats and cost only when enabled, read-only', async () => {
+    it('grants threats only when enabled, read-only, and never Cost Explorer', async () => {
         const config = guidedConfig(
             {
                 provider: 'aws',
@@ -104,21 +104,17 @@ describe('storage scope of a connection', () => {
             'Posture',
             'NoData',
             'Threats',
-            'Cost',
         ]);
+        expect(JSON.stringify(list)).not.toContain('ce:');
         expect(named(list, 'Threats')?.[0].Action).toEqual([
             'securityhub:GetFindings',
             'guardduty:ListDetectors',
             'guardduty:ListFindings',
             'guardduty:GetFindings',
         ]);
-        expect(named(list, 'Cost')?.[0].Action).toEqual([
-            'ce:GetAnomalies',
-            'ce:GetCostAndUsage',
-        ]);
     });
 
-    it('refuses threats and cost outside AWS, and unknown modules', () => {
+    it('refuses threats outside AWS, and unknown modules', () => {
         const gcp = (modules: object) =>
             guidedConfig(
                 {

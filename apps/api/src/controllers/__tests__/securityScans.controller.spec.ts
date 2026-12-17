@@ -392,7 +392,7 @@ it('checks the Terraform repositories and plugin permission before editing a con
     expect(ensure).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'manage' }),
     );
-    const config = { modules: { posture: true, cost: true } };
+    const config = { modules: { posture: true, threats: true } };
     await controller.cloudPlugins({
         operation: 'update',
         teamId: 'team',

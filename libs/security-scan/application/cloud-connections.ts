@@ -185,19 +185,13 @@ export class CloudConnections {
             { $set: { status: 'running', startedAt: now } },
         );
         if (!claimed) return { status: 'running' as const };
-        void this.runCheck(binding, entry, claimed.report);
+        void this.runCheck(binding, entry);
         return { status: 'running' as const };
     }
-    private async runCheck(
-        binding: Binding,
-        entry: Entry,
-        previous?: AccountReport,
-    ) {
+    private async runCheck(binding: Binding, entry: Entry) {
         const filter = { ...binding, connectionId: entry.id };
         try {
-            const report = await readAccount(this.profile(entry), {
-                previous,
-            });
+            const report = await readAccount(this.profile(entry));
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
                 ?.read(binding, entry.config.iac ?? { kind: 'none' })

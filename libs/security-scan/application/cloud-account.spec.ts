@@ -2,8 +2,7 @@ import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
 import { GuardDutyClient } from '@aws-sdk/client-guardduty';
-import { CostExplorerClient } from '@aws-sdk/client-cost-explorer';
-import { readAccount, untrusted, type AccountReport } from './cloud-account';
+import { readAccount, untrusted } from './cloud-account';
 
 const aws = (modules: Record<string, boolean>, buckets: string[] = []) =>
     ({
@@ -31,12 +30,7 @@ function mockAws(handlers: Record<string, (input: never) => unknown>) {
             SessionToken: 't',
         },
     }));
-    for (const client of [
-        S3Client,
-        SecurityHubClient,
-        GuardDutyClient,
-        CostExplorerClient,
-    ])
+    for (const client of [S3Client, SecurityHubClient, GuardDutyClient])
         jest.spyOn(client.prototype, 'send').mockImplementation((async (
             command: Command,
         ) => {
@@ -89,11 +83,10 @@ it('lists every bucket and reports public, unencrypted, unversioned and unlogged
 
 it('reports a module the cloud refuses as denied, never as clean', async () => {
     const calls = mockAws({});
-    const report = await readAccount(aws({ threats: true, cost: true }));
+    const report = await readAccount(aws({ threats: true }));
     expect(report.modules).toEqual({
         posture: 'denied',
         threats: 'denied',
-        cost: 'denied',
     });
     expect(report.findings).toEqual([]);
     // Security Hub refused: GuardDuty is tried before giving up.
@@ -107,7 +100,7 @@ it('reports a refused sign-in as such, without blaming any module', async () => 
     jest.spyOn(STSClient.prototype, 'send').mockImplementation((async () => {
         throw named('InvalidIdentityToken');
     }) as never);
-    const report = await readAccount(aws({ threats: true, cost: true }));
+    const report = await readAccount(aws({ threats: true }));
     expect(report.signIn).toEqual({ error: 'InvalidIdentityToken' });
     expect(report.modules).toEqual({});
     expect(report.findings).toEqual([]);
@@ -274,86 +267,12 @@ it('takes threats from Security Hub, account controls apart, and from GuardDuty 
     });
 });
 
-it('reads cost per service, credits apart, and anomalies once a day', async () => {
-    const calls = mockAws({
-        'S3Client.ListBuckets': () => ({ Buckets: [] }),
-        'CostExplorerClient.GetCostAndUsage': () => ({
-            ResultsByTime: [
-                {
-                    Groups: [
-                        {
-                            Keys: ['Amazon EC2'],
-                            Metrics: {
-                                UnblendedCost: {
-                                    Amount: '120.456',
-                                    Unit: 'USD',
-                                },
-                            },
-                        },
-                        {
-                            Keys: ['Amazon S3', 'Usage'],
-                            Metrics: {
-                                UnblendedCost: { Amount: '3.1', Unit: 'USD' },
-                            },
-                        },
-                        {
-                            Keys: ['Amazon EC2', 'Credit'],
-                            Metrics: {
-                                UnblendedCost: {
-                                    Amount: '-120.456',
-                                    Unit: 'USD',
-                                },
-                            },
-                        },
-                    ],
-                },
-            ],
-        }),
-        'CostExplorerClient.GetAnomalies': () => ({
-            Anomalies: [
-                {
-                    AnomalyStartDate: '2026-12-10',
-                    Impact: { TotalImpact: 250 },
-                    RootCauses: [
-                        { Service: 'Amazon EC2', Region: 'us-east-1' },
-                    ],
-                },
-            ],
-        }),
-    });
-    const first = await readAccount(aws({ cost: true }));
-    expect(first.cost).toMatchObject({
-        total: 123.56,
-        credits: -120.46,
-        billed: 3.1,
-        unit: 'USD',
-        services: [
-            { name: 'Amazon EC2', amount: 120.46 },
-            { name: 'Amazon S3', amount: 3.1 },
-        ],
-        anomalies: 1,
-    });
-    expect(first.findings).toMatchObject([
-        {
-            module: 'cost',
-            severity: 'medium',
-            title: 'Cost anomaly: Amazon EC2',
-        },
-    ]);
-    const ceCalls = () =>
-        calls.filter((c) => c === 'GetCostAndUsage' || c === 'GetAnomalies')
-            .length;
-    expect(ceCalls()).toBe(2);
-    const again = await readAccount(aws({ cost: true }), { previous: first });
-    expect(ceCalls()).toBe(2);
-    expect(again.cost).toEqual(first.cost);
-    expect(again.findings).toEqual(first.findings);
-    const stale: AccountReport = {
-        ...first,
-        costReadAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
-    };
-    await readAccount(aws({ cost: true }), { previous: stale });
-    expect(ceCalls()).toBe(4);
+it('ignores the retired cost module of a stored connection', async () => {
+    const calls = mockAws({ 'S3Client.ListBuckets': () => ({ Buckets: [] }) });
+    const report = await readAccount(aws({ cost: true }));
+    expect(report.modules).toEqual({ posture: 'read' });
+    expect(report).not.toHaveProperty('cost');
+    expect(calls).toEqual(['ListBuckets']);
 });
 
 it('reads nothing for modules the connection has not proven', async () => {

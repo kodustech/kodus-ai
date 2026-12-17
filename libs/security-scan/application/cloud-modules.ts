@@ -9,10 +9,6 @@ import {
     ListDetectorsCommand,
 } from '@aws-sdk/client-guardduty';
 import {
-    CostExplorerClient,
-    GetAnomaliesCommand,
-} from '@aws-sdk/client-cost-explorer';
-import {
     modulesOf,
     type CloudConnection,
     type CloudModule,
@@ -108,25 +104,6 @@ export async function checkModules(
                             ),
                     ),
                 ));
-        if (wanted.includes('cost'))
-            modules.cost = await probe(() =>
-                // Cost Explorer answers in us-east-1 only; each request costs the account US$0.01.
-                use(
-                    new CostExplorerClient({
-                        region: 'us-east-1',
-                        credentials,
-                        maxAttempts: 1,
-                    }),
-                    (ce) =>
-                        ce.send(
-                            new GetAnomaliesCommand({
-                                DateInterval: { StartDate: day(-1) },
-                                MaxResults: 1,
-                            }),
-                            { abortSignal: signal },
-                        ),
-                ),
-            );
     } catch {
         for (const m of wanted) modules[m] ??= false;
     } finally {
@@ -145,9 +122,4 @@ async function use<C extends { destroy(): void }, T>(
     } finally {
         client.destroy();
     }
-}
-function day(offset: number) {
-    return new Date(Date.now() + offset * 86_400_000)
-        .toISOString()
-        .slice(0, 10);
 }

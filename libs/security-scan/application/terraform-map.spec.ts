@@ -65,10 +65,10 @@ describe('resourceName', () => {
 });
 
 describe('traceToCode', () => {
-    it('traces only unambiguous matches and never cost findings', () => {
+    it('traces only unambiguous matches', () => {
         const report: AccountReport = {
             checkedAt: '2026-12-17T00:00:00.000Z',
-            modules: { posture: 'read', threats: 'read', cost: 'read' },
+            modules: { posture: 'read', threats: 'read' },
             findings: [
                 {
                     module: 'posture',
@@ -91,13 +91,6 @@ describe('traceToCode', () => {
                     title: 'Versioning off',
                     resource: 'twice',
                     source: 'S3',
-                },
-                {
-                    module: 'cost',
-                    severity: 'medium',
-                    title: 'Spend above expected',
-                    resource: 'acme-assets',
-                    source: 'Cost Explorer',
                 },
             ],
         };
@@ -125,7 +118,6 @@ describe('traceToCode', () => {
                 line: 13,
                 address: 'aws_lambda_function.api',
             },
-            undefined,
             undefined,
         ]);
         expect(report.code).toEqual({ files: 3, mapped: 2, partial: true });

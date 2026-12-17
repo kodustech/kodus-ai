@@ -10,6 +10,8 @@ export const providers = {
     azure: "Microsoft Azure",
 };
 export type Provider = keyof typeof providers;
+/** What a connection reads: storage settings, and on AWS threats (Security Hub, GuardDuty). */
+export type CloudModule = "posture" | "threats";
 export type Connection = {
     id: string;
     name: string;
@@ -22,10 +24,10 @@ export type Connection = {
     expiresAt?: string;
     verifiedAt?: string;
     /** Enabled modules, and what the last test proved of them. */
-    modules?: ("posture" | "threats" | "cost")[];
-    active?: Partial<Record<"posture" | "threats" | "cost", boolean>>;
+    modules?: CloudModule[];
+    active?: Partial<Record<CloudModule, boolean>>;
     /** Modules requested on a connected account, waiting for the cloud to grant them. */
-    waiting?: ("posture" | "threats" | "cost")[];
+    waiting?: CloudModule[];
     iac?:
         | { kind: "none" }
         | { kind: "terraform"; repositories: { id: string; path?: string }[] };
@@ -59,47 +61,27 @@ export function useCloudConnections(
 }
 /** One account check (cloud-account.ts on the API). Threat titles are the provider's text: render as plain text. */
 export type AccountFinding = {
-    module: "posture" | "threats" | "cost";
+    module: CloudModule;
     severity: "critical" | "high" | "medium" | "low";
     title: string;
     resource: string;
     source: string;
     detail?: string;
     observedAt?: string;
-    kind?:
-        | "threat"
-        | "exposure"
-        | "account"
-        | "vulnerability"
-        | "hygiene"
-        | "cost";
+    kind?: "threat" | "exposure" | "account" | "vulnerability" | "hygiene";
     /** Provider text and links: render as plain text, open links in a new tab. */
     fix?: { text?: string; url?: string; command?: string };
     package?: string;
     fixedIn?: string;
-    impact?: number;
     /** Where the resource is declared in the connection's Terraform. */
     code?: { repository: string; file: string; line: number; address: string };
 };
 export type AccountReport = {
     checkedAt: string;
-    modules: Partial<
-        Record<"posture" | "threats" | "cost", "read" | "denied" | "off">
-    >;
+    modules: Partial<Record<CloudModule, "read" | "denied" | "off">>;
     findings: AccountFinding[];
     posture?: { buckets: number; checked: number; truncated: boolean };
     threats?: { source: "Security Hub" | "GuardDuty" | "none" };
-    cost?: {
-        start: string;
-        end: string;
-        unit: string;
-        total: number;
-        credits?: number;
-        billed?: number;
-        services: { name: string; amount: number }[];
-        anomalies: number;
-    };
-    costReadAt?: string;
     signIn?: { error: string };
     /** The connection's Terraform: files read, findings traced, partial read. */
     code?: { files: number; mapped: number; partial: boolean };

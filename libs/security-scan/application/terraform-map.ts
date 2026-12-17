@@ -116,7 +116,6 @@ export function traceToCode(
         byName.set(d.name, [...(byName.get(d.name) ?? []), d]);
     let mapped = 0;
     for (const finding of report.findings) {
-        if (finding.module === 'cost') continue;
         const found = declarationOf(byName, finding.resource);
         if (!found) continue;
         finding.code = {
