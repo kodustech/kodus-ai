@@ -416,5 +416,39 @@ let available = false;
                 closedAt: '2026-12-09T13:00:05Z',
             });
         });
+
+        it('takes the later date when a PR closed before closes again without a merge', async () => {
+            await save(payload('opened', { state: 'open' }));
+            const earlyClose = payload('closed', { state: 'closed' });
+            earlyClose.pull_request.closed_at = '2026-11-02T10:00:00Z';
+            await save(earlyClose);
+
+            // Reopened before this deploys, or within seconds with the reopen
+            // read after the second close: the stored row never left closed.
+            await save(payload('closed', { state: 'closed' }));
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-12-09T13:00:05Z',
+            });
+        });
+
+        it('keeps a close saved while a reopen that found the PR open waited', async () => {
+            await save(payload('opened', { state: 'open' }));
+
+            // The provider cannot be read (rate limit).
+            providerState = undefined;
+            await saveWhileHeld(
+                payload('reopened', { state: 'open' }),
+                async () => {
+                    await save(payload('closed', { state: 'closed' }));
+                },
+            );
+
+            // The reopen is the later event and the provider cannot say
+            // otherwise: it is written, and the cron closes a wrong open.
+            expect((await stored())?.status).toBe('open');
+        });
     },
 );

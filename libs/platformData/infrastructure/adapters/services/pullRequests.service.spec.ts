@@ -516,6 +516,48 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         });
     });
 
+    it('keeps the close date of a closed GitLab MR on a later label', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            {
+                state: 'closed',
+                action: 'update',
+                updated_at: '2026-12-15T08:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('takes the date of a GitLab close after an earlier one', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'closed',
+                action: 'close',
+                updated_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
     it('stores the close date of a Bitbucket Data Center merge', async () => {
         const written = await saveOver(
             { status: 'open', merged: false },

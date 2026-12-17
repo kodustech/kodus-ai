@@ -55,6 +55,15 @@ function asIsoDate(value: unknown): string {
     return typeof value === 'string' ? value : '';
 }
 
+/** The later of two dates; either one when the other is missing or invalid. */
+function laterDate(a?: string, b?: string): string {
+    const ta = a ? Date.parse(a) : NaN;
+    const tb = b ? Date.parse(b) : NaN;
+    if (Number.isNaN(ta)) return Number.isNaN(tb) ? '' : (b as string);
+    if (Number.isNaN(tb)) return a as string;
+    return tb > ta ? (b as string) : (a as string);
+}
+
 @Injectable()
 export class PullRequestsService implements IPullRequestsService {
     private readonly logger = createLogger(PullRequestsService.name);
@@ -1345,18 +1354,19 @@ export class PullRequestsService implements IPullRequestsService {
                 return {
                     status: PullRequestState.CLOSED,
                     merged: storedMerged || incoming.merged,
-                    // The first close date stays: a later event on a closed
-                    // PR (GitLab sends its own update time) is not when it
-                    // closed.
-                    // The merge is the close that counts: a PR closed before
-                    // and merged later takes the merge date.
-                    closedAt:
-                        (!storedMerged &&
-                            incoming.merged &&
-                            incoming.closedAt) ||
-                        existingPR?.closedAt ||
-                        incoming.closedAt ||
-                        '',
+                    // A merge's date is final. Otherwise the later close
+                    // counts (a PR reopened and closed again, with the reopen
+                    // lost or not saved), taken only from the event's own
+                    // close date: GitLab's update time on a label is not
+                    // when the PR closed.
+                    closedAt: storedMerged
+                        ? existingPR?.closedAt || incoming.closedAt || ''
+                        : laterDate(
+                              existingPR?.closedAt,
+                              this.ownCloseDate(pullRequest),
+                          ) ||
+                          incoming.closedAt ||
+                          '',
                 };
             }
             // A merge is final. A close without one can be stale: a PR
@@ -1415,10 +1425,9 @@ export class PullRequestsService implements IPullRequestsService {
             attempt++
         ) {
             const lifecycle = await decide(stored);
-            // Nothing to change: the stored lifecycle stays whatever it is.
-            if (!Object.keys(lifecycle).length) {
-                return this.update(existingPR, fields);
-            }
+            // Guarded even with nothing to change: a decision to leave the
+            // state alone was made from `stored` too (a reopen that found the
+            // PR open must see a close saved while it waited).
             const written = await this.updateIfLifecycleUnchanged(
                 existingPR,
                 stored,
@@ -2766,6 +2775,22 @@ export class PullRequestsService implements IPullRequestsService {
             pullRequest?.created_on ||
             pullRequest?.creationDate ||
             ''
+        );
+    }
+
+    /**
+     * When the event says the PR closed: its close date, or GitLab's update
+     * time on a close or merge. Empty for an event that only touched a
+     * closed PR.
+     */
+    private ownCloseDate(pullRequest: any): string {
+        return (
+            pullRequest?.closed_at ||
+            asIsoDate(pullRequest?.closedDate) ||
+            pullRequest?.merged_at ||
+            (['close', 'merge'].includes(pullRequest?.action)
+                ? pullRequest?.updated_at || ''
+                : '')
         );
     }
 
