@@ -30,7 +30,11 @@ import {
     commenterOf,
     commentRepositoryOf,
     eventSenderOf,
+    threadPersonOf,
 } from '@libs/platform/application/services/commenter-access';
+import type { ConversationThreadContext } from '@libs/agents/infrastructure/services/agents/conversation/conversation-prompt';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
+import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
     PermissionValidationService,
     ValidationErrorType,
@@ -1433,6 +1437,18 @@ export class ChatWithKodyFromGitUseCase {
             defaultBranch,
             customInstructions: this.extractCustomInstructions(params),
         });
+        // Only a reply on Kody's own comment can be pushback on a finding.
+        const findingDismissal = originalKodyComment
+            ? await this.replierFindingDismissal(
+                  params,
+                  organizationAndTeamData,
+                  repository,
+                  pullRequestNumber,
+              )
+            : undefined;
+        if (findingDismissal) {
+            prepareContext.findingDismissal = findingDismissal;
+        }
 
         const thread = createThreadId(
             {
@@ -2270,6 +2286,66 @@ export class ChatWithKodyFromGitUseCase {
      * A config that cannot be read keeps today's behaviour: the classifier
      * decides, as it did before this setting existed.
      */
+    /**
+     * Whether the developer replying may dismiss Kody's findings in this
+     * repository, when it lists who may: undefined when it lists nobody or
+     * lists them. A list that cannot be read, or a team that cannot be
+     * checked, leaves them unconfirmed, which counts as not listed.
+     */
+    private async replierFindingDismissal(
+        params: WebhookParams,
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: Repository,
+        pullRequestNumber: number,
+    ): Promise<ConversationThreadContext['findingDismissal']> {
+        if (!this.codeBaseConfigService) return undefined;
+        const metadata = {
+            organizationAndTeamData,
+            repositoryId: repository.id,
+            pullRequestNumber,
+            platformType: params.platformType,
+        };
+        let config: CodeReviewConfig;
+        try {
+            // The resolved repository config, kodus-config.yml included, as
+            // the approval check reads it.
+            config = await this.codeBaseConfigService.getConfig(
+                organizationAndTeamData,
+                { id: repository.id, name: repository.name },
+                [],
+            );
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    "Could not read who can dismiss Kody's findings: the replier is not confirmed",
+                context: ChatWithKodyFromGitUseCase.name,
+                error,
+                metadata,
+            });
+            return { standing: 'unavailable' };
+        }
+        const judge = repositoryDismissalJudge(
+            config,
+            this.codeManagementService,
+            organizationAndTeamData,
+            repository,
+        );
+        if (!judge) return undefined;
+        const standing = await judge.standing(threadPersonOf(params));
+        this.logger.log({
+            message: `Replier on a Kody finding of PR#${pullRequestNumber}: ${standing}`,
+            context: ChatWithKodyFromGitUseCase.name,
+            metadata: {
+                ...metadata,
+                standing,
+                teamChecks: judge.teamChecks(),
+            },
+        });
+        if (standing === 'allowed') return undefined;
+        const teams = [...judge.list.teams];
+        return teams.length ? { standing, teams } : { standing };
+    }
+
     private async implicitRepliesDisabled(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: Repository,

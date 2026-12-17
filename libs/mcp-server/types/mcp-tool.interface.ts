@@ -18,8 +18,15 @@ export type McpToolAnnotations = {
  */
 export const PROACTIVE_HINT_META_KEY = 'io.kodus/proactiveHint';
 
+/**
+ * The tool relaxes how Kody reviews: a memory, or a change to a Kody Rule,
+ * can stop a finding from coming back. Lives in `_meta` for the same reason.
+ */
+export const RELAXES_REVIEW_META_KEY = 'io.kodus/relaxesReview';
+
 export type McpToolMeta = {
     [PROACTIVE_HINT_META_KEY]?: string;
+    [RELAXES_REVIEW_META_KEY]?: boolean;
 };
 
 export interface McpToolDefinition<
