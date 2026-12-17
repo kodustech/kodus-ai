@@ -9,11 +9,11 @@ import {
     CardHeader,
     CardTitle,
 } from "@components/ui/card";
+import { formatUsd } from "@services/usage/format";
 import {
     ModelPricingInfo,
     UsageByReviewResultContract,
 } from "@services/usage/types";
-import { formatUsd } from "@services/usage/format";
 
 import { rowCost } from "../_utils/cost";
 
@@ -152,7 +152,8 @@ export const ReviewActivityTable = ({
                                 <td className="text-text-primary py-2 text-right font-mono">
                                     {run.partial && run.cost === 0
                                         ? "—"
-                                        : formatUsd(run.cost)}
+                                        : formatUsd(run.cost) +
+                                          (run.partial ? " (partial)" : "")}
                                 </td>
                             </tr>
                         ))}

@@ -29,6 +29,21 @@ const SUM_KEYS = {
     'attributes.tu.cacheWrite': 1,
 } as const;
 
+const BYOK_KEYS = {
+    'attributes.organizationId': 1,
+    'attributes.tu.isByok': 1,
+    'timestamp': 1,
+    'attributes.tu.model': 1,
+    'attributes.tu.credentialId': 1,
+    'attributes.prNumber': 1,
+    'attributes.tu.area': 1,
+    'attributes.tu.route': 1,
+    'correlationId': 1,
+    ...SUM_KEYS,
+    // Stringified as spanId for the legacy charge lookup.
+    '_id': 1,
+} as const;
+
 // Superseded indexes. The two `createdAt` compounds were never used by the
 // planner — every read filters on `timestamp` (the exporter's event time), not
 // the Mongoose `timestamps: true` `createdAt` — yet cost disk + write latency.
@@ -77,23 +92,26 @@ export async function ensureTokenUsageIndexes(
         },
         {
             collection: COLLECTION,
-            key: {
-                'attributes.organizationId': 1,
-                'attributes.tu.isByok': 1,
-                'timestamp': 1,
-                'attributes.tu.model': 1,
-                'attributes.tu.credentialId': 1,
-                'attributes.prNumber': 1,
-                'attributes.tu.area': 1,
-                'attributes.tu.route': 1,
-                'correlationId': 1,
-                ...SUM_KEYS,
-                // Stringified as spanId for the legacy charge lookup.
-                '_id': 1,
-            },
+            key: BYOK_KEYS,
             options: {
                 name: 'tu_cover_byok_v6',
                 partialFilterExpression: { 'attributes.tu.isByok': true },
+            },
+        },
+        // Seek only Fireworks spans in the journal branch.
+        // In binary order the character immediately after '/' is '0'.
+        {
+            collection: COLLECTION,
+            key: BYOK_KEYS,
+            options: {
+                name: 'tu_legacy_fireworks_v1',
+                partialFilterExpression: {
+                    'attributes.tu.isByok': true,
+                    'attributes.tu.model': {
+                        $gte: 'fireworks/accounts/fireworks/models/',
+                        $lt: 'fireworks/accounts/fireworks/models0',
+                    },
+                },
             },
         },
         {
@@ -162,6 +180,7 @@ export async function dropTokenUsageIndexes(
         'tu_cover_byok_v6',
         'tu_cover_sys_v4',
         'tu_cred_byok_v1',
+        'tu_legacy_fireworks_v1',
     ]) {
         try {
             await c.dropIndex(name);

@@ -128,14 +128,17 @@ let available = false;
                     model: 'gpt-5',
                     credentialId: 'own',
                 });
-                await model.collection.insertOne({
-                    ...doc,
-                    attributes: {
-                        ...doc.attributes,
-                        organizationId: org,
-                        prNumber: 42,
-                    },
-                } as any);
+                await model.collection.insertMany(
+                    Array.from({ length: 64 }, (_, i) => ({
+                        ...doc,
+                        timestamp: new Date(doc.timestamp.getTime() + i),
+                        attributes: {
+                            ...doc.attributes,
+                            organizationId: org,
+                            prNumber: 42,
+                        },
+                    })) as any[],
+                );
                 await connection!.collection('kodus_credit_charges').insertOne({
                     spanId: 'coverage-' + org,
                     organizationId: org,
@@ -200,7 +203,8 @@ let available = false;
                             pipeline[0].$match,
                             {
                                 'attributes.tu.model': {
-                                    $regex: '^fireworks/accounts/fireworks/models/',
+                                    $gte: 'fireworks/accounts/fireworks/models/',
+                                    $lt: 'fireworks/accounts/fireworks/models0',
                                 },
                             },
                         ],
@@ -230,8 +234,38 @@ let available = false;
                     explained.executionStats ??
                     explained.stages?.[0]?.$cursor?.executionStats;
                 expect(stats.totalDocsExamined).toBe(0);
-                expect(stats.totalKeysExamined).toBeGreaterThan(0);
+                expect(stats.nReturned).toBe(64);
+                const secondary = explained.stages.find(
+                    (stage: any) => stage.$unionWith,
+                ).$unionWith.pipeline[0].$cursor.executionStats;
+                expect(secondary.nReturned).toBe(0);
+                expect(JSON.stringify(secondary.executionStages)).toContain(
+                    'tu_legacy_fireworks_v1',
+                );
+                // Mongo may examine one boundary key from the next tenant.
+                expect(secondary.totalKeysExamined).toBeLessThanOrEqual(1);
+                expect(secondary.totalDocsExamined).toBe(0);
                 expect(JSON.stringify(explained)).toContain('tu_cover_byok_v6');
+                await model.collection.insertOne({
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        organizationId: org,
+                        prNumber: 42,
+                        tu: {
+                            ...doc.attributes.tu,
+                            model: 'fireworks/accounts/fireworks/models/glm-5p3',
+                        },
+                    },
+                } as any);
+                const legacyPlan: any = await model.collection
+                    .aggregate(pipeline)
+                    .explain('executionStats');
+                const legacyStats = legacyPlan.stages.find(
+                    (stage: any) => stage.$unionWith,
+                ).$unionWith.pipeline[0].$cursor.executionStats;
+                expect(legacyStats.nReturned).toBe(1);
+                expect(legacyStats.totalDocsExamined).toBe(0);
             },
         );
 
@@ -265,64 +299,77 @@ let available = false;
             }
         });
 
-        it('keeps same-day spend on each stamped key, even after rotation', async () => {
-            const id = 'fireworks/accounts/fireworks/models/glm-5p3';
-            const docs = ['own', 'old', 'new'].map((credentialId, i) => {
-                const doc = span({
-                    model: id,
-                    credentialId,
-                    isByok: true,
-                    input: 1000000,
-                    output: 0,
-                    total: 1000000,
-                    cacheRead: 0,
-                    cacheWrite: 0,
-                    reasoning: 0,
-                });
-                return {
-                    ...doc,
-                    attributes: {
-                        ...doc.attributes,
-                        ...(i > 0 && {
-                            kodusReceipt: {
-                                pricing: {
-                                    inputPerMillion: 1.4,
-                                    outputPerMillion: 4.4,
+        it.each(['forward', 'reverse'])(
+            'keeps same-day spend on each rotated key in %s insertion order',
+            async (order) => {
+                const organizationId = 'rotation-' + order;
+                const id = 'fireworks/accounts/fireworks/models/glm-5p3';
+                const docs = ['own', 'old', 'new'].map((credentialId, i) => {
+                    const doc = span({
+                        model: id,
+                        credentialId,
+                        isByok: true,
+                        input: 1000000,
+                        output: 0,
+                        total: 1000000,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                        reasoning: 0,
+                    });
+                    const amount = credentialId === 'old' ? 1.25 : 1.5;
+                    return {
+                        ...doc,
+                        attributes: {
+                            ...doc.attributes,
+                            organizationId,
+                            ...(i > 0 && {
+                                kodusReceipt: {
+                                    pricing: {
+                                        inputPerMillion: amount,
+                                        outputPerMillion: 4.4,
+                                    },
                                 },
-                            },
-                            kodusAmountUsd: 1.4,
-                        }),
-                    },
+                                kodusAmountUsd: amount,
+                            }),
+                        },
+                    };
+                });
+                if (order === 'reverse') docs.reverse();
+                await model.collection.insertMany(docs as any[]);
+                const repo = new TokenUsageRepository(model, {
+                    tieredInputThresholds: async () => new Map(),
+                } as any);
+                const query = {
+                    organizationId,
+                    start,
+                    end,
+                    byok: true,
+                    models: id,
+                    splitCredentials: true,
                 };
-            });
-            await model.collection.insertMany(docs as any[]);
-            const repo = new TokenUsageRepository(model, {
-                tieredInputThresholds: async () => new Map(),
-            } as any);
-            const query = {
-                organizationId: ORG,
-                start,
-                end,
-                byok: true,
-                models: id,
-                splitCredentials: true,
-            };
-            for (const rows of [
-                await repo.getDailyUsage(query),
-                await repo.getSummaryByModel(query),
-                (await repo.getUsageOverview(query)).byModel,
-            ]) {
-                expect(
-                    rows
-                        .map((r) => [r.credentialId, r.kodusCost?.total])
-                        .sort(),
-                ).toEqual([
-                    ['new', 1.4],
-                    ['old', 1.4],
-                    ['own', undefined],
-                ]);
-            }
-        });
+                for (const rows of [
+                    await repo.getDailyUsage(query),
+                    await repo.getSummaryByModel(query),
+                    (await repo.getUsageOverview(query)).byModel,
+                ]) {
+                    expect(
+                        rows
+                            .map((r) => [r.credentialId, r.kodusCost?.total])
+                            .sort(),
+                    ).toEqual([
+                        ['new', 1.5],
+                        ['old', 1.25],
+                        ['own', undefined],
+                    ]);
+                    expect(
+                        rows.reduce(
+                            (sum, r) => sum + (r.kodusCost?.total ?? 0),
+                            0,
+                        ),
+                    ).toBe(2.75);
+                }
+            },
+        );
 
         it.each([
             ['deepseek-v4-pro-0813', 0.9504, 0.2436],

@@ -175,7 +175,9 @@ export class KodusCreditsMeteringService {
                 },
             });
         }
-        let maxTimestamp = cursor;
+        // A full page can consist entirely of late publications. The journal
+        // excludes them on the next tick, so keep the previous high-water mark.
+        let maxTimestamp = stoppedAt ?? cursor;
 
         // One journal write per org per tick instead of a round-trip per
         // span: it is idempotent on spanId, so a re-read of the overlap

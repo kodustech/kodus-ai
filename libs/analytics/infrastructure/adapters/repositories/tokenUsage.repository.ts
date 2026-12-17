@@ -1322,7 +1322,8 @@ function journalStages(
                                 match,
                                 {
                                     'attributes.tu.model': {
-                                        $regex: '^' + fireworksPrefix,
+                                        $gte: 'fireworks/accounts/fireworks/models/',
+                                        $lt: 'fireworks/accounts/fireworks/models0',
                                     },
                                 },
                             ],

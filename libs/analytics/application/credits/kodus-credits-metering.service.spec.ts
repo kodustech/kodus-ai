@@ -379,6 +379,20 @@ describe('sweepOrganization — journaling', () => {
         expect(sweepState.cursor).toBeUndefined();
     });
 
+    it('keeps the cursor when a capped page contains only late publications', async () => {
+        const cursor = minutesAgo(5);
+        const spans = Array.from({ length: SWEEP_SPAN_CAP }, (_, i) => ({
+            ...span(`late-${i}`, { at: minutesAgo(60) }),
+            kodusPublishedAt: minutesAgo(3),
+        }));
+        const { service, sweepState } = harness({ spans, cursor });
+
+        const summary = await service.sweepOrganization('org-1', NOW);
+
+        expect(summary.journaled).toBe(SWEEP_SPAN_CAP);
+        expect(sweepState.cursor).toEqual(cursor);
+    });
+
     it('on a capped read the cursor stops at the last span seen (no gap)', async () => {
         const spans = Array.from({ length: SWEEP_SPAN_CAP }, (_, i) =>
             span(`s${i}`, { at: minutesAgo(60 - (i % 50)) }),
