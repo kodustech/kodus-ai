@@ -532,8 +532,6 @@ export class AuthService implements IAuthService {
                     return await this.verifyGithubToken(accessToken);
                 case AuthProvider.GITLAB:
                     return await this.verifyGitlabToken(accessToken);
-                case AuthProvider.GOOGLE:
-                    return await this.verifyGoogleToken(accessToken);
                 default:
                     throw new UnauthorizedException(
                         'Unsupported OAuth provider',
@@ -550,15 +548,108 @@ export class AuthService implements IAuthService {
         }
     }
 
+    /**
+     * Confirms the sign-in came through the OAuth app configured for the web
+     * (apps/web/src/core/config/auth.ts). GitHub answers 2xx only for a token
+     * of the app in the URL.
+     */
+    private async assertGithubLoginApp(
+        baseUrl: string,
+        headers: Record<string, string>,
+        accessToken: string,
+    ): Promise<void> {
+        const clientId = this.loginAppSetting('WEB_OAUTH_GITHUB_CLIENT_ID');
+        const clientSecret = this.loginAppSetting(
+            'WEB_OAUTH_GITHUB_CLIENT_SECRET',
+        );
+
+        await this.assertLoginApp(AuthProvider.GITHUB, clientId, async () => {
+            const check = await axios.post(
+                `${baseUrl}/applications/${encodeURIComponent(clientId)}/token`,
+                { access_token: accessToken },
+                {
+                    headers,
+                    auth: { username: clientId, password: clientSecret },
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                },
+            );
+            return check.data?.app?.client_id;
+        });
+    }
+
+    /** Same check for GitLab, on the instance the login itself uses. */
+    private async assertGitlabLoginApp(
+        origin: string,
+        accessToken: string,
+    ): Promise<void> {
+        const clientId = this.loginAppSetting('WEB_OAUTH_GITLAB_CLIENT_ID');
+
+        await this.assertLoginApp(AuthProvider.GITLAB, clientId, async () => {
+            const info = await axios.get(`${origin}/oauth/token/info`, {
+                headers: { Authorization: `Bearer ${accessToken}` },
+                timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+            });
+            return info.data?.application?.uid;
+        });
+    }
+
+    private loginAppSetting(name: string): string {
+        const value = process.env[name]?.trim();
+        if (!value) {
+            this.logger.error({
+                message: `Provider login is not configured: ${name} is not set on the API. Use the same value as the web.`,
+                context: AuthService.name,
+                metadata: { variable: name },
+            });
+            throw new UnauthorizedException(
+                'OAuth provider login is not configured',
+            );
+        }
+        return value;
+    }
+
+    private async assertLoginApp(
+        provider: AuthProvider,
+        clientId: string,
+        readAppId: () => Promise<unknown>,
+    ): Promise<void> {
+        let appId: unknown;
+        let status: number | undefined;
+        try {
+            appId = await readAppId();
+        } catch (error) {
+            // Keep the status only: the raw axios error carries the token and
+            // the client secret in its config.
+            status = (error as { response?: { status?: number } })?.response
+                ?.status;
+        }
+        if (appId === clientId) {
+            return;
+        }
+        this.logger.warn({
+            message: `Provider login not confirmed for the configured ${provider} OAuth app`,
+            context: AuthService.name,
+            metadata: { provider, status },
+        });
+        throw new UnauthorizedException(
+            'Could not verify OAuth provider token',
+        );
+    }
+
     private async verifyGithubToken(
         accessToken: string,
     ): Promise<OAuthProviderIdentity> {
         const baseUrl = 'https://api.github.com';
-        const headers = {
-            'Authorization': `Bearer ${accessToken}`,
+        const apiHeaders = {
             'Accept': 'application/vnd.github+json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'kodus-auth',
+        };
+        await this.assertGithubLoginApp(baseUrl, apiHeaders, accessToken);
+
+        const headers = {
+            ...apiHeaders,
+            Authorization: `Bearer ${accessToken}`,
         };
 
         const profile = await axios.get(`${baseUrl}/user`, {
@@ -648,6 +739,7 @@ export class AuthService implements IAuthService {
                 process.env.API_GITLAB_TOKEN_URL ||
                 'https://gitlab.com',
         ).origin;
+        await this.assertGitlabLoginApp(origin, accessToken);
 
         const profile = await axios.get(`${origin}/api/v4/user`, {
             headers: { Authorization: `Bearer ${accessToken}` },
@@ -668,31 +760,6 @@ export class AuthService implements IAuthService {
             // address counts as proven only when GitLab says it confirmed it.
             emailVerified: isProviderTimestamp(profile.data?.confirmed_at),
         };
-    }
-
-    private async verifyGoogleToken(
-        accessToken: string,
-    ): Promise<OAuthProviderIdentity> {
-        const profile = await axios.get(
-            'https://www.googleapis.com/oauth2/v3/userinfo',
-            {
-                headers: { Authorization: `Bearer ${accessToken}` },
-                timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
-            },
-        );
-
-        const email: string | undefined = profile.data?.email ?? undefined;
-        // Google marks unverified addresses; never accept one.
-        const verified =
-            profile.data?.email_verified === true ||
-            profile.data?.email_verified === 'true';
-        if (!email || !verified) {
-            throw new UnauthorizedException(
-                'Google token has no verified email',
-            );
-        }
-
-        return { email, name: profile.data?.name, emailVerified: true };
     }
 
     private async refreshThirdPartyToken(

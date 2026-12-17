@@ -33,7 +33,7 @@ export class CreateUserOrganizationOAuthDto {
     @ApiProperty({
         enum: AuthProvider,
         enumName: 'AuthProvider',
-        example: AuthProvider.GOOGLE,
+        example: AuthProvider.GITHUB,
     })
     public authProvider: AuthProvider;
 

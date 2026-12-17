@@ -14,6 +14,18 @@ jest.mock('axios');
  */
 describe('AuthService.verifyOAuthProviderEmail', () => {
     const mockedGet = axios.get as unknown as jest.Mock;
+    const mockedPost = axios.post as unknown as jest.Mock;
+    const savedEnv = { ...process.env };
+
+    /** GitLab confirms the configured app and answers with this profile. */
+    const gitlabProfile = (data: unknown) =>
+        mockedGet.mockImplementation((url: string) =>
+            Promise.resolve({
+                data: url.endsWith('/oauth/token/info')
+                    ? { application: { uid: 'gitlab-app' } }
+                    : data,
+            }),
+        );
 
     const makeService = () => {
         const configService = { get: jest.fn().mockReturnValue({}) };
@@ -28,6 +40,17 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
 
     beforeEach(() => {
         mockedGet.mockReset();
+        mockedPost.mockReset();
+        mockedPost.mockResolvedValue({
+            data: { app: { client_id: 'github-app' } },
+        });
+        process.env.WEB_OAUTH_GITHUB_CLIENT_ID = 'github-app';
+        process.env.WEB_OAUTH_GITHUB_CLIENT_SECRET = 'github-secret';
+        process.env.WEB_OAUTH_GITLAB_CLIENT_ID = 'gitlab-app';
+    });
+
+    afterAll(() => {
+        process.env = savedEnv;
     });
 
     it('rejects a missing token', async () => {
@@ -41,10 +64,7 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
     it('rejects an unsupported provider', async () => {
         const svc = makeService();
         await expect(
-            svc.verifyOAuthProviderEmail(
-                AuthProvider.CREDENTIALS,
-                'tok',
-            ),
+            svc.verifyOAuthProviderEmail(AuthProvider.CREDENTIALS, 'tok'),
         ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
@@ -67,7 +87,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             if (url.endsWith('/user/emails')) {
                 return Promise.resolve({
                     data: [
-                        { email: 'other@x.com', primary: false, verified: true },
+                        {
+                            email: 'other@x.com',
+                            primary: false,
+                            verified: true,
+                        },
                         { email: 'Real@X.com', primary: true, verified: true },
                     ],
                 });
@@ -106,8 +130,16 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             if (url.endsWith('/user/emails')) {
                 return Promise.resolve({
                     data: [
-                        { email: 'primary@corp.com', primary: true, verified: true },
-                        { email: 'dev@corp.com', primary: false, verified: true },
+                        {
+                            email: 'primary@corp.com',
+                            primary: true,
+                            verified: true,
+                        },
+                        {
+                            email: 'dev@corp.com',
+                            primary: false,
+                            verified: true,
+                        },
                     ],
                 });
             }
@@ -142,8 +174,16 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             if (url.endsWith('/user/emails')) {
                 return Promise.resolve({
                     data: [
-                        { email: 'victim@corp.com', primary: false, verified: false },
-                        { email: 'attacker@real.com', primary: true, verified: true },
+                        {
+                            email: 'victim@corp.com',
+                            primary: false,
+                            verified: false,
+                        },
+                        {
+                            email: 'attacker@real.com',
+                            primary: true,
+                            verified: true,
+                        },
                     ],
                 });
             }
@@ -231,8 +271,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
 
     it('returns the GitLab account email', async () => {
         const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: { email: 'dev@gitlab.example', name: 'Dev', username: 'dev' },
+        gitlabProfile({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            username: 'dev',
         });
         const out = await svc.verifyOAuthProviderEmail(
             AuthProvider.GITLAB,
@@ -247,9 +289,7 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
 
     it('rejects a GitLab token whose profile has no email', async () => {
         const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: { name: 'Dev', username: 'dev' },
-        });
+        gitlabProfile({ name: 'Dev', username: 'dev' });
         await expect(
             svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid'),
         ).rejects.toBeInstanceOf(UnauthorizedException);
@@ -259,12 +299,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         // A self-managed GitLab may run with email confirmation off, so an
         // address on the profile alone proves nothing.
         const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: {
-                email: 'dev@gitlab.example',
-                name: 'Dev',
-                confirmed_at: '2026-01-01T00:00:00Z',
-            },
+        gitlabProfile({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            confirmed_at: '2026-01-01T00:00:00Z',
         });
         await expect(
             svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid'),
@@ -283,12 +321,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         'leaves a GitLab email unproven when confirmed_at is %s',
         async (_label, confirmedAt) => {
             const svc = makeService();
-            mockedGet.mockResolvedValue({
-                data: {
-                    email: 'dev@gitlab.example',
-                    name: 'Dev',
-                    confirmed_at: confirmedAt,
-                },
+            gitlabProfile({
+                email: 'dev@gitlab.example',
+                name: 'Dev',
+                confirmed_at: confirmedAt,
             });
             await expect(
                 svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid'),
@@ -308,8 +344,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         const prev = process.env.WEB_GITLAB_OAUTH_URL;
         process.env.WEB_GITLAB_OAUTH_URL =
             'https://gitlab.acme.internal/oauth/authorize';
-        mockedGet.mockResolvedValue({
-            data: { email: 'dev@acme.internal', name: 'Dev', username: 'dev' },
+        gitlabProfile({
+            email: 'dev@acme.internal',
+            name: 'Dev',
+            username: 'dev',
         });
         try {
             const out = await svc.verifyOAuthProviderEmail(
@@ -338,8 +376,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         const svc = makeService();
         const prev = process.env.WEB_GITLAB_OAUTH_URL;
         delete process.env.WEB_GITLAB_OAUTH_URL;
-        mockedGet.mockResolvedValue({
-            data: { email: 'dev@gitlab.example', name: 'Dev', username: 'dev' },
+        gitlabProfile({
+            email: 'dev@gitlab.example',
+            name: 'Dev',
+            username: 'dev',
         });
         try {
             await svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid');
@@ -352,45 +392,11 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         }
     });
 
-    it('rejects a Google token whose email is not verified', async () => {
+    it('refuses Google, which the web does not offer', async () => {
         const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: { email: 'user@gmail.com', email_verified: false },
-        });
         await expect(
             svc.verifyOAuthProviderEmail(AuthProvider.GOOGLE, 'valid'),
         ).rejects.toBeInstanceOf(UnauthorizedException);
-    });
-
-    it('returns the Google verified email as-is', async () => {
-        const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: { email: 'User@Gmail.com', email_verified: true, name: 'U' },
-        });
-        const out = await svc.verifyOAuthProviderEmail(
-            AuthProvider.GOOGLE,
-            'valid',
-        );
-        expect(out).toEqual({
-            email: 'User@Gmail.com',
-            name: 'U',
-            emailVerified: true,
-        });
-    });
-
-    it('accepts the Google email_verified string "true"', async () => {
-        const svc = makeService();
-        mockedGet.mockResolvedValue({
-            data: { email: 'g@gmail.com', email_verified: 'true', name: 'G' },
-        });
-        const out = await svc.verifyOAuthProviderEmail(
-            AuthProvider.GOOGLE,
-            'valid',
-        );
-        expect(out).toEqual({
-            email: 'g@gmail.com',
-            name: 'G',
-            emailVerified: true,
-        });
+        expect(mockedGet).not.toHaveBeenCalled();
     });
 });
