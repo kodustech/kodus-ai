@@ -589,6 +589,7 @@ export const EnvironmentDetailPage = ({
                                             selfHosted={
                                                 env.cellOwner === "customer"
                                             }
+                                            offer={env.machineSizeOffer}
                                             setupAction={
                                                 <SetupEnvironmentButton
                                                     env={env}

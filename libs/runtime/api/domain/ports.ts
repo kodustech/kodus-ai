@@ -28,6 +28,7 @@ export const RUNTIME_RUN_PROJECTION_STORE = Symbol.for('RuntimeApi.RunProjection
 export const RUNTIME_RUN_STREAM_STORE = Symbol.for('RuntimeApi.RunStreamStore');
 export const RUNTIME_CELL_READER = Symbol.for('RuntimeApi.CellReader');
 export const RUNTIME_SANDBOX_CELL_FACTS_READER = Symbol.for('RuntimeApi.SandboxCellFactsReader');
+export const RUNTIME_MACHINE_GRANT_READER = Symbol.for('RuntimeApi.MachineGrantReader');
 export const RUNTIME_CELL_TOKEN_READER = Symbol.for('RuntimeApi.CellTokenReader');
 export const RUNTIME_ENVIRONMENT_READER = Symbol.for('RuntimeApi.EnvironmentReader');
 export const RUNTIME_GIT_PORT = Symbol.for('RuntimeApi.GitPort');
@@ -188,6 +189,24 @@ export interface SandboxCellFactsRow {
 export interface SandboxCellFactsReader {
     /** Cells of this install (owner other than kodus) with a live session and a heartbeat in the last two minutes. */
     liveCells(): Promise<SandboxCellFactsRow[]>;
+}
+
+/**
+ * What the hosts of an org's pools can give one claim, from the Runtime database (read-only): every live cell the org
+ * may be placed on (its own, or a Kodus cell of a pool that admits the org) with the largest claim its hello grants, and
+ * every pool the org may use with its host class.
+ */
+export interface RuntimeMachineGrantFacts {
+    /** Live cells: the largest claim each grants, and its pool (null for a cell outside any pool). */
+    cells: { poolId: string | null; memoryMb: number; cpus: number }[];
+    /** Pools the org may use whose controller wrote a host class (memory before the cell's reserve). */
+    pools: { poolId: string; hostMemoryMb: number }[];
+    /** The org registered cells of its own (not revoked): its environments run on its hosts. */
+    ownCells: boolean;
+}
+
+export interface RuntimeMachineGrantReader {
+    factsFor(organizationId: string): Promise<RuntimeMachineGrantFacts>;
 }
 
 export interface RuntimeCellReader {

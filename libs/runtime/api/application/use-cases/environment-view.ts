@@ -6,7 +6,9 @@ import { Inject, Injectable, NotFoundException, Optional, ServiceUnavailableExce
 
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import type { ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
-import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { MACHINE_SIZE_PRESETS, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { machineSizeUnavailable } from '../../domain/machine-size-plan';
+import { RuntimeMachineCapacity } from '../runtime-machine-capacity.service';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { EnvironmentLearnRecord, EnvironmentSetupRecord, RuntimeRunProjection } from '@libs/runtime/run';
 import type {
@@ -187,7 +189,7 @@ export class EnvironmentViewBuilder {
         private readonly setups?: RuntimeEnvironmentSetupReader,
         @Optional()
         @Inject(RUNTIME_API_CONFIG)
-        private readonly config?: Pick<RuntimeApiConfig, 'pool'>,
+        private readonly config?: Pick<RuntimeApiConfig, 'pool'> & Partial<Pick<RuntimeApiConfig, 'machineSize'>>,
         @Optional()
         private readonly poolController?: RuntimePoolController,
         // Required by Nest; a builder made without it (the older tests) lists no repositories.
@@ -199,7 +201,23 @@ export class EnvironmentViewBuilder {
         @Optional()
         @Inject(RUNTIME_TEMPLATE_READER)
         private readonly templates?: RuntimeTemplateReader,
+        // What the org's hosts grant one machine, for the Machine size card; without it only the plan bounds the offer.
+        @Optional()
+        private readonly capacity?: RuntimeMachineCapacity,
     ) {}
+
+    /** The Machine size card's offer: the default preset and the presets it cannot offer, with why. */
+    private async machineSizeOfferOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['machineSizeOffer']> {
+        const plan = this.config?.machineSize;
+        if (!plan) return undefined;
+        const { grant, defaultPreset } = this.capacity ? await this.capacity.of(env.organizationId) : { grant: null, defaultPreset: null };
+        const unavailable: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['unavailable'] = {};
+        for (const preset of MACHINE_SIZE_PRESETS) {
+            const why = machineSizeUnavailable(plan, preset, grant);
+            if (why) unavailable[preset] = why;
+        }
+        return { defaultPreset, unavailable };
+    }
 
     /** The environment's ready template: the main commit it holds and how old it is. A read that fails says nothing (the screen loses a line, never the environment). */
     private async templateOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['template']> {
@@ -412,10 +430,12 @@ export class EnvironmentViewBuilder {
             this.templateOf(env),
         ]);
         const latest = mine[0];
-        const [repositories, buildCache, templateRetry] = await Promise.all([
+        const [repositories, buildCache, templateRetry, machineSizeOffer] = await Promise.all([
             this.repositoriesOf(env, ours),
             this.buildCacheOf(env, ours),
             this.templateRetryOf(env),
+            // Only on the environment's own page, where the card is: the list does not read the hosts per environment.
+            withEgress && env.machineSize !== undefined ? this.machineSizeOfferOf(env) : Promise.resolve(undefined),
         ]);
         const setupContent = ours?.recipe?.baseContent ?? ours?.recipe?.content;
         const storedFiles = env.submittedRecipe?.gitSource?.buildFiles && setupContent
@@ -449,6 +469,7 @@ export class EnvironmentViewBuilder {
             ...(state ? { state } : {}),
             ...(env.diagnosticHold !== undefined ? { diagnosticHold: env.diagnosticHold } : {}),
             ...(env.machineSize !== undefined ? { machineSize: env.machineSize } : {}),
+            ...(machineSizeOffer ? { machineSizeOffer } : {}),
             ...(env.forkPullRequests !== undefined
                 ? { forkPullRequests: env.forkPullRequests, effectiveForkPullRequests: effectiveForkPolicy(env.forkPullRequests, repositories?.length ?? 1) }
                 : {}),

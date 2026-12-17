@@ -71,6 +71,12 @@ export interface RuntimeEnvironmentView {
      * the next setup; `setup.machineSize` is what the last one booted at.
      */
     machineSize?: MachineSizePreset | null;
+    /**
+     * What the Machine size card may offer (only on the environment's own page): the preset an environment with none
+     * chosen boots at (null: the host's own default), and why each preset that cannot be chosen is not offered (above
+     * the plan, or above what the org's hosts grant one machine). A preset absent from `unavailable` can be chosen.
+     */
+    machineSizeOffer?: { defaultPreset: MachineSizePreset | null; unavailable: Partial<Record<MachineSizePreset, { reason: 'plan' | 'hosts'; message: string }>> };
     /** What a PR from a fork does (contracts/enums.ts); set only for an environment of the product table. */
     forkPullRequests?: ForkPullRequestPolicy;
     /**

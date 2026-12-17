@@ -21,6 +21,8 @@ import {
 } from '../application/use-cases/settings.use-cases';
 import { ClearRuntimeStopUseCase } from '../application/use-cases/stop-runtime.use-case';
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
+import { RuntimeMachineCapacity } from '../application/runtime-machine-capacity.service';
+import type { RuntimeMachineGrantFacts } from '../domain/ports';
 import type {
     DefaultBranchHead,
     ProductEnvironment,
@@ -189,7 +191,7 @@ const repoAdmin = user(Role.REPO_ADMIN);
 const contributor = user(Role.CONTRIBUTOR);
 const outsider = user(Role.OWNER, { org: OTHER_ORG, uuid: 'outsider' });
 
-async function setup(cfg: RuntimeApiConfig = config()) {
+async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachineCapacity) {
     const runs = await storeWith(
         run({ environmentId: 'env-1', state: 'regression', requestedAt: '2026-10-29T10:00:00.000Z', bootMs: 90_000 }),
         run({ environmentId: 'env-1', state: 'could_not_boot', reason: 'npm ci: ENOTFOUND registry', prNumber: 8, requestedAt: '2026-10-29T09:00:00.000Z', finishedAt: '2026-10-29T09:05:00.000Z' }),
@@ -204,8 +206,8 @@ async function setup(cfg: RuntimeApiConfig = config()) {
     const authorization = realAuthorization([REPO]);
     const git = new FakeSetupGit();
     const tokens = new FakeTokens();
-    const requester = new RuntimeSetupRequester(environments, git as unknown as RuntimeGitPort, tokens, outbox as any, clock, cfg);
-    const reader = new RuntimeEnvironmentsReader(environments, runs, egress, clock, undefined, config());
+    const requester = new RuntimeSetupRequester(environments, git as unknown as RuntimeGitPort, tokens, outbox as any, clock, cfg, undefined, undefined, undefined, undefined, capacity);
+    const reader = new RuntimeEnvironmentsReader(environments, runs, egress, clock, undefined, cfg, undefined, undefined, undefined, undefined, capacity);
     const get = new GetRuntimeEnvironmentUseCase(reader, authorization);
     const create = new CreateRuntimeEnvironmentUseCase(environments, orgRepos, authorization, requester, undefined, settings);
     const readSettings = new GetRuntimeSettingsUseCase(settings, orgRepos, cfg);
@@ -612,6 +614,64 @@ describe('Machine size', () => {
         });
         expect(setupPayload()).not.toHaveProperty('machineSize');
         expect(setupPayload()).not.toHaveProperty('repoToken');
+    });
+
+    // The Kodus fleet's hosts: 4 vCPU / 32 GB VMs whose cells grant 29729 MB / 8 CPUs to one claim.
+    const fleet = (over: Partial<RuntimeMachineGrantFacts> = {}) =>
+        new RuntimeMachineCapacity({ factsFor: async () => ({ cells: [{ poolId: 'agent37', memoryMb: 29_729, cpus: 8 }], pools: [{ poolId: 'agent37', hostMemoryMb: 32_768 }], ownCells: false, ...over }) });
+
+    it('refuses a preset no host of the org grants, with the largest that fits, and keeps the saved size', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet());
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(
+            new BadRequestException("L (32768 MB / 4 CPUs) does not fit this organization's hosts: the most one machine gets is 29729 MB / 8 CPUs. Choose M or smaller."),
+        );
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'xlarge' } })).rejects.toBeInstanceOf(BadRequestException);
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
+        // Clearing the choice is never refused for the hosts.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: null } })).toMatchObject({ machineSize: null });
+    });
+
+    it('a pool with no live host bounds the size by its host class less the cell reserve', async () => {
+        const s = await setup(config(), fleet({ cells: [] }));
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet({ cells: [] }));
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(/the most one machine gets is 31744 MB\./);
+    });
+
+    it('blocks a saved size the hosts cannot grant before any machine starts', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        // Saved before the hosts were known: left as it is, but it starts nothing.
+        await s.environments.updateSettings(ORG, env.environmentId, { machineSize: 'large' });
+        await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
+        expect(setupPayload()).toMatchObject({ blocker: { kind: 'resources', message: expect.stringContaining("does not fit this organization's hosts") } });
+        expect(setupPayload()).not.toHaveProperty('repoToken');
+        expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
+    });
+
+    it('with no size chosen, the setup asks S on the Kodus fleet and the view says S is the default', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 8_192, cpus: 4 } });
+        expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({
+            machineSize: null,
+            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'hosts', message: expect.stringContaining('does not fit') }, xlarge: { reason: 'plan' } } },
+        });
+        const offer = (await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer!;
+        expect(Object.keys(offer.unavailable).sort()).toEqual(['large', 'xlarge']);
+    });
+
+    it("an org on its own cells, or with nothing known of its hosts, keeps the host's default", async () => {
+        for (const capacity of [fleet({ ownCells: true }), fleet({ cells: [], pools: [] })]) {
+            const s = await setup(config(), capacity);
+            await s.create.execute({ user: owner, repositoryId: REPO });
+            const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+            expect(setupPayload).not.toHaveProperty('machineSize');
+        }
     });
     });
 

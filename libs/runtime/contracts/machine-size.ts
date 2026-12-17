@@ -20,7 +20,7 @@ export const MachineSizeSchema = z.strictObject({
 
 export type MachineSize = z.infer<typeof MachineSizeSchema>;
 
-/** The sizes an environment can choose (Agent37 VM shapes: S, M, L, XL); none chosen is the cell's default. */
+/** The sizes an environment can choose (Agent37 VM shapes: S, M, L, XL); none chosen is S on the Kodus fleet (api/domain/machine-size-plan.ts defaultMachineSize), the cell's default on an org's own cells. */
 export const MACHINE_SIZE_PRESETS = ['small', 'medium', 'large', 'xlarge'] as const;
 export type MachineSizePreset = (typeof MACHINE_SIZE_PRESETS)[number];
 

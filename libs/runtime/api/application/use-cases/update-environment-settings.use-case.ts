@@ -8,7 +8,8 @@ import { isForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
 import { isMachineSizePreset, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import { PREVIEW_SECRETS } from '@libs/runtime/contracts/preview';
 
-import { MachineSizeAbovePlanError, parseMachineSizeSetting } from '../../domain/machine-size-plan';
+import { MachineSizeAbovePlanError, MachineSizeUnavailableError, parseMachineSizeSetting } from '../../domain/machine-size-plan';
+import { RuntimeMachineCapacity } from '../runtime-machine-capacity.service';
 import { InvalidPoolPolicyError, InvalidPoolSizeError, parsePoolPolicy, parsePoolSetting, type PoolPolicy } from '../../domain/pool';
 import {
     RUNTIME_API_CONFIG,
@@ -62,6 +63,8 @@ export class UpdateEnvironmentSettingsUseCase {
         @Optional() @Inject(RuntimeSuiteSelection)
         private readonly suiteSelection?: RuntimeSuiteSelection,
         @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
+        // What the org's hosts grant one machine; without it (the older tests) only the plan bounds the size.
+        @Optional() private readonly capacity?: RuntimeMachineCapacity,
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string; body: unknown }): Promise<ProductEnvironment> {
@@ -113,10 +116,13 @@ export class UpdateEnvironmentSettingsUseCase {
         let machineSize: MachineSizePreset | null | undefined;
         if ('machineSize' in body!) {
             try {
-                machineSize = parseMachineSizeSetting(this.config.machineSize, (body!.machineSize ?? null) as MachineSizePreset | null);
+                const asked = (body!.machineSize ?? null) as MachineSizePreset | null;
+                // Read only for a size: clearing the choice is never refused for the hosts.
+                const grant = asked !== null && this.capacity ? (await this.capacity.of(organizationId)).grant : null;
+                machineSize = parseMachineSizeSetting(this.config.machineSize, asked, grant);
             } catch (e) {
                 // A 400 like the pool's ceiling: the web shows the API's sentence (a 403 it replaces with its own).
-                if (e instanceof MachineSizeAbovePlanError) throw new BadRequestException(e.message);
+                if (e instanceof MachineSizeAbovePlanError || e instanceof MachineSizeUnavailableError) throw new BadRequestException(e.message);
                 throw e;
             }
         }

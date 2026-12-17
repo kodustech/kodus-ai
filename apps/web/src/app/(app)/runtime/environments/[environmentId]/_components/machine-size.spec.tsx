@@ -51,6 +51,58 @@ describe("MachineSizeSetting", () => {
         expect(screen.queryByText(/Set it up again/)).not.toBeInTheDocument();
     });
 
+    it("disables the sizes the org's machines or plan cannot run, with a short reason, and never saves them", () => {
+        render(
+            <MachineSizeSetting
+                environmentId="env-1"
+                setting={null}
+                hasSetup={false}
+                canEdit
+                offer={{
+                    defaultPreset: "small",
+                    unavailable: {
+                        large: { reason: "hosts", message: "L does not fit this organization's hosts" },
+                        xlarge: { reason: "plan", message: "XL is above this plan's largest size (L)." },
+                    },
+                }}
+            />,
+        );
+        expect(screen.getByRole("radio", { name: /^S\b.*8 GB · 4 CPUs · Default/ })).toBeChecked();
+        expect(screen.getByRole("radio", { name: /^M\b/ })).toBeEnabled();
+        const large = screen.getByRole("radio", { name: /^L\b/ });
+        expect(large).toBeDisabled();
+        expect(large).toHaveAccessibleDescription("Larger than your machines allow");
+        expect(screen.getByRole("radio", { name: /^XL\b/ })).toHaveAccessibleDescription("Not included in your plan");
+        fireEvent.click(large);
+        expect(mutate).not.toHaveBeenCalled();
+    });
+
+    it("offers Host default, selected, when the API says an unset size boots at the host's own size", () => {
+        render(
+            <MachineSizeSetting
+                environmentId="env-1"
+                setting={null}
+                hasSetup={false}
+                canEdit
+                offer={{ defaultPreset: null, unavailable: {} }}
+            />,
+        );
+        expect(screen.getByRole("radio", { name: /Host default/ })).toBeChecked();
+    });
+
+    it("says an environment booted at the host default moves to the default S on its next setup", () => {
+        render(
+            <MachineSizeSetting
+                environmentId="env-1"
+                setting={null}
+                hasSetup
+                canEdit
+                offer={{ defaultPreset: "small", unavailable: {} }}
+            />,
+        );
+        expect(screen.getByText(/Set up again to switch from\s+the host default\s+to S · 8 GB/)).toBeInTheDocument();
+    });
+
     it("selects the saved preset before the first setup", () => {
         render(
             <MachineSizeSetting
