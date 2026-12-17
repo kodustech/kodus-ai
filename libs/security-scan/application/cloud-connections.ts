@@ -162,6 +162,23 @@ export class CloudConnections {
                 { upsert: true },
             );
             const report = await readAccount(profile, { signal });
+            // A cancelled scan read part of the account: the last full read stays.
+            if (signal?.aborted) {
+                await this.reports.updateOne(filter, [
+                    {
+                        $set: {
+                            status: {
+                                $cond: [
+                                    { $ifNull: ['$report', false] },
+                                    'done',
+                                    'failed',
+                                ],
+                            },
+                        },
+                    },
+                ]);
+                return undefined;
+            }
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
                 ?.read(binding, profile.iac ?? { kind: 'none' })

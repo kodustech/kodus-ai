@@ -539,6 +539,14 @@ const gate = resolveMongoTestGate('kodus_test', false);
             const profile = await store.resolve(scope, id);
             const read = await store.readAccountForScan(scope, profile);
             expect(read?.findings).toHaveLength(1);
+            // A cancelled scan does not replace the last full read.
+            expect(
+                await store.readAccountForScan(
+                    scope,
+                    profile,
+                    AbortSignal.abort(),
+                ),
+            ).toBeUndefined();
             const result = await store.report(scope, id);
             expect(result).toMatchObject({
                 status: 'done',
