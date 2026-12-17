@@ -49,7 +49,10 @@ const management = {
 const maps = { read: jest.fn() };
 const parameters = { findByKey: jest.fn() };
 const access = { isEnabled: jest.fn() };
-const permissions = { gateKodusCreditsForSlot: jest.fn() };
+const permissions = {
+    gateKodusCreditsForSlot: jest.fn(),
+    validateExecutionPermissions: jest.fn(),
+};
 const service = new PrRiskAssessmentService(
     management as any,
     maps as any,
@@ -65,6 +68,9 @@ beforeEach(() => {
     management.getPullRequest.mockResolvedValue(live);
     access.isEnabled.mockResolvedValue(true);
     permissions.gateKodusCreditsForSlot.mockResolvedValue(null);
+    permissions.validateExecutionPermissions.mockResolvedValue({
+        allowed: true,
+    });
     jest.mocked(assessPrRisk).mockResolvedValue({
         status: 'assessed',
         riskIdentified: true,
@@ -497,4 +503,68 @@ it('flags unresolved risk settings only when risk may be active', async () => {
             metadata: { reason: 'approval_risk_assessment_failed' },
         }),
     ]);
+});
+
+describe('a preview', () => {
+    const preview = () =>
+        service.assess({ ...(context() as any), origin: 'preview' });
+
+    it('does not call a model once the trial reviews are used up', async () => {
+        permissions.validateExecutionPermissions.mockResolvedValue({
+            allowed: false,
+            errorType: 'PLAN_LIMIT_EXCEEDED',
+            metadata: { trialCreditsExhausted: true },
+        });
+        const { assessment } = await preview();
+        expect(assessment).toMatchObject({
+            status: 'unavailable',
+            expected: true,
+            reason: expect.stringContaining('trial PR reviews are used up'),
+        });
+        expect(assessPrRisk).not.toHaveBeenCalled();
+        expect(management.getFilesByPullRequestId).not.toHaveBeenCalled();
+        expect(permissions.validateExecutionPermissions).toHaveBeenCalledWith(
+            { organizationId: 'org', teamId: 'team' },
+            undefined,
+            'PrRiskAssessmentService',
+            { task: 'riskAssessment', requireUserSeat: false },
+        );
+    });
+
+    it('does not call a model on an ended license', async () => {
+        permissions.validateExecutionPermissions.mockResolvedValue({
+            allowed: false,
+            errorType: 'INVALID_LICENSE',
+        });
+        expect((await preview()).assessment).toMatchObject({
+            status: 'unavailable',
+            expected: true,
+        });
+        expect(assessPrRisk).not.toHaveBeenCalled();
+    });
+
+    it('reports a license read that failed as a failure, not as no access', async () => {
+        permissions.validateExecutionPermissions.mockResolvedValue({
+            allowed: false,
+            errorType: 'LICENSE_UNAVAILABLE',
+        });
+        const { assessment } = await preview();
+        expect(assessment).toMatchObject({ status: 'unavailable' });
+        expect(assessment).not.toHaveProperty('expected');
+        expect(assessPrRisk).not.toHaveBeenCalled();
+    });
+
+    it('runs when the organization may review', async () => {
+        expect((await preview()).assessment).toMatchObject({
+            status: 'assessed',
+        });
+        expect(assessPrRisk).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a review to the gate its prerequisites already ran', async () => {
+        await stage.execute(context());
+        expect(
+            permissions.validateExecutionPermissions,
+        ).not.toHaveBeenCalled();
+    });
 });
