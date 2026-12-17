@@ -22,7 +22,7 @@ import {
     type Vendor,
 } from './routes';
 
-const PROBE_IDLE_MS = 180_000;
+const UPSTREAM_IDLE_MS = 180_000;
 const PROBE_RECHECK_MS = 20_000;
 type Probe = { expires: number };
 const probes = new Map<Route, Probe>();
@@ -79,9 +79,10 @@ function connectionRefused(error: unknown): boolean {
 }
 
 function recordTransportFailure(route: Route, signal?: AbortSignal) {
-    if (!signal?.aborted || signal.reason?.name === 'TimeoutError')
-        failed(route, 'transport');
+    // A caller's deadline may cover many concurrent requests. Only
+    // provider failures and the gateway's own idle timer affect the route.
     signal?.throwIfAborted();
+    failed(route, 'transport');
 }
 
 async function prices(vendor: Vendor, keyFor: KeyFor) {
@@ -270,7 +271,6 @@ export function gatewayFetch(
             };
             if (cooling()) continue;
             let probe: Probe | undefined;
-            let progress: (() => void) | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
             const current = () => !probe || probes.get(route) === probe;
             const fail = (reason: AlertReason) => {
@@ -305,34 +305,38 @@ export function gatewayFetch(
                     // have completed. The permit owns it through body consumption.
                     if (cooling()) return null;
                     if ((circuits.get(route)?.failures ?? 0) >= 5) {
-                        probe = { expires: Date.now() + PROBE_IDLE_MS };
+                        probe = { expires: Date.now() + UPSTREAM_IDLE_MS };
                         probes.set(route, probe);
-                        const controller = new AbortController();
-                        signal = signal
-                            ? AbortSignal.any([signal, controller.signal])
-                            : controller.signal;
-                        // Keep the permit while a healthy completion is progressing.
-                        progress = () => {
-                            if (!probe || !current() || signal?.aborted) return;
-                            probe.expires = Date.now() + PROBE_IDLE_MS;
-                            if (deadline) clearTimeout(deadline);
-                            deadline = setTimeout(() => {
-                                if (current()) {
-                                    // The expired lease already held the route for a full
-                                    // cooldown. Keep it half-open for a single fresh probe.
-                                    if (!signal?.aborted)
-                                        failed(route, 'transport', 0);
-                                    probes.delete(route);
-                                }
-                                controller.abort(
-                                    new KodusRouteUnavailable(
-                                        'Kodus recovery probe expired',
-                                    ),
-                                );
-                            }, PROBE_IDLE_MS);
-                        };
-                        progress();
                     }
+                    // Track provider silence independently of the caller's
+                    // shared deadline. Each chunk renews the idle timeout.
+                    const controller = new AbortController();
+                    signal = signal
+                        ? AbortSignal.any([signal, controller.signal])
+                        : controller.signal;
+                    const progress = () => {
+                        if (!current() || signal?.aborted) return;
+                        if (probe)
+                            probe.expires = Date.now() + UPSTREAM_IDLE_MS;
+                        if (deadline) clearTimeout(deadline);
+                        deadline = setTimeout(() => {
+                            if (current() && !signal?.aborted) {
+                                if (probe) {
+                                    // Already waited a full cooldown. Allow one replacement.
+                                    failed(route, 'transport', 0);
+                                    probes.delete(route);
+                                } else fail('transport');
+                            }
+                            controller.abort(
+                                new KodusRouteUnavailable(
+                                    probe
+                                        ? 'Kodus recovery probe expired'
+                                        : 'Kodus completion stalled',
+                                ),
+                            );
+                        }, UPSTREAM_IDLE_MS);
+                    };
+                    progress();
                     const started = Date.now();
                     let reply: Response;
                     try {
@@ -349,9 +353,7 @@ export function gatewayFetch(
                                 signal,
                             },
                         );
-                        reply = probe
-                            ? await waitForShared(pending, signal)
-                            : await pending;
+                        reply = await waitForShared(pending, signal);
                     } catch (err) {
                         if (current()) recordTransportFailure(route, signal);
                         else signal?.throwIfAborted();
@@ -364,7 +366,7 @@ export function gatewayFetch(
                     // A connection refusal can fall through to a cooling
                     // alternate without ever reaching a provider.
                     if (attempt) attempt.dispatched = true;
-                    progress?.();
+                    progress();
                     if (reply.status === 429) {
                         fail('rate limited');
                         void throttled?.body?.cancel().catch(() => undefined);
@@ -397,24 +399,20 @@ export function gatewayFetch(
                     if (reply.ok && body.stream) {
                         reply = measureStream(reply, started, record);
                     } else if (reply.ok && reply.body) {
-                        const reading = progress
-                            ? new Response(
-                                  reply.body.pipeThrough(
-                                      new TransformStream<
-                                          Uint8Array,
-                                          Uint8Array
-                                      >({
-                                          transform(chunk, controller) {
-                                              progress?.();
-                                              controller.enqueue(chunk);
-                                          },
-                                      }),
-                                      { signal },
-                                  ),
-                              ).arrayBuffer()
-                            : reply.arrayBuffer();
-                        const bytes = await (
-                            probe ? waitForShared(reading, signal) : reading
+                        const reading = new Response(
+                            reply.body.pipeThrough(
+                                new TransformStream<Uint8Array, Uint8Array>({
+                                    transform(chunk, controller) {
+                                        progress();
+                                        controller.enqueue(chunk);
+                                    },
+                                }),
+                                { signal },
+                            ),
+                        ).arrayBuffer();
+                        const bytes = await waitForShared(
+                            reading,
+                            signal,
                         ).catch(() => {
                             if (current())
                                 recordTransportFailure(route, signal);
@@ -452,20 +450,29 @@ export function gatewayFetch(
                     }
                     if (reply.ok && body.stream && reply.body) {
                         // Return headers immediately, but keep the permit until EOF,
-                        // cancellation or failure. pipeTo forwards errors to the reader.
-                        let bridgeController: TransformStreamDefaultController<Uint8Array>;
-                        const bridge = new TransformStream<
+                        // cancellation or failure.
+                        let readerCancelled = false;
+                        let bridgeController!: TransformStreamDefaultController<Uint8Array>;
+                        // Node 24 supports transformer cancellation even
+                        // though the DOM declaration omits this hook.
+                        const transformer: Transformer<
                             Uint8Array,
                             Uint8Array
-                        >({
+                        > & {
+                            cancel(): void;
+                        } = {
                             transform(chunk, controller) {
-                                progress?.();
+                                progress();
                                 controller.enqueue(chunk);
                             },
                             start(controller) {
                                 bridgeController = controller;
                             },
-                        });
+                            cancel() {
+                                readerCancelled = true;
+                            },
+                        };
+                        const bridge = new TransformStream(transformer);
                         const stop = () =>
                             bridgeController.error(signal?.reason);
                         // A blocked write can outlive pipeTo's abort signal
@@ -479,18 +486,18 @@ export function gatewayFetch(
                             }),
                         );
                         try {
+                            // Keep provider errors out of the bridge's cancel
+                            // hook so it only observes downstream cancellation.
                             const copying = reply.body.pipeTo(bridge.writable, {
                                 signal,
+                                preventAbort: true,
                             });
                             await waitForShared(copying, signal);
                         } catch (error) {
-                            if (
-                                signal?.reason?.name === 'TimeoutError' ||
-                                (!signal?.aborted &&
-                                    error instanceof Error &&
-                                    error.name !== 'AbortError')
-                            )
+                            if (!signal?.aborted && !readerCancelled) {
                                 fail('transport');
+                                bridgeController.error(error);
+                            }
                             return reply;
                         } finally {
                             signal?.removeEventListener('abort', stop);

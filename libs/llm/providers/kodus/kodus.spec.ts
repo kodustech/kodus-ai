@@ -19,6 +19,10 @@ jest.mock('@libs/common/utils/crypto', () => ({
     encrypt: (v: string) => v,
 }));
 
+import { shouldFailoverToNextModel } from '../../model-failover';
+import { gatewayFetch } from './gateway';
+import { offerings } from './routes';
+import { KodusRouteUnavailable } from './route-error';
 import { REGISTRY } from '../index';
 import { anthropicModule } from '../anthropic';
 import { openaiModule } from '../openai';
@@ -317,4 +321,85 @@ describe('protocol facts delegate to the upstream under the upstream id', () => 
         // Not in the catalog → no namespace, no capabilities, no build.
         expect(kodusModule.providerOptionsNamespace!('kodus', 'anthropic/claude-opus-5')).toBeUndefined();
     });
+});
+
+it('allows organization failover for a disabled selection while keeping unknown IDs invalid', () => {
+    const previous = process.env.API_KODUS_PROVIDER_MODELS;
+    process.env.API_KODUS_PROVIDER_MODELS = '';
+    try {
+        const disabled = 'deepseek-v4.1-flash-1017';
+        const failure = (model: string) => {
+            try {
+                kodusModule.build(slot(model));
+            } catch (error) {
+                return error;
+            }
+            throw new Error('Unexpected model dispatch');
+        };
+        const error = failure(disabled);
+        expect(error).toBeInstanceOf(KodusRouteUnavailable);
+        expect(shouldFailoverToNextModel(error)).toBe(true);
+        expect(shouldFailoverToNextModel(failure('unknown-model'))).toBe(false);
+    } finally {
+        if (previous === undefined)
+            delete process.env.API_KODUS_PROVIDER_MODELS;
+        else process.env.API_KODUS_PROVIDER_MODELS = previous;
+    }
+});
+
+it('checks Wafer cents per million and rejects missing currency or price drift before dispatch', async () => {
+    jest.useFakeTimers();
+    const offer = offerings.find((o) => o.id === 'glm-5.3-flash')!;
+    const request = gatewayFetch(offer, () => 'test');
+    const fetchMock = jest.spyOn(global, 'fetch');
+    try {
+        for (const [currency, input, allowed] of [
+            ['USD', 5, true],
+            [undefined, 5, false],
+            ['USD', 6, false],
+        ] as const) {
+            jest.advanceTimersByTime(61000);
+            fetchMock
+                .mockReset()
+                .mockResolvedValueOnce(
+                    Response.json({
+                        data: [
+                            {
+                                id: 'GLM-5.3-Flash',
+                                wafer: {
+                                    pricing: {
+                                        currency,
+                                        input_cents_per_million: input,
+                                        output_cents_per_million: 20,
+                                        cache_read_cents_per_million: 3,
+                                    },
+                                },
+                            },
+                        ],
+                    }),
+                )
+                .mockResolvedValueOnce(Response.json({ answer: 'ok' }));
+            const result = request('', { body: '{}' });
+            if (allowed)
+                expect(await (await result).json()).toEqual({ answer: 'ok' });
+            else
+                await expect(result).rejects.toThrow(
+                    new Error(
+                        'No available Kodus route within the verified price limit for ' +
+                            offer.id,
+                    ),
+                );
+            expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(
+                allowed
+                    ? [
+                          'https://pass.wafer.ai/v1/models',
+                          'https://pass.wafer.ai/v1/chat/completions',
+                      ]
+                    : ['https://pass.wafer.ai/v1/models'],
+            );
+        }
+    } finally {
+        fetchMock.mockRestore();
+        jest.useRealTimers();
+    }
 });

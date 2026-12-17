@@ -153,7 +153,7 @@ it('keeps the alpha closed until opted in', () => {
             provider: 'kodus',
             model: offer.id,
         } as ProviderBuildConfig),
-    ).toThrow(/catalog/);
+    ).toThrow(new Error('Kodus offering unavailable: ' + offer.id));
 });
 
 it('fails over before output on a real SDK call, pins the winning tariff for further steps', async () => {
@@ -763,33 +763,112 @@ it('allows the configured fallback but no transient retry through the SDK', asyn
     expect(steps).toEqual([offer.id, 'configured-fallback']);
     expect(calls()).toHaveLength(1);
 });
-it('counts deadline failures and opens the circuit without counting user cancellations', async () => {
-    mockProvider(200);
-    const transport = global.fetch;
-    let attempts = 0;
-    let controller = new AbortController();
-    global.fetch = async (url, init) => {
-        if (!String(url).includes('silkcompute.com/chat'))
-            return transport(url, init);
-        attempts++;
-        controller.abort(
-            new DOMException(
-                'deadline',
-                attempts === 1 ? 'AbortError' : 'TimeoutError',
-            ),
+it.each(['fetch', 'body', 'stream'])(
+    'does not open a shared route when one run times out during %s',
+    async (phase) => {
+        mockProvider(200);
+        const transport = global.fetch;
+        const run = new AbortController();
+        const timeout = new DOMException('run expired', 'TimeoutError');
+        let sent = 0;
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return transport(url, init);
+            sent++;
+            if (phase === 'fetch')
+                return new Promise<Response>((_, reject) =>
+                    run.signal.addEventListener('abort', () => reject(timeout)),
+                );
+            return new Response(
+                new ReadableStream({
+                    start(controller) {
+                        run.signal.addEventListener('abort', () =>
+                            controller.error(timeout),
+                        );
+                    },
+                }),
+            );
+        };
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
         );
-        throw controller.signal.reason;
-    };
-    const request = isolatedRequest();
-    for (let i = 0; i < 6; i++) {
-        controller = new AbortController();
-        await expect(
-            request('', { ...payload, signal: controller.signal }),
-        ).rejects.toThrow('deadline');
+        const waiting = Array.from({ length: 5 }, async () => {
+            const response = await request('', {
+                body: JSON.stringify({ stream: phase === 'stream' }),
+                signal: run.signal,
+            });
+            return response.text();
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(sent).toBe(5);
+        run.abort(timeout);
+        for (const result of await Promise.allSettled(waiting))
+            expect(result).toEqual({ status: 'rejected', reason: timeout });
+        const healthy = mockProvider(200);
+        expect((await request('', payload)).status).toBe(200);
+        expect(healthy()).toHaveLength(1);
+    },
+);
+
+it('does not open the circuit when readers cancel with an error', async () => {
+    const calls = mockProvider(200);
+    const request = gatewayFetch(
+        { ...offer, routes: [{ ...primary }] },
+        () => 'k',
+    );
+    for (let i = 0; i < 5; i++) {
+        const response = await request('', {
+            body: JSON.stringify({ stream: true }),
+        });
+        await response.body!.getReader().cancel(new Error('consumer stopped'));
+        await new Promise<void>((resolve) => setImmediate(resolve));
     }
     expect((await request('', payload)).status).toBe(200);
-    expect(attempts).toBe(6);
+    expect(calls()).toHaveLength(6);
 });
+
+it.each(['fetch', 'stream'])(
+    'opens the circuit on actual upstream timeouts during %s',
+    async (phase) => {
+        mockProvider(200);
+        const transport = global.fetch;
+        const timeout = new DOMException('upstream expired', 'TimeoutError');
+        let sent = 0;
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return transport(url, init);
+            sent++;
+            if (phase === 'fetch') throw timeout;
+            return new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.error(timeout);
+                    },
+                }),
+            );
+        };
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
+        );
+        for (let i = 0; i < 5; i++) {
+            if (phase === 'fetch') {
+                await expect(request('', payload)).rejects.toThrow(
+                    new Error('Unconfirmed Kodus completion'),
+                );
+            } else {
+                const response = await request('', {
+                    body: JSON.stringify({ stream: true }),
+                });
+                await expect(response.text()).rejects.toBe(timeout);
+                await new Promise<void>((resolve) => setImmediate(resolve));
+            }
+        }
+        await expect(request('', payload)).rejects.toThrow(
+            new Error('Kodus route cooling down'),
+        );
+        expect(sent).toBe(5);
+    },
+);
 
 it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
     'resumes %s through LLM.run without charging the evidence budget',
@@ -1130,4 +1209,30 @@ it('does not mark dispatch on a refused connection followed by a cooling alterna
         kodusAttempt.run(attempt, () => request('', payload)),
     ).rejects.toThrow(new Error('Kodus route cooling down'));
     expect(attempt.dispatched).toBe(false);
+});
+
+it('opens a silent primary without replaying stalled calls or relying on caller deadlines', async () => {
+    mockProvider(200);
+    const transport = global.fetch;
+    const sent: string[] = [];
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models')) return transport(url, init);
+        sent.push(new URL(String(url)).hostname);
+        if (String(url).includes('silkcompute'))
+            return new Promise<Response>(() => {});
+        return transport(url, init);
+    };
+    const request = isolatedRequest();
+    for (let i = 0; i < 5; i++) {
+        const call = request('', payload).catch((error) => error.message);
+        await jest.advanceTimersByTimeAsync(180001);
+        expect(await Promise.race([call, Promise.resolve('pending')])).toBe(
+            'Kodus completion stalled',
+        );
+    }
+    expect((await request('', payload)).status).toBe(200);
+    expect(sent).toEqual([
+        ...Array(5).fill('api.silkcompute.com'),
+        'api.refuseless.com',
+    ]);
 });

@@ -4,7 +4,7 @@
  * platform-owned transport for price verification and same-revision failover.
  * The organization layer enforces cloud-only availability.
  */
-import { enabledOffering, endpoints } from './routes';
+import { enabledOffering, endpoints, offerings } from './routes';
 import { KodusRouteUnavailable } from './route-error';
 import { gatewayFetch } from './gateway';
 import type { LanguageModel } from 'ai';
@@ -175,6 +175,10 @@ export const kodusModule: ProviderModule = {
     ): LanguageModel {
         const up = upstreamFor(cfg.model);
         if (!up) {
+            if (offerings.some(({ id }) => id === cfg.model))
+                throw new KodusRouteUnavailable(
+                    'Kodus offering unavailable: ' + cfg.model,
+                );
             throw new Error(
                 `Kodus provider: "${cfg.model}" is not in the Kodus catalog — pick a listed model.`,
             );
