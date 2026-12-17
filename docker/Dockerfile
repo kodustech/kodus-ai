@@ -242,6 +242,8 @@ ENV NODE_ENV=production \
     RUN_MIGRATIONS=false
 COPY --chown=1000:1000 --from=prod-deps /usr/src/app/node_modules ./node_modules
 COPY --chown=1000:1000 --from=build /usr/src/app/dist/apps/runtime ./dist/apps/runtime
+# The read-only role's grants, applied by the schema runner after the migrations (shared/persistence/reader-grants.ts).
+COPY --chown=1000:1000 --from=build /usr/src/app/scripts/runtime/runtime-reader-grants.sql ./scripts/runtime/runtime-reader-grants.sql
 COPY --chown=1000:1000 --from=build /usr/src/app/package.json ./package.json
 USER 1000
 
