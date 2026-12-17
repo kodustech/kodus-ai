@@ -5,6 +5,12 @@ import { ReviewCadenceType } from '@libs/core/infrastructure/config/types/genera
 
 import { PullRequestApprovalCheckService } from '../pull-request-approval-check.service';
 
+// The wait between claims follows Jest's clock, like `Date.now`.
+jest.mock('node:timers/promises', () => ({
+    setTimeout: (ms: number) =>
+        new Promise((resolve) => globalThis.setTimeout(resolve, ms)),
+}));
+
 jest.mock('@libs/core/log/logger', () => {
     const logger = { log: jest.fn(), error: jest.fn(), warn: jest.fn() };
     return { createLogger: () => logger, logger };
@@ -334,6 +340,43 @@ describe('PullRequestApprovalCheckService.recheck', () => {
         });
     });
 
+    // One stored PR per repository id and number in an organization: another
+    // host's PR under the same id and number is not this event's PR.
+    it("leaves another provider's PR with the same repository id and number alone", async () => {
+        const { service, deps } = makeService();
+        deps.pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [{ ...deliveredPr(), provider: PlatformType.GITHUB }],
+        );
+        const check = jest.spyOn(service as any, 'checkPullRequest');
+
+        await expect(service.recheck(request())).resolves.toEqual({
+            outcome: 'skipped',
+            reason: 'pull-request-not-open',
+        });
+        expect(check).not.toHaveBeenCalled();
+    });
+
+    it("does not withdraw a change request stored for another provider's PR", async () => {
+        const { service, deps } = makeService();
+        deps.pullRequestService.findOpenPullRequestsWithKodyChangeRequest.mockResolvedValue(
+            [
+                {
+                    number: 77,
+                    provider: PlatformType.GITHUB,
+                    repository: { id: 'repo-b', name: 'Repo B' },
+                    kodyChangeRequest: {
+                        requestedAt: '2026-12-01T00:00:00.000Z',
+                    },
+                },
+            ],
+        );
+
+        await expect(service.recheck(request())).resolves.toEqual({
+            outcome: 'approved',
+        });
+        expect(deps.ownChangeRequest.withdrawIfResolved).not.toHaveBeenCalled();
+    });
+
     it('finds the team automation when the event did not carry it', async () => {
         const { service, deps } = makeService();
 
@@ -398,14 +441,39 @@ describe('PullRequestApprovalCheckService.recheck', () => {
             expect(check).toHaveBeenCalledTimes(1);
         });
 
-        it('leaves the PR to the cron when the check running on it does not finish in time', async () => {
+        // That check may have read the PR before this event: the event is
+        // decided after it, however long it takes, not dropped.
+        it('waits out a slow check on the PR, then runs', async () => {
+            jest.useFakeTimers();
+            const { service, deps, claim } = makeService();
+            let taken = true;
+            deps.distributedLockService.claim.mockImplementation(async () =>
+                taken ? null : claim,
+            );
+            const check = jest
+                .spyOn(service as any, 'checkPullRequest')
+                .mockResolvedValue(true);
+
+            const pending = service.recheck(request());
+            await jest.advanceTimersByTimeAsync(150_000);
+            expect(check).not.toHaveBeenCalled();
+            taken = false;
+            await jest.advanceTimersByTimeAsync(1_000);
+
+            await expect(pending).resolves.toEqual({ outcome: 'approved' });
+            expect(check).toHaveBeenCalledTimes(1);
+        });
+
+        // The claim lapses by itself after three minutes; past that, still
+        // taken means a re-check that started after this event holds it.
+        it('leaves the PR to the check that took it after this event', async () => {
             jest.useFakeTimers();
             const { service, deps } = makeService();
             deps.distributedLockService.claim.mockResolvedValue(null);
             const check = jest.spyOn(service as any, 'checkPullRequest');
 
             const pending = service.recheck(request());
-            await jest.advanceTimersByTimeAsync(60_000);
+            await jest.advanceTimersByTimeAsync(3 * 60 * 1000 + 10_000);
 
             await expect(pending).resolves.toEqual({
                 outcome: 'skipped',

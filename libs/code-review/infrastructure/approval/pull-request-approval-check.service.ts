@@ -181,9 +181,11 @@ const CHANGE_REQUEST_REFUSAL_BACKOFF_MAX_MS = 24 * 60 * 60 * 1000;
 // would both post the decision note. The claim outlives any one check (its
 // provider calls are bounded well under this) and expires by itself.
 const PR_CHECK_HOLD_MS = 3 * 60 * 1000;
-// A burst of resolved threads re-checks the PR once per event, in turn, so
-// the last one reads the final state. Past this wait the cron decides it.
-const RECHECK_CLAIM_WAIT_MS = 20_000;
+// A burst of events re-checks the PR once per event, in turn, so the last one
+// reads the final state. The check running may have read the PR before this
+// event, so the wait outlasts its claim: still taken after it, the PR is held
+// by a check that started after this event and reads newer state.
+const RECHECK_CLAIM_WAIT_MS = PR_CHECK_HOLD_MS + 5_000;
 const RECHECK_CLAIM_RETRY_MS = 1_000;
 const SHARED_RISK_STALE_REASON =
     'The risk assessment does not match the current PR or risk settings. Run a new review before automatic approval.';
@@ -193,6 +195,10 @@ const SHARED_RISK_STALE_REASON =
 // hold-reason deadline; the rest wait for the next run.
 const MAX_RISK_REASSESSMENTS_PER_RUN = 30;
 const MAX_RISK_REASSESSMENTS_PER_ORG = 5;
+// Re-checks run one pass each, many at once across workers: together they
+// start at most MAX_RISK_REASSESSMENTS_PER_ORG per organization in this window,
+// apart from the cron's own.
+const RECHECK_REASSESSMENT_WINDOW_MS = 10 * 60 * 1000;
 // A failure that may pass (rate limit, timeout, provider or credits) is retried
 // with backoff; after the last attempt it stands until the text, the settings
 // or the commit change.
@@ -244,15 +250,23 @@ interface ApprovalPass {
     reasonWriteDeadline: number;
     riskReassessments: { total: number; byOrg: Map<string, number> };
     pullRequestMessages: Map<string, IPullRequestMessages | null>;
+    /** A re-check's: its reassessments also count against the shared slots. */
+    sharesOrgBudget: boolean;
 }
 
 const newPass = (
     reasonWriteDeadline = Number.POSITIVE_INFINITY,
+    sharesOrgBudget = false,
 ): ApprovalPass => ({
     reasonWriteDeadline,
     riskReassessments: { total: 0, byOrg: new Map() },
     pullRequestMessages: new Map(),
+    sharesOrgBudget,
 });
+
+/** A stored PR saved for this host; one saved before PRs recorded it counts. */
+const storedFor = (pr: { provider?: string }, platformType: PlatformType) =>
+    !pr?.provider || pr.provider === platformType;
 
 /** A repository's entry in the team's code review settings. */
 type RepositoryApprovalSettings = {
@@ -465,6 +479,11 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 Date.now() >= this.pass.reasonWriteDeadline
             )
                 return { deferred: true };
+            if (
+                this.pass.sharesOrgBudget &&
+                !(await this.takeRecheckReassessmentSlot(orgId, input.prNumber))
+            )
+                return { deferred: true };
             this.pass.riskReassessments.total += 1;
             this.pass.riskReassessments.byOrg.set(orgId, orgCount + 1);
             const { assessment } = await this.prRiskAssessment.assess({
@@ -550,6 +569,39 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
             });
             return {};
         }
+    }
+
+    /**
+     * One of the organization's slots for a re-check's reassessment, held
+     * until the window lapses. None free, or none readable: the cron
+     * reassesses the PR instead.
+     */
+    private async takeRecheckReassessmentSlot(
+        organizationId: string,
+        prNumber: number,
+    ): Promise<boolean> {
+        try {
+            for (let slot = 0; slot < MAX_RISK_REASSESSMENTS_PER_ORG; slot++) {
+                const claim = await this.distributedLockService.claim(
+                    `APPROVAL_RISK_REASSESSMENT:${organizationId}:${slot}`,
+                    RECHECK_REASSESSMENT_WINDOW_MS,
+                );
+                if (claim) return true;
+            }
+            this.logger.log({
+                message: `Risk reassessment for PR#${prNumber} left to the cron: re-checks used the organization's reassessments for now`,
+                context: PullRequestApprovalCheckService.name,
+                metadata: { organizationId, prNumber },
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not take a risk reassessment slot for PR#${prNumber}, leaving it to the cron`,
+                context: PullRequestApprovalCheckService.name,
+                error,
+                metadata: { organizationId, prNumber },
+            });
+        }
+        return false;
     }
 
     /** One pass over every eligible open PR of every team (the API cron). */
@@ -989,7 +1041,7 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         let result: ApprovalRecheckOutcome;
         try {
             result = await this.passes.run(
-                newPass(Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS),
+                newPass(Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS, true),
                 () => this.recheckPullRequest(request),
             );
         } catch (error) {
@@ -1075,6 +1127,7 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
             const pr = await this.openPullRequestForApproval(
                 organizationId,
                 ref,
+                request.platformType,
             );
             if (!pr) {
                 return skipped('pull-request-not-open');
@@ -1101,7 +1154,12 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 connectionByRepository: new Map(),
                 configByRepository: new Map(),
             });
-            await this.withdrawChangeRequestOf(workspace, pr, teamAutomationId);
+            await this.withdrawChangeRequestOf(
+                workspace,
+                pr,
+                teamAutomationId,
+                request.platformType,
+            );
             return { outcome: approved ? 'approved' : 'not-approved' };
         } finally {
             await claim.release().catch(() => undefined);
@@ -1136,14 +1194,20 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         }
     }
 
-    /** The open PR as the cron reads it: with its delivered findings, or none. */
+    /**
+     * The open PR as the cron reads it: with its delivered findings, or none.
+     * A PR is stored once per repository id and number in an organization, so
+     * one another host saved under the same pair is not this event's PR.
+     */
     private async openPullRequestForApproval(
         organizationId: string,
         ref: EligibleApprovalRef,
+        platformType: PlatformType,
     ): Promise<IPullRequestWithDeliveredSuggestions | null> {
         const same = (pr: IPullRequestWithDeliveredSuggestions) =>
             pr?.repository?.id === ref.repositoryId &&
-            pr?.number === ref.pullRequestNumber;
+            pr?.number === ref.pullRequestNumber &&
+            storedFor(pr, platformType);
         const withFindings =
             await this.pullRequestService.findPullRequestsWithDeliveredSuggestions(
                 organizationId,
@@ -1196,6 +1260,7 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         workspace: OrganizationAndTeamData,
         pr: IPullRequestWithDeliveredSuggestions,
         teamAutomationId: string,
+        platformType: PlatformType,
     ): Promise<void> {
         if (!this.ownChangeRequest) return;
         try {
@@ -1204,7 +1269,7 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                     workspace.organizationId,
                     { repositoryId: pr.repository.id, number: pr.number },
                 )) ?? [];
-            if (!marked) return;
+            if (!marked || !storedFor(marked, platformType)) return;
             await this.withdrawResolvedChangeRequest(
                 `${workspace.organizationId}:${pr.repository.id}:${pr.number}`,
                 workspace,

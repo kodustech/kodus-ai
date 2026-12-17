@@ -1845,6 +1845,110 @@ describe('PullRequestApprovalCheckService', () => {
             expect(lookups.at(-1)).toEqual({ deferred: true });
         });
 
+        describe('in an approval re-check', () => {
+            const SHARED_WINDOW_MS = 10 * 60 * 1000;
+            // Each re-check runs its own pass, many at once across workers.
+            const recheckPass = () => ({
+                reasonWriteDeadline: Number.POSITIVE_INFINITY,
+                riskReassessments: { total: 0, byOrg: new Map() },
+                pullRequestMessages: new Map(),
+                sharesOrgBudget: true,
+            });
+            const lookUp = (cron: any) =>
+                cron.passes.run(recheckPass(), () =>
+                    cron.currentSharedRisk({
+                        organizationAndTeamData: {
+                            organizationId: 'org-1',
+                            teamId: 'team-1',
+                        },
+                        repository: { id: 'repo-b', name: 'repo-b' },
+                        prNumber: 77,
+                        pullRequest: live,
+                        config: { riskAssessmentActive: true },
+                        execution: execution({
+                            status: 'assessed',
+                            riskIdentified: false,
+                            reason: 'No material risk.',
+                            snapshot,
+                        }),
+                    }),
+                );
+
+            it("takes one of the organization's five shared slots", async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+                const slot = { release: jest.fn() };
+                deps.distributedLockService.claim
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValueOnce(slot);
+
+                const lookup = await lookUp(cron);
+
+                expect(lookup.reassessed).toBe(true);
+                expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(1);
+                expect(deps.distributedLockService.claim.mock.calls).toEqual([
+                    ['APPROVAL_RISK_REASSESSMENT:org-1:0', SHARED_WINDOW_MS],
+                    ['APPROVAL_RISK_REASSESSMENT:org-1:1', SHARED_WINDOW_MS],
+                    ['APPROVAL_RISK_REASSESSMENT:org-1:2', SHARED_WINDOW_MS],
+                ]);
+                // The slot lapses with its window; it is not handed back.
+                expect(slot.release).not.toHaveBeenCalled();
+            });
+
+            it('leaves the reassessment to the cron when every slot is taken', async () => {
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockResolvedValue(null);
+
+                await expect(lookUp(cron)).resolves.toEqual({ deferred: true });
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    5,
+                );
+            });
+
+            it('leaves the reassessment to the cron when the slots cannot be read', async () => {
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockRejectedValue(
+                    new Error('connection refused'),
+                );
+
+                await expect(lookUp(cron)).resolves.toEqual({ deferred: true });
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+            });
+
+            it('takes no shared slot in the cron run, which keeps its own limit', async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+
+                await (cron as any).currentSharedRisk({
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    repository: { id: 'repo-b', name: 'repo-b' },
+                    prNumber: 77,
+                    pullRequest: live,
+                    config: { riskAssessmentActive: true },
+                    execution: execution({
+                        status: 'assessed',
+                        riskIdentified: false,
+                        reason: 'No material risk.',
+                        snapshot,
+                    }),
+                });
+
+                expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(1);
+                expect(
+                    deps.distributedLockService.claim,
+                ).not.toHaveBeenCalled();
+            });
+        });
+
         it('still waits for a review when the commits changed', async () => {
             const { cron, deps } = makeCron();
             deps.codeManagementService.getPullRequest.mockResolvedValue({
