@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 
 import { cellBaseOf, IMAGE_PROVIDERS, presetOfPoolClass, type HostPool } from '@libs/runtime/fleet/pool';
-import { presetOfSize } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize } from '@libs/runtime/contracts/machine-size';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
@@ -170,13 +170,15 @@ export class TemplateBuildTrigger {
 
     /**
      * The admitted image pools whose hosts are the environment's size (the size IS the VM): a template lives on one pool, so a
-     * pool of another shape would pay a setup host for a template no Run of the environment boots from. A pool of unknown shape,
-     * or a setup that names no size, keeps every pool, as before.
+     * pool of another shape would pay a setup host for a template no Run of the environment boots from. A setup that names no
+     * size is the default preset when a pool serves it, as placement reads it (candidate-pools.ts); with none, every pool, as
+     * before. A pool of unknown shape is kept, as before.
      */
     private async shapedPoolsOf(rec: EnvironmentSetupRecord): Promise<Array<{ poolId: string; pool: HostPool }>> {
         const pools = await this.d.imagePoolsOf(rec.organizationId);
-        if (!rec.machineSize) return pools;
-        const preset = presetOfSize(rec.machineSize);
+        const servesDefault = pools.some((p) => presetOfPoolClass(p.pool.hostClass) === DEFAULT_MACHINE_SIZE_PRESET);
+        if (!rec.machineSize && !servesDefault) return pools;
+        const preset = rec.machineSize ? presetOfSize(rec.machineSize) : DEFAULT_MACHINE_SIZE_PRESET;
         return pools.filter((p) => {
             const serves = presetOfPoolClass(p.pool.hostClass);
             return serves === undefined || serves === preset;

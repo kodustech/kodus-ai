@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { type IsolationMinimum, isolationSatisfies } from '@libs/runtime/contracts/isolation';
-import { presetOfSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 // Which pools may take a claim, in order (docs/runtime/host-providers.md §6.2).
 // Pure: the worker's cell directory reads the pool rows and runs this inside
@@ -142,9 +142,12 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
     const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound;
     const admitted = pools.filter((p) => (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) && !p.cordoned);
     // The size picks the VM shape: a perRun pool of another shape never takes the claim (a small Run never pays a 32 GB host,
-    // and a large one never lands where its cell cannot grant it). A pool of unknown shape takes any size, as before.
-    const preset = ask.size && runBound ? presetOfSize(ask.size) : undefined;
-    const shaped = (p: PoolView) => p.lifecycle !== 'perRun' || !ask.size || !runBound || p.serves === undefined || p.serves === preset;
+    // and a large one never lands where its cell cannot grant it). A claim that names no size (a record written before sizes
+    // existed) is the default preset when a pool serves it, so it lands on the shape its template is built on
+    // (template-trigger.ts shapedPoolsOf); with no such pool it takes any shape, as before. A pool of unknown shape takes any size.
+    const servesDefault = admitted.some((p) => p.lifecycle === 'perRun' && p.serves === DEFAULT_MACHINE_SIZE_PRESET);
+    const preset = !runBound ? undefined : ask.size ? presetOfSize(ask.size) : servesDefault ? DEFAULT_MACHINE_SIZE_PRESET : undefined;
+    const shaped = (p: PoolView) => p.lifecycle !== 'perRun' || !runBound || (!ask.size && preset === undefined) || p.serves === undefined || p.serves === preset;
     const usable = admitted.filter(
         (p) =>
             (p.scalable || p.recovering === true) &&

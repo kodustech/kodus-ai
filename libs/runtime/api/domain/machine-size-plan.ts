@@ -11,7 +11,7 @@
 // saved and disabled on the screen (`unserved`), so it never asks for a VM
 // nothing can make. The claim gets the whole VM, whatever its cell grants.
 
-import { MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, presetOfSize, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, presetOfSize, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 export interface RuntimeMachineSizePlan {
     /** The largest preset an admin may choose (API_RUNTIME_MACHINE_SIZE_MAX). */
@@ -38,8 +38,7 @@ export function servedPresetsOf(pools: readonly MachineShapePool[]): Set<Machine
     return new Set(pools.filter((p) => p.maxHosts === undefined || p.maxHosts === null || p.maxHosts >= RUN_VMS).map((p) => p.serves!));
 }
 
-/** What an environment with no size chosen boots at on the Kodus fleet: the cheapest preset, never the cell's own default. */
-export const DEFAULT_MACHINE_SIZE_PRESET: MachineSizePreset = 'small';
+export { DEFAULT_MACHINE_SIZE_PRESET };
 
 // The presets are listed smallest first, so their position is their order.
 const rank = (preset: MachineSizePreset) => MACHINE_SIZE_PRESETS.indexOf(preset);

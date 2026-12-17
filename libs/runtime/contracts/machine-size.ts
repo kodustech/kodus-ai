@@ -24,6 +24,13 @@ export type MachineSize = z.infer<typeof MachineSizeSchema>;
 export const MACHINE_SIZE_PRESETS = ['small', 'medium', 'large', 'xlarge'] as const;
 export type MachineSizePreset = (typeof MACHINE_SIZE_PRESETS)[number];
 
+/**
+ * What an environment with no size chosen boots at on the Kodus fleet: the cheapest preset, never the cell's own default.
+ * Placement and the template trigger read a missing size as this preset, so a record written before sizes existed lands on
+ * one VM shape and its template on that shape's pool only.
+ */
+export const DEFAULT_MACHINE_SIZE_PRESET: MachineSizePreset = 'small';
+
 export const MACHINE_SIZES: Readonly<Record<MachineSizePreset, MachineSize>> = {
     small: { memoryMb: 8_192, cpus: 4 },
     medium: { memoryMb: 16_384, cpus: 4 },

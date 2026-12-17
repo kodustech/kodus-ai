@@ -883,7 +883,14 @@ describe('a setup that finished, with pools of several shapes', () => {
         expect(await builtOn(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }))).toEqual(['a37-s']);
     });
 
-    it('a setup that names no size builds on every pool, as before', async () => {
-        expect((await builtOn(record())).sort()).toEqual(['a37-l', 'a37-m', 'a37-s', 'a37-xl']);
+    // A record written before sizes existed is the default preset (S), where a pool serves it: one template, not one per shape.
+    it('a setup that names no size builds only on the S pool when one exists, and on every pool when none does', async () => {
+        expect(await builtOn(record())).toEqual(['a37-s']);
+        pools.splice(0, 1);
+        try {
+            expect((await builtOn(record())).sort()).toEqual(['a37-l', 'a37-m', 'a37-xl']);
+        } finally {
+            pools.unshift(shaped('a37-s', '4x8'));
+        }
     });
 });

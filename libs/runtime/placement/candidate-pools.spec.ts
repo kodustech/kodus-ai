@@ -177,8 +177,10 @@ describe('the machine size is one VM of its shape', () => {
         expect(candidatePools([s, kodusStatic], sized(32_768, 4))).toBeNull();
         // A pool of unknown shape (fake) takes any size, as before.
         expect(candidatePools([s, shape('fake', undefined, { provider: 'fake' })], sized(32_768, 4))?.perRun).toEqual(['fake']);
-        // No size asked: any shape, by weight, as before.
-        expect(candidatePools([s, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-l', 'a37-s']);
+        // No size asked (a record from before sizes): the default preset S when a pool serves it, the shape its template is on.
+        expect(candidatePools([s, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-s']);
+        // With no S pool: any shape, by weight, as before.
+        expect(candidatePools([m, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-l', 'a37-m']);
     });
 
     // Behavior: two sides never share a VM; each side, and a base built cold, has a key of its own.
