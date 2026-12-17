@@ -250,6 +250,25 @@ it('fails over before output on a real SDK call, pins the winning tariff for fur
     );
 });
 
+it('sends DeepSeek effort without an incompatible token budget on both routes', async () => {
+    const calls = mockProvider(429);
+    await LLM.run({
+        byokConfig: {
+            provider: 'kodus',
+            model: offer.id,
+            reasoningEffort: 'high',
+        } as NormalizedModel,
+        user: 'ping',
+        runName: 'managed-thinking',
+    });
+    expect(calls()).toHaveLength(2);
+    for (const [, init] of calls()) {
+        const wire = JSON.parse(String(init.body));
+        expect(wire.thinking).toEqual({ type: 'enabled' });
+        expect(wire.reasoning_effort).toBe('max');
+    }
+});
+
 it('checks every component at the inclusive 20% boundary', () => {
     const priced = (input: number, cache: number): Route => ({
         ...primary,

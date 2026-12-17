@@ -105,7 +105,7 @@ async function run() {
                         byokConfig: { provider: 'kodus', apiKey: '', model },
                         runName: 'gatewaySmoke',
                         user: full
-                            ? 'Review this JavaScript function. Answer only BUG or OK. Is its addition correct? function add(a,b){return a' +
+                            ? 'Inputs a and b are small integers. Only check the arithmetic operator. Respond with exactly OK if the function returns the sum, otherwise BUG. function add(a,b){return a' +
                               (clean ? '+' : '-') +
                               'b}'
                             : 'Review this diff. Reply with the one incorrect operator only.\n- function add(a,b){return a+b}\n+ function add(a,b){return a-b}',

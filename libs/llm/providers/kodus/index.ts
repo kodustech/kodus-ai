@@ -222,13 +222,32 @@ export const kodusModule: ProviderModule = {
     ): ProviderReasoningOptions {
         const up = upstreamFor(cfg.model);
         if (!up || !up.module.reasoning) return {};
-        return up.module.reasoning(asUpstream(cfg, up.ref), effort);
+        const options = up.module.reasoning(asUpstream(cfg, up.ref), effort);
+        // The managed Flash endpoints accept the thinking toggle and effort,
+        // but reject a separate token budget on some replicas (HTTP 400).
+        if (cfg.model === 'deepseek-v4.1-flash-1214') {
+            const compatible = options.openaiCompatible as
+                { thinking?: { type?: string } } | undefined;
+            if (compatible?.thinking?.type === 'enabled') {
+                return {
+                    ...options,
+                    openaiCompatible: {
+                        ...compatible,
+                        thinking: { type: 'enabled' },
+                    },
+                };
+            }
+        }
+        return options;
     },
 
     reasoningTraits(cfg: ProviderBuildConfig): ModelReasoningTraits {
         const up = upstreamFor(cfg.model);
         if (!up) return NON_REASONING_TRAITS;
-        return up.module.reasoningTraits(asUpstream(cfg, up.ref));
+        const traits = up.module.reasoningTraits(asUpstream(cfg, up.ref));
+        return cfg.model === 'deepseek-v4.1-flash-1214'
+            ? { ...traits, thinkingCarriesBudget: false }
+            : traits;
     },
 
     // Native transport per upstream, so Anthropic gets its explicit ephemeral
