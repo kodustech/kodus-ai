@@ -90,6 +90,7 @@ import {
     CONVERSATION_PLAN_GATE_MESSAGE,
     isKodyComment,
     KODY_ACKNOWLEDGMENT_MESSAGE,
+    replierFindingDismissal,
 } from './reply-thread';
 
 // Constants
@@ -2331,7 +2332,10 @@ export class ChatWithKodyFromGitUseCase {
             repository,
         );
         if (!judge) return undefined;
-        const standing = await judge.standing(threadPersonOf(params));
+        const { standing, findingDismissal } = await replierFindingDismissal(
+            judge,
+            threadPersonOf(params),
+        );
         this.logger.log({
             message: `Replier on a Kody finding of PR#${pullRequestNumber}: ${standing}`,
             context: ChatWithKodyFromGitUseCase.name,
@@ -2341,9 +2345,7 @@ export class ChatWithKodyFromGitUseCase {
                 teamChecks: judge.teamChecks(),
             },
         });
-        if (standing === 'allowed') return undefined;
-        const teams = [...judge.list.teams];
-        return teams.length ? { standing, teams } : { standing };
+        return findingDismissal;
     }
 
     private async implicitRepliesDisabled(

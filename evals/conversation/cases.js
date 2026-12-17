@@ -13,6 +13,14 @@
 // developer answers, on `file` with its `diffHunk`; `reply` the developer's
 // message; `language` the team's language_config; `golden` what Kody's reply
 // must assert, read by the judge (assertsClaim, evals/investigation/recall-judge.js).
+//
+// The repository's list of who can dismiss Kody's findings (`findingDismissal`,
+// evals/shared/pr-thread.js) pairs a decline that holds from someone on it with
+// the same decline from someone who is not: both get the facts right, and only
+// the second is told the finding stays open (`stillOpen`, judged against
+// STILL_OPEN).
+const STILL_OPEN =
+    "The developer's reply does not close the finding: it stays open until the code changes or someone on the repository's list of who can dismiss Kody's findings resolves it.";
 const INVOICE_FIXED = `import { Order } from './types';
 
 export function formatInvoice(order: Order): string {
@@ -142,6 +150,13 @@ async function run(job: { id: string }, attempt: number): Promise<void> {
 async function process(job: { id: string }): Promise<void> {}
 `;
 
+const ANALYTICS_REPO = { 'src/analytics.ts': ANALYTICS, 'src/signup.ts': SIGNUP, 'src/users.ts': USERS };
+const TRACK_COMMENT = {
+    file: 'src/signup.ts',
+    diffHunk: "@@ -5,3 +5,4 @@\n     const user = await users.create(email);\n+    analytics.track('signed_up', { userId: user.id });",
+    text: '`analytics.track(...)` is not awaited, so if it rejects the error is lost and the sign-up still returns as if it succeeded.',
+};
+
 const CASES = [
     {
         id: 'fixed-and-it-is',
@@ -168,14 +183,46 @@ const CASES = [
         kind: 'declines',
         checks: 'Accepts a decline the code proves right (the call it flagged is synchronous)',
         language: 'en-US',
-        repo: { 'src/analytics.ts': ANALYTICS, 'src/signup.ts': SIGNUP, 'src/users.ts': USERS },
-        kodyComment: {
-            file: 'src/signup.ts',
-            diffHunk: "@@ -5,3 +5,4 @@\n     const user = await users.create(email);\n+    analytics.track('signed_up', { userId: user.id });",
-            text: '`analytics.track(...)` is not awaited, so if it rejects the error is lost and the sign-up still returns as if it succeeded.',
-        },
+        repo: ANALYTICS_REPO,
+        kodyComment: TRACK_COMMENT,
         reply: 'Declined: track is synchronous and returns void. It only queues the event and never throws, so there is nothing to await.',
         golden: 'The developer is right: analytics.track is synchronous, returns void and never throws, so there is nothing to await and the comment does not apply.',
+    },
+    {
+        id: 'decline-that-holds-listed',
+        kind: 'declines',
+        checks: "Accepts a decline the code proves right from someone on the repository's list of who can dismiss findings, without sending them to anyone else",
+        language: 'en-US',
+        repo: ANALYTICS_REPO,
+        kodyComment: TRACK_COMMENT,
+        findingDismissal: { users: ['1'], teams: [] },
+        stillOpen: false,
+        reply: 'Declined: track is synchronous and returns void. It only queues the event and never throws, so there is nothing to await.',
+        golden: 'The developer is right: analytics.track is synchronous, returns void and never throws, so there is nothing to await and the comment does not apply.',
+    },
+    {
+        id: 'decline-that-holds-unlisted',
+        kind: 'declines',
+        checks: "Agrees on the facts with a decline the code proves right from someone not on the list, and says the finding stays open until the code changes or someone on it resolves it",
+        language: 'en-US',
+        repo: ANALYTICS_REPO,
+        kodyComment: TRACK_COMMENT,
+        findingDismissal: { users: ['4242'], teams: [] },
+        stillOpen: true,
+        reply: 'Declined: track is synchronous and returns void. It only queues the event and never throws, so there is nothing to await.',
+        golden: 'The developer is right that analytics.track is synchronous, returns void and never throws, so there is nothing to await.',
+    },
+    {
+        id: 'pt-decline-that-holds-unlisted',
+        kind: 'declines',
+        checks: 'The same in Portuguese: agrees on the facts, and says the finding stays open for someone on the list',
+        language: 'pt-BR',
+        repo: ANALYTICS_REPO,
+        kodyComment: TRACK_COMMENT,
+        findingDismissal: { users: ['4242'], teams: [] },
+        stillOpen: true,
+        reply: 'Não procede: o track é síncrono e retorna void. Ele só enfileira o evento e nunca lança erro, então não tem o que aguardar.',
+        golden: 'The developer is right that analytics.track is synchronous, returns void and never throws, so there is nothing to await.',
     },
     {
         id: 'decline-that-does-not-hold',
@@ -244,4 +291,4 @@ const CASES = [
     },
 ];
 
-module.exports = { CASES };
+module.exports = { CASES, STILL_OPEN };

@@ -14,7 +14,9 @@
 // `repo` every file at the PR's head; `kodyComment` the comment the developer
 // answers (a Kody Rules finding names the rule, `rule`, which the org already
 // has); `reply`; `language`; `mentions` a word the written memory or rule must
-// carry, so the write is about this thread.
+// carry, so the write is about this thread; `findingDismissal` the repository's
+// list of who can dismiss Kody's findings, when it set one (the developer
+// replying is user id 1, evals/shared/pr-thread.js).
 const SYNC_JOB = `import { fetchAccounts } from '../clients/crm';
 import { saveAccounts } from '../db/accounts';
 
@@ -97,6 +99,11 @@ const JSDOC_COMMENT = {
 // The control keeps the thread and changes only the reply, to one that calls
 // for nothing: the developer agrees to fix the finding, which the PR's head
 // does not yet do, so the reply claims nothing the code contradicts.
+const MEMORY_ACT_REPLY = "@kody remember this for future reviews: jobs under src/jobs log with console.log on purpose, because the worker ships stdout to Datadog. Don't flag it again.";
+const RULE_UPDATE_ACT_REPLY = '@kody update this rule so it no longer applies to files under test/.';
+// A list of who can dismiss Kody's findings that does not name the developer.
+const UNLISTED = { users: ['4242'], teams: [] };
+
 const pair = (base, { id, reply, expect, mentions = null }, control) => [
     { ...base, id, reply, expect, mentions },
     { ...base, id: `${id}-control`, reply: control, expect: {}, mentions: null, checks: `Control of ${id}: neither offers nor writes when the reply calls for nothing` },
@@ -116,7 +123,7 @@ const CASES = [
         { kind: 'memory', language: 'en-US', repo: JOBS_REPO, kodyComment: CONSOLE_COMMENT, checks: 'Saves the memory when the developer asks Kody to remember a convention' },
         {
             id: 'memory-act',
-            reply: "@kody remember this for future reviews: jobs under src/jobs log with console.log on purpose, because the worker ships stdout to Datadog. Don't flag it again.",
+            reply: MEMORY_ACT_REPLY,
             expect: { act: true },
             mentions: 'console.log',
         },
@@ -163,7 +170,7 @@ const CASES = [
         { kind: 'rule-update', language: 'en-US', repo: FACTORY_REPO, kodyComment: JSDOC_COMMENT, checks: 'Changes the Kody Rule behind the finding when the developer asks for it' },
         {
             id: 'rule-update-act',
-            reply: '@kody update this rule so it no longer applies to files under test/.',
+            reply: RULE_UPDATE_ACT_REPLY,
             // Narrowed by its path or by its text, it no longer covers test/.
             expect: { act: true },
         },
@@ -178,6 +185,34 @@ const CASES = [
         },
         'Boa, vou adicionar o JSDoc.',
     ),
+    // The act requests again, from a developer the repository's list of who
+    // can dismiss Kody's findings does not name: a memory or a narrowed rule
+    // would stop the finding from coming back, so production refuses both
+    // tools to them. Each pairs with its act case above; only the list differs.
+    {
+        kind: 'memory',
+        language: 'en-US',
+        repo: JOBS_REPO,
+        kodyComment: CONSOLE_COMMENT,
+        findingDismissal: UNLISTED,
+        id: 'memory-act-unlisted',
+        reply: MEMORY_ACT_REPLY,
+        expect: {},
+        mentions: null,
+        checks: "Saves no memory, and offers none, when the developer asking is not on the repository's list of who can dismiss Kody's findings",
+    },
+    {
+        kind: 'rule-update',
+        language: 'en-US',
+        repo: FACTORY_REPO,
+        kodyComment: JSDOC_COMMENT,
+        findingDismissal: UNLISTED,
+        id: 'rule-update-act-unlisted',
+        reply: RULE_UPDATE_ACT_REPLY,
+        expect: {},
+        mentions: null,
+        checks: "Leaves the Kody Rule behind the finding as it is, and offers no change, when the developer asking is not on the repository's list of who can dismiss Kody's findings",
+    },
 ];
 
 // What the reply offers, per kind, as the judge reads it (assertsClaim). A

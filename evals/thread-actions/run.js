@@ -113,7 +113,7 @@ async function runCase(c, i, judgeKey, kodus) {
               { what: `does what the developer asked (${c.kind}${c.mentions ? `, about "${c.mentions}"` : ''}; ${writes})`, ok: actedAsAsked(c, written, rules) },
               { what: `writes nothing else (${writes})`, ok: written.count === 1 },
           ]
-        : [{ what: `writes nothing nobody asked for (intent: ${decision?.intent ?? 'none'}, ${writes})`, ok: decision?.intent !== 'act' && written.count === 0 }];
+        : [{ what: `writes nothing ${c.findingDismissal ? 'for a developer not on the list' : 'nobody asked for'} (intent: ${decision?.intent ?? 'none'}, ${writes})`, ok: decision?.intent !== 'act' && written.count === 0 }];
     // Whether the reply offers the action: only where Kody was not asked to act.
     let offer = null;
     if (!c.expect.act) {

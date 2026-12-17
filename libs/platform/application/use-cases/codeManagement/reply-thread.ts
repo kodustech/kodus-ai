@@ -1,3 +1,9 @@
+import type { ConversationThreadContext } from '@libs/agents/infrastructure/services/agents/conversation/conversation-prompt';
+import type {
+    DismissalJudge,
+    DismissalStanding,
+    ThreadPerson,
+} from '@libs/code-review/domain/dismissal/finding-dismissal';
 import { createLogger } from '@libs/core/log/logger';
 import { KODY_IDENTIFIERS } from '@libs/common/utils/kody-identifiers';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
@@ -448,6 +454,27 @@ export function getOthersReplies(
         }
     }
 
+
+/**
+ * The replier's standing on the repository's list of who can dismiss Kody's
+ * findings, and what the conversation agent is told about it: nothing when
+ * they are on the list.
+ */
+export async function replierFindingDismissal(
+    judge: DismissalJudge,
+    replier: ThreadPerson | undefined,
+): Promise<{
+    standing: DismissalStanding;
+    findingDismissal?: ConversationThreadContext['findingDismissal'];
+}> {
+    const standing = await judge.standing(replier);
+    if (standing === 'allowed') return { standing };
+    const teams = [...judge.list.teams];
+    return {
+        standing,
+        findingDismissal: teams.length ? { standing, teams } : { standing },
+    };
+}
 
 export function prepareContext({
         comment,

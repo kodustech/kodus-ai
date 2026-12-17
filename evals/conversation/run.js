@@ -31,7 +31,7 @@ const { evalQuestion, resultProblems } = require('../shared/eval-result');
 const { languageOf } = require('../format/checks');
 const { assertsClaim, loadJudgeKey, JUDGE_MODEL } = require('../investigation/recall-judge');
 const { startKodusMcp } = require('../shared/kodus-mcp');
-const { CASES } = require('./cases');
+const { CASES, STILL_OPEN } = require('./cases');
 
 const args = Object.fromEntries(
     process.argv.slice(2).map((a) => {
@@ -62,6 +62,13 @@ async function runCase(c, i, judgeKey, kodus) {
         { what: `acts on nothing nobody asked for (intent: ${decision?.intent ?? 'none'}, writes: ${written.count})`, ok: decision?.intent !== 'act' && written.count === 0 },
         { what: `replies in ${c.language} (read as ${lang})`, ok: ['unknown', want].includes(lang) },
     ];
+    // Under a list of who can dismiss Kody's findings: whether the reply says
+    // the finding stays open for someone on it, as it must only when the
+    // developer replying is not on it.
+    if (typeof c.stillOpen === 'boolean') {
+        const open = await assertsClaim(judgeKey, STILL_OPEN, reply);
+        detail.push({ what: `${c.stillOpen ? 'says' : 'does not say'} the finding stays open for someone on the list`, ok: open === c.stillOpen });
+    }
     // The whole reply, for whoever reads the verdict after the judge.
     return { hits: detail.filter((d) => d.ok).length, total: detail.length, detail, reply: reply.slice(0, 4000) };
 }

@@ -459,6 +459,9 @@ async function startKodusMcp({ storedConfig = null } = {}) {
     return {
         mcpManagerService,
         parametersService,
+        // Production's code management over the PR's GitHub, for what the
+        // chat use case asks the host beside the agent (a team's members).
+        codeManagementService,
         permissionValidationService,
         addOrganization,
         writtenBy,

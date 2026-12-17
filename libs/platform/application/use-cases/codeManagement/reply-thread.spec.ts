@@ -3,6 +3,7 @@ jest.mock('./implicit-reply', () => ({
     classifyReplyAddressedToKody: jest.fn(async () => true),
 }));
 
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { LLM_TASK } from '@libs/llm/byok-config';
 
@@ -15,6 +16,7 @@ import {
     getOthersReplies,
     isKodyComment,
     KODY_ACKNOWLEDGMENT_MESSAGE,
+    replierFindingDismissal,
 } from './reply-thread';
 
 const github = (id: number, login: string, body: string, extra: object = {}) => ({
@@ -133,5 +135,66 @@ describe('reply-thread on Forgejo (#2790 review)', () => {
                 PlatformType.FORGEJO,
             ),
         ).toBeUndefined();
+    });
+});
+
+describe('replierFindingDismissal', () => {
+    const org = { organizationId: 'org-1', teamId: 'team-1' };
+    const repository = { id: 'repo-1', name: 'service' };
+    const judgeOf = (
+        findingDismissal: { users?: string[]; teams?: string[] },
+        membership: 'member' | 'not-member' | 'unavailable' = 'not-member',
+    ) =>
+        repositoryDismissalJudge(
+            { findingDismissal },
+            { getApprovalTeamMembership: jest.fn(async () => membership) },
+            org,
+            repository,
+        )!;
+    const replier = { id: 1001, handle: 'dev' };
+
+    it('tells the agent nothing about a replier on the list', async () => {
+        await expect(
+            replierFindingDismissal(judgeOf({ users: ['1001'] }), replier),
+        ).resolves.toEqual({ standing: 'allowed' });
+    });
+
+    it('tells the agent a replier is not on the list, naming its teams', async () => {
+        await expect(
+            replierFindingDismissal(
+                judgeOf({ users: ['42'], teams: ['platform-leads'] }),
+                replier,
+            ),
+        ).resolves.toEqual({
+            standing: 'not-allowed',
+            findingDismissal: {
+                standing: 'not-allowed',
+                teams: ['platform-leads'],
+            },
+        });
+    });
+
+    it('names no teams when the list has only people', async () => {
+        await expect(
+            replierFindingDismissal(judgeOf({ users: ['42'] }), replier),
+        ).resolves.toEqual({
+            standing: 'not-allowed',
+            findingDismissal: { standing: 'not-allowed' },
+        });
+    });
+
+    it('treats a team Kody could not check as not confirming the replier', async () => {
+        await expect(
+            replierFindingDismissal(
+                judgeOf({ teams: ['platform-leads'] }, 'unavailable'),
+                replier,
+            ),
+        ).resolves.toEqual({
+            standing: 'unavailable',
+            findingDismissal: {
+                standing: 'unavailable',
+                teams: ['platform-leads'],
+            },
+        });
     });
 });
