@@ -43,6 +43,7 @@ import { RuntimePublishModule } from '@libs/runtime-publish/runtime-publish.modu
 import { RuntimePullRequestGateModule } from '@libs/runtime-publish/runtime-pull-request-gate.module';
 import { RuntimeTriggerModule } from '@libs/runtime/api/runtime-trigger.module';
 import { RuntimeExternalMaintenanceModule } from './runtime-external-maintenance/maintenance.module';
+import { PullRequestApprovalCheckModule } from '@libs/code-review/modules/pull-request-approval-check.module';
 import { isExternalMaintenanceEnabled } from './runtime-external-maintenance/maintenance.cron';
 
 import { AnalyticsClassifierCron } from './cron/analytics-classifier.cron';
@@ -138,6 +139,9 @@ export class WorkerModule {
                     WorkflowModule.register({ type: 'worker' }),
                     ...jobImports,
                     SelfHostedBeaconModule,
+                    // The webhook handlers re-check a PR's approval as soon as
+                    // a thread is resolved or a label changes.
+                    PullRequestApprovalCheckModule,
                     // Kody Runtime, only where it is on (API_RUNTIME_ENABLED): publishes
                     // the Runtime's comment and check with the product's Git
                     // credentials (ADR-052), turns pull request events into Runs

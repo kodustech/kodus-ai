@@ -26,7 +26,7 @@ import { ForgejoChecksService } from '@libs/platform/infrastructure/adapters/ser
 import { GithubChecksService } from '@libs/platform/infrastructure/adapters/services/github/github-checks.service';
 
 import { CheckIfPRCanBeApprovedCronProvider } from './approval-check.cron';
-import { PullRequestApprovalCheckService } from '@libs/code-review/infrastructure/approval/pull-request-approval-check.service';
+import { PullRequestApprovalCheckModule } from '@libs/code-review/modules/pull-request-approval-check.module';
 import { ClassifyOrphanedSessionsCronProvider } from './classifyOrphanedSessions.cron';
 import { CodeReviewFeedbackCronProvider } from './codeReviewFeedback.cron';
 import { KodyLearningCronProvider } from './kodyLearning.cron';
@@ -50,6 +50,7 @@ import { OrganizationParametersModule } from '@libs/organization/modules/organiz
 @Module({
     imports: [
         forwardRef(() => CodeReviewPipelineModule),
+        PullRequestApprovalCheckModule,
         OrganizationParametersModule,
         ScheduleModule.forRoot(),
         AutomationModule,
@@ -80,7 +81,6 @@ import { OrganizationParametersModule } from '@libs/organization/modules/organiz
             provide: CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
             useClass: ConditionalApprovalAccessService,
         },
-        PullRequestApprovalCheckService,
         CheckIfPRCanBeApprovedCronProvider,
         ClassifyOrphanedSessionsCronProvider,
         DeepScanSchedulesCronProvider,
