@@ -759,6 +759,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `layerBuildTimeout` | `apps/runtime-cell/internal/agent/layer_build.go:34` | 10 min | cell: one tool-layer build |
 | `upTimeout` | `apps/runtime-cell/internal/drivers/microvm/env.go:324` | 600 s | cell: microVM environment up |
 | `DefaultPullTimeout / remotePushTimeout` | `apps/runtime-cell/internal/drivers/dockergvisor/remotecache/remotecache.go:700` | 10 min / 30 min | cell: remote cache or bake-share pull; build-cache push (cache_remote.go:48) |
+| `storeReachTimeout / storeReachMemory` | `apps/runtime-cell/internal/drivers/dockergvisor/store_reach.go` | 3 s / 5 min | cell: before a build uses the image store's cache (the builder's registry import/export, the cell's own pull), a TCP connect to the store; a store that does not answer is skipped for 5 min per store host, logged once (`build.cache.store_unreachable`), and the setup's boot step says the cache was not saved because the store could not be reached |
 | `registryStartTimeout` | `apps/runtime-cell/internal/drivers/dockergvisor/registry/registry.go:694` | 20 s | cell: per-build registry container start |
 | `DefaultDiskWatchEvery` | `apps/runtime-cell/internal/agent/disk_watch.go:115` | 15 s | cell: disk watchdog period |
 | `pool DefaultMax / DefaultTTL` | `apps/runtime-cell/internal/agent/pool/pool.go:28` | 4 / 4 h | cell: warm pool size and TTL defaults |

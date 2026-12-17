@@ -303,7 +303,16 @@ Run is never failed or slowed by any of this.
 
 **What to do when it fires.** `not_found`: the seeding build's export did not land (look for `template.cache_not_saved` or
 `setup.build_cache_not_saved` on that environment) or the repository name differs between export and import. `off`: the
-build was never asked to import (the grant reached the claim but the cell did not use it). Pinned by
+build was never asked to import (the grant reached the claim but the cell did not use it; one reason is a store the host cannot reach, below).
+
+**A store the host cannot reach.** Before a build uses the image store (the builder's registry import and export, or the
+cell's own pull of main's export), the cell opens a TCP connection to the store's host, bounded at 3 s
+(`store_reach.go`, `storeReachTimeout`). A store that does not answer is skipped for 5 minutes per store host
+(`storeReachMemory`), logged once in that window (`build.cache.store_unreachable`), and the builds run on the
+environment's state, or cold: no build waits minutes on the builder's export retries (dev 2026-12-16: 141 s per build,
+then "network is unreachable"). A granted setup whose every build used no store (`cacheStoreSkipped`: `imported` and
+`exported` both `off`) says once on its `boot` step that the cache was not saved because Kodus's image store could not be
+reached from the machine. Pinned by
 `image-store.grant-matrix.spec.ts` (who is granted what), `run-build-cache-signal.spec.ts` (the alarm) and the setup, template
 and hub specs named in the commit.
 

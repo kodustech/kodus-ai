@@ -49,6 +49,19 @@ export function cacheNotReaching(report: BuildCacheReport | undefined): boolean 
     return buildCacheEntries(report).some((e) => built(e) && (e.imported === 'not_found' || e.imported === 'off'));
 }
 
+/**
+ * A claim the hub granted the build cache whose every build attached neither an import nor an export: the cell did not use
+ * the image store. It skips a store the host cannot reach (apps/runtime-cell store_reach.go: a 3 s connect, said once per
+ * 5 minutes), instead of waiting minutes on the builder's export retries.
+ */
+export function cacheStoreSkipped(report: BuildCacheReport | undefined): boolean {
+    const builds = buildCacheEntries(report).filter(built);
+    return builds.length > 0 && builds.every((e) => e.imported === 'off' && e.exported === 'off');
+}
+
+/** Why, when the claim was granted the cache and the cell used no image store (cacheStoreSkipped): Kodus's side, nothing for the user. */
+export const CACHE_STORE_SKIPPED_DETAIL = "Kodus's image store could not be reached from the machine, so the build ran without it (nothing to change on your side)";
+
 /** The words a setup step and a template log carry when the cache was not saved. */
 export const CACHE_NOT_SAVED_DETAIL = 'the build cache was not saved';
 

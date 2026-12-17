@@ -3,6 +3,7 @@ package dockergvisor
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"sort"
@@ -25,7 +26,16 @@ func bakeDriver(t *testing.T) (*Driver, *memDocker) {
 	t.Helper()
 	d, docker := withEgress(t)
 	d.cfg.BuilderImage = "moby/buildkit@sha256:abc"
+	// The image store of the grants these tests name answers (store_reach.go); a test of a silent store replaces it.
+	d.hooksForTest().dialStore = storeAnswers
 	return d, docker
+}
+
+// storeAnswers is a store that takes the connection.
+func storeAnswers(context.Context, string, string) (net.Conn, error) {
+	a, b := net.Pipe()
+	_ = b.Close()
+	return a, nil
 }
 
 func machine(claim, env string) driver.MachineRef {
