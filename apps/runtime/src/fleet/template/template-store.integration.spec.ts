@@ -8,7 +8,7 @@ import { isolatedDatabase } from '../../testing/isolated-database';
 import { PgTemplateSetupRequester } from './pg-template-setup-requester';
 import { templateNameOf } from './template-name';
 import { PgSetupCandidates } from './setup-candidates-store';
-import { PgTemplateStore, StoreTemplateResolver } from './template-store';
+import { PgTemplateStore, StoreTemplateResolver, TEMPLATE_FAILURE_BACKOFF_MS } from './template-store';
 
 // Opt-in: RUNTIME_IT_DATABASE_URL. docs/runtime/host-providers.md §8.2.
 const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'env_templates');
@@ -79,6 +79,31 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.fail(at, 'bake_failed');
         await store.begin({ ...at, name: templateNameOf('org-f', 'env-f', fp, 'v2'), cellBase: 'v2' });
         expect(await store.promote(at)).toEqual([templateNameOf('org-f', 'env-f', fp, 'v1')]);
+    });
+
+    it('a stopped platform bake failure holds its key for PLATFORM_BAKE_RETRY_HOURS, then is tried again; a stopped setup failure keeps holding', async () => {
+        const store = new PgTemplateStore(pool);
+        for (const [env, failure, released] of [
+            ['env-ib', 'image_bake_failed:error: bake volume logs_data', true],
+            ['env-legacy', 'bake_failed:error: bake volume logs_data', true],
+            ['env-legacy-src', 'bake_failed:timeout@template', true],
+            ['env-own', 'bake_failed:boot:command_failed: npm start exited 1', false],
+            ['env-own-timeout', 'bake_failed:bake_timeout', false],
+        ] as const) {
+            const fp = '6'.repeat(64);
+            const at = { organizationId: 'org-ib', environmentId: env, poolId: 'p1', fingerprint: fp };
+            for (let i = 0; i < 3; i++) {
+                await store.begin({ ...at, name: templateNameOf('org-ib', env, fp, 'v1'), cellBase: 'v1' });
+                await store.fail(at, failure);
+            }
+            const key = { ...at, cellBase: 'v1' };
+            // What the rebuild pass and a Run's demand pass: past the ordinary backoff, so only the stop can hold the key.
+            const failedAfter = new Date(Date.now() - TEMPLATE_FAILURE_BACKOFF_MS);
+            await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '5 hours' WHERE environment_id = $1`, [env]);
+            expect([env, await store.holds(key, failedAfter)]).toEqual([env, true]);
+            await pool.query(`UPDATE runtime.runtime_env_templates SET updated_at = now() - interval '7 hours' WHERE environment_id = $1`, [env]);
+            expect([env, await store.holds(key, failedAfter)]).toEqual([env, !released]);
+        }
     });
 
     it('a setup the product refused stops at once and holds every pool and base of the environment until a newer setup or a retry', async () => {

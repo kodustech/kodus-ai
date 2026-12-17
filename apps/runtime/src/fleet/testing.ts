@@ -4,7 +4,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { countsTowardStop, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
+import { countsTowardStop, isPlatformBakeFailure, PLATFORM_BAKE_RETRY_HOURS, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -324,12 +324,12 @@ export class InMemoryKeptBuildHosts implements KeptBuildHostStore {
 }
 
 /** runtime_env_templates in memory, as PgTemplateStore. */
-/** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter` (a save the provider failed or a passing provider error: in the last SAVE_FAILED_BACKOFF_MINUTES), or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; never a watchdog-ended build. */
+/** The fake's PgTemplateStore BACKS_OFF: failed after `failedAfter` (a save the provider failed or a passing provider error: in the last SAVE_FAILED_BACKOFF_MINUTES), or refused by the provider's account within PROVIDER_BLOCKED_BACKOFF_HOURS; a stopped failed image bake only for PLATFORM_BAKE_RETRY_HOURS; never a watchdog-ended build. */
 const backsOff = (r: { state: string; failure?: string | null; failedAt?: number; cellBase: string; failures?: number; baseRevision?: string }, failedAfter: Date, cellBase: string, baseRevision?: string | null) =>
     r.state === 'failed' &&
     r.cellBase === cellBase &&
     (!baseRevision || !r.baseRevision || r.baseRevision === baseRevision) &&
-    ((r.failures ?? 0) >= TEMPLATE_STOP_AFTER_FAILURES || (!r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
+    (((r.failures ?? 0) >= TEMPLATE_STOP_AFTER_FAILURES && !(isPlatformBakeFailure(r.failure ?? '') && (r.failedAt ?? 0) <= Date.now() - PLATFORM_BAKE_RETRY_HOURS * 3_600_000)) || (!r.failure?.startsWith(WATCHDOG_FAILURE_PREFIX) &&
     (((r.failedAt ?? 0) > failedAfter.getTime() && !r.failure?.startsWith(SAVE_FAILED_PREFIX) && !r.failure?.startsWith(PROVIDER_TRANSIENT_FAILURE)) ||
         ((!!r.failure?.startsWith(SAVE_FAILED_PREFIX) || !!r.failure?.startsWith(PROVIDER_TRANSIENT_FAILURE)) && (r.failedAt ?? 0) > Date.now() - SAVE_FAILED_BACKOFF_MINUTES * 60_000) ||
         (!!r.failure?.startsWith(PROVIDER_BLOCKED_FAILURE) && (r.failedAt ?? 0) > Date.now() - PROVIDER_BLOCKED_BACKOFF_HOURS * 3_600_000))));

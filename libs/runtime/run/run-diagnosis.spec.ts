@@ -147,6 +147,17 @@ describe('diagnoseRun', () => {
         );
     });
 
+    // The template the Run waited for could not be made for a reason on Kodus's side (its image bake failed): the Run says so,
+    // never that the environment's setup failed, and never asks the user to change anything.
+    it("says a template Kodus could not make is on Kodus's side, retried by itself, never the setup", () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: "Kodus could not start a machine: the problem is on Kodus's side", logTail: [hostFailureMessage('template_unavailable')] } }));
+        expect(d.cause).toBe('host_template_unavailable');
+        expect(d.causeText).toContain("Kodus's side");
+        expect(d.fix).toMatch(/^Nothing to change on your side/);
+        expect(d.fix).toMatch(/automatically/);
+        expect(`${d.verdict} ${d.causeText} ${d.fix}`).not.toMatch(/setup failed|fix the setup|template_unavailable/i);
+    });
+
     // The projection keeps a host failure's message in logTail, not errorLine (it has no "error" in it): before, every real
     // host failure read as the generic one, whatever the fleet's reason.
     it('reads the host failure from the log tail, where the projection keeps the message', () => {

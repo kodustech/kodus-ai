@@ -1,5 +1,7 @@
 import type { Pool } from 'pg';
 
+import { BAKE_FAILURE_REASONS } from '@libs/runtime/protocol/messages';
+
 import type { TemplateResolver } from '../per-run-host';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
@@ -44,6 +46,24 @@ export const SETUP_REFUSED_FAILURE = 'setup_refused' as const;
 export const RETRIES_STOPPED_PREFIX = 'retries_stopped' as const;
 const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_TRANSIENT_FAILURE, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
 export const countsTowardStop = (reason: string) => !NOT_COUNTED.some((p) => reason.startsWith(p));
+/**
+ * The start of the failure of a build whose setup was ready and accepted for baking, and whose cell then ended the image bake
+ * with no image (it refused cell.seal with `bake_failed_<reason>`, the cell's ImageBakeFailedBody reasons): a failure on Kodus's
+ * side, not the environment's. Stored as `image_bake_failed:<reason>[: <detail>]`. Rows written before this word existed carry
+ * the same failure as `bake_failed:<reason>[: <detail>]`, with one of those reasons; a blocked setup's cause is a blocker
+ * `<signature>: <message>`, and no blocker signature is one of them, so both read apart.
+ */
+export const IMAGE_BAKE_FAILURE = 'image_bake_failed' as const;
+/**
+ * A failed image bake still counts toward TEMPLATE_STOP_AFTER_FAILURES (each try pays a host), but once stopped it is tried
+ * again by itself this many hours after its last failure: the fault is Kodus's, so nothing the environment does would release it.
+ */
+export const PLATFORM_BAKE_RETRY_HOURS = 6;
+/** The failure of a failed image bake, behind its `retries_stopped:<n>:` and before `@template`, in both the TS predicate and the SQL. */
+const PLATFORM_BAKE_PATTERN = `(${IMAGE_BAKE_FAILURE}|bake_failed:(${BAKE_FAILURE_REASONS.join('|')})(:|@|$))`;
+const PLATFORM_BAKE = new RegExp(`^(${RETRIES_STOPPED_PREFIX}:[0-9]+:)?${PLATFORM_BAKE_PATTERN}`);
+/** Whether a stored failure is a failed image bake (Kodus's side), with or without the stop in front: never the environment's own. */
+export const isPlatformBakeFailure = (failure: string) => PLATFORM_BAKE.test(failure);
 /** A stored failure without the `retries_stopped:<n>:` its stop put in front: the build's own failure. */
 export const ownFailureOf = (failure: string) => failure.replace(new RegExp(`^${RETRIES_STOPPED_PREFIX}:\\d+:`), '');
 /** A failure that stops the retries at its first occurrence: nothing another try changes. */
@@ -54,8 +74,8 @@ export const stopsAtOnce = (reason: string) => reason.startsWith(SETUP_REFUSED_F
  */
 const SETUP_REFUSED_HOLD = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND consecutive_failures > 0
     AND failure LIKE '${RETRIES_STOPPED_PREFIX}:%:${SETUP_REFUSED_FAILURE}%' AND ($3::timestamptz IS NULL OR updated_at > $3) LIMIT 1`;
-/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one, and neither does one on a former revision of the same base ($7, the base's revision now; null: unknown, the row backs off): the base rebuilt under its name may fix what failed. */
-const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND ($7::text IS NULL OR base_revision IS NULL OR base_revision = $7) AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
+/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. A stopped failed image bake (isPlatformBakeFailure) holds only PLATFORM_BAKE_RETRY_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one, and neither does one on a former revision of the same base ($7, the base's revision now; null: unknown, the row backs off): the base rebuilt under its name may fix what failed. */
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND ($7::text IS NULL OR base_revision IS NULL OR base_revision = $7) AND ((consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} AND NOT (coalesce(failure, '') ~ '${PLATFORM_BAKE.source}' AND updated_at <= now() - interval '${PLATFORM_BAKE_RETRY_HOURS} hours')) OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet

@@ -4,6 +4,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { InMemoryTemplateStore } from '../testing';
 import type { TemplateFreshnessPolicy } from '../../shared/config';
 import { TemplateRebuildPass } from './template-rebuild';
+import { PLATFORM_BAKE_RETRY_HOURS } from './template-store';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
 
 const FP = 'c'.repeat(64);
@@ -98,6 +99,34 @@ describe('the template rebuild pass', () => {
             expect(w.finished).toHaveLength(1);
             expect(w.templates.rows[0].failure).toMatch(/^retries_stopped:3:bake_failed/);
         });
+        // A failed image bake (cell.seal nack) is Kodus's, not the environment's: it still stops after 3, but tries again by itself
+        // PLATFORM_BAKE_RETRY_HOURS later. Rows written before `image_bake_failed` existed carry the cell's reason after `bake_failed:`.
+        it.each(['image_bake_failed:error: bake volume logs_data', 'bake_failed:error: bake volume logs_data', 'bake_failed:cleanup_pending'])(
+            'a stopped platform bake failure (%s) is tried again by itself after PLATFORM_BAKE_RETRY_HOURS, a stopped setup failure never',
+            async (failure) => {
+                const w = world([record()]);
+                for (let i = 0; i < 3; i++) {
+                    await w.templates.begin({ ...tpl, cellBase: '' });
+                    await w.templates.fail(tpl, failure);
+                }
+                expect(w.templates.rows[0].failure).toBe(`retries_stopped:3:${failure}`);
+                w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 - 5) * 60_000;
+                await w.pass.tick();
+                expect(w.finished).toHaveLength(0);
+                w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 + 1) * 60_000;
+                await w.pass.tick();
+                expect(w.finished).toHaveLength(1);
+
+                const own = world([record()]);
+                for (let i = 0; i < 3; i++) {
+                    await own.templates.begin({ ...tpl, cellBase: '' });
+                    await own.templates.fail(tpl, 'bake_failed:boot:command_failed: npm start exited 1');
+                }
+                own.templates.rows[0].failedAt = Date.now() - 48 * 3_600_000;
+                await own.pass.tick();
+                expect(own.finished).toHaveLength(0);
+            },
+        );
         it('says so when the third failure stops it', async () => {
             const w = world([record()]);
             await failOnce(w);
