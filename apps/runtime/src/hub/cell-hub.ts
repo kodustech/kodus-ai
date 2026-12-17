@@ -317,7 +317,7 @@ export class CellHub {
                 if (conn.closed || !this.connections.isCurrent(conn)) return;
                 await this.syncEvictedBuildStates(conn, body);
                 // Only a cell whose hello this hub accepted hostHardening from sends it.
-                if (body.host) this.reportHost(conn, body.host);
+                if (body.host) await this.reportHost(conn, body.host);
                 // Only a cell whose hello this hub accepted cellMemory from sends it (ADR-070).
                 this.claims.memory.report(conn.cred.cellId, body.memory, body.claims.map((c) => c.claimId), (this.opts.now?.() ?? new Date()).getTime(),
                     body.freeSlots,
@@ -483,16 +483,26 @@ export class CellHub {
 
     /**
      * A microVM cell's host (SMT, KSM, swap, unmitigated CPU vulnerabilities, microcode, its policy), logged when it
-     * changes. A Kodus-owned cell mixes orgs on its host: one that reports a dedicated policy with any of them on is an
-     * alarm, since a shared cell refuses that host at start.
+     * changes. A Kodus-owned cell that is not bound to one key can mix orgs on its host: one that reports a dedicated
+     * policy with any of them on is an alarm, since a shared cell refuses that host at start. A bound cell (a fleet
+     * host made for one Run, setup, template or suite shard of one org) only takes claims of its key, so the same
+     * report is info. The binding is the hub's, read from the cell's row at its hello, never the cell's word.
      */
-    private reportHost(conn: CellConnection, host: NonNullable<MessageBody<'heartbeat'>['host']>): void {
+    private async reportHost(conn: CellConnection, host: NonNullable<MessageBody<'heartbeat'>['host']>): Promise<void> {
         const key = JSON.stringify(host);
         if (this.hosts.get(conn) === key) return;
         this.hosts.set(conn, key);
         const unsafe = host.smt !== 'off' || host.ksm !== 'off' || host.swap !== 'off' || host.vulnerable.length > 0;
-        const shared = conn.cred.owner === 'kodus' && host.policy === 'dedicated' && unsafe;
-        this.log(shared ? 'warn' : 'info', shared ? 'cell.host.unsafe_shared' : 'cell.host', { cellId: conn.cred.cellId, owner: conn.cred.owner, ...host, ...(shared ? { alarm: true } : {}) });
+        const exposed = conn.cred.owner === 'kodus' && host.policy === 'dedicated' && unsafe;
+        const bound = exposed && !!(await this.store.session(conn.cred.cellId))?.boundKey;
+        const shared = exposed && !bound;
+        this.log(shared ? 'warn' : 'info', shared ? 'cell.host.unsafe_shared' : 'cell.host', {
+            cellId: conn.cred.cellId,
+            owner: conn.cred.owner,
+            ...host,
+            ...(bound ? { bound: true } : {}),
+            ...(shared ? { alarm: true } : {}),
+        });
     }
 
     private onHello(conn: CellConnection, msg: Envelope<'hello'>): Promise<void> {

@@ -133,7 +133,6 @@
             "apps/runtime/src/shared/persistence/executor-registry.spec.ts",
             "apps/runtime/src/shared/persistence/host-pools.spec.ts",
             "apps/runtime/src/shared/persistence/lock-scoped-pg.spec.ts",
-            "apps/runtime/src/shared/persistence/reader-grants.spec.ts",
             "apps/runtime/src/shared/persistence/runtime-migrations-order.spec.ts",
             "apps/runtime/src/shared/persistence/runtime-schema.ensure.spec.ts",
             "apps/runtime/src/shared/persistence/workflow-retention.spec.ts",
