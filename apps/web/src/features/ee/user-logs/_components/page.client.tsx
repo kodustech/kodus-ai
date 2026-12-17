@@ -8,10 +8,9 @@ import { Page } from "@components/ui/page";
 import { useDebouncedCallback } from "@hooks/use-debounced-callback";
 import { USER_LOGS_PATHS } from "@services/userLogs";
 import { getUserLogs } from "@services/userLogs/fetch";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import { endOfDay, parseISO, startOfDay } from "date-fns";
 import { SearchIcon } from "lucide-react";
-import { generateQueryKey } from "src/core/utils/reactQuery";
 
 import { columns } from "./columns";
 import { DateRangeFilter } from "./date-range-filter";
@@ -33,21 +32,29 @@ export const UserLogsPageClient = () => {
         setPagination(firstPage);
     }, 400);
 
-    const params = {
-        page: pagination.pageIndex + 1,
-        limit: PAGE_SIZE,
+    const filters = {
         ...(search && { search }),
         ...(dateRange && {
             startDate: startOfDay(parseISO(dateRange.from)).toISOString(),
             endDate: endOfDay(parseISO(dateRange.to)).toISOString(),
         }),
     };
+    const params = {
+        page: pagination.pageIndex + 1,
+        limit: PAGE_SIZE,
+        ...filters,
+    };
 
     const { data, isPending, isPlaceholderData, isError, refetch } = useQuery({
-        queryKey: generateQueryKey(USER_LOGS_PATHS.GET_LOGS, { params }),
+        queryKey: [USER_LOGS_PATHS.GET_LOGS, filters, pagination.pageIndex],
         queryFn: () => getUserLogs(params),
-        // Keeps the page count on screen while the next page loads.
-        placeholderData: keepPreviousData,
+        // Keeps the page count on screen while another page loads. The count of
+        // other filters would offer pages the new result may not have.
+        placeholderData: (previous, previousQuery) =>
+            previousQuery &&
+            hashKey([previousQuery.queryKey[1]]) === hashKey([filters])
+                ? previous
+                : undefined,
         staleTime: 0,
     });
 

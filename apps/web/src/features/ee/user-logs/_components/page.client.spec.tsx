@@ -51,6 +51,18 @@ const response = (description: string, total = 250) => ({
     totalPages: Math.ceil(total / 100),
 });
 
+const answerAfter = (ms: number, value: unknown) =>
+    getUserLogsMock.mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, ms, value)),
+    );
+
+// 12 and 13 Nov 2026, the mocked picker's range, at UTC-3.
+const pickedRange = {
+    startDate: "2026-11-12T03:00:00.000Z",
+    endDate: "2026-11-14T02:59:59.999Z",
+};
+
+const pager = () => screen.getByText(/^Page \d/).textContent;
 const lastParams = () => getUserLogsMock.mock.calls.at(-1)?.[0] ?? {};
 const settle = async (ms = 0) => {
     await act(() => jest.advanceTimersByTimeAsync(ms));
@@ -98,16 +110,12 @@ describe("UserLogsPageClient", () => {
         await renderPage();
         await click("Pick range");
 
-        expect(lastParams()).toMatchObject({
-            startDate: "2026-11-12T03:00:00.000Z",
-            endDate: "2026-11-14T02:59:59.999Z",
-            page: 1,
-        });
+        expect(lastParams()).toEqual({ page: 1, limit: 100, ...pickedRange });
     });
 
     it("searches in the API once the typing settles", async () => {
         await renderPage();
-        expect(lastParams().search).toBeUndefined();
+        expect(lastParams()).toEqual({ page: 1, limit: 100 });
 
         type("ol");
         await settle(100);
@@ -115,11 +123,15 @@ describe("UserLogsPageClient", () => {
         await settle(1000);
 
         expect(getUserLogsMock).toHaveBeenCalledTimes(2);
-        expect(lastParams()).toMatchObject({ search: "old rule", page: 1 });
+        expect(lastParams()).toEqual({
+            page: 1,
+            limit: 100,
+            search: "old rule",
+        });
 
         type("");
         await settle(1000);
-        expect(lastParams().search).toBeUndefined();
+        expect(lastParams()).toEqual({ page: 1, limit: 100 });
     });
 
     it("shows what the API returned without filtering it again", async () => {
@@ -134,19 +146,64 @@ describe("UserLogsPageClient", () => {
     it("requests the next page and returns to the first on a filter change", async () => {
         await renderPage();
         await click("Next");
-        expect(lastParams().page).toBe(2);
-        expect(screen.getByText(/Page 2 of 3/)).toBeTruthy();
+        expect(lastParams()).toEqual({ page: 2, limit: 100 });
+        expect(pager()).toBe("Page 2 of 3 · 250 rows");
 
         await click("Pick range");
-        expect(lastParams().page).toBe(1);
+        expect(lastParams()).toEqual({ page: 1, limit: 100, ...pickedRange });
 
         await click("Next");
-        expect(lastParams().page).toBe(2);
+        expect(lastParams()).toEqual({ page: 2, limit: 100, ...pickedRange });
         const requests = getUserLogsMock.mock.calls.length;
         type("rule");
         await settle(1000);
         expect(getUserLogsMock).toHaveBeenCalledTimes(requests + 1);
-        expect(lastParams()).toMatchObject({ search: "rule", page: 1 });
+        expect(lastParams()).toEqual({
+            page: 1,
+            limit: 100,
+            search: "rule",
+            ...pickedRange,
+        });
+    });
+
+    it.each([
+        ["range", () => click("Pick range"), pickedRange],
+        [
+            "search",
+            async () => {
+                type("rule");
+                await settle(400);
+            },
+            { search: "rule" },
+        ],
+    ])(
+        "offers no next page of the old result while a new %s loads",
+        async (_filter, changeFilter, filters) => {
+            await renderPage();
+            answerAfter(500, response("Match", 5));
+            await changeFilter();
+
+            const next = screen.queryByRole("button", { name: "Next" });
+            if (next) fireEvent.click(next);
+            await settle(1000);
+
+            expect(lastParams()).toEqual({ page: 1, limit: 100, ...filters });
+            expect(screen.getByText("Match")).toBeTruthy();
+            expect(screen.queryByText("No results found.")).toBeNull();
+        },
+    );
+
+    it("keeps the pager while a page of the same result loads", async () => {
+        await renderPage();
+        answerAfter(500, response("Other page"));
+
+        await click("Next");
+        expect(pager()).toBe("Page 2 of 3 · 250 rows");
+        await click("Next");
+        await settle(1000);
+
+        expect(lastParams()).toEqual({ page: 3, limit: 100 });
+        expect(pager()).toBe("Page 3 of 3 · 250 rows");
     });
 
     it("ignores a response that arrives after a newer one", async () => {
