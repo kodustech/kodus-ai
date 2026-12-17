@@ -135,6 +135,25 @@ it('does not broaden existing entitlement checks', async () => {
     );
 });
 
+// Nothing the settings say matters to an organization without the feature.
+it.each([
+    ['invalid criteria', { riskCriteria: 'not a list' }, {}],
+    ['unresolved risk settings', {}, { riskConfigurationUnavailable: true }],
+])('reads %s as no access when there is none', async (_, config, over) => {
+    const run = () => stage.execute({ ...context(config), ...over });
+    access.isEnabled.mockResolvedValue(false);
+    const result = await run();
+    expect(result.riskAssessment).toEqual({
+        status: 'unavailable',
+        reason: 'Risk assessment is unavailable for this organization.',
+        expected: true,
+    });
+    expect(result.errors ?? []).toEqual([]);
+
+    access.isEnabled.mockResolvedValue(true);
+    expect((await run()).errors).toHaveLength(1);
+});
+
 it('reports a failed access lookup as a failure, not as no access', async () => {
     // The access service answers false on a failed lookup unless asked to throw.
     access.isEnabled.mockImplementation(async (_org, options) => {

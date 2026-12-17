@@ -60,6 +60,9 @@ export interface PrRiskAssessmentResponse {
     fullPrFiles?: FileChange[];
 }
 
+const RISK_SETTINGS_UNRESOLVED_REASON =
+    'Kody could not resolve PR-wide risk settings.';
+
 @Injectable()
 export class PrRiskAssessmentService {
     readonly stageName = 'PrRiskAssessmentService';
@@ -91,17 +94,15 @@ export class PrRiskAssessmentService {
             },
             fullPrFiles,
         });
+        const riskActive =
+            context.codeReviewConfig?.riskAssessmentActive === true;
         // Also set when only approval settings failed: then no assessment was
         // part of this review, and that failure is not the risk stage's.
-        if (context.riskConfigurationUnavailable)
-            return unavailable(
-                'Kody could not resolve PR-wide risk settings.',
-                context.codeReviewConfig?.riskAssessmentActive !== true ||
-                    undefined,
-            );
+        if (context.riskConfigurationUnavailable && !riskActive)
+            return unavailable(RISK_SETTINGS_UNRESOLVED_REASON, true);
         // Absent is a legacy configuration, handled by the existing approval
         // path until the scope migration explicitly enables shared assessment.
-        if (context.codeReviewConfig?.riskAssessmentActive !== true) {
+        if (!riskActive) {
             return { assessment: { status: 'disabled' }, fullPrFiles };
         }
         if (context.origin === 'cli')
@@ -110,16 +111,12 @@ export class PrRiskAssessmentService {
                 true,
             );
         try {
-            const criteria = riskCriteriaSchema.safeParse(
-                context.codeReviewConfig.riskCriteria ?? [],
-            );
-            if (!criteria.success)
-                return unavailable('Risk criteria are invalid.');
             const { organizationAndTeamData, repository, pullRequest } =
                 context;
             // Nothing failed: the organization does not have the feature. The
             // result still holds approval, but the review is not incomplete. A
             // lookup that failed throws, and is reported as a failure below.
+            // First, because without access no setting below matters.
             if (
                 !(await this.access.isEnabled(organizationAndTeamData, {
                     throwOnLookupFailure: true,
@@ -130,6 +127,13 @@ export class PrRiskAssessmentService {
                     true,
                 );
             }
+            if (context.riskConfigurationUnavailable)
+                return unavailable(RISK_SETTINGS_UNRESOLVED_REASON);
+            const criteria = riskCriteriaSchema.safeParse(
+                context.codeReviewConfig.riskCriteria ?? [],
+            );
+            if (!criteria.success)
+                return unavailable('Risk criteria are invalid.');
             const organizationId = organizationAndTeamData.organizationId;
             const headSha = pullRequest.head?.sha;
             const baseSha = pullRequest.base?.sha;
