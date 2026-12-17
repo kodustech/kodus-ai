@@ -117,6 +117,10 @@ describe('token-usage migration (integration)', () => {
             { 'attributes.organizationId': 1, 'timestamp': 1 },
             { name: 'tu_cover_byok_v5' },
         );
+        await c.createIndex(
+            { 'attributes.tu.sys': 1 },
+            { name: 'tu_cover_sys_v4' },
+        );
         await ensureTokenUsageIndexes(db);
         await ensureTokenUsageIndexes(db); // idempotent — no throw
 
@@ -125,7 +129,8 @@ describe('token-usage migration (integration)', () => {
         expect(names).toContain('tu_cover_byok_v6');
         expect(names).toContain('tu_legacy_fireworks_v1');
         expect(names).toContain('kodus_publication_v1');
-        expect(names).toContain('tu_cover_sys_v4');
+        expect(names).toContain('tu_cover_sys_v5');
+        expect(names).not.toContain('tu_cover_sys_v4');
         expect(names).not.toContain('attributes.organizationId_1_createdAt_-1');
 
         const byok = (await c.indexes()).find(
@@ -140,7 +145,7 @@ describe('token-usage migration (integration)', () => {
         const after = (await c.indexes()).map((i) => i.name);
         expect(after).not.toContain('tu_cover_byok_v6');
         expect(after).not.toContain('tu_legacy_fireworks_v1');
-        expect(after).not.toContain('tu_cover_sys_v4');
+        expect(after).not.toContain('tu_cover_sys_v5');
     });
 
     it('backfills tu identical to deriveTu, skips usage-less spans, idempotent', async () => {

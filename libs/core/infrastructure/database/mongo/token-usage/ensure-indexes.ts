@@ -64,6 +64,7 @@ const DEAD_INDEXES = [
     'tu_cover_byok_v4',
     'tu_cover_byok_v5',
     'tu_cover_sys_v3',
+    'tu_cover_sys_v4',
 ];
 
 type Logger = (msg: string) => void;
@@ -121,14 +122,16 @@ export async function ensureTokenUsageIndexes(
                 'attributes.tu.sys': 1,
                 'timestamp': 1,
                 'attributes.tu.model': 1,
+                'attributes.tu.credentialId': 1,
                 'attributes.prNumber': 1,
                 'attributes.tu.area': 1,
                 'attributes.tu.route': 1,
                 'correlationId': 1,
                 ...SUM_KEYS,
+                '_id': 1,
             },
             options: {
-                name: 'tu_cover_sys_v4',
+                name: 'tu_cover_sys_v5',
                 partialFilterExpression: {
                     'attributes.tu.sys': { $exists: true },
                 },
@@ -153,7 +156,7 @@ export async function ensureTokenUsageIndexes(
         },
     ]);
     if (
-        !['tu_cover_byok_v6', 'tu_cover_sys_v4'].every((name) =>
+        !['tu_cover_byok_v6', 'tu_cover_sys_v5'].every((name) =>
             ensured.includes(COLLECTION + '.' + name),
         )
     )
@@ -178,7 +181,7 @@ export async function dropTokenUsageIndexes(
     for (const name of [
         'kodus_publication_v1',
         'tu_cover_byok_v6',
-        'tu_cover_sys_v4',
+        'tu_cover_sys_v5',
         'tu_cred_byok_v1',
         'tu_legacy_fireworks_v1',
     ]) {

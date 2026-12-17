@@ -269,6 +269,71 @@ let available = false;
             },
         );
 
+        it('covers the all-usage cursor and preserves the original provider outside the journal window', async () => {
+            const org = 'all-historical';
+            const id =
+                'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813';
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const docs = ['kodus', 'openai_compatible'].map((provider) => {
+                const doc = span(
+                    {
+                        isByok: true,
+                        credentialId: provider,
+                        model: id,
+                        input: 1000000,
+                        output: 0,
+                        total: 1000000,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                        reasoning: 0,
+                    },
+                    '2026-10-12T12:00:00Z',
+                );
+                return {
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        'organizationId': org,
+                        'gen_ai.response.model': provider + ':' + id,
+                    },
+                };
+            });
+            await model.collection.insertMany(docs as any[]);
+            const aggregate = jest.spyOn(model, 'aggregate');
+            const report = await repo.getUsageOverview({
+                organizationId: org,
+                start: new Date('2026-10-12T11:59:59Z'),
+                end: new Date('2026-10-12T12:00:01Z'),
+                byok: false,
+                splitCredentials: true,
+                gatewayIds: [],
+            });
+            const pipeline = aggregate.mock.calls[0][0] as any[];
+            aggregate.mockRestore();
+            const explain: any = await model.collection
+                .aggregate(pipeline)
+                .explain('executionStats');
+            expect(
+                explain.stages[0].$cursor.executionStats.totalDocsExamined,
+            ).toBe(0);
+            expect(
+                JSON.stringify(
+                    explain.stages[0].$cursor.queryPlanner.winningPlan,
+                ),
+            ).toContain('tu_cover_sys_v5');
+            expect(
+                report.byModel.find((r) => r.credentialId === 'kodus')
+                    ?.kodusCost?.total,
+            ).toBe(1.32);
+            expect(
+                report.byModel.find(
+                    (r) => r.credentialId === 'openai_compatible',
+                )?.kodusCost,
+            ).toBeUndefined();
+        });
+
         it('avoids per-span journal lookups for an own-key organization', async () => {
             const repo = new TokenUsageRepository(model, {
                 tieredInputThresholds: async () => new Map(),

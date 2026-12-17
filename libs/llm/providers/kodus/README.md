@@ -1,5 +1,7 @@
 # Kodus BYOK routes
 
+The Refuseless [DeepSeek Flash Fast listing](https://refuseless.com/models/deepseek-v4.1-flash-fast) identifies the original Flash 1017 weights.
+
 Existing Fireworks selections retain their IDs and keys. New selections are opt-in within the existing cloud alpha. Set `API_KODUS_PROVIDER_MODELS` to a comma-separated subset of the IDs in [routes.ts](./routes.ts) on both API and workers. An empty value keeps the existing catalog. Supply only dedicated platform keys from the vault.
 
 Deploy all API sweepers with the selection list empty before enabling new models. Verify the unique charge index and wait for all old sweepers to stop. Before rollback, disable new selections, drain in-flight reviews and telemetry, and reconcile pending charges with the new sweeper. Older sweepers can permanently mark logical IDs as unpriced. Investigate any such entry against its original receipt before correcting the ledger.
@@ -21,7 +23,7 @@ The four IDs with an additional `-abliterated` suffix are separate Refuseless se
 - For a 10% fee, billing needs `CREDITS_MARKUP_PCT=10` and a matching `STRIPE_CREDITS_PRICE_ID` with USD 1.10 per USD 1 credit and a reviewed BRL option. Check manual and automatic top-ups before rollout. The preview config sets the percentage only. Never add a second markup to usage.
 - Disable an individual upstream by removing its dedicated key. Retain the logical selection while customers still use it. Confirm that an eligible alternate exists first.
 
-The Costs page and monthly spend aggregate the serving rates and rounded debits from the usage spans. The Mongo migration builds the credential-aware BYOK v6 and system v4 covering indexes before retiring the older versions. Plan for index build time and temporary disk use on large deployments.
+The Costs page and monthly spend aggregate the serving rates and rounded debits from the usage spans. The Mongo migration builds the credential-aware BYOK v6 and system v5 covering indexes before retiring the older versions. Plan for index build time and temporary disk use on large deployments.
 
 ## Verification
 

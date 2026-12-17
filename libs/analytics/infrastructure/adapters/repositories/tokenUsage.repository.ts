@@ -1369,12 +1369,92 @@ function journalStages(
                             },
                         },
                     },
+                    // A removed credential can have no debit or receipt
+                    // anywhere in the requested window. Only then read the
+                    // original provider tag, which is a literal dotted key.
+                    {
+                        $set: {
+                            sourceId: {
+                                $cond: [
+                                    {
+                                        $or: [
+                                            {
+                                                $ne: [
+                                                    {
+                                                        $ifNull: [
+                                                            '$legacyDebit.amountUsd',
+                                                            null,
+                                                        ],
+                                                    },
+                                                    null,
+                                                ],
+                                            },
+                                            {
+                                                $in: [
+                                                    '$attributes.tu.credentialId',
+                                                    {
+                                                        $literal:
+                                                            query.gatewayIds ??
+                                                            [],
+                                                    },
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                    [],
+                                    '$_id',
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        $lookup: {
+                            from: 'observability_telemetry',
+                            localField: 'sourceId',
+                            foreignField: '_id',
+                            as: 'source',
+                        },
+                    },
+                    {
+                        $set: {
+                            legacyKodus: {
+                                $regexMatch: {
+                                    input: {
+                                        $ifNull: [
+                                            {
+                                                $getField: {
+                                                    field: 'gen_ai.response.model',
+                                                    input: {
+                                                        $first: '$source.attributes',
+                                                    },
+                                                },
+                                            },
+                                            '',
+                                        ],
+                                    },
+                                    regex: '^kodus:',
+                                },
+                            },
+                        },
+                    },
                     {
                         $set: {
                             'attributes.kodusAmountUsd': {
                                 $ifNull: [
                                     '$legacyDebit.amountUsd',
                                     '$attributes.kodusAmountUsd',
+                                    {
+                                        $cond: [
+                                            '$legacyKodus',
+                                            {
+                                                $divide: [
+                                                    legacyMicrosExpr(),
+                                                    1e6,
+                                                ],
+                                            },
+                                            '$$REMOVE',
+                                        ],
+                                    },
                                 ],
                             },
                         },
