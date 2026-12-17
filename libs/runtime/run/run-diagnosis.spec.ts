@@ -27,12 +27,12 @@ describe('diagnoseRun', () => {
         const oom = { side: 'pr' as const, signature: 'build_out_of_memory', title: 'The build ran out of memory (5795 MB per build)' };
         const partly = diagnoseRun(base({ state: 'partly_tested', bootFailure: oom }));
         expect(partly).toMatchObject({ verdict: 'Partly tested', cause: 'out_of_memory', causeText: 'this pull request did not boot: the build ran out of memory (5795 MB per build)' });
-        expect(partly.fix).toMatch(/next machine size/);
+        expect(partly.fix).toBe("Give the environment the next machine size (Run the setup on the next size, on this page or in the environment's Machine size), let its setup finish, then run again.");
         expect(ReportDiagnosisSchema.safeParse(partly).success).toBe(true);
         for (const signature of ['out_of_memory', 'compose_up_oom']) {
             const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { side: 'base', signature, title: 'A service ran out of memory' } }));
             expect(d).toMatchObject({ verdict: 'Could not test: the machine ran out of memory', cause: 'out_of_memory' });
-            expect(d.causeText).toMatch(/^the base did not boot/);
+            expect(d.causeText).toBe('the base did not boot: a service ran out of memory');
         }
         // Any other boot failure keeps its own words.
         expect(diagnoseRun(base({ state: 'partly_tested', bootFailure: { side: 'pr', signature: 'compose_up', title: 'x' } })).cause).toBe('partly_tested');

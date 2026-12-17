@@ -1,4 +1,5 @@
 import { FakeEnvironmentRuntime } from '@libs/runtime/environment';
+import { describeMachineSize } from '@libs/runtime/contracts/machine-size';
 import { HOST_FAILURE_WORDS } from '@libs/runtime/run/host-failure-words';
 
 import { shopRunRequest } from '../../e2e/fixtures';
@@ -44,8 +45,7 @@ describe('an admission refused because no host of the machine size serves the or
     it('is the size_unavailable blocker, naming the size and nothing to retry', () => {
         const b = sizeUnservedBlocked('size_unavailable', m)!;
         expect(b.blockers[0]).toMatchObject({ kind: 'resources', signature: 'size_unavailable' });
-        expect(b.blockers[0].message).toContain('no machine of that size serves this organization');
-        expect(b.blockers[0].message).not.toMatch(/again/i);
+        expect(b.blockers[0].message).toBe(`asked ${describeMachineSize(m)}, and no machine of that size serves this organization yet; the claim was not started`);
         expect(sizeUnservedBlocked('unavailable', m)).toBeUndefined();
         expect(sizeUnservedBlocked('host:account_too_small', m)).toBeUndefined();
     });
@@ -60,7 +60,6 @@ describe('an admission refused because no host of the machine size serves the or
         expect(result.state).toBe('could_not_boot');
         expect(sent).not.toHaveBeenCalled();
         const run = (await projection.get(req.runId))!;
-        expect(run.reason).toContain('size_unavailable');
-        expect(run.reason).not.toContain('admission');
+        expect(run.reason).toBe('resources:size_unavailable');
     });
 });

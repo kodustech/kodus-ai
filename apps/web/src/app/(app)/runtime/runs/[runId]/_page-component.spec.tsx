@@ -145,23 +145,48 @@ describe("RunDetailPage", () => {
                 expect.any(Object),
             );
             expect(
-                screen.getAllByText(/next machine size/).length,
+                screen.getAllByText(
+                    "Give the environment the next machine size (Run the setup on the next size, on this page or in the environment's Machine size), let its setup finish, then run again.",
+                ).length,
             ).toBeGreaterThan(0);
         });
 
-        it("after a setup that finished once the Run ended, says to run again instead of offering a size", () => {
-            const run = oomRun();
+        const setUpAfterTheRun = {
+            state: "active",
+            requestedAt: "2026-11-24T10:10:00.000Z",
+            updatedAt: "2026-11-24T10:12:00.000Z",
+            finishedAt: "2099-01-01T00:00:00.000Z",
+        };
+
+        it("after a setup that finished once the Run ended, says to run again and keeps the next size on offer", () => {
+            // That setup may have kept the size the Run ran out of memory on ("Set up again"): the resize stays.
+            mockState.env = { ...onSmall, machineSize: "medium", setup: setUpAfterTheRun };
+            show(oomRun(), partlyTestedView());
+            expect(
+                screen.getByText(
+                    "The environment was set up on M · 16 GB · 4 CPUs after this Run. Run again to boot on it.",
+                ),
+            ).toBeInTheDocument();
+            expect(
+                screen.getByRole("button", { name: "Run the setup on L · 32 GB · 4 CPUs" }),
+            ).toBeInTheDocument();
+            expect(screen.queryByText(/has to need less/)).not.toBeInTheDocument();
+        });
+
+        it("after a setup on the largest size offered, says to run again and nothing else", () => {
             mockState.env = {
                 ...onSmall,
                 machineSize: "medium",
-                setup: {
-                    state: "active",
-                    requestedAt: "2026-11-24T10:10:00.000Z",
-                    updatedAt: "2026-11-24T10:12:00.000Z",
-                    finishedAt: "2099-01-01T00:00:00.000Z",
+                machineSizeOffer: {
+                    defaultPreset: "small",
+                    unavailable: {
+                        large: { reason: "unserved", message: "Not available yet" },
+                        xlarge: { reason: "unserved", message: "Not available yet" },
+                    },
                 },
+                setup: setUpAfterTheRun,
             };
-            show(run, partlyTestedView());
+            show(oomRun(), partlyTestedView());
             expect(
                 screen.getByText(
                     "The environment was set up on M · 16 GB · 4 CPUs after this Run. Run again to boot on it.",

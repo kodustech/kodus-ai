@@ -46,21 +46,28 @@ export const RunLargerMachine = ({
         ? machineSizeStepOf(env.machineSize, env.machineSizeOffer)
         : undefined;
     if (!env || !step) return null;
-    if (!isEnvironmentBusy(env) && setUpSince(env.setup, runEndedAt))
-        return (
-            <p className="text-text-tertiary text-xs">
-                The environment was set up on{" "}
-                {machineSizeChoiceLabel(step.current)} after this Run. Run
-                again to boot on it.
-            </p>
-        );
-    return (
+    const offer = (recommended: boolean) => (
         <NextMachineSize
             environmentId={environmentId}
             step={step}
-            recommended
+            recommended={recommended}
             canApply={canManage && !isRunOnlyEnvironment(env)}
             setupInFlight={isEnvironmentBusy(env)}
         />
     );
+    // A setup after the Run may have kept the size the Run ran out of memory on (a "Set up again"), so the next
+    // size stays on offer beside the note; with no next size, the note alone (the largest-size advice is about the
+    // Run's machine, which the environment may no longer have).
+    if (!isEnvironmentBusy(env) && setUpSince(env.setup, runEndedAt))
+        return (
+            <div className="flex flex-col gap-2">
+                <p className="text-text-tertiary text-xs">
+                    The environment was set up on{" "}
+                    {machineSizeChoiceLabel(step.current)} after this Run. Run
+                    again to boot on it.
+                </p>
+                {step.next && offer(false)}
+            </div>
+        );
+    return offer(true);
 };

@@ -288,7 +288,7 @@ describe('the perRun host workflow', () => {
                 if (i > 0) await templates.begin({ ...key, name: `kodus-env-built-${i + 1}`, setupHostId: `setup-${i + 1}` });
                 await templates.fail(key, f, `setup-${i + 1}`);
             }
-            expect(templates.rows[0].failure).toMatch(new RegExp(`^${stored}`));
+            expect(templates.rows[0].failure).toBe(`retries_stopped:${failures.length}:${failures[failures.length - 1]}`);
             w.runEndsAt(w.clock.t + 60 * 60_000);
             expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
             expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
