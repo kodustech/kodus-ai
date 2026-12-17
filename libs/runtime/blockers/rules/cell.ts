@@ -1,4 +1,7 @@
-import { bySignature, evidenceOf, largerMachine, retry, SELF_HOSTED_MEMORY, useOwnCell } from './rule';
+import { hostFailureWordsOf, type HostFailureSide } from '@libs/runtime/run/host-failure-words';
+
+import type { BlockerFixView } from '../catalog';
+import { bySignature, evidenceOf, largerMachine, retry, SELF_HOSTED_MEMORY, useOwnCell, waitForKodus } from './rule';
 
 // Rules for signatures the hub or the cell sets when it could not place or
 // run the boot: no cell, no room, no backend, a builder or an image the cell
@@ -162,6 +165,8 @@ export const sizeUnavailableRule = bySignature('size_unavailable', ({ input }) =
             ...largerMachine(
                 `In the environment's Machine size, choose a size within what the host grants and run the setup again. ${SELF_HOSTED_MEMORY} A host of a build older than machine sizes grants none until it is updated.`,
             ),
+            // Never the one-click resize (`bump_machine`): it moves up a size, and this card needs a size a host grants.
+            id: 'smaller_machine',
             label: 'Choose a machine size a host grants',
         },
         useOwnCell,
@@ -228,37 +233,43 @@ export const backendUnavailableRule = bySignature('backend_unavailable', ({ inpu
 /** What the refusal's text starts with when the fleet ended the Run's demand `template_failed` (the worker's hub-environment-runtime.ts says it). */
 export const SETUP_FAILED_PREFIX = "the environment's setup failed";
 
+/** The card's title per whose move it is (run/host-failure-words.ts): never the pool, the host or the reason code. */
+const HOST_TITLE: Record<HostFailureSide, string> = {
+    kodus: "Kodus could not start a machine: the problem is on Kodus's side",
+    transient: 'The machine for this did not start in time',
+    yours: 'The machine for this could not be started',
+};
+
 /**
- * The Run's own host (a perRun pool, docs/runtime/host-providers.md §7.0) could not be made: the fleet
- * destroyed it and marked the Run's demand failed. Nothing booted; a new Run asks for a new host.
+ * The Run's (or the setup's) own host (a perRun pool, docs/runtime/host-providers.md §7.0) could not be made: the fleet
+ * destroyed it and marked the demand failed. Nothing booted. The card says whose move it is and the one action:
+ * Kodus's own failures (its provider account, its enrollment, its agent) offer no retry, since a new machine fails the
+ * same way until Kodus fixes them; a temporary one is run again; a setup that failed or a size the account cannot hold
+ * is the user's to change.
  */
-export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) =>
-    input.message.startsWith(SETUP_FAILED_PREFIX)
-        ? {
-              kind: 'capacity',
-              signature: 'host_unavailable',
-              title: "The environment's setup failed, so this Run had nothing to start from",
-              evidence: evidenceOf({ text: input.message }),
-              fixes: [
-                  {
-                      ...retry,
-                      detail: "Nothing booted and your repository's code is not the cause. This Run waited for the environment to be prepared and its setup ended failed. Fix the setup (the environment's page shows why), run it again, then run this pull request again.",
-                  },
-              ],
-          }
-        : {
-              kind: 'capacity',
-              signature: 'host_unavailable',
-              title: 'The host for this Run could not be started',
-              evidence: evidenceOf({ text: input.message }),
-              fixes: [
-                  {
-                      ...retry,
-                      detail: 'Nothing booted and your repository is not the cause: the machine this Run asked for did not start or did not connect in time. Run it again: a new Run asks for a new host.',
-                  },
-              ],
-          },
-);
+export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) => {
+    if (input.message.startsWith(SETUP_FAILED_PREFIX))
+        return {
+            kind: 'capacity',
+            signature: 'host_unavailable',
+            title: "The environment's setup failed, so this Run had nothing to start from",
+            evidence: evidenceOf({ text: input.message }),
+            fixes: [
+                {
+                    ...retry,
+                    detail: "Nothing booted and your repository's code is not the cause. This Run waited for the environment to be prepared and its setup ended failed. Fix the setup (the environment's page shows why), run it again, then run this pull request again.",
+                },
+            ],
+        };
+    const words = hostFailureWordsOf(input.message);
+    const fixes: BlockerFixView[] =
+        words.reason === 'account_too_small'
+            ? [{ ...largerMachine(words.fix), id: 'smaller_machine', label: 'Choose a smaller machine size' }]
+            : words.side === 'kodus'
+              ? [waitForKodus(words.fix)]
+              : [{ ...retry, detail: words.fix }];
+    return { kind: 'capacity', signature: 'host_unavailable', title: HOST_TITLE[words.side], evidence: evidenceOf({ text: words.said }), fixes };
+});
 
 /**
  * The host's disk could not hold one more machine (the cell keeps a margin above its floor). A host fault, never the

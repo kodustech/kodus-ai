@@ -2,7 +2,7 @@ import type { BlockerKind } from '@libs/runtime/contracts/enums';
 import type { FailureBundle } from '@libs/runtime/protocol';
 import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 
-import { authoredFilesRule, bootTimeoutRule, composeRefusedRule, imageTooLargeRule, outOfMemoryRule, repoRefusedRule } from './rules/build';
+import { authoredFilesRule, bootTimeoutRule, buildOomRule, composeRefusedRule, composeUpOomRule, imageTooLargeRule, outOfMemoryRule, repoRefusedRule } from './rules/build';
 import {
     authoredFilesUnsupportedRule,
     backendUnavailableRule,
@@ -71,15 +71,18 @@ export type FixAction =
     /** Create an org secret for a host that needs a credential (Settings, Secrets), its name and host prefilled. */
     | 'add_secret'
     /** Expose a service port the planner found the code under test served on, through a recipe PR (services.expose). */
-    | 'add_expose';
+    | 'add_expose'
+    /** Nothing for the user to do: the failure is on Kodus's side and running it again fails the same way until Kodus fixes it. Never applied. */
+    | 'wait_for_kodus';
 
 /**
  * Who makes a fix, and where: Kody, Kodus in one click, the dev in the
- * repository (`dev`), or the dev in Kodus's own settings (`settings`: the
- * machine size, a cell of the org's own). A reader that does not know
- * `settings` yet tells those fixes apart by their action.
+ * repository (`dev`), the dev in Kodus's own settings (`settings`: the
+ * machine size, a cell of the org's own), or Kodus itself (`kodus`: nothing
+ * for the user to apply). A reader that does not know `settings` yet tells
+ * those fixes apart by their action.
  */
-export type FixWho = 'kody' | 'one_click' | 'dev' | 'settings';
+export type FixWho = 'kody' | 'one_click' | 'dev' | 'settings' | 'kodus';
 
 /** The fixes Kodus applies by opening a PR with a one-field recipe change. */
 export const RECIPE_PR_ACTIONS = ['set_env', 'raise_health_timeout', 'set_health_path', 'set_public_service', 'add_expose'] as const;
@@ -189,6 +192,8 @@ export const BLOCKER_RULES: readonly BlockerRule[] = [
     noCapacityRule,
     bootTimeoutRule,
     outOfMemoryRule,
+    buildOomRule,
+    composeUpOomRule,
     builderFailedRule,
     imageLoadRule,
     imageTooLargeRule,

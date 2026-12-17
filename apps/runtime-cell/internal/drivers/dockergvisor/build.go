@@ -497,13 +497,14 @@ func (d *Driver) builderTrusted() bool {
 // limit, for the error of a build that passed it.
 func (d *Driver) buildRun(ctx context.Context, ref driver.MachineRef, b sandbox.Build, tag, network, resolv string, subnet netip.Prefix, secrets map[string]string, out string, push *dockercli.BuildPush) (dockercli.BuildRun, string, error) {
 	args := mirrorBuildArgs(b.Args, d.cfg)
-	parent, err := d.parentFor(ctx, ref)
+	group, err := d.groupFromHolder(ctx, ref)
 	if err != nil {
 		return dockercli.BuildRun{}, "", err
 	}
+	parent := group.parent
 	mem, cpus := d.limits(ref.MachineID)
 	lane, lanes := buildLane(ctx)
-	mem = laneMemory(mem, lanes)
+	mem = laneMemory(mem, lanes, parentMemMB(group))
 	dockerfileDir, err := declaredDockerfile(b, args, out)
 	if err != nil {
 		return dockercli.BuildRun{}, "", err
@@ -973,7 +974,7 @@ func (d *Driver) runBuildPhases(ctx context.Context, ref driver.MachineRef, b sa
 	timing = append(timing, facts.layerAttrs()...)
 	d.log().Info("build.timing", append(timing, facts.attrs()...)...)
 	if a.oom {
-		return "", ran, fmt.Errorf("%w: build %s passed %s (%w)", driver.ErrOutOfMemory, b.Service, a.mem, err)
+		return "", ran, &driver.BuildOOMError{Service: b.Service, Limit: a.mem, Err: err}
 	}
 	if err != nil {
 		return "", ran, fmt.Errorf("dockergvisor: build %s: %w", b.Service, err)
@@ -1125,7 +1126,7 @@ func (d *Driver) buildOnce(ctx context.Context, ref driver.MachineRef, b sandbox
 	d.logCacheReport(ref, b.Service, a.ran.Cache, a.steps.CacheImportError())
 	d.logBuildSteps(ref.MachineID, b.Service, a.ran, a.err)
 	a.daemon = d.logBuilderLog(ref.MachineID, b.Service, out, a.err)
-	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && killedAtMemoryLimit(a.err)
+	a.oom = a.err != nil && !a.overDisk && ctx.Err() == nil && (killedAtMemoryLimit(a.err) || (!a.stalled && stepKilledForMemory(a.steps)))
 	return a, nil
 }
 
@@ -1747,6 +1748,20 @@ func alsoTo(next, also func(string)) func(string) {
 func killedAtMemoryLimit(err error) bool {
 	code, ok := dockercli.ExitCode(err)
 	return ok && code == dockercli.ExitKilled
+}
+
+// stepKilledForMemory reports whether the step that failed had a process of
+// its command SIGKILLed while the builder itself lived on (prod 2026-12-16: a
+// webpack child under pnpm printed "Killed", the RUN exited 1, and the build
+// read as the project's own failure). The caller rules out the cell's own
+// stops (its context, the disk and stall watchers), so what is left is the
+// kernel's OOM killer at the builder's memory.
+func stepKilledForMemory(steps *buildprogress.Tracker) bool {
+	if steps == nil {
+		return false
+	}
+	f, failed := steps.Failure()
+	return failed && f.ProcessExit && (f.Killed || f.ExitCode == dockercli.ExitKilled)
 }
 
 // output is what a machine holds beyond its containers.

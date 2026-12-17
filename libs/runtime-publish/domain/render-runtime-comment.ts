@@ -285,7 +285,7 @@ const BLOCKER_LABEL: Record<
     recipe_outdated: 'the recipe is outdated',
     unknown: 'the cause is not known yet',
     security_violation: 'the code under test tried to send a credential out of the machine',
-    capacity: 'no cell gives the isolation it needs',
+    capacity: 'no machine could be started for it',
 };
 
 /**
@@ -396,13 +396,18 @@ export function recipeChangedLine(report: Pick<RuntimeRunReport, 'recipeChangedI
 // Screen 6: the comment while the Run works
 // ---------------------------------------------------------------------------
 
+/** What a queued Run waits for, in words that hold whichever limit holds it. */
+export const QUEUED_WAIT = "Queued behind this organization's other Runs or waiting for capacity";
+
 /** The phases a running Run lists; a queued one lists its wait for a slot above them (renderQueuedComment). */
 const PHASE_ORDER: Exclude<CommentPhase, 'queued'>[] = ['booting', 'applying', 'testing', 'reporting'];
 
 /** Each phase in words: while it runs (and before), and once it is done. */
 const PHASE_WORDING: Record<CommentPhase, { running: string; done: string }> = {
-    // Enqueued, waiting for a slot of the Runtime's queue (the org's own limit, then everyone's, oldest first).
-    queued: { running: 'Waiting for a free machine slot', done: 'Left the queue' },
+    // Enqueued, waiting for a slot of the Runtime's queue: the org's own Run limit, then everyone's, then host capacity.
+    // The comment is posted at enqueue (worker open-publications.ts), before admission says which one holds it, so it
+    // names all of them and never only machines.
+    queued: { running: QUEUED_WAIT, done: 'Left the queue' },
     // Both sides boot at once; the phase ends when main is up.
     booting: { running: 'Starting main and this pull request in isolated machines', done: 'Started main' },
     // Main is up; this pull request is still building and starting.
@@ -1258,19 +1263,28 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             if (report.bootFailure?.needsSetup) {
                 return `The cell that ran this has no prepared image of the environment, so nothing was tested. ${link('Set it up again', links.settings)} and run this again. This is not a bug in the pull request. The review is not affected.`;
             }
+            // No machine was started, so nothing ran on main either: never "fails on main too". The diagnosis line says whose
+            // move it is and the one action (run/host-failure-words.ts), so this line only says what happened.
+            const cause = report.diagnosis?.cause;
+            if (cause === 'setup_failed') {
+                return `The environment's setup failed, so this Run had nothing to start from and nothing was tested. Fix the setup (${link("the environment's page", links.settings)} shows why), then run this again. This is not a bug in the pull request. The review is not affected.`;
+            }
+            if (cause?.startsWith('host_')) {
+                return 'Kody could not start a machine for this Run, so nothing was tested. This is not a bug in the pull request. The review is not affected.';
+            }
             const kind = report.bootFailure?.kind;
             // In a multi-repository environment, the repository that did not boot.
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
-            const cause = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            const label = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
             // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
             // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
             if (kind === 'platform') {
                 return `Kody could not boot the environment because of a problem on Kodus's side${where}, so nothing was tested. This is not a bug in the pull request. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
             }
             return report.bootFailure?.failsOnBase === false
-                ? `The environment did not boot${cause}. This is not a bug in the pull request. The review is not affected.`
-                : `Fails on main too${cause}. This is not a bug in the pull request. The review is not affected.`;
+                ? `The environment did not boot${label}. This is not a bug in the pull request. The review is not affected.`
+                : `Fails on main too${label}. This is not a bug in the pull request. The review is not affected.`;
         }
         case 'skipped': {
             const reason = report.skipReason
@@ -1351,7 +1365,8 @@ function summarySentence(
     report: RuntimeRunReport,
     n: { regressions: number; newEndpointErrors: number; newEndpoints: number },
 ): string | undefined {
-    const boot = report.bootMs !== undefined ? formatDuration(report.bootMs) : undefined;
+    // A Run that could not boot never says it booted: its bootMs is how long the machines took to be refused or to fail.
+    const boot = report.bootMs !== undefined && report.state !== 'could_not_boot' && !report.bootFailure ? formatDuration(report.bootMs) : undefined;
     if (!report.paths.length) return boot ? `Kody booted main and this PR in ${boot}.` : undefined;
     const found = [
         plural(n.regressions, 'regression'),
@@ -1758,7 +1773,7 @@ export function renderBareCheckOutput(
         check.status === 'completed' && check.conclusion === 'action_required'
             ? FORK_WAITING_LINE
             : check.status === 'queued'
-              ? 'Kody starts testing this pull request when a machine slot is free.'
+              ? `Kody starts testing this pull request once this organization's other Runs finish or capacity frees up.`
               : 'Kody is testing this pull request.';
     const view = link('View run', links.run);
     return {

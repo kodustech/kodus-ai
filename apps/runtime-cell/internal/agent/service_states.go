@@ -8,6 +8,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // A ready check asks the app on its health path every few seconds. An app that
@@ -17,7 +18,11 @@ import (
 // their log, redacted and capped as the failure bundle's are, and the check
 // ends at once on them.
 const (
-	exitedTailLines   = 50
+	exitedTailLines = 50
+	// exitedReadLines is how far back an exited service's log is read, so its
+	// first exception line is found even under a long stack; exitedTailLines
+	// of it are kept, that line first.
+	exitedReadLines   = 400
 	exitedReadTimeout = 10 * time.Second
 )
 
@@ -36,7 +41,7 @@ func (a *Agent) attachExitedServices(ctx context.Context, c *claims.Claim, b *pr
 		return
 	}
 	rctx, cancel := context.WithTimeout(ctx, exitedReadTimeout)
-	exited, err := r.ExitedServices(rctx, workload, exitedTailLines)
+	exited, err := r.ExitedServices(rctx, workload, exitedReadLines)
 	cancel()
 	if err != nil {
 		c.Log.Warn("probe.exited_services", "err", err)
@@ -45,7 +50,7 @@ func (a *Agent) attachExitedServices(ctx context.Context, c *claims.Claim, b *pr
 	oom := a.workloadOOM(ctx, workload, exited)
 	diag := make([]driver.ServiceDiagnostics, 0, len(exited))
 	for _, e := range exited {
-		log := e.Log
+		log := redact.TailKeepingException(e.Log, exitedTailLines)
 		if oom && e.ExitCode == exitKilled {
 			log = append([]string{oomLine(e.Name)}, log...)
 		}

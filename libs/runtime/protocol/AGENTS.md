@@ -51,6 +51,7 @@ Imported by:
 - [`apps/runtime/src/fleet/template`](../../../apps/runtime/src/fleet/template/AGENTS.md)
 - [`apps/runtime/src/hub`](../../../apps/runtime/src/hub/AGENTS.md)
 - [`apps/runtime/src/hub/claims`](../../../apps/runtime/src/hub/claims/AGENTS.md)
+- [`apps/runtime/src/hub/enrollment`](../../../apps/runtime/src/hub/enrollment/AGENTS.md)
 - [`apps/runtime/src/hub/gateway`](../../../apps/runtime/src/hub/gateway/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../../apps/runtime/src/hub/http/AGENTS.md)
 - [`apps/runtime/src/shared`](../../../apps/runtime/src/shared/AGENTS.md)

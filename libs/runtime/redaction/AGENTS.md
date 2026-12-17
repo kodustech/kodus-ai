@@ -35,7 +35,10 @@ Imports these Runtime modules:
 Imported by:
 
 - [`apps/runtime/src/fleet`](../../../apps/runtime/src/fleet/AGENTS.md)
+- [`apps/runtime/src/fleet/template`](../../../apps/runtime/src/fleet/template/AGENTS.md)
+- [`apps/runtime/src/hub`](../../../apps/runtime/src/hub/AGENTS.md)
 - [`apps/runtime/src/hub/claims`](../../../apps/runtime/src/hub/claims/AGENTS.md)
+- [`apps/runtime/src/hub/enrollment`](../../../apps/runtime/src/hub/enrollment/AGENTS.md)
 - [`apps/runtime/src/worker/agent`](../../../apps/runtime/src/worker/agent/AGENTS.md)
 - [`apps/runtime/src/worker/run`](../../../apps/runtime/src/worker/run/AGENTS.md)
 - [`apps/runtime/src/worker/suite`](../../../apps/runtime/src/worker/suite/AGENTS.md)
@@ -43,6 +46,7 @@ Imported by:
 - [`libs/runtime/api/application/recipe-author`](../api/application/recipe-author/AGENTS.md)
 - [`libs/runtime/api/application/use-cases`](../api/application/use-cases/AGENTS.md)
 - [`libs/runtime/blockers`](../blockers/AGENTS.md)
+- [`libs/runtime/blockers/rules`](../blockers/rules/AGENTS.md)
 - [`libs/runtime/gate`](../gate/AGENTS.md)
 - [`libs/runtime/planner`](../planner/AGENTS.md)
 - [`libs/runtime/probe`](../probe/AGENTS.md)

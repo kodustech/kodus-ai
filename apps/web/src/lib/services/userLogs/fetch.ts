@@ -17,8 +17,10 @@ type Params = {
     search?: string;
 };
 
-export const getUserLogs = (params?: Params) => {
+// A POST so the search text stays out of the URL, where the cloud WAF refuses
+// text such as `docs/*`.
+export const getUserLogs = (params: Params = {}) => {
     return axiosAuthorized
-        .fetcher(USER_LOGS_PATHS.GET_LOGS, { params })
-        .then((r) => r.data as UserLogsResponse);
+        .post<{ data: UserLogsResponse }>(USER_LOGS_PATHS.SEARCH_LOGS, params)
+        .then((r) => r.data);
 };

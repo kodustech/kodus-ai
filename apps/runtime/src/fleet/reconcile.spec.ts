@@ -231,6 +231,63 @@ describe('the fleet reconcile pass', () => {
         expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1', 'suite:org-a/sr-1/0']);
     });
 
+    // The size is one VM per side: two Runs that each took one VM while their other sides waited for room only they could free
+    // held the account until the room window failed both. A Run's two sides start together, or wait together.
+    it("starts a Run's two sides together only when the room holds both, and never one side of each of two Runs", async () => {
+        const w = world();
+        let account = { canStart: true, activeHosts: 0, maxActiveHosts: 3 as number | null };
+        w.provider.quotas = async () => ({ ...account, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const run of ['r-1', 'r-2']) for (const side of ['base', 'pr']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/${run}/${side}`, organizationId: 'org-a', environmentId: 'env-1', runId: run });
+        await reconcileOnce(w.deps);
+        // Room for 3: r-1's pair, and none of r-2 (one VM of its two would hold a slot r-2 cannot use).
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1/base', 'run:org-a/r-1/pr']);
+        account = { canStart: true, activeHosts: 2, maxActiveHosts: 4 };
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey).slice(2)).toEqual(['run:org-a/r-2/base', 'run:org-a/r-2/pr']);
+    });
+
+    it("another org's demand ordered between a Run's two sides never takes the slot the first side was started on", async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const side of ['base', 'pr']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-1/${side}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-b/r-9', organizationId: 'org-b', environmentId: 'env-1', runId: 'r-9' });
+        // A share of one host per org puts org-b's Run between r-1's base and pr.
+        await reconcileOnce({ ...w.deps, orgMinHosts: 1 });
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1/base', 'run:org-a/r-1/pr']);
+    });
+
+    it('a side whose other side already has its host starts with one slot', async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 1, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1/base', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-a/r-1/pr', organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        await w.store.claimDemand(w.poolId, 'run:org-a/r-1/base', 'h-base');
+        await w.store.insertHost({ hostId: 'h-base', poolId: w.poolId, provider: 'fake', boundKey: 'run:org-a/r-1/base', organizationId: 'org-a' });
+        await reconcileOnce(w.deps);
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1/pr']);
+    });
+
+    // An account that can never hold a Run's two VMs of the pool's shape (dev: 40 GB awake, a 32 GB shape) fails the Run's demand
+    // at once with the reason, rather than one side holding a VM for the room window.
+    it('fails, with account_too_small, the demand the account can never hold awake at once', async () => {
+        const w = world();
+        const logs: string[] = [];
+        const deps = { ...w.deps, log: (m: string) => void logs.push(m) };
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 1, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const side of ['base', 'pr']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-1/${side}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'setup:org-a/abc', organizationId: 'org-a', environmentId: 'env-1', runId: null });
+        await reconcileOnce(deps);
+        // A setup needs one VM: it starts. The Run's two sides fail.
+        expect(w.started.map((s) => s.boundKey)).toEqual(['setup:org-a/abc']);
+        for (const side of ['base', 'pr']) expect(w.store.demand.get(`${w.poolId}\nrun:org-a/r-1/${side}`)).toMatchObject({ failure: 'account_too_small' });
+        expect(logs).toContain('fleet.demand.account_too_small');
+        // A shape the account cannot hold even once fails a single host too.
+        w.provider.quotas = async () => ({ canStart: false, activeHosts: 0, maxActiveHosts: 0, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'suite:org-a/sr/0', organizationId: 'org-a', environmentId: 'env-1', runId: 'sr' });
+        await reconcileOnce(deps);
+        expect(w.store.demand.get(`${w.poolId}\nsuite:org-a/sr/0`)).toMatchObject({ failure: 'account_too_small' });
+    });
+
     // Dev 2026-12-06: a Run's host workflow waited for the environment template (a host row, no machine, so the account looked empty);
     // a baseline's shard took the one slot, and the Run waited in `capacity` for the baseline's hour.
     it("a Run whose host waits for its template keeps the room: a suite's shard does not take the last slot, and takes it once no Run waits", async () => {

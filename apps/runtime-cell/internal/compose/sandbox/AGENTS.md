@@ -8,7 +8,7 @@ The compose allowlist of a cell whose services run on a shared host (S-10): the 
 - Capabilities: every service drops ALL and gets back `ServiceCaps` only.
 - Builds: `build.go` `Builds` (a build section inside the checkout only; no remote context, ssh, cache export or network mode), `build_secrets.go` `DockerfileSecretIDs` and the org secrets a build asks for. A build section gives way to the image the cell built (`Options.Built`); any other is refused.
 - Images: `image.go`. A service the cell did not build names a registry image only: never an image ID or bare hex (Docker resolves an ID prefix of any local image), never the cell's `kodus-*` namespaces on any registry (another org's bakes and builds share the host's Docker), never a registry that is localhost, an address or a single label. A name made only of hex letters (`cafe`, `dead`) reads as an ID prefix and is refused too. Every service gets `pull_policy: never`; An image-only service whose `image:` is the `image:` of a service this project builds (`sharedBuilt`) is that build's image: Apply gives it the cell's tag, `VerifyCanonical` reads it as built, and `PullImages` leaves it out (compose starts it after the build; its own `pull_policy` never changes the outcome, since every service is forced to `never`). `PullImages` lists what the driver pulls itself (anonymously, within its image bound) before compose runs. An image the host already holds is used only as a registry served it (`dockercli.PullServiceImage`): by digest, or a tag with a registry digest of its repository; one of the cell's own repositories is pulled anonymously even when present.
-- Names and addresses: `names.go` `ServiceAddresses` (fixed by name in the claim's subnet), `ServiceMAC`, `ResolvTarget`, `DecoyTarget`, `CoverageTarget`, `CoveragePreloadTarget`; `health.go` the fast start probe (`Options.HealthStartInterval`).
+- Names and addresses: `names.go` `ServiceAddresses` (fixed by name in the claim's subnet), `ServiceMAC`, `ResolvTarget`, `DecoyTarget`, `CoverageTarget`, `CoveragePreloadTarget`; `health.go` the fast start probe (`Options.HealthStartInterval`). A service's `hostname` and network `aliases` go in `extra_hosts` at its own address (`aliases.go` `claimHosts`), kept on the claim network's `aliases` so `VerifyCanonical` reads the same names back; a name under `.internal` (the cell's app and mirror) is refused, and localhost, an address, a service's name or a name two services take is left out.
 
 ## Does not own
 - Reading and adapting a project for side-by-side runs: `internal/compose`.
@@ -31,7 +31,7 @@ The compose allowlist of a cell whose services run on a shared host (S-10): the 
 
 ## Module map
 
-Files (9, tests apart): `build.go`, `build_secrets.go`, `canonical.go`, `health.go`, `image.go`, `memplan.go`, `names.go`, `sandbox.go`, `stop_tmpfs.go`
+Files (10, tests apart): `aliases.go`, `build.go`, `build_secrets.go`, `canonical.go`, `health.go`, `image.go`, `memplan.go`, `names.go`, `sandbox.go`, `stop_tmpfs.go`
 
 Imports these Runtime modules:
 

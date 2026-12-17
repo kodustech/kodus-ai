@@ -263,6 +263,37 @@ describe('the perRun host workflow', () => {
             expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
         });
 
+        it("the environment's own setup failure from before this Run (nothing building) ends the demand `template_failed` at once: no cold host that could never pass", async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, 'bake_failed:error: bake volume logs_data', 'setup-1');
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const asked = w.clock.t;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+            expect(w.clock.t - asked).toBeLessThan(60_000);
+        });
+
+        // The stop puts `retries_stopped:<n>:` in front of the build's own failure: the third bake failure, and a setup the
+        // product refused (stopped at its first). Both are the environment's own, and a cold host could not pass either.
+        it.each([
+            ['the third bake failure', ['bake_failed:a', 'bake_failed:b', 'bake_failed:error: bake volume logs_data'], 'retries_stopped:3:bake_failed:'],
+            ['a setup the product refused', ['setup_refused:token_unavailable'], 'retries_stopped:1:setup_refused:'],
+        ])("%s, stored behind its stop, ends the demand `template_failed` at once with no host made", async (_name, failures, stored) => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            for (const [i, f] of failures.entries()) {
+                if (i > 0) await templates.begin({ ...key, name: `kodus-env-built-${i + 1}`, setupHostId: `setup-${i + 1}` });
+                await templates.fail(key, f, `setup-${i + 1}`);
+            }
+            expect(templates.rows[0].failure).toBe(`retries_stopped:${failures.length}:${failures[failures.length - 1]}`);
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+        });
+
         it("a suite shard's host does not wait for the template", async () => {
             const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
             await building(w);

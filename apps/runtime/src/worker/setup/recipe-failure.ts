@@ -1,4 +1,6 @@
 import { classifyBlocker } from '@libs/runtime/blockers/catalog';
+import { tailKeepingException } from '@libs/runtime/blockers/exception-line';
+import { BUILD_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
 import type { RecipeAuthorLast } from '@libs/runtime/contracts/recipe-author';
 import { type EnvironmentSetupBlocker, type EnvironmentSetupRecord, isRecipeFailureBlocker } from '@libs/runtime/run';
 
@@ -40,7 +42,8 @@ export function recipeFailureOf(
     if (!b || !isRecipeFailureBlocker(b)) return undefined;
     const c = classifyBlocker({ kind: b.kind, signature: b.signature, message: b.message, bundle });
     if (c.kind === 'platform') return undefined;
-    const evidence = (c.evidence.lines.length ? c.evidence.lines : [b.message]).slice(-20).map((l) => l.slice(0, 500));
+    // The first exception line stays: a repair that saw only the stack frames rewrote the recipe blind (`same_failure`).
+    const evidence = (c.evidence.lines.length ? tailKeepingException(c.evidence.lines, 20) : [b.message]).map((l) => l.slice(0, 500));
     return { kind: c.kind, failure: { signature: c.signature.slice(0, 256), title: (c.title || b.message).slice(0, 500), evidence } };
 }
 
@@ -63,12 +66,12 @@ function withBuildTimeout(rec: EnvironmentSetupRecord, failed: ReturnType<typeof
 
 /**
  * Failures a rewrite of the recipe does not fix, though they go back to Kody
- * on the next setup: the boot outlived the machine's memory (a machine size),
+ * on the next setup: the boot or one build outlived the machine's memory (a machine size),
  * and an outbound host an admin approves. A boot that outlived the setup's
  * ceiling only when its time went to the recipe's build (withBuildTimeout),
  * and once per setup: each try costs a whole ceiling.
  */
-const NOT_REPAIRABLE_SIGNATURES: ReadonlySet<string> = new Set(['boot_timeout', 'out_of_memory']);
+const NOT_REPAIRABLE_SIGNATURES: ReadonlySet<string> = new Set(['boot_timeout', 'out_of_memory', BUILD_OOM_SIGNATURE]);
 
 /**
  * The failure a repair inside this setup sends back to Kody, or undefined

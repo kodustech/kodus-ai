@@ -677,7 +677,7 @@ export const resumeRuntime = (scope: RuntimeStopScope) =>
         body: JSON.stringify({ scope }),
     });
 
-/** Only the fields sent change; `poolSize: null` is the plan's default, `machineSize: null` the cell's. */
+/** Only the fields sent change; `poolSize: null` is the plan's default, `machineSize: null` the cell's. A new machine size starts the setup on it. */
 export const updateEnvironmentSettings = ({
     environmentId,
     ...body
@@ -696,7 +696,10 @@ export const updateEnvironmentSettings = ({
     /** Run only the specs the change reaches (false: the whole suite on every pull request). */
     suiteSelection?: boolean;
 }) =>
-    runtimeFetch<unknown>(RUNTIME_PATHS.ENVIRONMENT_SETTINGS(environmentId), {
+    runtimeFetch<{
+        /** What a new machine size did about the setup: started on it, one already running, the first setup takes it, or it did not start. */
+        machineSizeSetup?: "started" | "in_flight" | "next_setup" | "not_started";
+    }>(RUNTIME_PATHS.ENVIRONMENT_SETTINGS(environmentId), {
         method: "PATCH",
         body: JSON.stringify(body),
     });

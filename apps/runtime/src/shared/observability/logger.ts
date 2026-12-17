@@ -118,3 +118,9 @@ export class RuntimeLogger implements LoggerService {
 
 /** A logger that drops everything (unit tests). */
 export const silentLogger = () => new RuntimeLogger('test', () => undefined);
+
+/** The placement lines of a process (`placement.size_upsized`): info, through the process's one log format. */
+export const placementLog = (service: string) => {
+    const log = new RuntimeLogger(service).child('Placement');
+    return (msg: string, fields: LogFields) => log.write('info', msg, fields);
+};

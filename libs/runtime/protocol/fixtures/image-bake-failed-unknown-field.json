@@ -11,7 +11,7 @@
       "recipeSha": "r1",
       "sha": "0123456789abcdef0123456789abcdef01234567",
       "reason": "timeout",
-      "detail": "x"
+      "cause": "x"
     }
   },
   "expect": {

@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { servesOrganization } from './claim-scope';
-import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, setupHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { type ClaimWorkspace, claimShaOf, runClaimWorkspace, setupClaimWorkspace } from '@libs/runtime/run/run-workspace';
 
@@ -134,8 +134,20 @@ export class TicketService {
                 reason: 'isolation_unavailable',
                 retryable: false,
             };
+        // The host bound to this ticket alone (a Run's side, the environment's own setup, its template build): the environment's
+        // size IS that VM (placement chose the pool of its shape), so the claim gets the whole grant of the cell, never the
+        // preset's nominal number, which a 32 GB VM's cell (29729 MB) refused for a large environment.
+        const ownKey = payload.kind === 'run'
+            ? alone === 'base' || alone === 'pr'
+                ? boundKeyOfRunSide(request.organizationId, payload.request.runId, alone)
+                : null
+            : payload.kind === 'setup'
+              ? setupHostKey(request.organizationId, payload.request.boundKey, payload.request.key)
+              : null;
+        const ownHost = !!ownKey && !!session.boundKey && session.boundKey === ownKey && !!session.maxClaimSize;
         if (
             size &&
+            !ownHost &&
             (!session.maxClaimSize ||
                 size.memoryMb > session.maxClaimSize.memoryMb ||
                 size.cpus > session.maxClaimSize.cpus)
@@ -151,12 +163,7 @@ export class TicketService {
             this.connections.get(cellId) !== conn
         )
             return refused();
-        // On a host of its own the side is paid the whole host: it asks everything the cell grants (never less than it
-        // asked), as a claim on its own side's host does (HubEnvironmentRuntime sizeOnOwnHost).
-        const granted =
-            alone && session.maxClaimSize
-                ? { memoryMb: Math.max(size?.memoryMb ?? 0, session.maxClaimSize.memoryMb), cpus: Math.max(size?.cpus ?? 0, session.maxClaimSize.cpus) }
-                : undefined;
+        const granted = ownHost ? { memoryMb: session.maxClaimSize!.memoryMb, cpus: session.maxClaimSize!.cpus } : undefined;
         const existing = this.book.findTicket(cellId, request);
         if (
             row.ticket &&

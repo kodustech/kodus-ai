@@ -307,6 +307,37 @@ func TestFailureSaysTheStepsCommandSegfaulted(t *testing.T) {
 	}
 }
 
+// A "Killed" line is the OOM killer's mark only when the step did not send
+// SIGKILL itself: a test step that kill -9s the server it started, then fails
+// on its own, is the project's failure, not a machine too small.
+func TestFailureSaysTheStepsCommandWasKilled(t *testing.T) {
+	for _, tc := range []struct {
+		name, run, line string
+		want            bool
+	}{
+		{"shell says so", "RUN pnpm build", "#8 52.70 Killed", true},
+		{"bash's job line", "RUN pnpm build", "#8 3.1 /bin/sh: line 1:    42 Killed      node build.js", true},
+		{"a runner's words", "RUN pnpm build", "#8 9.0 Error: command failed with signal SIGKILL", true},
+		{"a plain failure", "RUN pnpm build", "#8 2.0 npm ERR! exit status 1", false},
+		{"kill -9 of its own server", "RUN node server.js & PID=$!; npm test; kill -9 $PID", "#8 3.1 /bin/sh: line 1:    42 Killed      node server.js", false},
+		{"pkill -KILL", "RUN pkill -KILL -f server; exit 1", "#8 3.1 Killed", false},
+		{"timeout -s KILL", "RUN timeout -s KILL 60 npm test", "#8 60.1 Killed", false},
+		{"kill --signal=SIGKILL", "RUN kill --signal=SIGKILL 1; false", "#8 3.1 Killed", false},
+		{"a plain kill is no SIGKILL", "RUN kill $PID; pnpm build", "#8 52.70 Killed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := New()
+			tr.Line("#8 [build 4/6] " + tc.run)
+			tr.Line(tc.line)
+			tr.Line(`#8 ERROR: process "/bin/sh -c pnpm build" did not complete successfully: exit code: 1`)
+			f, ok := tr.Failure()
+			if !ok || f.Killed != tc.want || f.ExitCode != 1 {
+				t.Fatalf("%+v", f)
+			}
+		})
+	}
+}
+
 // A failed RUN's exit status is what BuildKit's error line says; a step that
 // did not exit has none.
 func TestFailureCarriesTheExitCodeOfTheStepsCommand(t *testing.T) {

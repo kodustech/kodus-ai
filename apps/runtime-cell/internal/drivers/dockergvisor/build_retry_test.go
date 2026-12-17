@@ -282,3 +282,33 @@ func TestABuilderThatNeverMapsItsUserNamespaceFailsAfterOneRetry(t *testing.T) {
 		t.Fatalf("built %d times, want 2", len(docker.builds))
 	}
 }
+
+// prod 2026-12-16: a webpack process inside the builder was killed for memory,
+// the shell printed "Killed" and the RUN exited 1 while the builder lived on.
+// It used to fail as the project's own build (compose_up); it is a build out
+// of memory now, saying the memory the build had.
+func TestABuildWhoseStepProcessIsKilledFailsOutOfMemory(t *testing.T) {
+	d, docker := bakeDriver(t)
+	ref := machine("claim-1", bakeEnv)
+	d.mu.Lock()
+	d.machineLocked(ref.MachineID).size = driver.ClaimSize{MemoryMB: 8192, CPUs: 2}
+	d.mu.Unlock()
+	docker.buildOutput = []string{
+		"#19 [api build 7/9] RUN pnpm run build:apps",
+		"#19 52.70 Killed",
+		"#19 52.81  ELIFECYCLE  Command failed with exit code 1.",
+		`#19 ERROR: process "/bin/sh -c pnpm run build:apps" did not complete successfully: exit code: 1`,
+	}
+	docker.buildErr = errors.New("failed to solve: process did not complete successfully: exit code: 1")
+	_, _, err := d.build(context.Background(), ref, []sandbox.Build{{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}}, "net", "resolv", bakeSubnet, nil, nil)
+	var oom *driver.BuildOOMError
+	if !errors.As(err, &oom) || !errors.Is(err, driver.ErrOutOfMemory) {
+		t.Fatalf("err %v, want a build out of memory", err)
+	}
+	if oom.Service != "api" || oom.Limit != "8192m" || !strings.Contains(err.Error(), "passed 8192m") {
+		t.Fatalf("service %q limit %q, message %q", oom.Service, oom.Limit, err)
+	}
+	if len(docker.builds) != 1 {
+		t.Fatalf("built %d times alone, want 1", len(docker.builds))
+	}
+}

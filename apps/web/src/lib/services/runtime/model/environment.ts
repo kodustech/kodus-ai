@@ -5,8 +5,9 @@ import type {
     EnvironmentSetupStep,
     RuntimeEnvironment,
 } from "../contracts";
+import { hostFailureWordsOf } from "@libs/runtime/run/host-failure-words";
 import { runStateLabel, setupStepLabel, type Tone } from "../labels";
-import { CELLS_SECTION_ID } from "./blockers";
+import { CELLS_SECTION_ID, MACHINE_SIZE_SECTION_ID } from "./blockers";
 import { CAPACITY_SIGNATURES } from "./boot-failure";
 import { machineMinutesBlockerWords } from "./machine-minutes";
 
@@ -183,6 +184,40 @@ const NO_SUITABLE_CELL =
     "Nothing booted and your repository is not the cause: no connected machine gives the isolation this environment asks for. Connect one that does, then set up again.";
 
 /**
+ * A capacity blocker in the words of its cause, and whose move it is. Only
+ * `isolation_unavailable` asks the user to connect a machine; a machine the
+ * fleet could not start (`host_unavailable`) says it the way the blocker card
+ * does (libs/runtime/run/host-failure-words.ts), so the status and the card
+ * never disagree: Kodus's own failures offer nothing to do, a temporary one
+ * offers a new setup, a size the account cannot hold points at the size.
+ */
+const capacityWords = (b: { signature: string; message?: string }) => {
+    if (b.signature === "host_unavailable") {
+        const words = hostFailureWordsOf(b.message ?? "");
+        return {
+            label:
+                words.side === "kodus"
+                    ? "Kodus could not start a machine"
+                    : "Machine did not start",
+            detail: `Nothing booted and your repository is not the cause. ${words.said} ${words.fix}`,
+            move:
+                words.reason === "account_too_small"
+                    ? ("size" as const)
+                    : words.side === "kodus"
+                      ? ("wait" as const)
+                      : ("setup" as const),
+        };
+    }
+    if (b.signature === "backend_unavailable")
+        return {
+            label: "No suitable machine",
+            detail: "Nothing booted and your repository is not the cause: no machine connected now runs the backend this needs. Set up again.",
+            move: "setup" as const,
+        };
+    return { label: "No suitable machine", detail: NO_SUITABLE_CELL, move: "hosts" as const };
+};
+
+/**
  * Whether a blocked setup's first blocker is a failure of its recipe, the
  * kind Kody rewrites the recipe from on the next setup. Kodus's platform,
  * a refusal before anything booted and a missing cell are no verdict on the
@@ -320,12 +355,10 @@ export const environmentStatus = (
                     tone: "warning",
                     detail: "Nothing booted: no machine was connected to take the setup.",
                 };
-            if (first?.kind === "capacity")
-                return {
-                    label: "No suitable machine",
-                    tone: "warning",
-                    detail: NO_SUITABLE_CELL,
-                };
+            if (first?.kind === "capacity") {
+                const words = capacityWords(first);
+                return { label: words.label, tone: "warning", detail: words.detail };
+            }
             if (machineWaitBlocker(first))
                 return {
                     label: "No machine free",
@@ -711,17 +744,31 @@ export const environmentNextStep = (
                     href: `/runtime/environments#${CELLS_SECTION_ID}`,
                 },
             };
-        if (first?.kind === "capacity")
+        if (first?.kind === "capacity") {
+            const words = capacityWords(first);
+            const action: NextStepAction | undefined =
+                words.move === "hosts"
+                    ? {
+                          kind: "link",
+                          label: "Go to hosts",
+                          href: `/runtime/environments#${CELLS_SECTION_ID}`,
+                      }
+                    : words.move === "size"
+                      ? {
+                            kind: "link",
+                            label: "Choose a machine size",
+                            href: `#${MACHINE_SIZE_SECTION_ID}`,
+                        }
+                      : words.move === "setup"
+                        ? { kind: "setup" }
+                        : undefined;
             return {
                 tone: "warning",
-                title: "No suitable machine",
-                detail: NO_SUITABLE_CELL,
-                action: {
-                    kind: "link",
-                    label: "Go to hosts",
-                    href: `/runtime/environments#${CELLS_SECTION_ID}`,
-                },
+                title: words.label,
+                detail: words.detail,
+                ...(action ? { action } : {}),
             };
+        }
         if (machineWaitBlocker(first))
             return {
                 tone: "warning",

@@ -50,6 +50,12 @@ const (
 // dataKeys are the project's named volume keys when the recipe keeps its
 // data in them, none otherwise. The recipe in the checkout is the product's
 // (the agent wrote it there), never the PR's.
+//
+// Only a volume a service that starts mounts: compose never creates a
+// declared volume no started service uses (an overlay that replaced every
+// service's volumes, a service behind a profile), so there is nothing of it
+// to bake, and asking for it would fail the bake on a volume that is not
+// there.
 func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	rec, err := recipe.Load(projectDir)
 	if err != nil {
@@ -59,17 +65,77 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 		return nil, nil
 	}
 	var doc struct {
+		Services map[string]struct {
+			Profiles []any `yaml:"profiles"`
+			Volumes  []any `yaml:"volumes"`
+		} `yaml:"services"`
 		Volumes map[string]any `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal(composeFile, &doc); err != nil {
 		return nil, err
 	}
+	mounted := map[string]bool{}
+	// A mount whose source compose interpolates (`${PG_VOL:-pgdata}:/data`)
+	// names a volume only the environment knows: every declared volume is
+	// kept, as before the filter, rather than dropping the one it names.
+	interpolated := false
+	for _, svc := range doc.Services {
+		if len(svc.Profiles) > 0 {
+			continue
+		}
+		for _, v := range svc.Volumes {
+			if mountSourceInterpolated(v) {
+				interpolated = true
+			}
+			if k := namedVolumeOf(v); k != "" {
+				mounted[k] = true
+			}
+		}
+	}
 	keys := make([]string, 0, len(doc.Volumes))
 	for k := range doc.Volumes {
-		keys = append(keys, k)
+		if interpolated || mounted[k] {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	return keys, nil
+}
+
+// namedVolumeOf is the project volume a service mount names, "" for a bind
+// mount, an anonymous volume or a tmpfs. Short syntax `name:/path[:mode]`
+// names one when its source is not a path; long syntax when its type is
+// volume.
+func namedVolumeOf(v any) string {
+	switch m := v.(type) {
+	case string:
+		src, _, ok := strings.Cut(m, ":")
+		if !ok || src == "" || strings.ContainsAny(src[:1], "./~$") || strings.Contains(src, "/") {
+			return ""
+		}
+		return src
+	case map[string]any:
+		if t, _ := m["type"].(string); t != "volume" {
+			return ""
+		}
+		src, _ := m["source"].(string)
+		return src
+	}
+	return ""
+}
+
+// mountSourceInterpolated reports whether a service mount's source is
+// written with a variable compose fills in, in either syntax.
+func mountSourceInterpolated(v any) bool {
+	switch m := v.(type) {
+	case string:
+		src, _, _ := strings.Cut(m, ":")
+		return strings.Contains(src, "$")
+	case map[string]any:
+		src, _ := m["source"].(string)
+		return strings.Contains(src, "$")
+	}
+	return false
 }
 
 // projectVolume is how compose names a project's volume.

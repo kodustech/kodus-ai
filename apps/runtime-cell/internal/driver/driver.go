@@ -610,6 +610,27 @@ var ErrWorkloadBoot = errors.New("driver: the workload's own project did not com
 // machine size to raise or a build to trim, never a retry.
 var ErrOutOfMemory = errors.New("driver: the workload ran out of memory")
 
+// BuildOOMError is an image build the kernel killed for memory: the builder
+// itself at its limit, or a process of a step inside it (a bundler whose RUN
+// printed "Killed" and exited 1). Limit is the memory that build got, as
+// docker took it ("2730m"). errors.Is finds ErrOutOfMemory in it; the claim's
+// blocker is resources/build_out_of_memory, so the product can say how much
+// memory each build had. The message keeps "passed <limit>".
+type BuildOOMError struct {
+	Service string
+	Limit   string
+	Err     error
+}
+
+func (e *BuildOOMError) Error() string {
+	return fmt.Sprintf("%s: build %s passed %s, the memory each build got (%v)", ErrOutOfMemory.Error(), e.Service, e.Limit, e.Err)
+}
+
+// Is makes errors.Is(err, ErrOutOfMemory) true for a build's OOM.
+func (e *BuildOOMError) Is(target error) bool { return target == ErrOutOfMemory }
+
+func (e *BuildOOMError) Unwrap() error { return e.Err }
+
 // ErrServiceExited and ErrServiceOOM mark a compose up that stopped waiting
 // because a service's container had exited with a failure (not one that is
 // restarting) or been killed for its memory limit: the repository's

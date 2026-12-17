@@ -1,3 +1,4 @@
+import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { claimIdFor } from '../../shared/claim-id';
 import type {
     PhysicalAdmissionRequest,
@@ -377,6 +378,38 @@ describe('TicketService', () => {
             expect(await f.service.authorizeAcquire(ticket.ticket, { ...input(ticket.ticket), size: { memoryMb: 8192, cpus: 4 } })).toBe(false);
             // A ticket whose size was edited on the wire is not the one this hub holds.
             expect(await f.service.authorizeAcquire({ ...ticket.ticket, size: { memoryMb: 8192, cpus: 4 } }, { ...input(ticket.ticket), size: { memoryMb: 8192, cpus: 4 } })).toBe(false);
+        });
+
+        // Behavior (dev 2026-12-16): a large side asked 32768 MB on its own 32 GB VM whose cell grants 29729 MB and was refused
+        // size_unavailable. The size IS the VM: on its own host the side is reserved at the cell's grant, below the preset.
+        it("reserves a side whose preset is above the cell's grant at that grant, on its own host only", async () => {
+            const f = fixture();
+            f.row.payload.request.environment.size = { memoryMb: 32_768, cpus: 4 };
+            f.session.boundKey = 'run:org/run/base';
+            f.session.maxClaimSize = { memoryMb: 29_729, cpus: 4 };
+            f.book.report('cell', { allocatableMb: 30_000, committedMb: 0, bootMb: 4_096, readyMb: 2_048 }, [], 1_000, 4, 'epoch');
+            const large = { ...base, size: { memoryMb: 32_768, cpus: 4 } };
+            expect(await f.service.reserve('cell', large)).toMatchObject({ status: 'reserved', ticket: { size: { memoryMb: 29_729, cpus: 4 } } });
+            // The pair on one shared cell keeps the old bound: a preset above the grant is refused.
+            const g = fixture();
+            g.row.payload.request.environment.size = { memoryMb: 32_768, cpus: 4 };
+            g.session.maxClaimSize = { memoryMb: 29_729, cpus: 4 };
+            expect(await g.service.reserve('cell', { ...request, size: { memoryMb: 32_768, cpus: 4 } })).toMatchObject({ status: 'refused', reason: 'size_unavailable' });
+        });
+
+        it("reserves an environment's own setup and a template build's setup at the grant of the host bound to them", async () => {
+            const setupAsk = (boundKey?: string): PhysicalAdmissionRequest => ({ ...request, kind: 'setup', key: 'setupkey', members: [{ side: 'setup', idempotencyKey: 'setup:setupkey' }], size: { memoryMb: 32_768, cpus: 4 }, ...(boundKey ? { boundKey } : { setupKey: 'setupkey' }) });
+            for (const [boundKey, cellKey] of [[undefined, boundKeyOfSetup('org', 'setupkey')], ['template:org/env', 'template:org/env']] as const) {
+                const f = fixture();
+                f.row.payload = { kind: 'setup', request: { key: 'setupkey', machineSize: { memoryMb: 32_768, cpus: 4 }, ...(boundKey ? { boundKey } : {}) } };
+                f.session.boundKey = cellKey;
+                f.session.maxClaimSize = { memoryMb: 29_729, cpus: 4 };
+                f.book.report('cell', { allocatableMb: 30_000, committedMb: 0, bootMb: 4_096, readyMb: 2_048 }, [], 1_000, 4, 'epoch');
+                expect(await f.service.reserve('cell', setupAsk(boundKey))).toMatchObject({ status: 'reserved', ticket: { size: { memoryMb: 29_729, cpus: 4 } } });
+                // Another setup's host is not its own: the preset is compared to the grant, as before.
+                f.session.boundKey = boundKeyOfSetup('org', 'another');
+                expect(await f.service.reserve('cell', setupAsk(boundKey))).toMatchObject({ status: 'refused' });
+            }
         });
 
         // Behavior: a side is only ever reserved on the host bound to that side.

@@ -1464,6 +1464,7 @@ type ImageBakeFailedBody struct {
 	Sha           string                    `json:"sha"`
 	RefsDigest    *string                   `json:"refsDigest,omitempty"`
 	Reason        ImageBakeFailedBodyReason `json:"reason"`
+	Detail        *string                   `json:"detail,omitempty"`
 }
 
 type ImagePushedBodyImagesItem struct {
