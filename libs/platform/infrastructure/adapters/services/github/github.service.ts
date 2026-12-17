@@ -435,6 +435,33 @@ export class GithubService
         return `${normalizedHost}/api/v3`;
     }
 
+    /**
+     * Host of the GitHub Enterprise Server the GitHub App is registered on
+     * (`API_GITHUB_APP_HOST`, e.g. `https://ghe.example.com`). The App is one
+     * per deployment, like its id and private key, so its host is deployment
+     * config too. Unset means github.com.
+     */
+    private getGithubAppHost(): string | undefined {
+        return this.normalizeGithubHost(
+            this.configService?.get<string>('API_GITHUB_APP_HOST'),
+        );
+    }
+
+    /**
+     * The server an App installation record was linked on, when it is not the
+     * one the App lives on now. A record without a host was linked on
+     * github.com: before the App could live on GHES, none stored one.
+     * Installation ids are only unique on one server, so such a record's id
+     * names an unrelated installation here.
+     */
+    private appInstallationLinkedElsewhere(authDetail?: {
+        host?: string;
+    }): { linkedOn: string; appHost: string } | undefined {
+        const linkedOn = this.getGithubWebBaseUrl(authDetail?.host);
+        const appHost = this.getGithubWebBaseUrl(this.getGithubAppHost());
+        return linkedOn === appHost ? undefined : { linkedOn, appHost };
+    }
+
     private getGithubWebBaseUrl(host?: string): string {
         const normalizedHost = this.normalizeGithubHost(host);
 
@@ -576,7 +603,12 @@ export class GithubService
             });
         }
 
+        const appBaseUrl = this.getGithubApiBaseUrl(this.getGithubAppHost());
+
         return new Octokit({
+            // createAppAuth requests installation tokens through this client's
+            // request defaults, so the base URL also routes them to GHES.
+            ...(appBaseUrl && { baseUrl: appBaseUrl }),
             request: {
                 timeout: 60000,
             },
@@ -771,6 +803,7 @@ export class GithubService
                 this.configService.get<string>('GLOBAL_GITHUB_CLIENT_ID'),
                 state,
                 redirectUri,
+                this.getGithubWebBaseUrl(this.getGithubAppHost()),
             ),
         };
     }
@@ -865,7 +898,8 @@ export class GithubService
 
         progress.step = 'check-existing-links';
         // Every active link, not one of them: an installation linked to the
-        // caller's organization may also be linked to another one.
+        // caller's organization may also be linked to another one. A link made
+        // on another server names another installation with the same id.
         const linked = (
             await Promise.all(
                 [Number(installationId), installationId].map((id) =>
@@ -875,7 +909,14 @@ export class GithubService
                     }),
                 ),
             )
-        ).flat();
+        )
+            .flat()
+            .filter(
+                (integration) =>
+                    !this.appInstallationLinkedElsewhere(
+                        integration?.authDetails,
+                    ),
+            );
         if (
             linked.some(
                 (integration) =>
@@ -907,7 +948,14 @@ export class GithubService
     }
 
     private createUserOctokit(userToken: string): Octokit {
-        return new Octokit({ auth: userToken, request: { timeout: 60000 } });
+        // The user authorized the App, so the token was issued where the App
+        // lives (API_GITHUB_APP_HOST, unset = github.com).
+        const appBaseUrl = this.getGithubApiBaseUrl(this.getGithubAppHost());
+        return new Octokit({
+            auth: userToken,
+            ...(appBaseUrl && { baseUrl: appBaseUrl }),
+            request: { timeout: 60000 },
+        });
     }
 
     async authenticateWithCodeOauth(
@@ -963,6 +1011,9 @@ export class GithubService
                 org: accountLogin || null,
                 authMode: params.authMode || AuthMode.OAUTH,
                 accountType: accountType as 'organization' | 'user',
+                ...(this.getGithubAppHost() && {
+                    host: this.getGithubAppHost(),
+                }),
             };
 
             progress.step = 'list-repositories';
@@ -2385,21 +2436,58 @@ export class GithubService
                 PlatformType.GITHUB,
             );
 
-        const authDetail = {
-            ...githubAuthDetail,
-            authMode: githubAuthDetail?.authMode || AuthMode.OAUTH,
-        };
+        const authMode = githubAuthDetail?.authMode || AuthMode.OAUTH;
 
-        // An App installation only reaches its own account's repositories,
-        // so only a token can need another owner.
-        if (authDetail.authMode === AuthMode.TOKEN) {
-            this.connectedSelection?.set(
-                authDetail,
-                await this.readConnectedSelection(organizationAndTeamData),
+        if (authMode !== AuthMode.OAUTH) {
+            const authDetail = { ...githubAuthDetail, authMode };
+
+            // An App installation only reaches its own account's repositories,
+            // so only a token can need another owner.
+            if (authMode === AuthMode.TOKEN) {
+                this.connectedSelection?.set(
+                    authDetail,
+                    await this.readConnectedSelection(organizationAndTeamData),
+                );
+            }
+
+            return authDetail;
+        }
+
+        // An App installation lives where the App does: its installation
+        // tokens are issued and validated against API_GITHUB_APP_HOST (unset =
+        // github.com). One linked on another server is refused rather than
+        // served from this one: its id could mint a token for an unrelated
+        // installation here. Reconnecting links it on the App's server.
+        const linkedElsewhere =
+            githubAuthDetail?.installationId &&
+            this.appInstallationLinkedElsewhere(githubAuthDetail);
+
+        if (linkedElsewhere) {
+            this.logger.warn({
+                message:
+                    'GitHub App installation was linked on another server than API_GITHUB_APP_HOST; refusing it until it is reconnected',
+                context: GithubService.name,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    installationId: githubAuthDetail.installationId,
+                    ...linkedElsewhere,
+                },
+            });
+            throw new InstallationUnavailableError(
+                `This GitHub connection was made on ${linkedElsewhere.linkedOn}, but this Kodus deployment's GitHub App is on ${linkedElsewhere.appHost}. Reconnect GitHub.`,
             );
         }
 
-        return authDetail;
+        // The App host, not the stored one: github.com must stay unset so its
+        // API is api.github.com, not github.com/api/v3.
+        const appHost = this.getGithubAppHost();
+        const { host: _storedHost, ...rest } = githubAuthDetail ?? {};
+
+        return {
+            ...rest,
+            authMode,
+            ...(appHost && { host: appHost }),
+        } as GithubAuthDetail;
     }
 
     /**
@@ -3898,8 +3986,12 @@ export class GithubService
         auth: GitHubAuthResponse,
     ): Promise<boolean> {
         try {
+            const appBaseUrl = this.getGithubApiBaseUrl(
+                this.getGithubAppHost(),
+            );
             const octokit = new Octokit({
                 auth: auth.token,
+                ...(appBaseUrl && { baseUrl: appBaseUrl }),
                 request: { timeout: INTEGRATION_REQUEST_TIMEOUT_MS },
             });
 
@@ -4616,9 +4708,15 @@ export class GithubService
                     );
 
                 const MyOctokit = Octokit.plugin(retry, throttling);
+                const installationBaseUrl = this.getGithubApiBaseUrl(
+                    githubAuthDetail.host,
+                );
 
                 const octokit = new MyOctokit({
                     auth: installationAuthentication.token,
+                    ...(installationBaseUrl && {
+                        baseUrl: installationBaseUrl,
+                    }),
                     request: { retries: 2 },
                     retry: {
                         doNotRetry: [400, 401, 403, 404, 422, 451],
@@ -4875,7 +4973,14 @@ export class GithubService
                         githubAuthDetail.installationId,
                     );
 
+                const installationGraphqlUrl = this.getGithubApiBaseUrl(
+                    githubAuthDetail.host,
+                );
+
                 const graphqlClient = graphql.defaults({
+                    ...(installationGraphqlUrl && {
+                        baseUrl: installationGraphqlUrl,
+                    }),
                     headers: {
                         authorization: `token ${installationAuthentication.token}`,
                     },
@@ -4934,7 +5039,11 @@ export class GithubService
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string | { isUserToken?: boolean }> {
         try {
+            const appBaseUrl = this.getGithubApiBaseUrl(
+                this.getGithubAppHost(),
+            );
             const appOctokit = await new Octokit({
+                ...(appBaseUrl && { baseUrl: appBaseUrl }),
                 authStrategy: createAppAuth,
                 auth: {
                     appId: this.configService.get<string>('API_GITHUB_APP_ID'),
@@ -4987,6 +5096,9 @@ export class GithubService
                     // @ts-expect-error property not found in type
                     installationAuthentication?.installationId || null,
                 org: installationData.account.login || null,
+                ...(this.getGithubAppHost() && {
+                    host: this.getGithubAppHost(),
+                }),
             };
 
             if (!integration) {
@@ -10254,7 +10366,10 @@ This is an experimental feature that generates committable changes. Review the d
         return result;
     }
 
-    /** Active credentials, other than `authIntegrationId`, on the same installation. */
+    /**
+     * Active credentials, other than `authIntegrationId`, on the same
+     * installation: same id, linked on the App's server.
+     */
     private async otherLinksOfInstallation(
         installationId: string | number,
         authIntegrationId: string,
@@ -10268,7 +10383,12 @@ This is an experimental feature that generates committable changes. Review the d
                     }),
                 ),
             )
-        ).flat();
+        )
+            .flat()
+            .filter(
+                (auth) =>
+                    !this.appInstallationLinkedElsewhere(auth?.authDetails),
+            );
         return [
             ...new Set(
                 linked
@@ -10306,6 +10426,11 @@ This is an experimental feature that generates committable changes. Review the d
                       integration.authIntegration.uuid,
                   )
                 : [];
+            const linkedElsewhere =
+                installationId &&
+                this.appInstallationLinkedElsewhere(
+                    integration.authIntegration.authDetails,
+                );
             if (sharedWithAuthIntegrationIds.length) {
                 // Another connection reviews through the same installation:
                 // uninstalling the App would cut it off too.
@@ -10317,6 +10442,19 @@ This is an experimental feature that generates committable changes. Review the d
                         organizationAndTeamData: params.organizationAndTeamData,
                         installationId,
                         sharedWithAuthIntegrationIds,
+                    },
+                });
+            } else if (linkedElsewhere) {
+                // Its id names an unrelated installation on the App's server:
+                // uninstalling would remove someone else's.
+                this.logger.warn({
+                    message:
+                        'GitHub App kept installed: the connection was made on another server than API_GITHUB_APP_HOST',
+                    context: GithubService.name,
+                    metadata: {
+                        organizationAndTeamData: params.organizationAndTeamData,
+                        installationId,
+                        ...linkedElsewhere,
                     },
                 });
             } else if (installationId) {
