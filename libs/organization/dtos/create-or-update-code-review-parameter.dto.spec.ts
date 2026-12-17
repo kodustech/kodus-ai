@@ -313,3 +313,36 @@ describe('CreateOrUpdateCodeReviewParameterDto — conversation.implicitReplies'
         });
     });
 });
+
+/** #2952: the list survives the API's own pipe, and only its own shape passes. */
+describe('CreateOrUpdateCodeReviewParameterDto — findingDismissal', () => {
+    const pipe = new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transformOptions: { enableImplicitConversion: true },
+    });
+    const through = (configValue: Record<string, unknown>) =>
+        pipe.transform(
+            { organizationAndTeamData: { teamId: 'team-1' }, configValue },
+            { type: 'body', metatype: CreateOrUpdateCodeReviewParameterDto },
+        );
+
+    it('keeps the people and teams as sent', async () => {
+        const result = await through({
+            findingDismissal: { users: ['42', '{ab-cd}'], teams: ['leads'] },
+        });
+        expect(result.configValue.findingDismissal).toEqual({
+            users: ['42', '{ab-cd}'],
+            teams: ['leads'],
+        });
+    });
+
+    it.each([
+        { users: [''] },
+        { users: 'ana' },
+        { users: [], logins: ['ana'] },
+    ])('rejects %j', async (findingDismissal) => {
+        await expect(through({ findingDismissal })).rejects.toThrow();
+    });
+});

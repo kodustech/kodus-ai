@@ -1,0 +1,125 @@
+import type { FindingDismissalConfig } from '@libs/core/infrastructure/config/types/general/finding-dismissal';
+
+/** Someone in a review thread, as the code host names them. */
+export interface ThreadPerson {
+    /** Provider user id: what the members list and the settings store. */
+    id?: string | number | null;
+    /** The login a team membership is checked with: GitHub login, GitLab
+     *  username, Azure DevOps unique name. */
+    handle?: string | null;
+}
+
+export type TeamMembershipAnswer = 'member' | 'not-member' | 'unavailable';
+
+/** `unavailable`: a team could not be checked; it never counts as listed. */
+export type DismissalStanding = 'allowed' | 'not-allowed' | 'unavailable';
+
+export interface FindingDismissalList {
+    users: ReadonlySet<string>;
+    teams: readonly string[];
+}
+
+/**
+ * An id as every side of the comparison reads it: the settings, the webhook,
+ * the thread reads. Bitbucket wraps uuids in braces on some of them, and
+ * Azure's GUIDs come in either case.
+ */
+export function normalizePersonId(id: unknown): string | undefined {
+    if (typeof id !== 'string' && typeof id !== 'number') return undefined;
+    const value = String(id)
+        .trim()
+        .replace(/^\{|\}$/g, '')
+        .toLowerCase();
+    return value || undefined;
+}
+
+/**
+ * The list resolved at repository scope (workspace, repository, the
+ * repository's kodus-config.yml), whatever a directory set: the list judges
+ * the threads of a whole PR.
+ */
+export function withRepositoryFindingDismissal<T extends object>(
+    merged: T,
+    repositoryLevel: { findingDismissal?: FindingDismissalConfig },
+): T {
+    const { findingDismissal: _, ...rest } = merged as T & {
+        findingDismissal?: FindingDismissalConfig;
+    };
+    return (
+        repositoryLevel.findingDismissal === undefined
+            ? rest
+            : { ...rest, findingDismissal: repositoryLevel.findingDismissal }
+    ) as T;
+}
+
+/**
+ * The list a repository set, or undefined when it set none: then anyone may
+ * dismiss a finding, as before the setting existed.
+ */
+export function findingDismissalListOf(
+    config: { findingDismissal?: FindingDismissalConfig } | undefined,
+): FindingDismissalList | undefined {
+    const setting = config?.findingDismissal;
+    const users = new Set(
+        (Array.isArray(setting?.users) ? setting.users : [])
+            .map(normalizePersonId)
+            .filter((id): id is string => !!id),
+    );
+    const teams = (Array.isArray(setting?.teams) ? setting.teams : []).filter(
+        (team): team is string =>
+            typeof team === 'string' && team.trim() !== '',
+    );
+    return users.size || teams.length ? { users, teams } : undefined;
+}
+
+export interface DismissalJudge {
+    readonly list: FindingDismissalList;
+    standing(person: ThreadPerson | undefined): Promise<DismissalStanding>;
+    /** Team lookups made so far, for the logs. */
+    teamChecks(): number;
+}
+
+/**
+ * Judges people against one list. Users match by id only: a name can be
+ * chosen, an id cannot. A team counts only when the host confirms the
+ * membership; a lookup that fails or cannot say leaves the person
+ * `unavailable`, which no caller treats as listed. Each (team, handle) is
+ * asked once.
+ */
+export function createDismissalJudge(
+    list: FindingDismissalList,
+    membership: (team: string, handle: string) => Promise<TeamMembershipAnswer>,
+): DismissalJudge {
+    const asked = new Map<string, Promise<TeamMembershipAnswer>>();
+    const memberOf = (team: string, handle: string) => {
+        const key = `${team.trim().toLowerCase()}\0${handle.trim().toLowerCase()}`;
+        let answer = asked.get(key);
+        if (!answer) {
+            answer = membership(team, handle).catch(
+                () => 'unavailable' as const,
+            );
+            asked.set(key, answer);
+        }
+        return answer;
+    };
+
+    return {
+        list,
+        teamChecks: () => asked.size,
+        async standing(person) {
+            const id = normalizePersonId(person?.id);
+            if (id && list.users.has(id)) return 'allowed';
+            if (!list.teams.length) return 'not-allowed';
+            if (!id && !person?.handle) return 'not-allowed';
+            const handle = person?.handle?.trim();
+            if (!handle) return 'unavailable';
+            const answers = await Promise.all(
+                list.teams.map((team) => memberOf(team, handle)),
+            );
+            if (answers.includes('member')) return 'allowed';
+            return answers.includes('unavailable')
+                ? 'unavailable'
+                : 'not-allowed';
+        },
+    };
+}

@@ -1,4 +1,5 @@
 import { cliInstallProblem } from './cli-install';
+import type { FindingDismissalConfig } from './finding-dismissal';
 import type { RiskCriterion, RiskReviewRouting } from './risk-assessment';
 import type { NamedApprovalPolicy } from './approval-policies';
 import {
@@ -1066,6 +1067,12 @@ export type CodeReviewConfig = {
     conversation?: {
         implicitReplies?: boolean;
     };
+
+    /**
+     * Who may dismiss Kody's findings, by replying in their thread or
+     * resolving it (#2952). Absent or empty: anyone. Repository scope only.
+     */
+    findingDismissal?: FindingDismissalConfig;
 
     /** How the PR is checked against the task it references (Business Logic). */
     businessLogic?: BusinessLogicConfig;

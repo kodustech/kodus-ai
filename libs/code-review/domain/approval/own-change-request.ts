@@ -4,6 +4,10 @@ import {
     normalizeImplementationStatus,
     resolvesSuggestionThread,
 } from '@libs/platformData/domain/pullRequests/implementation-status';
+import type {
+    DismissalJudge,
+    ThreadPerson,
+} from '../dismissal/finding-dismissal';
 
 /** A review comment or thread as the code host returns it. */
 export interface HostReviewComment {
@@ -11,6 +15,10 @@ export interface HostReviewComment {
     fullDatabaseId?: number | string | null;
     threadId?: number | string | null;
     isResolved?: boolean | null;
+    /** Who resolved the thread, on hosts that say (#2952). */
+    resolvedBy?: ThreadPerson | null;
+    /** Who replied in the thread, on hosts that do not say who resolved it. */
+    replyAuthors?: ThreadPerson[] | null;
 }
 
 /** The id a posted finding's comment has among the host's review comments. */
@@ -43,6 +51,7 @@ export function hasOpenFinding(
     commentIds: string[],
     comments: HostReviewComment[],
     platformType: PlatformType,
+    uncounted?: ReadonlySet<string>,
 ): boolean {
     if (!commentIds.length) return true;
 
@@ -50,10 +59,61 @@ export function hasOpenFinding(
     for (const comment of comments) {
         const key = hostCommentKey(comment, platformType);
         if (key && !resolvedByKey.has(key)) {
-            resolvedByKey.set(key, comment.isResolved === true);
+            resolvedByKey.set(
+                key,
+                comment.isResolved === true && !uncounted?.has(key),
+            );
         }
     }
     return commentIds.some((id) => resolvedByKey.get(String(id)) !== true);
+}
+
+const named = (person: ThreadPerson | null | undefined) =>
+    !!person &&
+    ((person.id !== undefined && person.id !== null && person.id !== '') ||
+        !!person.handle);
+
+/**
+ * The resolved threads whose resolution does not count (#2952): resolved by
+ * someone off the team's list, or by someone the host did not name. A host
+ * that never names who resolved a thread (Azure DevOps) lists who replied in
+ * it instead: there the resolution counts once someone on the list replied.
+ * `commentIds` narrows the check to the findings asked about; without it,
+ * every resolved thread is judged. Keys are `hostCommentKey`s.
+ */
+export async function unlistedResolutions(
+    commentIds: readonly string[] | undefined,
+    comments: HostReviewComment[],
+    platformType: PlatformType,
+    judge: DismissalJudge,
+): Promise<Set<string>> {
+    const asked = commentIds ? new Set(commentIds.map(String)) : undefined;
+    const firstByKey = new Map<string, HostReviewComment>();
+    for (const comment of comments) {
+        const key = hostCommentKey(comment, platformType);
+        if (key && !firstByKey.has(key)) firstByKey.set(key, comment);
+    }
+
+    const allowed = async (person: ThreadPerson | null | undefined) =>
+        named(person) && (await judge.standing(person!)) === 'allowed';
+
+    const unlisted = new Set<string>();
+    for (const [key, comment] of firstByKey) {
+        if (comment.isResolved !== true || (asked && !asked.has(key))) continue;
+        let counts = false;
+        if (named(comment.resolvedBy)) {
+            counts = await allowed(comment.resolvedBy);
+        } else if (Array.isArray(comment.replyAuthors)) {
+            for (const author of comment.replyAuthors) {
+                if (await allowed(author)) {
+                    counts = true;
+                    break;
+                }
+            }
+        }
+        if (!counts) unlisted.add(key);
+    }
+    return unlisted;
 }
 
 /** A finding behind the request, as the PR stores its suggestion. */
@@ -81,6 +141,7 @@ export function hasOpenChangeRequestFinding(
     stored: StoredFinding[],
     comments: HostReviewComment[],
     platformType: PlatformType,
+    uncounted?: ReadonlySet<string>,
 ): boolean {
     const suggestionIds = changeRequest.suggestionIds ?? [];
     if (!suggestionIds.length) {
@@ -88,6 +149,7 @@ export function hasOpenChangeRequestFinding(
             changeRequest.commentIds ?? [],
             comments,
             platformType,
+            uncounted,
         );
     }
 
@@ -111,7 +173,7 @@ export function hasOpenChangeRequestFinding(
     );
     if (
         commentOnly.length &&
-        hasOpenFinding(commentOnly, comments, platformType)
+        hasOpenFinding(commentOnly, comments, platformType, uncounted)
     ) {
         return true;
     }
@@ -127,7 +189,8 @@ export function hasOpenChangeRequestFinding(
         }
         const commentId = commentOf(id);
         return (
-            !commentId || hasOpenFinding([commentId], comments, platformType)
+            !commentId ||
+            hasOpenFinding([commentId], comments, platformType, uncounted)
         );
     });
 }

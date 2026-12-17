@@ -1,10 +1,15 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import {
+    createDismissalJudge,
+    findingDismissalListOf,
+} from '../dismissal/finding-dismissal';
+import {
     hasOpenChangeRequestFinding,
     hasOpenFinding,
     hostCommentKey,
     isCriticalFinding,
+    unlistedResolutions,
 } from './own-change-request';
 
 const thread = (id: number | string, isResolved: boolean) => ({
@@ -275,5 +280,173 @@ describe('hasOpenChangeRequestFinding', () => {
         expect(
             hasOpenChangeRequestFinding({ commentIds: [] }, [], [], github),
         ).toBe(true);
+    });
+});
+
+describe('unlistedResolutions', () => {
+    const judge = (users: string[], teams: string[] = []) =>
+        createDismissalJudge(
+            findingDismissalListOf({ findingDismissal: { users, teams } })!,
+            jest.fn().mockResolvedValue('not-member'),
+        );
+
+    it('counts a thread resolved by someone on the list', async () => {
+        const unlisted = await unlistedResolutions(
+            ['1'],
+            [{ id: 1, isResolved: true, resolvedBy: { id: '42' } }],
+            PlatformType.GITLAB,
+            judge(['42']),
+        );
+        expect([...unlisted]).toEqual([]);
+    });
+
+    it('does not count a thread resolved by someone off the list', async () => {
+        const unlisted = await unlistedResolutions(
+            ['1'],
+            [{ id: 1, isResolved: true, resolvedBy: { id: '7' } }],
+            PlatformType.GITLAB,
+            judge(['42']),
+        );
+        expect([...unlisted]).toEqual(['1']);
+    });
+
+    it('does not count a resolution whose resolver the host did not name', async () => {
+        const unlisted = await unlistedResolutions(
+            ['1'],
+            [{ id: 1, isResolved: true }],
+            PlatformType.GITHUB,
+            judge(['42']),
+        );
+        expect([...unlisted]).toEqual(['1']);
+    });
+
+    it('on a host that names no resolver, counts it once someone on the list replied in the thread', async () => {
+        const replied = await unlistedResolutions(
+            ['5'],
+            [
+                {
+                    id: 9,
+                    threadId: 5,
+                    isResolved: true,
+                    replyAuthors: [{ id: 'author' }, { id: 'LEAD' }],
+                },
+            ],
+            PlatformType.AZURE_REPOS,
+            judge(['lead']),
+        );
+        const silent = await unlistedResolutions(
+            ['5'],
+            [
+                {
+                    id: 9,
+                    threadId: 5,
+                    isResolved: true,
+                    replyAuthors: [{ id: 'author' }],
+                },
+            ],
+            PlatformType.AZURE_REPOS,
+            judge(['lead']),
+        );
+        expect([...replied]).toEqual([]);
+        expect([...silent]).toEqual(['5']);
+    });
+
+    it('judges only resolved threads among the findings asked about', async () => {
+        const membership = jest.fn().mockResolvedValue('member');
+        const unlisted = await unlistedResolutions(
+            ['1', '2'],
+            [
+                {
+                    id: 1,
+                    isResolved: false,
+                    resolvedBy: { id: 'x', handle: 'x' },
+                },
+                {
+                    id: 2,
+                    isResolved: true,
+                    resolvedBy: { id: 'y', handle: 'y' },
+                },
+                {
+                    id: 3,
+                    isResolved: true,
+                    resolvedBy: { id: 'z', handle: 'z' },
+                },
+            ],
+            PlatformType.GITLAB,
+            createDismissalJudge(
+                findingDismissalListOf({
+                    findingDismissal: { teams: ['leads'] },
+                })!,
+                membership,
+            ),
+        );
+        expect([...unlisted]).toEqual([]);
+        expect(membership).toHaveBeenCalledTimes(1);
+        expect(membership).toHaveBeenCalledWith('leads', 'y');
+    });
+
+    it('judges every resolved thread when no finding is named', async () => {
+        const unlisted = await unlistedResolutions(
+            undefined,
+            [
+                { id: 1, isResolved: true, resolvedBy: { id: '7' } },
+                { id: 2, isResolved: true, resolvedBy: { id: '42' } },
+            ],
+            PlatformType.GITLAB,
+            judge(['42']),
+        );
+        expect([...unlisted]).toEqual(['1']);
+    });
+});
+
+describe('hasOpenFinding with resolutions that do not count', () => {
+    it('keeps a finding open when its resolution does not count', () => {
+        expect(
+            hasOpenFinding(
+                ['1'],
+                [thread(1, true)],
+                PlatformType.GITLAB,
+                new Set(['1']),
+            ),
+        ).toBe(true);
+        expect(
+            hasOpenFinding(
+                ['1'],
+                [thread(1, true)],
+                PlatformType.GITLAB,
+                new Set(),
+            ),
+        ).toBe(false);
+    });
+
+    it('keeps a change-request finding open on an uncounted resolution, unless implemented', () => {
+        const request = { suggestionIds: ['s1', 's2'] };
+        const stored = [
+            { suggestionId: 's1', commentId: '1' },
+            {
+                suggestionId: 's2',
+                commentId: '2',
+                implementationStatus: 'implemented',
+            },
+        ];
+        const comments = [thread(1, true), thread(2, true)];
+        expect(
+            hasOpenChangeRequestFinding(
+                request,
+                stored,
+                comments,
+                PlatformType.GITLAB,
+                new Set(['1']),
+            ),
+        ).toBe(true);
+        expect(
+            hasOpenChangeRequestFinding(
+                request,
+                stored,
+                comments,
+                PlatformType.GITLAB,
+                new Set(['2']),
+            ),
+        ).toBe(false);
     });
 });

@@ -1,6 +1,11 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
 import {
+    createDismissalJudge,
+    findingDismissalListOf,
+} from '../dismissal/finding-dismissal';
+import {
+    REVIEW_FINDINGS_RESOLVED_BY_UNLISTED,
     REVIEW_FINDINGS_UNVERIFIED,
     deliveredReviewFindingsHoldReason,
 } from './verify-delivered-review-findings';
@@ -133,5 +138,82 @@ describe('deliveredReviewFindingsHoldReason', () => {
     it('holds a finding the host no longer lists', async () => {
         const { reason } = hold([{ comment: { id: 'a' } }], []);
         await expect(reason).resolves.toBe(UNRESOLVED);
+    });
+
+    describe('with a list of who may dismiss findings', () => {
+        const judge = createDismissalJudge(
+            findingDismissalListOf({ findingDismissal: { users: ['42'] } })!,
+            jest.fn(),
+        );
+        const withList = (
+            suggestions: Array<{
+                comment?: { id?: string } | null;
+                implementationStatus?: unknown;
+            }>,
+            comments: Array<{
+                id: string;
+                isResolved: boolean;
+                resolvedBy?: { id: string };
+            }>,
+            onUnlisted?: (ids: string[]) => void,
+        ) =>
+            deliveredReviewFindingsHoldReason(
+                suggestions,
+                { lineFindings: 0, lineCommentIds: [] },
+                PlatformType.GITLAB,
+                jest.fn().mockResolvedValue(comments),
+                { dismissal: judge, onUnlistedResolutions: onUnlisted },
+            );
+
+        it('holds when a finding was resolved by someone off the list, and names it', async () => {
+            const onUnlisted = jest.fn();
+            await expect(
+                withList(
+                    [{ comment: { id: 'a' } }, { comment: { id: 'b' } }],
+                    [
+                        { id: 'a', isResolved: true, resolvedBy: { id: '42' } },
+                        { id: 'b', isResolved: true, resolvedBy: { id: '7' } },
+                    ],
+                    onUnlisted,
+                ),
+            ).resolves.toBe(REVIEW_FINDINGS_RESOLVED_BY_UNLISTED);
+            expect(onUnlisted).toHaveBeenCalledWith(['b']);
+        });
+
+        it('approves once someone on the list resolved every finding', async () => {
+            await expect(
+                withList(
+                    [{ comment: { id: 'a' } }],
+                    [{ id: 'a', isResolved: true, resolvedBy: { id: '42' } }],
+                ),
+            ).resolves.toBeUndefined();
+        });
+
+        it('reports an open finding before an uncounted resolution', async () => {
+            await expect(
+                withList(
+                    [{ comment: { id: 'a' } }, { comment: { id: 'b' } }],
+                    [
+                        { id: 'a', isResolved: false },
+                        { id: 'b', isResolved: true, resolvedBy: { id: '7' } },
+                    ],
+                ),
+            ).resolves.toBe(UNRESOLVED);
+        });
+
+        it('still closes an implemented finding whoever resolved its thread', async () => {
+            await expect(
+                withList(
+                    [
+                        {
+                            comment: { id: 'a' },
+                            implementationStatus:
+                                ImplementationStatus.IMPLEMENTED,
+                        },
+                    ],
+                    [{ id: 'a', isResolved: true, resolvedBy: { id: '7' } }],
+                ),
+            ).resolves.toBeUndefined();
+        });
     });
 });

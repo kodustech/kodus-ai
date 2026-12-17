@@ -7,6 +7,7 @@ import codereviewConfigSchema from '@libs/common/schemas/codereview.json';
 import { KodusConfigFile } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { CodeReviewParameter } from '@libs/core/infrastructure/config/types/general/codeReviewConfig.type';
 import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
+import { findingDismissalSchema } from '@libs/core/infrastructure/config/types/general/finding-dismissal';
 import {
     riskCriteriaInputSchema,
     riskReviewRoutingSchema,
@@ -34,6 +35,7 @@ export function validateRiskApprovalSettings(input: unknown): ErrorObject[] {
     const config = input as Record<string, unknown>;
     const checks = [
         ['approvalPolicies', approvalPoliciesSchema],
+        ['findingDismissal', findingDismissalSchema],
         ['riskCriteria', riskCriteriaInputSchema],
         ['riskReviewRouting', riskReviewRoutingSchema],
     ] as const;

@@ -9,6 +9,7 @@ const reviewSettingsKeys = [
     'approvalLabels',
     'approvalAuthors',
     'approvalSensitivePaths',
+    'findingDismissal',
     'approvalRiskActive',
     'approvalRiskInstructions',
     'riskAssessmentActive',
