@@ -1,0 +1,83 @@
+{
+  "source": "Forgejo 13.0.5 local alice/r PR 1 (2026-12-17): review 1 dismissed by a push, review 2 dismissed by hand, review 3 dismissed by a push, review 4 standing",
+  "reviews": [
+    {
+      "id": 1,
+      "state": "APPROVED",
+      "dismissed": true,
+      "stale": true,
+      "user": {
+        "id": 2
+      }
+    },
+    {
+      "id": 2,
+      "state": "APPROVED",
+      "dismissed": true,
+      "stale": true,
+      "user": {
+        "id": 2
+      }
+    },
+    {
+      "id": 3,
+      "state": "APPROVED",
+      "dismissed": true,
+      "stale": true,
+      "user": {
+        "id": 2
+      }
+    },
+    {
+      "id": 4,
+      "state": "APPROVED",
+      "dismissed": false,
+      "stale": false,
+      "user": {
+        "id": 2
+      }
+    }
+  ],
+  "timeline": [
+    {
+      "type": "review",
+      "review_id": 1,
+      "body": "lgtm"
+    },
+    {
+      "type": "dismiss_review",
+      "review_id": 1,
+      "body": "New commits pushed, approval review dismissed automatically according to repository settings"
+    },
+    {
+      "type": "review",
+      "review_id": 2,
+      "body": "lgtm2"
+    },
+    {
+      "type": "dismiss_review",
+      "review_id": 2,
+      "body": "manual dismiss"
+    },
+    {
+      "type": "dismiss_review",
+      "review_id": 2,
+      "body": "manual dismiss"
+    },
+    {
+      "type": "review",
+      "review_id": 3,
+      "body": "lgtm3"
+    },
+    {
+      "type": "dismiss_review",
+      "review_id": 3,
+      "body": "New commits pushed, approval review dismissed automatically according to repository settings"
+    },
+    {
+      "type": "review",
+      "review_id": 4,
+      "body": "lgtm4"
+    }
+  ]
+}

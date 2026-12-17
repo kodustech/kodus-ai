@@ -1,4 +1,8 @@
 import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import {
+    azureOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -1035,6 +1039,62 @@ export class AzureReposService implements Omit<
                 serviceName: 'AzureReposService getReviewStatusByPullRequest',
                 error,
                 metadata: { params },
+            });
+            return null;
+        }
+    }
+
+    /** Whether a branch policy reset Kody's vote on a push (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const { orgName, token } = await this.getAuthDetails(
+                organizationAndTeamData,
+            );
+            const projectId = await this.getProjectIdFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            const request = {
+                orgName,
+                token,
+                projectId,
+                repositoryId: repository.id,
+                prId: prNumber,
+            };
+            const [kodyId, reviewers, threads] = await Promise.all([
+                this.azureReposRequestHelper.getAuthenticatedUserId({
+                    orgName,
+                    token,
+                }),
+                this.azureReposRequestHelper.getListOfPullRequestReviewers(
+                    request,
+                ),
+                this.azureReposRequestHelper.getPullRequestComments(request),
+            ]);
+            if (!kodyId) return null;
+            return azureOwnApprovalState({
+                kodyId,
+                currentVote: (reviewers ?? []).find(
+                    (reviewer) => reviewer.id === kodyId,
+                )?.vote,
+                threads: (threads ?? []) as any[],
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's vote history on PR #${prNumber}`,
+                context: AzureReposService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
             });
             return null;
         }

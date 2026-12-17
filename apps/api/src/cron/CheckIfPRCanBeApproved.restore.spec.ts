@@ -1,0 +1,681 @@
+import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
+import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
+import { APPROVAL_RESTORED_REASON } from '@libs/code-review/domain/approval/restore-approval';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
+import { CheckIfPRCanBeApprovedCronProvider } from './CheckIfPRCanBeApproved.cron';
+
+jest.mock('@libs/core/log/logger', () => ({
+    createLogger: jest.fn().mockReturnValue({
+        log: jest.fn(),
+        warn: jest.fn(),
+        error: jest.fn(),
+    }),
+}));
+
+/**
+ * #3101: the host took Kody's approval away when the branch moved, and the PR
+ * still holds the code Kody reviewed. The approval check gives it back; never
+ * when a person removed it, the code changed, or something the review judged
+ * changed since.
+ */
+const ORG = { organizationId: 'org-1', teamId: 'team-1' };
+const REVIEWED = { head: 'head-reviewed', base: 'base-reviewed' };
+const LIVE = { head: 'head-rebased', base: 'base-moved' };
+
+const livePr = (overrides: Record<string, any> = {}) => ({
+    number: 7,
+    title: 'Add the thing',
+    body: 'Does the thing.',
+    head: { sha: LIVE.head, ref: 'feat' },
+    base: { sha: LIVE.base, ref: 'main' },
+    user: { login: 'ana' },
+    labels: [],
+    ...overrides,
+});
+
+const reviewedRun = (data: Record<string, any> = {}) => ({
+    uuid: 'run-1',
+    status: AutomationStatus.SUCCESS,
+    dataExecution: {
+        lastAnalyzedCommit: { sha: REVIEWED.head },
+        reviewedBaseSha: REVIEWED.base,
+        kodyApproved: { headSha: REVIEWED.head, baseSha: REVIEWED.base },
+        ...data,
+    },
+});
+
+const sameCode = {
+    files: [],
+    unchangedFiles: ['a.ts'],
+    partialFiles: [],
+    uncomparedFiles: [],
+    revertedFiles: [],
+    droppedFiles: [],
+    hunksKept: 0,
+    hunksDropped: 1,
+    currentFiles: [{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],
+    previousDiffBase: 'reviewed_sha',
+};
+
+function build(
+    options: {
+        runs?: { reviewed?: any; newest?: any };
+        state?: string | null;
+        interdiff?: any;
+        live?: any[];
+        status?: string[];
+        threads?: any[];
+        approvalPolicies?: { evaluate: jest.Mock };
+        conditionalEnabled?: boolean;
+    } = {},
+) {
+    const reviewed = options.runs?.reviewed ?? reviewedRun();
+    const newest = options.runs?.newest ?? reviewed;
+    const executions = {
+        findLatestExecutionByFilters: jest.fn(async (filter: any) =>
+            filter.status ? reviewed : newest,
+        ),
+        find: jest.fn().mockResolvedValue([]),
+        update: jest.fn().mockResolvedValue(undefined),
+    };
+    const lives = options.live ?? [livePr(), livePr()];
+    const getPullRequest = jest.fn();
+    for (const live of lives) getPullRequest.mockResolvedValueOnce(live);
+    getPullRequest.mockResolvedValue(lives.at(-1));
+    const statuses = options.status ?? [PullRequestReviewState.APPROVED];
+    const getReviewStatusByPullRequest = jest.fn();
+    for (const status of statuses)
+        getReviewStatusByPullRequest.mockResolvedValueOnce(status);
+    const codeManagement = {
+        getPullRequest,
+        getOwnApprovalState: jest
+            .fn()
+            .mockResolvedValue(
+                options.state === undefined ? 'removed-on-push' : options.state,
+            ),
+        getPullRequestReviewThreads: jest
+            .fn()
+            .mockResolvedValue(options.threads ?? []),
+        getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
+        approvePullRequest: jest.fn().mockResolvedValue({}),
+        getReviewStatusByPullRequest,
+        createIssueComment: jest.fn().mockResolvedValue({ id: 1 }),
+        getAllCommentsInPullRequest: jest.fn().mockResolvedValue([]),
+    };
+    const pullRequestManager = {
+        getRebaseInterdiff: jest
+            .fn()
+            .mockResolvedValue(
+                options.interdiff === undefined ? sameCode : options.interdiff,
+            ),
+    };
+    const provider = new CheckIfPRCanBeApprovedCronProvider(
+        {} as any, // teamService
+        {} as any, // parametersService
+        {} as any, // pullRequestService
+        {} as any, // codeBaseConfigService
+        codeManagement as any,
+        executions as any,
+        {} as any, // automationService
+        {} as any, // teamAutomationService
+        { findOne: jest.fn().mockResolvedValue(null) } as any,
+        {} as any, // distributedLockService
+        {
+            isEnabled: jest
+                .fn()
+                .mockResolvedValue(options.conditionalEnabled ?? true),
+        } as any,
+        undefined, // organizationParameters
+        options.approvalPolicies as any,
+        undefined, // ownChangeRequest
+        undefined, // prRiskAssessment
+        pullRequestManager as any,
+    );
+    jest.spyOn(
+        provider as any,
+        'postConditionalApprovalReason',
+    ).mockResolvedValue(undefined);
+    return { provider, codeManagement, executions, pullRequestManager };
+}
+
+const restore = (
+    provider: CheckIfPRCanBeApprovedCronProvider,
+    config: Record<string, any> = { pullRequestApprovalActive: true },
+    pr: Record<string, any> = {},
+) =>
+    (provider as any).restoreApprovalRemovedOnPush({
+        organizationAndTeamData: ORG,
+        teamAutomationId: 'automation-1',
+        pr: {
+            number: 7,
+            provider: PlatformType.GITHUB,
+            repository: { id: 'repo-1', name: 'api' },
+            suggestions: [],
+            ...pr,
+        },
+        configFor: jest.fn().mockResolvedValue(config),
+    });
+
+describe('Restoring an approval the host removed when the branch moved', () => {
+    it('approves again the rebased head of a PR that holds the reviewed code', async () => {
+        const { provider, codeManagement, executions, pullRequestManager } =
+            build();
+
+        await expect(restore(provider)).resolves.toBe(true);
+
+        expect(pullRequestManager.getRebaseInterdiff).toHaveBeenCalledWith(
+            ORG,
+            { id: 'repo-1', name: 'api' },
+            expect.objectContaining({ number: 7 }),
+            REVIEWED.head,
+            REVIEWED.base,
+        );
+        expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 7, headSha: LIVE.head }),
+            PlatformType.GITHUB,
+        );
+        expect(executions.update).toHaveBeenCalledWith(
+            { uuid: 'run-1' },
+            {
+                dataExecution: expect.objectContaining({
+                    approvalRecheck: expect.objectContaining({
+                        kind: 'approve',
+                        reason: APPROVAL_RESTORED_REASON,
+                        reviewedHeadSha: LIVE.head,
+                        reviewedBaseSha: LIVE.base,
+                    }),
+                }),
+            },
+        );
+        // A plain approval writes no approval comment.
+        expect(
+            (provider as any).postConditionalApprovalReason,
+        ).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['a person removed it', 'removed'],
+        ['it still stands', 'approved'],
+        ['Kody never approved', 'none'],
+        ['the history could not be read', null],
+    ])('leaves the PR alone when %s', async (_label, state) => {
+        const { provider, codeManagement, pullRequestManager } = build({
+            state,
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(pullRequestManager.getRebaseInterdiff).not.toHaveBeenCalled();
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        [
+            'the push brought new changes',
+            { ...sameCode, files: [{ filename: 'a.ts' }] },
+        ],
+        [
+            'a reviewed change left the PR',
+            { ...sameCode, revertedFiles: ['a.ts'] },
+        ],
+        [
+            'a reviewed file left the PR',
+            { ...sameCode, droppedFiles: ['logo.png'] },
+        ],
+        ['the diff could not be read', null],
+    ])('does not approve when %s', async (_label, interdiff) => {
+        const { provider, codeManagement } = build({ interdiff });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it('does not read the host when nothing moved since the review', async () => {
+        const { provider, codeManagement } = build({
+            live: [
+                livePr({
+                    head: { sha: REVIEWED.head, ref: 'feat' },
+                    base: { sha: REVIEWED.base, ref: 'main' },
+                }),
+            ],
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.getOwnApprovalState).not.toHaveBeenCalled();
+    });
+
+    it('does not read the same commits again while the approval stands', async () => {
+        const { provider, codeManagement } = build({ state: 'approved' });
+
+        await restore(provider);
+        await restore(provider);
+
+        expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(1);
+    });
+
+    it('needs evidence that Kody approved the code it reviewed', async () => {
+        const { provider, codeManagement } = build({
+            runs: { reviewed: reviewedRun({ kodyApproved: undefined }) },
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.getPullRequest).not.toHaveBeenCalled();
+    });
+
+    it('does not approve when the review after the approval held it', async () => {
+        const { provider, codeManagement } = build({
+            runs: {
+                reviewed: reviewedRun({
+                    approvalDecision: {
+                        kind: 'hold',
+                        reason: 'The PR changes a team-marked sensitive path.',
+                    },
+                }),
+            },
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it('waits for a newer review that failed, but not for a skipped rebase', async () => {
+        const failed = build({
+            runs: {
+                newest: { uuid: 'run-2', status: AutomationStatus.ERROR },
+            },
+        });
+        await expect(restore(failed.provider)).resolves.toBe(false);
+        expect(failed.codeManagement.approvePullRequest).not.toHaveBeenCalled();
+
+        const skipped = build({
+            runs: {
+                newest: { uuid: 'run-2', status: AutomationStatus.SKIPPED },
+            },
+        });
+        await expect(restore(skipped.provider)).resolves.toBe(true);
+    });
+
+    it.each([
+        ['open', false, false],
+        ['resolved', true, true],
+    ])(
+        'with a finding Kody left %s, approves: %s',
+        async (_label, isResolved, approves) => {
+            const { provider, codeManagement } = build({
+                threads: [{ fullDatabaseId: 101, isResolved }],
+            });
+
+            await expect(
+                restore(provider, undefined, {
+                    suggestions: [
+                        {
+                            comment: { id: 101 },
+                            implementationStatus: 'not_implemented',
+                        },
+                    ],
+                }),
+            ).resolves.toBe(approves);
+
+            expect(
+                codeManagement.approvePullRequest.mock.calls.length > 0,
+            ).toBe(approves);
+        },
+    );
+
+    it('does not approve when the PR moved while it was checked', async () => {
+        const { provider, codeManagement } = build({
+            live: [livePr(), livePr({ head: { sha: 'head-3', ref: 'feat' } })],
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it('reads the host again later when it did not confirm the approval', async () => {
+        const { provider, executions } = build({
+            status: [PullRequestReviewState.DISMISSED],
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(executions.update).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when approval is off', async () => {
+        const { provider, codeManagement } = build();
+
+        await expect(
+            restore(provider, { pullRequestApprovalActive: false }),
+        ).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    describe('under named policies', () => {
+        const config = {
+            pullRequestApprovalActive: true,
+            approvalPolicies: [
+                { id: 'p-1', name: 'Docs', enabled: true, labels: [] },
+            ],
+        };
+        const summary = {
+            lineFindings: 0,
+            lineCommentIds: [],
+            prFindings: 0,
+            complete: true,
+        };
+
+        it('approves what the policies approve on the PR as it is now', async () => {
+            const evaluate = jest.fn().mockResolvedValue({
+                decision: {
+                    kind: 'approve',
+                    reason: 'Matched Docs.',
+                    matchedPolicy: { id: 'p-1', name: 'Docs' },
+                    reviewedHeadSha: LIVE.head,
+                    reviewedBaseSha: LIVE.base,
+                },
+                eligibility: {},
+            });
+            const { provider, codeManagement } = build({
+                approvalPolicies: { evaluate },
+                runs: {
+                    reviewed: reviewedRun({
+                        kodyApproved: undefined,
+                        approvalDecision: {
+                            kind: 'approve',
+                            reason: 'Matched Docs.',
+                            reviewedHeadSha: REVIEWED.head,
+                            reviewedBaseSha: REVIEWED.base,
+                        },
+                        approvalReviewSummary: summary,
+                    }),
+                },
+            });
+
+            await expect(restore(provider, config)).resolves.toBe(true);
+
+            expect(evaluate).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    pullRequest: expect.objectContaining({
+                        number: 7,
+                        head: expect.objectContaining({ sha: LIVE.head }),
+                    }),
+                    reviewClean: true,
+                    fullPrFiles: sameCode.currentFiles,
+                }),
+            );
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
+                expect.objectContaining({ headSha: LIVE.head }),
+                PlatformType.GITHUB,
+            );
+            expect(
+                (provider as any).postConditionalApprovalReason,
+            ).toHaveBeenCalledWith(
+                expect.objectContaining({ prNumber: 7 }),
+                PlatformType.GITHUB,
+                expect.objectContaining({
+                    kind: 'approve',
+                    matchedPolicy: { id: 'p-1', name: 'Docs' },
+                    reviewedHeadSha: LIVE.head,
+                }),
+                undefined,
+                expect.any(String),
+            );
+        });
+
+        it('does not approve what the policies hold now', async () => {
+            const evaluate = jest.fn().mockResolvedValue({
+                decision: {
+                    kind: 'out-of-scope',
+                    reason: 'No policy matched.',
+                },
+                eligibility: {},
+            });
+            const { provider, codeManagement } = build({
+                approvalPolicies: { evaluate },
+                runs: {
+                    reviewed: reviewedRun({
+                        approvalDecision: { kind: 'approve', reason: 'x' },
+                        approvalReviewSummary: summary,
+                    }),
+                },
+            });
+
+            await expect(restore(provider, config)).resolves.toBe(false);
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
+        it('does not reuse a risk assessment it cannot match to the PR now', async () => {
+            const evaluate = jest.fn();
+            const { provider, codeManagement } = build({
+                approvalPolicies: { evaluate },
+                runs: {
+                    reviewed: reviewedRun({
+                        approvalDecision: { kind: 'approve', reason: 'x' },
+                        approvalReviewSummary: summary,
+                        riskAssessment: {
+                            status: 'assessed',
+                            riskIdentified: false,
+                            reason: 'Low risk.',
+                            snapshot: {
+                                headSha: REVIEWED.head,
+                                baseSha: REVIEWED.base,
+                                descriptionKey: 'd',
+                                configurationKey: 'c',
+                            },
+                        },
+                    }),
+                },
+            });
+
+            await expect(
+                restore(provider, { ...config, riskAssessmentActive: true }),
+            ).resolves.toBe(false);
+
+            expect(evaluate).not.toHaveBeenCalled();
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('under the author and label policy', () => {
+        const config = {
+            pullRequestApprovalActive: true,
+            approvalAuthors: ['ana'],
+        };
+        const decided = reviewedRun({
+            kodyApproved: undefined,
+            approvalDecision: {
+                kind: 'approve',
+                reason: 'The author is in scope.',
+                reviewedHeadSha: REVIEWED.head,
+                reviewedBaseSha: REVIEWED.base,
+            },
+        });
+
+        it('approves when the author is still in scope', async () => {
+            const { provider } = build({ runs: { reviewed: decided } });
+
+            await expect(restore(provider, config)).resolves.toBe(true);
+
+            expect(
+                (provider as any).postConditionalApprovalReason,
+            ).toHaveBeenCalledWith(
+                expect.anything(),
+                PlatformType.GITHUB,
+                expect.objectContaining({
+                    kind: 'approve',
+                    reviewedHeadSha: LIVE.head,
+                    reviewedBaseSha: LIVE.base,
+                    reviewedMetadataKey: approvalPrMetadataKey(livePr() as any),
+                }),
+                undefined,
+                expect.any(String),
+            );
+        });
+
+        it('does not approve once the author is out of scope', async () => {
+            const { provider, codeManagement } = build({
+                runs: { reviewed: decided },
+                live: [livePr({ user: { login: 'rui' } })],
+            });
+
+            await expect(restore(provider, config)).resolves.toBe(false);
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
+        it('does not approve when conditional approval is no longer available', async () => {
+            const { provider, codeManagement } = build({
+                runs: { reviewed: decided },
+                conditionalEnabled: false,
+            });
+
+            await expect(restore(provider, config)).resolves.toBe(false);
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+    });
+});
+
+describe('Which PRs the approval check reads for a removed approval', () => {
+    const ref = (number: number, flags: Record<string, boolean>) => ({
+        repositoryId: 'repo-1',
+        pullRequestNumber: number,
+        mayAllowNoComments: false,
+        kodyApproved: false,
+        ...flags,
+    });
+    const pr = (number: number, suggestions: any[] = []) => ({
+        number,
+        provider: PlatformType.GITHUB,
+        repository: { id: 'repo-1', name: 'api' },
+        suggestions,
+    });
+
+    function run(input: {
+        refs: any[];
+        withSuggestions: any[];
+        withoutSuggestions: any[];
+        restored?: number[];
+    }) {
+        const executions = {
+            findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId:
+                jest.fn().mockResolvedValue(input.refs),
+        };
+        const pullRequests = {
+            findPullRequestsWithDeliveredSuggestions: jest
+                .fn()
+                .mockResolvedValue(input.withSuggestions),
+            findPullRequestsWithoutDeliveredSuggestionsForApproval: jest
+                .fn()
+                .mockResolvedValue(input.withoutSuggestions),
+        };
+        const provider = new CheckIfPRCanBeApprovedCronProvider(
+            {
+                findTeamsWithIntegrations: jest
+                    .fn()
+                    .mockResolvedValue([
+                        { uuid: 'team-1', organization: { uuid: 'org-1' } },
+                    ]),
+            } as any,
+            {
+                findOne: jest.fn().mockResolvedValue({
+                    team: { uuid: 'team-1' },
+                    configValue: {
+                        repositories: [{ id: 'repo-1', name: 'api' }],
+                    },
+                }),
+            } as any,
+            pullRequests as any,
+            {
+                getConfig: jest
+                    .fn()
+                    .mockResolvedValue({ pullRequestApprovalActive: true }),
+            } as any,
+            { connectionIdFor: jest.fn().mockResolvedValue(undefined) } as any,
+            executions as any,
+            {
+                find: jest.fn().mockResolvedValue([{ uuid: 'automation' }]),
+            } as any,
+            {
+                find: jest
+                    .fn()
+                    .mockResolvedValue([
+                        { uuid: 'ta-1', team: { uuid: 'team-1' } },
+                    ]),
+            } as any,
+            {} as any,
+            {
+                acquire: jest.fn().mockResolvedValue({ release: jest.fn() }),
+            } as any,
+            { isEnabled: jest.fn().mockResolvedValue(true) } as any,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { getRebaseInterdiff: jest.fn() } as any,
+        );
+        const restore = jest
+            .spyOn(provider as any, 'restoreApprovalRemovedOnPush')
+            .mockImplementation(async ({ pr: candidate }: any) =>
+                (input.restored ?? []).includes(candidate.number),
+            );
+        const shouldApprove = jest
+            .spyOn(provider as any, 'shouldApprovePR')
+            .mockResolvedValue(false);
+        return { provider, restore, shouldApprove, pullRequests };
+    }
+
+    it('reads a PR Kody approved with no findings, without the plain approval path', async () => {
+        const { provider, restore, shouldApprove, pullRequests } = run({
+            refs: [ref(7, { kodyApproved: true })],
+            withSuggestions: [],
+            withoutSuggestions: [pr(7)],
+        });
+
+        await provider.handleCron();
+
+        expect(
+            pullRequests.findPullRequestsWithoutDeliveredSuggestionsForApproval,
+        ).toHaveBeenCalledWith(
+            'org-1',
+            [expect.objectContaining({ pullRequestNumber: 7 })],
+            expect.anything(),
+        );
+        expect(restore).toHaveBeenCalledWith(
+            expect.objectContaining({
+                pr: expect.objectContaining({ number: 7 }),
+            }),
+        );
+        expect(shouldApprove).not.toHaveBeenCalled();
+    });
+
+    it('skips the approval path for a PR it gave the approval back to', async () => {
+        const { provider, restore, shouldApprove } = run({
+            refs: [
+                ref(7, { kodyApproved: true }),
+                ref(8, { kodyApproved: true }),
+                ref(9, {}),
+            ],
+            withSuggestions: [pr(7, [{}]), pr(8, [{}]), pr(9, [{}])],
+            withoutSuggestions: [],
+            restored: [7],
+        });
+
+        await provider.handleCron();
+
+        expect(restore.mock.calls.map(([args]: any) => args.pr.number)).toEqual(
+            [7, 8],
+        );
+        expect(
+            shouldApprove.mock.calls.map(([args]: any) => args.pr.number),
+        ).toEqual([8, 9]);
+    });
+});

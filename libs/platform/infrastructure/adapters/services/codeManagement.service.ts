@@ -3,6 +3,7 @@ import type {
     RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { type OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { RepositoryDownloadTokenError } from './github/repository-download-token';
 import { createLogger } from '@libs/core/log/logger';
 import { Inject, Injectable, forwardRef } from '@nestjs/common';
@@ -2082,6 +2083,25 @@ export class CodeManagementService implements ICodeManagementService {
             this.platformIntegrationFactory.getCodeManagementService(type);
 
         return codeManagementService.getReviewStatusByPullRequest(params);
+    }
+
+    /** Null where the host cannot tell (no reader) or the read failed. */
+    async getOwnApprovalState(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: Partial<Repository>;
+            prNumber: number;
+        },
+        platform?: PlatformType,
+    ): Promise<OwnApprovalState | null> {
+        const routed = await this.route(params, platform);
+        if (!routed.type) return null;
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
+        if (!provider?.getOwnApprovalState) return null;
+        return provider.getOwnApprovalState(routed.params);
     }
 
     async dismissOwnPullRequestApprovals(params: {

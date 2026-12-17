@@ -2,6 +2,10 @@ import {
     COMMIT_SHA_PATTERN,
     RepositoryDownloadTokenError,
 } from '../github/repository-download-token';
+import {
+    bitbucketCloudOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import type {
     RepositoryArchiveAnswer,
     RepositoryArchiveRequest,
@@ -4616,42 +4620,27 @@ export class BitbucketCloudService implements Omit<
             const bitbucketAPI =
                 this.instanceBitbucketApi(bitbucketAuthDetails);
 
-            const [currentUserRes, activitiesRes] = await Promise.all([
+            // The participants say where each review stands now. The activity
+            // keeps an approval that "Reset approvals when the source branch is
+            // modified" took away, so it would read as approved (#3101).
+            const [currentUserRes, pullRequestRes] = await Promise.all([
                 bitbucketAPI.users.getAuthedUser({}),
-                bitbucketAPI.pullrequests.listActivities({
+                bitbucketAPI.pullrequests.get({
                     repo_slug: `{${repository.id}}`,
                     workspace: `{${workspace}}`,
                     pull_request_id: prNumber,
                 }),
             ]);
 
-            type BitbucketActivity = {
-                approval?: { user?: { uuid?: string } };
-                changes_requested?: { user?: { uuid?: string } };
-            };
-
             const userUuid = currentUserRes?.data?.uuid;
             if (!userUuid) return null;
-            const activities =
-                await this.getPaginatedResults<BitbucketActivity>(
-                    bitbucketAPI,
-                    activitiesRes,
-                );
-
-            let state: PullRequestReviewState = PullRequestReviewState.NONE;
-            for (const activity of activities) {
-                if (activity.approval?.user?.uuid === userUuid) {
-                    state = PullRequestReviewState.APPROVED;
-                    break;
-                }
-
-                if (activity.changes_requested?.user?.uuid === userUuid) {
-                    state = PullRequestReviewState.CHANGES_REQUESTED;
-                    break;
-                }
-            }
-
-            return state;
+            const me = (pullRequestRes?.data?.participants ?? []).find(
+                (participant) => participant.user?.uuid === userUuid,
+            );
+            if (me?.approved) return PullRequestReviewState.APPROVED;
+            if (me?.state === 'changes_requested')
+                return PullRequestReviewState.CHANGES_REQUESTED;
+            return PullRequestReviewState.NONE;
         } catch (error) {
             this.logger.error({
                 message: `Error fetching review status for PR #${prNumber}`,
@@ -4660,6 +4649,58 @@ export class BitbucketCloudService implements Omit<
                     'BitbucketCloudService getReviewStatusByPullRequest',
                 error: error,
                 metadata: { params },
+            });
+            return null;
+        }
+    }
+
+    /** Whether a reset on push took Kody's approval away (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const workspace = await this.getWorkspaceFromRepository(
+                organizationAndTeamData,
+                repository.id,
+            );
+            if (!workspace) return null;
+            const bitbucketAPI = this.instanceBitbucketApi(
+                await this.getAuthDetails(organizationAndTeamData),
+            );
+            const target = {
+                pull_request_id: prNumber,
+                repo_slug: `{${repository.id}}`,
+                workspace: `{${workspace}}`,
+            };
+            const [me, pullRequest, activitiesRes] = await Promise.all([
+                bitbucketAPI.users.getAuthedUser({}),
+                bitbucketAPI.pullrequests.get(target),
+                bitbucketAPI.pullrequests.listActivities(target),
+            ]);
+            const kodyUuid = me?.data?.uuid;
+            if (!kodyUuid) return null;
+            const activities = await this.getPaginatedResults<{
+                approval?: { user?: { uuid?: string } };
+            }>(bitbucketAPI, activitiesRes);
+            return bitbucketCloudOwnApprovalState({
+                kodyUuid,
+                participants: pullRequest?.data?.participants ?? [],
+                activities,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on PR #${prNumber}`,
+                context: BitbucketCloudService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
             });
             return null;
         }

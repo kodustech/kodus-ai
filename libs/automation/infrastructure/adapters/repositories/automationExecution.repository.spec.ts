@@ -179,11 +179,13 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
                 repositoryId: 'repo-1',
                 pullRequestNumber: '7',
                 mayAllowNoComments: true,
+                kodyApproved: true,
             },
             {
                 repositoryId: 'repo-1',
                 pullRequestNumber: 8,
                 mayAllowNoComments: null,
+                kodyApproved: null,
             },
             { repositoryId: '', pullRequestNumber: '56' },
             { repositoryId: 'repo-c', pullRequestNumber: 'NaN' },
@@ -200,11 +202,13 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
                 repositoryId: 'repo-1',
                 pullRequestNumber: 7,
                 mayAllowNoComments: true,
+                kodyApproved: true,
             },
             {
                 repositoryId: 'repo-1',
                 pullRequestNumber: 8,
                 mayAllowNoComments: false,
+                kodyApproved: false,
             },
         ]);
 
@@ -222,6 +226,17 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
             expect.stringContaining("'approvalDecision'->>'kind'"),
             'mayAllowNoComments',
         );
+        // #3101: any run in the window whose approval was Kody's own.
+        const [kodyApprovedSql] = queryBuilder.addSelect.mock.calls.find(
+            ([, alias]: [string, string]) => alias === 'kodyApproved',
+        );
+        for (const marker of [
+            `'kodyApproved') IS NOT NULL`,
+            `'approvalDecision'->>'kind') = 'approve'`,
+            `'approvalDecision'->>'alreadyApproved') = 'true'`,
+            `'approvalRecheck'->>'kind') = 'approve'`,
+        ])
+            expect(kodyApprovedSql).toContain(marker);
         expect(queryBuilder.setParameters).toHaveBeenCalledWith(
             expect.objectContaining({
                 teamAutomationId: 'team-automation-1',

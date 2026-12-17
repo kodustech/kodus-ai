@@ -1263,6 +1263,8 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         try {
@@ -1301,6 +1303,10 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
                     'mayAllowNoComments',
                 )
+                .addSelect(
+                    `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve')`,
+                    'kodyApproved',
+                )
                 .where('success.createdAt BETWEEN :startDate AND :endDate')
                 .andWhere('success.team_automation_id = :teamAutomationId')
                 .andWhere('success.status IN (:...reviewStatuses)')
@@ -1324,6 +1330,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     repositoryId: string;
                     pullRequestNumber: number | string;
                     mayAllowNoComments: boolean | null;
+                    kodyApproved: boolean | null;
                 }>();
 
             return (result ?? [])
@@ -1331,6 +1338,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     repositoryId: item.repositoryId,
                     pullRequestNumber: Number(item.pullRequestNumber),
                     mayAllowNoComments: item.mayAllowNoComments === true,
+                    kodyApproved: item.kodyApproved === true,
                 }))
                 .filter(
                     (item) =>

@@ -1,4 +1,8 @@
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
+import {
+    gitlabOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { isTransientProviderError } from './transient-provider-error';
 import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -4939,6 +4943,54 @@ export class GitlabService implements Omit<
                 metadata: {
                     repository: params.repository,
                     prNumber: params.prNumber,
+                },
+            });
+            return null;
+        }
+    }
+
+    /** Whether GitLab reset Kody's approval on a push (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.id || !prNumber) return null;
+        try {
+            const gitlabAPI = this.instanceGitlabApi(
+                await this.getAuthDetails(organizationAndTeamData),
+            );
+            const [approvalSettings, currentUser] = await Promise.all([
+                gitlabAPI.MergeRequestApprovals.showConfiguration(
+                    repository.id,
+                    { mergerequestIId: prNumber },
+                ),
+                gitlabAPI.Users.showCurrentUser(),
+            ]);
+            const approvedByKody = (approvalSettings?.approved_by ?? []).some(
+                (approval) => approval?.user?.id === currentUser.id,
+            );
+            if (approvedByKody) return 'approved';
+            const notes = await gitlabAPI.MergeRequestNotes.all(
+                repository.id,
+                prNumber,
+                { sort: 'asc', orderBy: 'created_at' },
+            );
+            return gitlabOwnApprovalState({
+                approvedByKody,
+                kody: { id: currentUser.id, username: currentUser.username },
+                notes,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on MR!${prNumber}`,
+                context: GitlabService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
                 },
             });
             return null;

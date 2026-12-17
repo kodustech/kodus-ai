@@ -1,4 +1,8 @@
 import { codeHostCredentialRefusal } from './code-host-credential-refusal';
+import {
+    forgejoOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -179,6 +183,7 @@ import {
     repoListHooks,
     repoListPullRequests,
     repoListPullReviews,
+    issueGetCommentsAndTimeline,
     repoMergePullRequest,
     userCurrentListRepos,
     userGet,
@@ -3773,6 +3778,66 @@ export class ForgejoService implements Omit<
         } catch (error) {
             this.logger.error({
                 message: 'Error getting review status',
+                context: ForgejoService.name,
+                error,
+            });
+            return null;
+        }
+    }
+
+    /** Whether "Dismiss stale approvals" took Kody's approval away (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        try {
+            const authDetail = await this.getAuthDetails(
+                params.organizationAndTeamData,
+            );
+            if (!authDetail || !params.repository?.name) return null;
+            const repoInfo = this.extractRepoInfo(
+                params.repository.name,
+                'getOwnApprovalState',
+            );
+            if (!repoInfo) return null;
+            const client = this.createForgejoClient(authDetail);
+            const path = {
+                owner: repoInfo.owner,
+                repo: repoInfo.repo,
+                index: params.prNumber,
+            };
+            const [reviews, me] = await Promise.all([
+                this.paginate<ForgejoPullReview>(async (page, limit) => {
+                    const result = await repoListPullReviews({
+                        client,
+                        throwOnError: true,
+                        path,
+                        query: { page, limit },
+                    });
+                    return result.data ?? [];
+                }),
+                userGetCurrent({ client, throwOnError: true }),
+            ]);
+            if (!me.data?.id) return null;
+            return await forgejoOwnApprovalState({
+                ownReviews: reviews.filter(
+                    (review) => review.user?.id === me.data.id,
+                ),
+                loadTimeline: () =>
+                    this.paginate(async (page, limit) => {
+                        const result = await issueGetCommentsAndTimeline({
+                            client,
+                            throwOnError: true,
+                            path,
+                            query: { page, limit },
+                        });
+                        return result.data ?? [];
+                    }),
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on PR #${params.prNumber}`,
                 context: ForgejoService.name,
                 error,
             });

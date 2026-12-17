@@ -1,0 +1,62 @@
+import type { RiskAssessmentResult } from '../risk/risk-assessment';
+import type { ApprovalRiskAssessment } from './approval-decision';
+
+/**
+ * #3101: the host took Kody's approval away on its own when the branch moved
+ * (a push, a rebase, a lower stacked branch rewritten), and the PR still holds
+ * exactly what Kody reviewed. The approval check gives it back without a new
+ * review.
+ */
+export const APPROVAL_RESTORED_REASON =
+    'Approved again: the Git provider removed the approval when the branch moved, and the PR still holds the code Kody reviewed.';
+
+/**
+ * The PR diff now and the one Kody reviewed carry the same changes, as the
+ * rebase interdiff reads them: nothing new to review, and nothing reviewed
+ * that left the PR. A diff that could not be read is not the same.
+ */
+export function holdsReviewedCode(
+    interdiff:
+        | {
+              files: readonly unknown[];
+              revertedFiles: readonly unknown[];
+              droppedFiles: readonly unknown[];
+          }
+        | null
+        | undefined,
+): boolean {
+    return (
+        !!interdiff &&
+        interdiff.files.length === 0 &&
+        interdiff.revertedFiles.length === 0 &&
+        interdiff.droppedFiles.length === 0
+    );
+}
+
+/**
+ * The review's shared risk assessment, carried to the commits that hold the
+ * same code. The description and settings it was made with stay as they were,
+ * so a change to either still makes it stale.
+ */
+export function riskAtSnapshot(
+    risk: RiskAssessmentResult | undefined,
+    snapshot: { headSha: string; baseSha: string },
+): RiskAssessmentResult | undefined {
+    if (!risk || risk.status === 'disabled' || !risk.snapshot) return risk;
+    return {
+        ...risk,
+        snapshot: {
+            ...risk.snapshot,
+            headSha: snapshot.headSha,
+            baseSha: snapshot.baseSha,
+        },
+    } as RiskAssessmentResult;
+}
+
+/** The old approval risk levels, carried the same way. */
+export function approvalRiskAtHead(
+    risk: ApprovalRiskAssessment | undefined,
+    headSha: string,
+): ApprovalRiskAssessment | undefined {
+    return risk ? { ...risk, reviewedHeadSha: headSha } : risk;
+}
