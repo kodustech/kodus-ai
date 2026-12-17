@@ -74,3 +74,28 @@ it("keeps a quote in a reference out of the shell command", () => {
         "docker buildx imagetools inspect 'a; rm -rf / #' --format '{{json .Manifest.Digest}}'",
     );
 });
+
+it("puts images only Compose runs one step lower, and a manifest one back up", () => {
+    const at = (path: string, name: string) => ({
+        kind: "image",
+        name,
+        path,
+        line: 2,
+    });
+    const issues = imageIssues([
+        {
+            repository: {},
+            resources: [
+                at("docker-compose.yml", "postgres"),
+                at("compose.dev.yaml", "redis:7"),
+                at("docker-compose.yml", "api:1"),
+                at("k8s/api.yaml", "api:1"),
+            ],
+        },
+    ]);
+    expect(issues.map((i) => [i.title, i.severity])).toEqual([
+        ["api:1", "medium"],
+        ["postgres", "medium"],
+        ["redis:7", "low"],
+    ]);
+});

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { agentIssues } from "@services/security-scans/agent-issues";
 import type { Issue } from "@services/security-scans/cloud-issues";
+import { containerIssues } from "@services/security-scans/container-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
 import {
@@ -76,7 +77,7 @@ function ChecksSection({
 }
 
 /**
- * Base images that are not pinned to a digest, moving ones first, each with
+ * Images that are not pinned to a digest, moving ones first, each with
  * the lines that use it and how to pin it. Read from the inventory only; no
  * registry is called.
  */
@@ -89,8 +90,8 @@ export function ImageChecks({ sources }: { sources: Sources }) {
     const issues = imageIssues(sources);
     return (
         <ChecksSection
-            title="Base images"
-            why="An image not pinned to a digest can change under your build without a commit: the same Dockerfile builds something else, and a compromised tag reaches production."
+            title="Images"
+            why="An image not pinned to a digest can change without a commit: the same Dockerfile, Compose file or manifest runs something else, and a compromised tag reaches production."
             count={issues.length + " not pinned to a digest"}
             clean="All pinned to a digest"
             issues={issues}
@@ -111,6 +112,25 @@ export function AgentChecks({ sources }: { sources: Sources }) {
         <ChecksSection
             title="AI agents"
             why="Files that tell an AI agent what to run and what to trust. Anyone who can write them, or a comment the agent reads, can steer it. Kodus reads these files and never runs them."
+            count={issues.length + (issues.length === 1 ? " issue" : " issues")}
+            clean=""
+            issues={issues}
+        />
+    );
+}
+
+/**
+ * How the repository runs its containers: privileged or root containers,
+ * host mounts and namespaces, capabilities, missing limits, and builds that
+ * fetch code without checking it. Shown only when the scan found something.
+ */
+export function ContainerChecks({ sources }: { sources: Sources }) {
+    const issues = containerIssues(sources);
+    if (!issues.length) return null;
+    return (
+        <ChecksSection
+            title="Containers"
+            why="How your Dockerfiles, Compose files and Kubernetes manifests run containers. A container with too much access turns one bug in the app into control of the host. Kodus reads these files and never builds or applies them."
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}

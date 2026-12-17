@@ -141,12 +141,21 @@ export type SecurityScan = {
                 kind: string;
                 name: string;
                 path: string;
-                /** Dockerfile FROM lines. */
+                /** Dockerfile FROM and image: lines. */
                 line?: number;
                 versioning?: string;
             }[];
             /** What the repository lets its AI agents do. */
             agentRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
+            /** How the repository runs its containers. */
+            containerRisks?: {
                 rule: string;
                 severity: "critical" | "high" | "medium" | "low";
                 path: string;

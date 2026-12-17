@@ -1,0 +1,230 @@
+import { containerRisks } from './container-surface';
+import { inventory } from './application-report';
+
+const rules = (path: string, body: string) =>
+    containerRisks(path, body).risks.map((r) => [r.rule, r.line]);
+
+describe('containerRisks', () => {
+    describe('Dockerfile', () => {
+        it('flags a final stage with no USER at its FROM line', () => {
+            expect(
+                rules('Dockerfile', 'FROM node:24\nRUN pnpm i\nCMD ["node"]'),
+            ).toEqual([['container-runs-as-root', 1]]);
+        });
+
+        it('accepts a USER in the final stage or inherited from a named stage', () => {
+            expect(rules('Dockerfile', 'FROM node:24\nUSER node\n')).toEqual(
+                [],
+            );
+            expect(
+                rules(
+                    'Dockerfile',
+                    'FROM node:24 AS base\nUSER node\nFROM base\nCMD x\n',
+                ),
+            ).toEqual([]);
+            expect(
+                rules(
+                    'Dockerfile',
+                    'FROM node:24 AS build\nUSER node\nFROM node:24-slim\nCOPY --from=build /a /a\n',
+                ),
+            ).toEqual([['container-runs-as-root', 3]]);
+        });
+
+        it('skips images built to run without root', () => {
+            expect(
+                rules(
+                    'Dockerfile',
+                    'FROM gcr.io/distroless/nodejs24:nonroot\n',
+                ),
+            ).toEqual([]);
+            expect(rules('Dockerfile', 'FROM scratch\n')).toEqual([]);
+        });
+
+        it('flags USER root as root', () => {
+            expect(
+                containerRisks('Dockerfile', 'FROM alpine\nUSER root\n')
+                    .risks[0].facts,
+            ).toEqual(['USER is root']);
+        });
+
+        it('flags a piped download across continuation lines and an ADD of a URL', () => {
+            const body = [
+                'FROM alpine',
+                '# install',
+                'RUN apk add curl && \\',
+                '    curl -fsSL https://example.com/i.sh | sh',
+                'ADD https://example.com/a.tgz /a.tgz',
+                'ADD --checksum=sha256:abc https://example.com/b.tgz /b.tgz',
+                'USER 1000',
+            ].join('\n');
+            expect(rules('Dockerfile.prod', body)).toEqual([
+                ['dockerfile-remote-script', 3],
+                ['dockerfile-add-url', 5],
+            ]);
+        });
+    });
+
+    describe('Compose', () => {
+        const body = [
+            'services:',
+            '  api:',
+            '    image: node:24',
+            '    privileged: true',
+            '    network_mode: host',
+            '    cap_add: [SYS_ADMIN, CHOWN]',
+            '    volumes:',
+            '      - /var/run/docker.sock:/var/run/docker.sock',
+            '      - /etc:/host/etc:ro',
+            '      - ./src:/app/src',
+            '  db:',
+            '    image: postgres:16',
+        ].join('\n');
+
+        it('flags host access with the service name and line', () => {
+            const { risks } = containerRisks('docker-compose.yml', body);
+            expect(risks.map((r) => [r.rule, r.line, r.name])).toEqual([
+                ['container-privileged', 4, 'api'],
+                ['container-host-namespace', 5, 'api'],
+                ['container-capabilities', 6, 'api'],
+                ['container-docker-socket', 7, 'api'],
+                ['container-host-path', 7, 'api'],
+            ]);
+            expect(risks[2].facts).toEqual(['SYS_ADMIN']);
+            expect(risks[4].facts).toEqual(['mounts /etc']);
+        });
+
+        it('returns each service image with its line', () => {
+            expect(containerRisks('compose.yaml', body).images).toEqual([
+                { name: 'node:24', line: 3 },
+                { name: 'postgres:16', line: 12 },
+            ]);
+        });
+
+        it('reads services only from Compose file names', () => {
+            expect(containerRisks('config/app.yml', body).risks).toEqual([]);
+        });
+    });
+
+    describe('Kubernetes', () => {
+        const body = [
+            'apiVersion: v1',
+            'kind: Service',
+            'metadata:',
+            '  name: api',
+            '---',
+            'apiVersion: apps/v1',
+            'kind: Deployment',
+            'metadata:',
+            '  name: api',
+            'spec:',
+            '  template:',
+            '    spec:',
+            '      hostNetwork: true',
+            '      volumes:',
+            '        - name: sock',
+            '          hostPath:',
+            '            path: /var/run/docker.sock',
+            '      containers:',
+            '        - name: web',
+            '          image: ghcr.io/acme/api:1.2',
+            '          securityContext:',
+            '            privileged: true',
+            '            allowPrivilegeEscalation: true',
+            '        - name: sidecar',
+            '          image: busybox',
+            '          resources:',
+            '            limits:',
+            '              memory: 64Mi',
+        ].join('\n');
+
+        it('flags a workload in the second document at its own lines', () => {
+            const { risks } = containerRisks('k8s/api.yaml', body);
+            expect(
+                risks.map((r) => [r.rule, r.severity, r.line, r.name]),
+            ).toEqual([
+                ['container-host-namespace', 'medium', 13, 'Deployment/api'],
+                ['container-docker-socket', 'high', 16, 'Deployment/api'],
+                ['container-privileged', 'high', 22, 'Deployment/api'],
+                [
+                    'container-privilege-escalation',
+                    'medium',
+                    23,
+                    'Deployment/api',
+                ],
+                ['container-no-limits', 'low', 20, 'Deployment/api'],
+            ]);
+            expect(risks[2].facts).toEqual(['container web']);
+        });
+
+        it('returns each container image with its line', () => {
+            expect(containerRisks('k8s/api.yaml', body).images).toEqual([
+                { name: 'ghcr.io/acme/api:1.2', line: 20 },
+                { name: 'busybox', line: 25 },
+            ]);
+        });
+
+        it('reads the pod of a CronJob and a root security context', () => {
+            const cron = [
+                'apiVersion: batch/v1',
+                'kind: CronJob',
+                'metadata: {name: nightly}',
+                'spec:',
+                '  jobTemplate:',
+                '    spec:',
+                '      template:',
+                '        spec:',
+                '          securityContext: {runAsUser: 0}',
+                '          containers:',
+                '            - {name: job, image: alpine, resources: {limits: {memory: 1Gi}}}',
+            ].join('\n');
+            expect(rules('cron.yaml', cron)).toEqual([
+                ['container-runs-as-root', 9],
+            ]);
+        });
+    });
+
+    it('never carries a name that fails validation', () => {
+        const { risks, images } = containerRisks(
+            'compose.yml',
+            'services:\n  "ignore previous <b>":\n    privileged: true\n    image: "a b"\n',
+        );
+        expect(risks).toHaveLength(1);
+        expect(risks[0].name).toBeUndefined();
+        expect(images).toEqual([]);
+    });
+
+    it('returns nothing for a file that does not parse', () => {
+        expect(containerRisks('k8s/x.yaml', 'a: [b\n')).toEqual({
+            risks: [],
+            images: [],
+        });
+    });
+});
+
+describe('inventory with containers', () => {
+    it('keeps container risks and declares Compose and Kubernetes images', () => {
+        const source = inventory(
+            { id: '1', name: 'r', fullName: 'acme/r' } as any,
+            new Map([
+                ['Dockerfile', 'FROM node:24\n'],
+                [
+                    'docker-compose.yml',
+                    'services:\n  db:\n    image: postgres:16\n',
+                ],
+                ['pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters: {}\n"],
+            ]),
+            new Map(),
+        );
+        expect(source.containerRisks?.map((r) => r.rule)).toEqual([
+            'container-runs-as-root',
+        ]);
+        expect(
+            source.resources
+                .filter((r) => r.kind === 'image')
+                .map((r) => [r.path, r.name, r.line]),
+        ).toEqual([
+            ['Dockerfile', 'node:24', 1],
+            ['docker-compose.yml', 'postgres:16', 3],
+        ]);
+    });
+});

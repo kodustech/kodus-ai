@@ -45,7 +45,12 @@ function priority(path: string) {
     if (/^(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 0;
     if (/(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 1;
     if (path.endsWith('.tf')) return 2;
-    if (/(^|\/)(Dockerfile(\..*)?|Chart\.yaml)$/.test(path)) return 3;
+    if (
+        /(^|\/)(Dockerfile(\..*)?|Chart\.yaml|(docker-)?compose(\.[\w-]+)?\.ya?ml)$/.test(
+            path,
+        )
+    )
+        return 3;
     if (/(^|\/)(k8s|kubernetes|manifests|deploy|helm)\//i.test(path)) return 4;
     return path.startsWith('.github/') ? 6 : 5;
 }

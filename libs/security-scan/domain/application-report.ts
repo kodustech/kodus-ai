@@ -2,6 +2,11 @@ import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
 import type { ContractRepository } from './rabbit-contract';
 import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
+import {
+    containerRisks,
+    DOCKERFILE,
+    type ContainerRisk,
+} from './container-surface';
 
 type Component = {
     name: string;
@@ -14,7 +19,7 @@ type Declaration = {
     path: string;
     kind: string;
     name: string;
-    /** Dockerfile FROM lines, so the fix names the line to change. */
+    /** Dockerfile FROM and image: lines, so the fix names the line to change. */
     line?: number;
     versioning?: string;
 };
@@ -26,6 +31,8 @@ export type Source = {
     terraformIncomplete?: boolean;
     /** What the repository lets its AI agents do; see agent-surface.ts. */
     agentRisks?: AgentRisk[];
+    /** How the repository runs its containers; see container-surface.ts. */
+    containerRisks?: ContainerRisk[];
 };
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
@@ -109,6 +116,20 @@ export function inventory(
                 );
             }
             if (!/\.ya?ml$/.test(path)) continue;
+        } else if (
+            DOCKERFILE.test(path) ||
+            (/\.ya?ml$/.test(path) && !/(^|\/)pnpm-lock\.yaml$/.test(path))
+        ) {
+            const { risks, images } = containerRisks(path, body);
+            if (risks.length) {
+                source.containerRisks ??= [];
+                source.containerRisks.push(
+                    ...risks.slice(0, 200 - source.containerRisks.length),
+                );
+            }
+            // Dockerfile FROM lines are declared below, with their stages.
+            for (const image of images)
+                declare(path, 'image', image.name, undefined, image.line);
         }
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
             source.partial = true;

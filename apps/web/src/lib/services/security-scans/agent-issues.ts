@@ -1,13 +1,15 @@
 import type { Issue } from "./cloud-issues";
 import type { SecurityScan } from "./types";
 
-type Source = NonNullable<SecurityScan["applicationReport"]>["sources"][number];
+export type Source = NonNullable<
+    SecurityScan["applicationReport"]
+>["sources"][number];
 
 /**
  * Our words for each rule: the report carries a rule id, a place and facts
  * we wrote, never text from the repository's files.
  */
-const RULES: Record<string, { title: string; source: string; fix: string }> = {
+const RULES: RuleCopy = {
     "workflow-untrusted-input": {
         title: "AI agent runs on text anyone can write",
         source: "A comment, issue or fork can carry instructions the agent follows",
@@ -47,17 +49,28 @@ const RULES: Record<string, { title: string; source: string; fix: string }> = {
 
 const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
 
-/** One issue per rule, with each place it was found. */
-export function agentIssues(sources: Source[]): Issue[] {
+type Risk = NonNullable<Source["agentRisks"]>[number];
+export type RuleCopy = Record<
+    string,
+    { title: string; source: string; fix: string }
+>;
+
+/** One issue per rule, with each place it was found, worst first. */
+export function ruleIssues(
+    sources: Source[],
+    risks: (source: Source) => Risk[] | undefined,
+    copyByRule: RuleCopy,
+    prefix: string,
+): Issue[] {
     const byRule = new Map<string, Issue>();
     for (const source of sources)
-        for (const risk of source.agentRisks ?? []) {
-            const copy = RULES[risk.rule];
+        for (const risk of risks(source) ?? []) {
+            const copy = copyByRule[risk.rule];
             if (!copy) continue;
             let issue = byRule.get(risk.rule);
             if (!issue) {
                 issue = {
-                    key: "agent:" + risk.rule,
+                    key: prefix + ":" + risk.rule,
                     kind: "hygiene",
                     title: copy.title,
                     severity: risk.severity,
@@ -88,3 +101,7 @@ export function agentIssues(sources: Source[]): Issue[] {
             b.resources.length - a.resources.length,
     );
 }
+
+/** One issue per agent rule, with each place it was found. */
+export const agentIssues = (sources: Source[]): Issue[] =>
+    ruleIssues(sources, (s) => s.agentRisks, RULES, "agent");

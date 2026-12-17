@@ -25,9 +25,21 @@ export const digestCommand = (ref: string) =>
     ref.replace(/'/g, "") +
     "' --format '{{json .Manifest.Digest}}'";
 
+const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+// Compose files mostly run on developer machines: one step less urgent.
+const COMPOSE = /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/;
+const severity = (risk: "moving" | "tag", path: string) =>
+    COMPOSE.test(path)
+        ? risk === "moving"
+            ? "medium"
+            : "low"
+        : risk === "moving"
+          ? "high"
+          : "medium";
+
 /**
  * One issue per image reference that is not pinned to a digest, with each
- * Dockerfile line that uses it. Moving references (no tag, `latest`) first.
+ * line that uses it (Dockerfile, Compose, Kubernetes). Moving references (no tag, `latest`) first.
  */
 export function imageIssues(
     sources: { repository: { fullName?: string }; resources: Resource[] }[],
@@ -44,14 +56,14 @@ export function imageIssues(
                     key: "image:" + r.name,
                     kind: "hygiene",
                     title: r.name,
-                    severity: risk === "moving" ? "high" : "medium",
+                    severity: severity(risk, r.path),
                     source:
                         risk === "moving"
                             ? "No version: a different image on most pushes"
                             : "Version tag: the publisher can push it again",
                     fix: {
                         text:
-                            "Pin the digest in the FROM line: " +
+                            "Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): " +
                             r.name +
                             "@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change.",
                         command: digestCommand(r.name),
@@ -61,6 +73,8 @@ export function imageIssues(
                 };
                 byRef.set(r.name, issue);
             }
+            const here = severity(risk, r.path);
+            if (rank[here] < rank[issue.severity]) issue.severity = here;
             const id =
                 (sources.length > 1 && source.repository.fullName
                     ? source.repository.fullName + "/"
@@ -76,7 +90,7 @@ export function imageIssues(
         }
     return [...byRef.values()].sort(
         (a, b) =>
-            (a.severity === "high" ? 0 : 1) - (b.severity === "high" ? 0 : 1) ||
+            rank[a.severity] - rank[b.severity] ||
             b.resources.length - a.resources.length ||
             a.title.localeCompare(b.title),
     );
