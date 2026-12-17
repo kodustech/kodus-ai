@@ -333,7 +333,7 @@ export function gatewayFetch(
                         probes.set(route, probe);
                     }
                     // Track provider silence independently of the caller's
-                    // shared deadline. Each chunk renews the idle timeout.
+                    // shared deadline. Only probes and streams renew their idle timers.
                     const controller = new AbortController();
                     signal = signal
                         ? AbortSignal.any([signal, controller.signal])
@@ -383,7 +383,6 @@ export function gatewayFetch(
                     // Only recovery probes have a shorter initial lease.
                     progress(probe ? UPSTREAM_IDLE_MS : LLM_CALL_TIMEOUT_MS);
                     const started = Date.now();
-                    let lastActivity = started;
                     let reply: Response;
                     try {
                         const pending = fetch(
@@ -413,6 +412,7 @@ export function gatewayFetch(
                     // A connection refusal can fall through to a cooling
                     // alternate without ever reaching a provider.
                     if (attempt) attempt.dispatched = true;
+                    let lastActivity = Date.now();
                     // Ordinary JSON keeps the original wall-clock deadline through EOF.
                     if (probe || body.stream) progress();
                     if (reply.status === 429) {

@@ -1368,3 +1368,29 @@ it('allows a normal JSON body to finish 200s after early headers', async () => {
     await jest.advanceTimersByTimeAsync(200001);
     await result;
 });
+
+it('counts delayed headers as activity without extending the caller deadline', async () => {
+    mockProvider(200);
+    const transport = global.fetch;
+    const sent: string[] = [];
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models')) return transport(url, init);
+        sent.push(new URL(String(url)).hostname);
+        if (sent.length > 5) return transport(url, init);
+        await new Promise((resolve) => setTimeout(resolve, 80000));
+        return new Response(new ReadableStream());
+    };
+    const request = isolatedRequest();
+    for (let i = 0; i < 5; i++) {
+        const scope = new AbortController();
+        const timeout = new DOMException('deadline', 'TimeoutError');
+        const pending = expect(
+            request('', { ...payload, signal: scope.signal }),
+        ).rejects.toBe(timeout);
+        await jest.advanceTimersByTimeAsync(90000);
+        scope.abort(timeout);
+        await pending;
+    }
+    expect((await request('', payload)).status).toBe(200);
+    expect(sent).toEqual(Array(6).fill('api.silkcompute.com'));
+});
