@@ -8,6 +8,7 @@ import { Injectable, Inject } from '@nestjs/common';
 import {
     COMMENT_MANAGER_SERVICE_TOKEN,
     ICommentManagerService,
+    type StatusCommentIds,
 } from '@libs/code-review/domain/contracts/CommentManagerService.contract';
 import {
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
@@ -189,10 +190,11 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
     }
 
     /**
-     * A refused start comment costs nothing once the result is on the PR, and
-     * an error left here would make the next push read the whole PR again. The
-     * stage log and the error log keep the failure. A result that could not be
-     * posted throws before this point.
+     * A refused start comment costs nothing once the result is on the PR, or
+     * when the team turned the result comment off, and an error left here would
+     * make the next push read the whole PR again. The stage log and the error
+     * log keep the failure. A result that could not be posted throws before
+     * this point.
      */
     protected async executeStage(
         context: CodeReviewPipelineContext,
@@ -211,6 +213,17 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         });
         return this.updateContext(finished, (draft) => {
             draft.errors = draft.errors.filter((e) => !isStartCommentError(e));
+        });
+    }
+
+    /** A result posted in its own comment is the status comment the next run reuses. */
+    private withStatusComment(
+        context: CodeReviewPipelineContext,
+        posted: StatusCommentIds | undefined,
+    ): CodeReviewPipelineContext {
+        if (!posted) return context;
+        return this.updateContext(context, (draft) => {
+            draft.initialCommentData = posted;
         });
     }
 
@@ -600,34 +613,39 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         const endReviewMessage =
             context.pullRequestMessagesConfig?.endReviewMessage;
 
+        const hideNewComment =
+            context.pullRequestMessagesConfig?.globalSettings?.hideComments;
+
         if (!endReviewMessage) {
-            await this.commentManagerService.updateOverallComment(
-                organizationAndTeamData,
-                pullRequest.number,
-                repository,
-                initialCommentData?.commentId,
-                initialCommentData?.noteId,
-                platformType,
-                lineComments,
-                codeReviewConfig,
-                initialCommentData?.threadId,
-                undefined,
-                reviewFailed,
-                reviewErrorMessage,
-                reviewHasPartialErrors,
-                reviewErrorCustomMessage,
-                context.linkedRepositoriesMetadata,
-                context.reviewWarnings,
-                !!context.onlyCustomAgent,
-                undefined,
-                extraLine,
-                context.prLevelCommentResults ?? [],
-                failedPrimaryReviewers(
-                    context.lastReviewError?.agentName,
-                    context.errors,
-                ),
-            );
-            return context;
+            const posted =
+                await this.commentManagerService.updateOverallComment(
+                    organizationAndTeamData,
+                    pullRequest.number,
+                    repository,
+                    initialCommentData?.commentId,
+                    initialCommentData?.noteId,
+                    platformType,
+                    lineComments,
+                    codeReviewConfig,
+                    initialCommentData?.threadId,
+                    undefined,
+                    reviewFailed,
+                    reviewErrorMessage,
+                    reviewHasPartialErrors,
+                    reviewErrorCustomMessage,
+                    context.linkedRepositoriesMetadata,
+                    context.reviewWarnings,
+                    !!context.onlyCustomAgent,
+                    undefined,
+                    extraLine,
+                    context.prLevelCommentResults ?? [],
+                    failedPrimaryReviewers(
+                        context.lastReviewError?.agentName,
+                        context.errors,
+                    ),
+                    hideNewComment,
+                );
+            return this.withStatusComment(context, posted);
         }
 
         if (
@@ -681,33 +699,35 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 ? `${finalCommentBody}${linkedLine}`
                 : finalCommentBody;
 
-            await this.commentManagerService.updateOverallComment(
-                organizationAndTeamData,
-                pullRequest.number,
-                repository,
-                initialCommentData?.commentId,
-                initialCommentData?.noteId,
-                platformType,
-                lineComments,
-                codeReviewConfig,
-                initialCommentData?.threadId,
-                bodyWithLinked,
-                reviewFailed,
-                reviewErrorMessage,
-                reviewHasPartialErrors,
-                reviewErrorCustomMessage,
-                context.linkedRepositoriesMetadata,
-                context.reviewWarnings,
-                !!context.onlyCustomAgent,
-                undefined,
-                extraLine,
-                context.prLevelCommentResults ?? [],
-                failedPrimaryReviewers(
-                    context.lastReviewError?.agentName,
-                    context.errors,
-                ),
-            );
-            return context;
+            const posted =
+                await this.commentManagerService.updateOverallComment(
+                    organizationAndTeamData,
+                    pullRequest.number,
+                    repository,
+                    initialCommentData?.commentId,
+                    initialCommentData?.noteId,
+                    platformType,
+                    lineComments,
+                    codeReviewConfig,
+                    initialCommentData?.threadId,
+                    bodyWithLinked,
+                    reviewFailed,
+                    reviewErrorMessage,
+                    reviewHasPartialErrors,
+                    reviewErrorCustomMessage,
+                    context.linkedRepositoriesMetadata,
+                    context.reviewWarnings,
+                    !!context.onlyCustomAgent,
+                    undefined,
+                    extraLine,
+                    context.prLevelCommentResults ?? [],
+                    failedPrimaryReviewers(
+                        context.lastReviewError?.agentName,
+                        context.errors,
+                    ),
+                    hideNewComment,
+                );
+            return this.withStatusComment(context, posted);
         }
 
         if (

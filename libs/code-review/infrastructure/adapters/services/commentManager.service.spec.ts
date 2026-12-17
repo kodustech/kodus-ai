@@ -960,26 +960,34 @@ describe('CommentManagerService GitLab status note reuse (#1721)', () => {
 describe('CommentManagerService.updateOverallComment — no start comment', () => {
     const createIssueComment = jest.fn();
     const updateIssueComment = jest.fn();
+    const minimizeComment = jest.fn();
     const service = new CommentManagerService(
         {} as any,
         {} as any,
         {} as any,
         {} as any,
-        { createIssueComment, updateIssueComment } as any,
+        { createIssueComment, updateIssueComment, minimizeComment } as any,
         {} as any,
     );
-    const finish = (commentId?: number, threadId?: number) =>
+    const finish = (
+        commentId?: number,
+        threadId?: number,
+        platformType = PlatformType.GITHUB,
+        hideNewComment?: boolean,
+    ) =>
         service.updateOverallComment(
             { organizationId: 'org', teamId: 'team' } as any,
             13,
             { id: 'repo-1', name: 'repo' },
             commentId,
             undefined,
-            PlatformType.GITHUB,
+            platformType,
             [],
             { languageResultPrompt: LanguageValue.ENGLISH } as any,
             threadId,
             'Review done',
+            ...(Array(11).fill(undefined) as []),
+            hideNewComment,
         );
     const request = {
         organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
@@ -991,6 +999,61 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
     beforeEach(() => {
         createIssueComment.mockReset();
         updateIssueComment.mockReset();
+        minimizeComment.mockReset();
+    });
+
+    it.each([
+        [
+            PlatformType.GITHUB,
+            { id: 1 },
+            { commentId: 1, noteId: null, threadId: null },
+        ],
+        [
+            PlatformType.GITLAB,
+            { id: 2 },
+            { commentId: 2, noteId: 2, threadId: null },
+        ],
+        [
+            PlatformType.AZURE_REPOS,
+            { id: 3, threadId: 4 },
+            { commentId: 3, noteId: null, threadId: 4 },
+        ],
+    ])(
+        'returns where the new comment is on %s',
+        async (platform, comment, ids) => {
+            createIssueComment.mockResolvedValue(comment);
+
+            expect(await finish(undefined, undefined, platform)).toEqual(ids);
+        },
+    );
+
+    it('hides the new comment only when the setting and the host do', async () => {
+        createIssueComment.mockResolvedValue({ id: 1, node_id: 'n1' });
+
+        await finish(undefined, undefined, PlatformType.GITHUB, false);
+        await finish(undefined, undefined, PlatformType.GITLAB, true);
+        expect(minimizeComment).not.toHaveBeenCalled();
+
+        await finish(undefined, undefined, PlatformType.GITHUB, true);
+        expect(minimizeComment.mock.calls).toEqual([
+            [
+                {
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
+                    },
+                    commentId: 'n1',
+                    reason: 'OUTDATED',
+                },
+                undefined,
+            ],
+        ]);
+
+        // The result is on the PR: failing to hide it is not a failure.
+        minimizeComment.mockRejectedValue(new Error('refused'));
+        expect(
+            await finish(undefined, undefined, PlatformType.GITHUB, true),
+        ).toEqual({ commentId: 1, noteId: null, threadId: null });
     });
 
     it('posts the result in a new comment', async () => {
@@ -1028,7 +1091,7 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
         [7, undefined],
         [undefined, 9],
     ])('edits the start comment when there is one', async (id, threadId) => {
-        await finish(id, threadId);
+        expect(await finish(id, threadId)).toBeUndefined();
 
         expect(updateIssueComment.mock.calls).toEqual([
             [

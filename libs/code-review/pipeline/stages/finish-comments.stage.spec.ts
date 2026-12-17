@@ -178,6 +178,51 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         },
     );
 
+    it('keeps where the new result comment is, for the next run to reuse', async () => {
+        const { stage, commentManagerService } = makeStage();
+        const ids = { commentId: 9, noteId: 9, threadId: null };
+        commentManagerService.updateOverallComment.mockResolvedValue(ids);
+
+        const result = await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                errors: [startCommentError],
+                pullRequestMessagesConfig: {
+                    endReviewMessage: endMessage,
+                    globalSettings: { hideComments: true },
+                },
+            }),
+        );
+
+        expect(result.initialCommentData).toEqual(ids);
+        const args = commentManagerService.updateOverallComment.mock.calls[0];
+        expect(args[args.length - 1]).toBe(true);
+    });
+
+    // The team asked for no result comment, so none is missing: the findings
+    // are on the PR and the next push must stay incremental.
+    it.each([PullRequestMessageStatus.OFF, PullRequestMessageStatus.INACTIVE])(
+        'drops the start comment error when the end message is %s',
+        async (status) => {
+            const { stage, commentManagerService } = makeStage();
+
+            const result = await (stage as any).executeStage(
+                baseContext({
+                    initialCommentData: undefined,
+                    errors: [startCommentError],
+                    pullRequestMessagesConfig: {
+                        endReviewMessage: { ...endMessage, status },
+                    },
+                }),
+            );
+
+            expect(
+                commentManagerService.updateOverallComment,
+            ).not.toHaveBeenCalled();
+            expect(result.errors).toEqual([]);
+        },
+    );
+
     it('keeps every other error when it drops the one of the start comment', async () => {
         const { stage } = makeStage();
         const other = {

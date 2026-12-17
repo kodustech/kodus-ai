@@ -26,6 +26,12 @@ export interface ApprovalReasonOptions {
     };
 }
 
+export interface StatusCommentIds {
+    commentId: number;
+    noteId: number;
+    threadId?: number;
+}
+
 export interface ICommentManagerService {
     postApprovalReason(
         organizationAndTeamData: OrganizationAndTeamData,
@@ -45,7 +51,7 @@ export interface ICommentManagerService {
         codeReviewConfig?: CodeReviewConfig,
         pullRequestMessages?: IPullRequestMessages,
         previousGitlabNote?: { commentId: number; noteId: number },
-    ): Promise<{ commentId: number; noteId: number; threadId?: number }>;
+    ): Promise<StatusCommentIds>;
 
     processEndReviewMessageTemplate(
         template: string,
@@ -102,7 +108,8 @@ export interface ICommentManagerService {
          * shares its quota failure.
          */
         reviewErrorAgentName?: string | readonly string[],
-    ): Promise<void>;
+        hideNewComment?: boolean,
+    ): Promise<StatusCommentIds | undefined>;
 
     updateSummarizationInPR(
         organizationAndTeamData: OrganizationAndTeamData,
