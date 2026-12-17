@@ -79,8 +79,10 @@ describe('OpenBao as shipped: a stolen hub credential reads org secrets through 
 
 describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrator of the secrets while held (keep it offline, rotate it after use)', () => {
     const OPS_ADMIN = 'kodus-runtime-ops-admin';
-    const ROTATED_ROLES = ['kodus-runtime-api', 'kodus-runtime-hub', OPS_ADMIN];
-    const APPLIED_POLICIES = ['kodus-runtime-api', 'kodus-runtime-hub', CLAIM_ORG_POLICY, CLAIM_ENVIRONMENT_POLICY];
+    // Deep Scan signs cloud connections' assertions with its own transit mount and AppRole.
+    const DEEP_SCAN = 'kodus-deep-scan';
+    const ROTATED_ROLES = ['kodus-runtime-api', 'kodus-runtime-hub', DEEP_SCAN, OPS_ADMIN];
+    const APPLIED_POLICIES = ['kodus-runtime-api', 'kodus-runtime-hub', DEEP_SCAN, CLAIM_ORG_POLICY, CLAIM_ENVIRONMENT_POLICY];
 
     it('the self-initialization creates the ops-admin AppRole from files the installer writes in the server directory, and loads its policy', () => {
         expect(data(requestTo(`sys/policies/acl/${OPS_ADMIN}`)).policy).toEqual({ eval_source: 'file', eval_type: 'string', path: `/openbao/policies/${OPS_ADMIN}.hcl` });
@@ -96,7 +98,7 @@ describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrat
 
     it('is the only administrative AppRole a new store gets', () => {
         const roles = requests.map((r) => String(r.body.attributes.path)).filter((p) => /^auth\/approle\/role\/[^/]+$/.test(p)).sort();
-        expect(roles).toEqual(['auth/approle/role/kodus-runtime-api', 'auth/approle/role/kodus-runtime-hub', `auth/approle/role/${OPS_ADMIN}`]);
+        expect(roles).toEqual([`auth/approle/role/${DEEP_SCAN}`, 'auth/approle/role/kodus-runtime-api', 'auth/approle/role/kodus-runtime-hub', `auth/approle/role/${OPS_ADMIN}`]);
         expect(readdirSync(POLICIES).filter((f) => f.endsWith('.hcl')).sort()).toEqual([...APPLIED_POLICIES, OPS_ADMIN].map((n) => `${n}.hcl`).sort());
     });
 
@@ -106,7 +108,7 @@ describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrat
             expect(p.path).not.toMatch(/^(runtime-kv|identity|sys\/(seal|unseal|audit|raw|rotate|generate-root|init|storage|leases))/);
             if (p.capabilities.includes('sudo')) expect(p.path).toBe('sys/auth/approle');
             const allowed =
-                (p.path === 'sys/mounts/runtime-kv' && p.capabilities.sort().join() === 'create,update') ||
+                (['sys/mounts/runtime-kv', 'sys/mounts/deep-scan-transit'].includes(p.path) && p.capabilities.sort().join() === 'create,update') ||
                 (p.path === 'sys/auth/approle' && p.capabilities.sort().join() === 'create,sudo,update') ||
                 APPLIED_POLICIES.some((n) => p.path === `sys/policies/acl/${n}`) ||
                 p.path === 'sys/policies/acl' ||
@@ -114,7 +116,7 @@ describe('OpenBao as shipped: one break-glass AppRole, ops-admin, an administrat
                 p.path === 'auth/token/roles/runtime-claim' ||
                 p.path === 'auth/token/revoke-accessor' ||
                 p.path === 'auth/token/revoke-self' ||
-                ['kodus-runtime-api', 'kodus-runtime-hub'].some((r) => p.path === `auth/approle/role/${r}` || p.path === `auth/approle/role/${r}/role-id`) ||
+                ['kodus-runtime-api', 'kodus-runtime-hub', DEEP_SCAN].some((r) => p.path === `auth/approle/role/${r}` || p.path === `auth/approle/role/${r}/role-id`) ||
                 ROTATED_ROLES.some((r) => [`auth/approle/role/${r}/custom-secret-id`, `auth/approle/role/${r}/secret-id`, `auth/approle/role/${r}/secret-id-accessor/*`].includes(p.path)) ||
                 (['auth/approle/role/kodus-runtime-injector', 'sys/policies/acl/kodus-runtime-injector'].includes(p.path) && p.capabilities.join() === 'delete');
             expect({ path: p.path, allowed }).toEqual({ path: p.path, allowed: true });
