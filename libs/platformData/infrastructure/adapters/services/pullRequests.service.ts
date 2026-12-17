@@ -1363,7 +1363,11 @@ export class PullRequestsService implements IPullRequestsService {
                         ? existingPR?.closedAt || incoming.closedAt || ''
                         : laterDate(
                               existingPR?.closedAt,
-                              this.ownCloseDate(pullRequest),
+                              // A GitLab label on a merged MR carries the
+                              // merge only as its state: its date then
+                              // stands for the merge's.
+                              this.ownCloseDate(pullRequest) ||
+                                  (incoming.merged ? incoming.closedAt : ''),
                           ) ||
                           incoming.closedAt ||
                           '',

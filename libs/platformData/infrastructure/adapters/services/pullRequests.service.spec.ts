@@ -537,6 +537,28 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         });
     });
 
+    it('takes the date of a GitLab label on a merged MR over an older close', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'merged',
+                action: 'update',
+                updated_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
     it('takes the date of a GitLab close after an earlier one', async () => {
         const written = await saveOver(
             {
