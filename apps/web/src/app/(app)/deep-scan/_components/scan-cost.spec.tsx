@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import type { SecurityScan } from "@services/security-scans/types";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { estimateCost, fileEstimate, ScanCost } from "./scan-cost";
 
@@ -50,11 +50,20 @@ it("uses only the five latest matching completed scans", () => {
         />,
     );
     expect(screen.getByText("$4.00")).toBeTruthy();
-    expect(screen.getByText("Above limit of $2.00")).toBeTruthy();
+    expect(
+        screen.getByText("Above limit of $2.00").closest("details"),
+    ).toBeNull();
+    const summary = screen.getByText("Estimate details");
+    const details = summary.closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("300 tokens");
+    fireEvent.click(summary);
+    expect(details?.open).toBe(true);
 });
 it("distinguishes an unknown token rate from a free run and missing history", () => {
     const { rerender } = render(<ScanCost history={[scan(0)]} scope={scope} />);
     expect(screen.getByText("300 tokens")).toBeTruthy();
+    expect(screen.queryByText("No spend limit")).toBeNull();
     expect(screen.getByText(/USD price unavailable/)).toBeTruthy();
     rerender(<ScanCost history={[]} scope={scope} />);
     expect(screen.getByText("Estimate unavailable")).toBeTruthy();

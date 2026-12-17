@@ -56,11 +56,7 @@ import { IncludeLinkedRepositories } from "../../../deep-scan/_components/includ
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { ScanCost } from "../../../deep-scan/_components/scan-cost";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
-import {
-    formatTokenCount,
-    isNoKnownPriceMessage,
-    parseScanLimit,
-} from "./format";
+import { isNoKnownPriceMessage, parseScanLimit } from "./format";
 
 type LimitBy = "usd" | "tokens";
 
@@ -260,7 +256,7 @@ const RunSecurityScanDialog = ({
                     <DialogTitle className="flex items-center gap-2">
                         Run deep scan <Badge>Alpha</Badge>
                     </DialogTitle>
-                    <DialogDescription>
+                    <DialogDescription className="sr-only">
                         Selected analyses share one AI model and spending limit.
                     </DialogDescription>
                 </DialogHeader>
@@ -319,11 +315,12 @@ const RunSecurityScanDialog = ({
                         />
                     )}
 
-                    {choice.code && (
-                        <>
+                    <div
+                        className={`grid items-start gap-4 sm:grid-cols-2 [&>*]:min-w-0 ${choice.code ? "md:grid-cols-3" : ""}`}>
+                        {choice.code && (
                             <FormControl.Root>
                                 <FormControl.Label htmlFor="security-scan-mode">
-                                    What to read
+                                    Code scope
                                 </FormControl.Label>
                                 <FormControl.Input>
                                     <Select
@@ -339,24 +336,16 @@ const RunSecurityScanDialog = ({
                                         </SelectTrigger>
                                         <SelectContent>
                                             <SelectItem value="incremental">
-                                                Only what changed or was never
-                                                read
+                                                Changed or unscanned
                                             </SelectItem>
                                             <SelectItem value="full">
-                                                The whole repository again
+                                                Entire repository
                                             </SelectItem>
                                         </SelectContent>
                                     </Select>
                                 </FormControl.Input>
-                                <FormControl.Helper>
-                                    {mode === "incremental"
-                                        ? "A file is read again when it, or a file its last reading leaned on, changed."
-                                        : "Use it after switching to a stronger model, or to start over."}
-                                </FormControl.Helper>
                             </FormControl.Root>
-                        </>
-                    )}
-                    <div className="grid items-start gap-4 sm:grid-cols-2 [&>*]:min-w-0">
+                        )}
                         <FormControl.Root>
                             <FormControl.Label htmlFor="security-scan-model">
                                 Model
@@ -389,91 +378,63 @@ const RunSecurityScanDialog = ({
                                     </SelectContent>
                                 </Select>
                             </FormControl.Input>
-                            <FormControl.Helper>
-                                Applies to this run only.
-                            </FormControl.Helper>
                         </FormControl.Root>
-
-                        {limitBy === "usd" ? (
-                            <FormControl.Root>
-                                <FormControl.Label htmlFor="security-scan-max-usd">
-                                    Spend limit (USD, optional)
-                                </FormControl.Label>
+                        <FormControl.Root>
+                            <FormControl.Label
+                                htmlFor={`security-scan-max-${limitBy}`}>
+                                Usage limit
+                            </FormControl.Label>
+                            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
                                 <FormControl.Input>
                                     <Input
-                                        id="security-scan-max-usd"
+                                        id={`security-scan-max-${limitBy}`}
                                         size="md"
                                         type="text"
-                                        inputMode="decimal"
-                                        min={1}
-                                        step="any"
-                                        placeholder="No limit"
-                                        value={maxUsd}
-                                        disabled={submitting}
-                                        error={limitError}
-                                        leftIcon={
-                                            <span className="text-text-secondary text-sm">
-                                                $
-                                            </span>
+                                        inputMode={
+                                            limitBy === "usd"
+                                                ? "decimal"
+                                                : "numeric"
                                         }
-                                        onChange={(ev) =>
-                                            setMaxUsd(ev.target.value)
-                                        }
-                                    />
-                                </FormControl.Input>
-                                {limitError ? (
-                                    <FormControl.Error>
-                                        {limitError}
-                                    </FormControl.Error>
-                                ) : (
-                                    <FormControl.Helper>
-                                        Leave blank for no cap.
-                                    </FormControl.Helper>
-                                )}
-                                <LimitToggle
-                                    label="Limit by tokens instead"
-                                    onClick={() => setLimitBy("tokens")}
-                                />
-                            </FormControl.Root>
-                        ) : (
-                            <FormControl.Root>
-                                <FormControl.Label htmlFor="security-scan-max-tokens">
-                                    Token limit (optional)
-                                </FormControl.Label>
-                                <FormControl.Input>
-                                    <Input
-                                        id="security-scan-max-tokens"
-                                        size="md"
-                                        type="text"
-                                        inputMode="numeric"
-                                        min={1}
-                                        step={1}
                                         placeholder="No limit"
-                                        value={maxTokens}
+                                        value={
+                                            limitBy === "usd"
+                                                ? maxUsd
+                                                : maxTokens
+                                        }
                                         disabled={submitting}
                                         error={limitError}
                                         onChange={(ev) =>
-                                            setMaxTokens(ev.target.value)
+                                            (limitBy === "usd"
+                                                ? setMaxUsd
+                                                : setMaxTokens)(ev.target.value)
                                         }
                                     />
                                 </FormControl.Input>
-                                {limitError ? (
-                                    <FormControl.Error>
-                                        {limitError}
-                                    </FormControl.Error>
-                                ) : (
-                                    <FormControl.Helper>
-                                        {limit
-                                            ? `${formatTokenCount(limitValue ?? 0)} input and output tokens.`
-                                            : "Leave blank for no cap."}
-                                    </FormControl.Helper>
-                                )}
-                                <LimitToggle
-                                    label="Limit by USD instead"
-                                    onClick={() => setLimitBy("usd")}
-                                />
-                            </FormControl.Root>
-                        )}
+                                <Select
+                                    value={limitBy}
+                                    disabled={submitting}
+                                    onValueChange={(v) =>
+                                        setLimitBy(v as LimitBy)
+                                    }>
+                                    <SelectTrigger
+                                        aria-label="Limit unit"
+                                        size="md">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="usd">USD</SelectItem>
+                                        <SelectItem value="tokens">
+                                            Tokens
+                                        </SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            {limitError && (
+                                <FormControl.Error>
+                                    {limitError}
+                                </FormControl.Error>
+                            )}
+                        </FormControl.Root>
                     </div>
                     <BusinessPolicies
                         value={policies}
@@ -519,9 +480,6 @@ const RunSecurityScanDialog = ({
                     }
                 />
                 <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center px-6 py-3">
-                    <span className="text-text-secondary mr-auto text-xs">
-                        {choice.analyses.length} selected
-                    </span>
                     <Button size="md" variant="cancel" onClick={onClose}>
                         Cancel
                     </Button>
@@ -540,18 +498,3 @@ const RunSecurityScanDialog = ({
         </Dialog>
     );
 };
-
-const LimitToggle = ({
-    label,
-    onClick,
-}: {
-    label: string;
-    onClick: () => void;
-}) => (
-    <button
-        type="button"
-        onClick={onClick}
-        className="text-primary-light mt-2 w-fit text-xs underline-offset-2 hover:underline">
-        {label}
-    </button>
-);

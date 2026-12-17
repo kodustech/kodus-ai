@@ -191,41 +191,42 @@ export function ScanCost({
                           : "Billed by your provider"}
                 </span>
             </div>
-            {spread && spread !== typical && (
-                <div className="text-text-secondary flex flex-wrap items-center justify-between gap-x-2">
-                    <span>Estimated range</span>
-                    <span className="tabular-nums">{spread}</span>
+            {cap && mayExceed && (
+                <div className="text-warning text-right">
+                    {(above ? "Above limit of " : "May exceed limit of ") +
+                        (cap.unit === "usd"
+                            ? dollars(cap.value)
+                            : formatTokenCount(cap.value) + " tokens")}
                 </div>
             )}
-            <div className="text-text-secondary mt-1 flex flex-wrap justify-between gap-x-2 gap-y-1">
-                <span>
-                    {estimate
-                        ? [
-                              price
-                                  ? formatTokenCount(estimate.tokens) +
-                                    " tokens"
-                                  : "USD price unavailable",
-                              basis,
-                          ].join(" · ")
-                        : scope
-                          ? loading
-                              ? "Checking repository metadata"
-                              : "Estimate unavailable"
-                          : "Input and output tokens"}
-                </span>
-                <span className={mayExceed ? "text-warning" : undefined}>
-                    {cap
-                        ? (above
-                              ? "Above limit of "
-                              : mayExceed
-                                ? "May exceed limit of "
-                                : "Limit ") +
-                          (cap.unit === "usd"
-                              ? dollars(cap.value)
-                              : formatTokenCount(cap.value) + " tokens")
-                        : "No spend limit"}
-                </span>
-            </div>
+            {estimate ? (
+                <details className="text-text-secondary mt-1">
+                    <summary className="w-fit cursor-pointer">
+                        Estimate details
+                    </summary>
+                    {spread && spread !== typical && (
+                        <div className="flex flex-wrap justify-between gap-x-2">
+                            <span>Estimated range</span>
+                            <span className="tabular-nums">{spread}</span>
+                        </div>
+                    )}
+                    <div>
+                        {[
+                            price
+                                ? formatTokenCount(estimate.tokens) + " tokens"
+                                : "USD price unavailable",
+                            basis,
+                        ].join(" · ")}
+                    </div>
+                </details>
+            ) : (
+                scope &&
+                !loading && (
+                    <div className="text-text-secondary">
+                        Estimate unavailable
+                    </div>
+                )
+            )}
         </div>
     );
 }
