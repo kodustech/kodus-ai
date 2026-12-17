@@ -98,22 +98,7 @@ function hostFactsOf(params: CommentWebhook): HostFacts | undefined {
         case PlatformType.BITBUCKET:
             return payload.isDataCenterEvent
                 ? bitbucketDataCenterFacts(payload)
-                : {
-                      commentId: payload.comment?.id,
-                      commentUrl: payload.comment?.links?.html?.href,
-                      pullRequestUrl: payload.pullrequest?.links?.html?.href,
-                      requester: {
-                          login:
-                              payload.comment?.user?.nickname ??
-                              payload.actor?.nickname,
-                          name:
-                              payload.comment?.user?.display_name ??
-                              payload.actor?.display_name,
-                          id:
-                              payload.comment?.user?.uuid ??
-                              payload.actor?.uuid,
-                      },
-                  };
+                : bitbucketCloudFacts(payload);
         case PlatformType.AZURE_REPOS:
             return azureFacts(payload);
         case PlatformType.FORGEJO: {
@@ -138,6 +123,22 @@ function hostFactsOf(params: CommentWebhook): HostFacts | undefined {
 }
 
 /** Data Center sends no comment link: the PR page opens one by its id. */
+// A Bitbucket Cloud user may have no nickname: then its display name, as
+// commenter-access names the sender, or its account id.
+function bitbucketCloudFacts(payload: any): HostFacts {
+    const user = payload.comment?.user ?? payload.actor;
+    return {
+        commentId: payload.comment?.id,
+        commentUrl: payload.comment?.links?.html?.href,
+        pullRequestUrl: payload.pullrequest?.links?.html?.href,
+        requester: {
+            login: user?.nickname || user?.display_name || user?.account_id,
+            name: user?.display_name,
+            id: user?.uuid ?? user?.account_id,
+        },
+    };
+}
+
 function bitbucketDataCenterFacts(payload: any): HostFacts {
     const pullRequestUrl = webUrlOf(
         payload.pullrequest?.links?.self?.[0]?.href,

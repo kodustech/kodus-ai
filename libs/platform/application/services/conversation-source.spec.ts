@@ -158,6 +158,33 @@ describe('conversationSourceOf', () => {
         });
     });
 
+    it('Bitbucket Cloud: names a user with no nickname by display name, else account id', () => {
+        const sourceFor = (user: Record<string, unknown>) =>
+            conversationSourceOf(
+                {
+                    platformType: PlatformType.BITBUCKET,
+                    payload: {
+                        isDataCenterEvent: false,
+                        comment: { id: 88, user },
+                        pullrequest: { id: 7 },
+                    },
+                },
+                { repository, pullRequestNumber: 7 },
+            )?.requestedBy;
+
+        expect(
+            sourceFor({
+                display_name: 'Dev Person',
+                account_id: '5b10a2844c20165700ede21g',
+                uuid: '{0f0f}',
+            }),
+        ).toEqual({ login: 'Dev Person', name: 'Dev Person', id: '0f0f' });
+        expect(sourceFor({ account_id: '5b10a2844c20165700ede21g' })).toEqual({
+            login: '5b10a2844c20165700ede21g',
+            id: '5b10a2844c20165700ede21g',
+        });
+    });
+
     it('Bitbucket Data Center: builds the comment link from the PR link', () => {
         expect(
             conversationSourceOf(
@@ -383,6 +410,50 @@ describe('conversationSourceOf', () => {
                 { repository, pullRequestNumber: 0 },
             ),
         ).toBeUndefined();
+    });
+
+    it('carries nothing from the payload but the fields it names', () => {
+        const CANARY = 'canary-0f9e8d7c6b5a';
+        const source = conversationSourceOf(
+            {
+                platformType: PlatformType.GITHUB,
+                payload: {
+                    action: 'created',
+                    installation: { id: 1, access_tokens_url: CANARY },
+                    comment: {
+                        id: 99,
+                        body: `@kody remember ${CANARY}`,
+                        html_url:
+                            'https://github.com/acme/ledger/pull/7#discussion_r99',
+                        user: { login: 'dev', id: 1, email: CANARY },
+                        diff_hunk: CANARY,
+                    },
+                    pull_request: {
+                        number: 7,
+                        html_url: 'https://github.com/acme/ledger/pull/7',
+                        body: CANARY,
+                        head: { ref: CANARY },
+                    },
+                    sender: { login: CANARY },
+                },
+            },
+            { repository, pullRequestNumber: 7 },
+        );
+
+        expect(source).toEqual({
+            platformType: PlatformType.GITHUB,
+            repository: { id: '42', name: 'acme/ledger' },
+            pullRequest: {
+                number: 7,
+                url: 'https://github.com/acme/ledger/pull/7',
+            },
+            comment: {
+                id: '99',
+                url: 'https://github.com/acme/ledger/pull/7#discussion_r99',
+            },
+            requestedBy: { login: 'dev', id: '1' },
+        });
+        expect(JSON.stringify(source)).not.toContain(CANARY);
     });
 
     it('is undefined on a platform that is not a code host, and never throws', () => {
