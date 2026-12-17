@@ -1,3 +1,4 @@
+import { BYOKProvider } from '../../model-providers';
 import { runWithBYOKLimiter } from '../../byok-limiter';
 import { kodusAttempt } from './route-error';
 import { z } from 'zod';
@@ -1252,8 +1253,8 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
-    it.each(['generation', 'window'])(
-        'shares the wall deadline during fallback %s',
+    it.each(['generation', 'window', 'slow refusal'])(
+        'shares active and wall deadlines during fallback after %s',
         async (phase) => {
             delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
             process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
@@ -1265,6 +1266,13 @@ describe('explicit gateway deadlines', () => {
             global.fetch = async (url, init) => {
                 if (String(url).endsWith('/models')) return provider(url, init);
                 hosts.push(new URL(String(url)).hostname);
+                if (
+                    phase === 'slow refusal' &&
+                    String(url).includes('silkcompute')
+                ) {
+                    await new Promise((resolve) => setTimeout(resolve, 50000));
+                    return new Response(null, { status: 402 });
+                }
                 if (String(url).includes('silkcompute') || phase === 'window')
                     return new Response(null, {
                         status: 429,
@@ -1281,11 +1289,11 @@ describe('explicit gateway deadlines', () => {
             };
             const result = LLM.run({
                 byokConfig: {
-                    provider: 'kodus',
+                    provider: BYOKProvider.KODUS,
                     model: offer.id,
                     apiKey: '',
                     fallback: {
-                        provider: 'kodus',
+                        provider: BYOKProvider.KODUS,
                         model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
                         apiKey: '',
                     },
@@ -1294,7 +1302,8 @@ describe('explicit gateway deadlines', () => {
                 runName: 'gateway-fallback-wall',
                 timeoutMs: 60000,
             }).catch((error) => error.name);
-            await jest.advanceTimersByTimeAsync(239999);
+            const limit = phase === 'slow refusal' ? 60000 : 240000;
+            await jest.advanceTimersByTimeAsync(limit - 1);
             expect(hosts.at(-1)).toBe('fireworks.invalid');
             expect(
                 await Promise.race([result, Promise.resolve('pending')]),

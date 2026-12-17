@@ -30,6 +30,7 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { timeoutSignal } from '@libs/llm/llm-call';
 import { enabledOffering } from '@libs/llm/providers/kodus/routes';
 import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
@@ -228,37 +229,37 @@ export class LLM {
         // never veto failover — a primary failure re-issues cleanly on the fallback.
         const { schema, ...rest } = req;
         const baseParams = toExecutorParams(rest);
-        // A fallback can use the remaining wall time, but cannot restart
-        // the entire gateway deadline after the primary exhausted its waits.
-        if (
-            slot?.fallback &&
-            slot.provider === 'kodus' &&
-            enabledOffering(slot.model) &&
-            req.timeoutMs != null
-        ) {
-            const wall = timeoutSignal(
-                req.timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS,
+        const execute = () =>
+            runWithModelFailover(
+                attempts,
+                (attemptSlot) => {
+                    const params: BaseReviewCallParams = {
+                        ...baseParams,
+                        byokConfig: attemptSlot,
+                    };
+                    return schema
+                        ? runStructuredReviewCall({ ...params, schema })
+                        : runTextReviewCall(params);
+                },
+                failoverOpts,
             );
-            baseParams.signal = req.signal
-                ? AbortSignal.any([req.signal, wall])
-                : wall;
-        }
-        const result = runWithModelFailover(
-            attempts,
-            (attemptSlot) => {
-                const params: BaseReviewCallParams = {
-                    ...baseParams,
-                    byokConfig: attemptSlot,
-                };
-                return schema
-                    ? runStructuredReviewCall({ ...params, schema })
-                    : runTextReviewCall(params);
-            },
-            failoverOpts,
-        );
-        const shared = baseParams.signal;
-        if (!shared || shared === req.signal) return result;
-        return result.catch((error) => {
+        if (
+            !slot?.fallback ||
+            slot.provider !== 'kodus' ||
+            !enabledOffering(slot.model) ||
+            req.timeoutMs == null
+        )
+            return execute();
+
+        // Both attempts draw from one active budget and one wall deadline.
+        const clock = new RateLimitPausedClock();
+        const shared = AbortSignal.any([
+            clock.timeoutSignal(req.timeoutMs),
+            timeoutSignal(req.timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS),
+            ...(req.signal ? [req.signal] : []),
+        ]);
+        baseParams.signal = shared;
+        return clock.run(execute).catch((error) => {
             // Retry delays reject with AbortError even for a timed-out
             // signal. Preserve the caller's cancellation if it won the race.
             if (shared.aborted && error?.name === 'AbortError')
