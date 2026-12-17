@@ -113,25 +113,31 @@ describe('token-usage migration (integration)', () => {
             { name: 'attributes.organizationId_1_createdAt_-1' },
         );
 
+        await c.createIndex(
+            { 'attributes.organizationId': 1, 'timestamp': 1 },
+            { name: 'tu_cover_byok_v5' },
+        );
         await ensureTokenUsageIndexes(db);
         await ensureTokenUsageIndexes(db); // idempotent — no throw
 
         const names = (await c.indexes()).map((i) => i.name);
-        expect(names).toContain('tu_cover_byok');
-        expect(names).toContain('tu_cover_sys');
+        expect(names).not.toContain('tu_cover_byok_v5');
+        expect(names).toContain('tu_cover_byok_v6');
+        expect(names).toContain('tu_cover_sys_v4');
         expect(names).not.toContain('attributes.organizationId_1_createdAt_-1');
 
         const byok = (await c.indexes()).find(
-            (i) => i.name === 'tu_cover_byok',
+            (i) => i.name === 'tu_cover_byok_v6',
         );
+        expect(byok?.key._id).toBe(1);
         expect(byok?.partialFilterExpression).toEqual({
             'attributes.tu.isByok': true,
         });
 
         await dropTokenUsageIndexes(db);
         const after = (await c.indexes()).map((i) => i.name);
-        expect(after).not.toContain('tu_cover_byok');
-        expect(after).not.toContain('tu_cover_sys');
+        expect(after).not.toContain('tu_cover_byok_v6');
+        expect(after).not.toContain('tu_cover_sys_v4');
     });
 
     it('backfills tu identical to deriveTu, skips usage-less spans, idempotent', async () => {

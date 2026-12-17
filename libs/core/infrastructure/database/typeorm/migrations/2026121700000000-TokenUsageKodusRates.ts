@@ -6,7 +6,7 @@ import {
 import { ensureTokenUsageIndexes } from '../../mongo/token-usage/ensure-indexes';
 
 /** Keep the spend and Costs reads covered when grouping by serving quote. */
-export class TokenUsageKodusRates2026121500000000 implements MigrationInterface {
+export class TokenUsageKodusRates2026121700000000 implements MigrationInterface {
     transaction = false;
 
     async up(): Promise<void> {

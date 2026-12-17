@@ -154,6 +154,7 @@ let available = false;
                     explained.stages?.[0]?.$cursor?.executionStats;
                 expect(stats.totalDocsExamined).toBe(0);
                 expect(stats.totalKeysExamined).toBeGreaterThan(0);
+                expect(JSON.stringify(explained)).toContain('tu_cover_byok_v6');
             },
         );
 
