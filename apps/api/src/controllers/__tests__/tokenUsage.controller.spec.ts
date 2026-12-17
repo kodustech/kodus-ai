@@ -33,12 +33,10 @@ it.each(['true', 'false'] as const)(
             end: new Date('2026-10-31T23:59:59.999Z'),
             timezone: 'UTC',
             byok: byok === 'true',
-            ...(byok === 'true' && { gatewayIds: ['org-key'] }),
+            gatewayIds: ['org-key'],
         };
         expect(getLegacyRoutes.mock.calls).toEqual(
-            byok === 'true'
-                ? Array(3).fill([{ organizationId: 'org', teamId: '' }])
-                : [],
+            Array(3).fill([{ organizationId: 'org', teamId: '' }]),
         );
         expect(getUsageByReview.mock.calls).toEqual([[query]]);
         expect(execute.mock.calls).toEqual([

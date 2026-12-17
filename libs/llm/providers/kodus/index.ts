@@ -295,7 +295,8 @@ export const kodusModule: ProviderModule = {
             up.ref.model,
         );
     },
-    modelListing: kodusModelListing,
+    modelListing: (id) =>
+        kodusModelListing(id, (vendor) => !!kodusUpstreamKey(vendor)),
 };
 
 registerProvider(kodusModule);

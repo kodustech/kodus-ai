@@ -3,7 +3,7 @@
  * stable IDs and verified route rates (routes.ts). The picker shows the
  * primary price. Metering uses the receipt from the actual request.
  */
-import { enabledOffering, offerings } from './routes';
+import { enabledOffering, offerings, type Vendor } from './routes';
 import type { CatalogModel, ModelListing } from '../kernel/types';
 import { catalogWithReasoning } from '../kernel/listing-helpers';
 import { canonicalKodusModelId, type KodusUpstream } from './model-id';
@@ -86,14 +86,17 @@ export function isKodusCatalogModel(modelId: string): boolean {
     );
 }
 
-export function kodusModelListing(providerId: string): ModelListing | null {
+export function kodusModelListing(
+    providerId: string,
+    configured: (vendor: Vendor) => boolean,
+): ModelListing | null {
     if (providerId !== 'kodus') return null;
     const active = offerings
         .filter((o) => enabledOffering(o.id))
         .map((o) => ({
             ...catalogWithReasoning(o.id, o.name),
             description:
-                o.routes.length > 1
+                o.routes.filter((r) => configured(r.upstream)).length > 1
                     ? 'Pay per token at the serving provider’s rate. Same-model fallback available.'
                     : 'Pay per token.',
             pricing: o.routes[0].pricing,

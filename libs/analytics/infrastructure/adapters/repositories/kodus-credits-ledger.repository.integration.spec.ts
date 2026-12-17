@@ -221,21 +221,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
                         {
                             $match: {
                                 'attributes.organizationId': 'org-1',
-                                '$or': [
-                                    {
-                                        timestamp: {
-                                            $gt: ago(90),
-                                            $lte: settledAt,
-                                        },
-                                    },
-                                    {
-                                        kodusPublishedAt: { $gt: ago(15) },
-                                        timestamp: {
-                                            $gt: ago(1455),
-                                            $lte: ago(90),
-                                        },
-                                    },
-                                ],
+                                'timestamp': { $gt: ago(90), $lte: settledAt },
                                 'attributes.tu.total': { $gt: 0 },
                                 '$expr': {
                                     $regexMatch: {
@@ -261,6 +247,28 @@ const TEST_DB = 'kodus_credits_ledger_it';
                                     { kodusPublishedAt: { $gt: ago(15) } },
                                     { kodusPublishedAt: null },
                                     { timestamp: { $gt: ago(15) } },
+                                ],
+                            },
+                        },
+                        {
+                            $unionWith: {
+                                coll: telemetry.collection.name,
+                                pipeline: [
+                                    {
+                                        $match: {
+                                            'attributes.organizationId':
+                                                'org-1',
+                                            'attributes.tu.total': { $gt: 0 },
+                                            '$expr': expect.any(Object),
+                                            'kodusPublishedAt': {
+                                                $gt: ago(15),
+                                            },
+                                            'timestamp': {
+                                                $gt: ago(1455),
+                                                $lte: ago(90),
+                                            },
+                                        },
+                                    },
                                 ],
                             },
                         },

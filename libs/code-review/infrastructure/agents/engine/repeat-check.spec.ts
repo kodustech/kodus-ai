@@ -49,6 +49,92 @@ const hasManagedModelKeyMock = hasManagedModelKey as jest.Mock;
 
 const slot = { provider: 'openai', model: 'm' } as unknown as NormalizedModel;
 
+it.each([502, 503, 'reset'])(
+    'suppresses a rephrased duplicate through the real gateway after %s',
+    async (failure) => {
+        const env = process.env;
+        const original = global.fetch;
+        const model = 'deepseek-v4.1-flash-1017';
+        process.env = {
+            ...env,
+            API_KODUS_PROVIDER_MODELS: model,
+            API_KODUS_PROVIDER_SILK_API_KEY: 'fixture',
+            API_KODUS_PROVIDER_REFUSELESS_API_KEY: '',
+        };
+        const completions: string[] = [];
+        try {
+            global.fetch = async (url) => {
+                if (String(url).endsWith('/models'))
+                    return Response.json({
+                        data: [
+                            {
+                                id: model,
+                                pricing: {
+                                    prompt: '0.00000002',
+                                    completion: '0.00000016',
+                                    input_cache_read: '0.000000004',
+                                },
+                            },
+                        ],
+                    });
+                completions.push(String(url));
+                if (completions.length === 1) {
+                    if (failure === 'reset')
+                        throw Object.assign(new Error('reset'), {
+                            code: 'ECONNRESET',
+                        });
+                    return new Response(null, { status: Number(failure) });
+                }
+                const verdicts = [
+                    {
+                        finding: 0,
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    },
+                ];
+                return Response.json({
+                    id: 'retry',
+                    object: 'chat.completion',
+                    created: 1,
+                    model,
+                    choices: [
+                        {
+                            index: 0,
+                            message: {
+                                role: 'assistant',
+                                content: JSON.stringify({ verdicts }),
+                            },
+                            finish_reason: 'stop',
+                        },
+                    ],
+                    usage: {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                    },
+                });
+            };
+            const finding = {
+                label: 'bug',
+                relevantFile: 'src/retry.ts',
+                suggestionContent: 'Retries never execute.',
+            };
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: { provider: 'kodus', model } as NormalizedModel,
+            });
+            expect(completions).toEqual(
+                Array(2).fill('https://api.silkcompute.com/chat/completions'),
+            );
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+        } finally {
+            global.fetch = original;
+            process.env = env;
+        }
+    },
+);
+
 describe('repeatCandidates', () => {
     it('offers earlier comments on the same file, of the same rule anywhere, and with the same code anywhere', () => {
         const sameFile = earlier({ suggestionId: 'same-file' });
@@ -1737,26 +1823,14 @@ describe('checkRepeats', () => {
         expect(result.repeats).toEqual([]);
     });
 
-    it('does not replay an unconfirmed gateway completion', async () => {
-        const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
-        runSpy.mockRejectedValueOnce(new KodusCompletionUnconfirmed('503'));
-        const result = await checkRepeats([finding], [bugComment], {
-            organizationId: 'org-1',
-            byokConfig: slot,
-        });
-        expect(runSpy).toHaveBeenCalledTimes(1);
-        expect(result.kept).toEqual([finding]);
-    });
-
-    it('rechecks a gateway outage before posting a duplicate', async () => {
-        const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
-        runSpy
-            .mockRejectedValueOnce(
-                Object.assign(new Error('503'), {
-                    name: 'KodusRouteUnavailable',
-                }),
-            )
-            .mockResolvedValueOnce({
+    it.each([
+        new KodusCompletionUnconfirmed('Unconfirmed Kodus completion HTTP 503'),
+        Object.assign(new Error('503'), { name: 'KodusRouteUnavailable' }),
+    ])(
+        'rechecks a failed duplicate verdict once before posting (%s)',
+        async (error) => {
+            const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+            runSpy.mockRejectedValueOnce(error).mockResolvedValueOnce({
                 verdicts: [
                     {
                         finding: 0,
@@ -1765,14 +1839,15 @@ describe('checkRepeats', () => {
                     },
                 ],
             });
-        const result = await checkRepeats([finding], [bugComment], {
-            organizationId: 'org-1',
-            byokConfig: slot,
-        });
-        expect(runSpy).toHaveBeenCalledTimes(2);
-        expect(result.kept).toEqual([]);
-        expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
-    });
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(2);
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+        },
+    );
 
     it('does not retry an invalid API key', async () => {
         runSpy.mockRejectedValue(

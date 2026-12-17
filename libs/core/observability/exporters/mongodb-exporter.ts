@@ -1544,10 +1544,18 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         const survivors: T[] = [];
         originalBatch.forEach((item, idx) => {
-            if (insertedIndices.has(idx) || committed?.has(idx)) {
+            // A network failure may list every generated id in insertedIds
+            // without any server acknowledgement. Stable billing ids make
+            // replay safe even if a write actually reached MongoDB.
+            const stable = preserveId?.(item);
+            if (
+                committed?.has(idx) ||
+                (insertedIndices.has(idx) &&
+                    (!stable || knownFailedIndices.size > 0))
+            ) {
                 return;
             } // already committed
-            if (preserveId?.(item)) {
+            if (stable) {
                 survivors.push(item);
                 return;
             }

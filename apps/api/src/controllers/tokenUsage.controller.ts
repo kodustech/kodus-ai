@@ -125,12 +125,10 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.execute(
             mapped,
             config?.modelPricing,
-            mapped.byok
-                ? await this.spendLimitConfigService.getLegacyRoutes({
-                      organizationId,
-                      teamId: '',
-                  })
-                : undefined,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
@@ -159,12 +157,10 @@ export class TokenUsageController {
         return this.buildUsageSummaryUseCase.executeOverview(
             mapped,
             config?.modelPricing,
-            mapped.byok
-                ? await this.spendLimitConfigService.getLegacyRoutes({
-                      organizationId,
-                      teamId: '',
-                  })
-                : undefined,
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            }),
         );
     }
 
@@ -404,14 +400,12 @@ export class TokenUsageController {
         organizationId: string,
     ) {
         const mapped = await this.mapDtoToContract(query, organizationId);
-        if (mapped.byok) {
-            const { gatewayIds } =
-                await this.spendLimitConfigService.getLegacyRoutes({
-                    organizationId,
-                    teamId: '',
-                });
-            mapped.gatewayIds = gatewayIds;
-        }
+        const { gatewayIds } =
+            await this.spendLimitConfigService.getLegacyRoutes({
+                organizationId,
+                teamId: '',
+            });
+        mapped.gatewayIds = gatewayIds;
         return mapped;
     }
 

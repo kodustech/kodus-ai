@@ -119,6 +119,25 @@ describe('a billing span reaches observability_telemetry exactly once', () => {
         expect(copiesOf(collection, 'call-1')).toBe(1);
     });
 
+    it('retries generated IDs when a disconnected Mongo reports them without acknowledging any writes', async () => {
+        const collection = telemetryCollection();
+        const e = exporter(collection);
+        e.exportTelemetry(billingSpan('one'));
+        e.exportTelemetry(billingSpan('two'));
+        await untilWalHas(2);
+        collection.insertMany.mockImplementationOnce(async (batch) => {
+            throw Object.assign(new Error('connection closed'), {
+                name: 'MongoBulkWriteError',
+                writeErrors: [],
+                result: { insertedIds: { 0: batch[0]._id, 1: batch[1]._id } },
+            });
+        });
+        await e.flushTelemetry();
+        e.exportTelemetry(billingSpan('three'));
+        await e.flushTelemetry();
+        expect(collection.docs.map(d => d.attributes.callId).sort()).toEqual(['one', 'three', 'two']);
+    });
+
     it('L9: a restart after a partly failed flush does not store the committed span again', async () => {
         const collection = telemetryCollection();
         const before = exporter(collection);

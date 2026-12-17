@@ -97,6 +97,63 @@ afterEach(() => {
     global.fetch = realFetch;
 });
 
+it('only advertises fallback with two configured upstreams', () => {
+    const description = () => {
+        const listing = kodusModule.modelListing!('kodus');
+        if (listing?.kind !== 'static')
+            throw new Error('expected static catalog');
+        return listing.models.find((m) => m.id === offer.id)?.description;
+    };
+    expect(description()).toBe(
+        'Pay per token at the serving provider’s rate. Same-model fallback available.',
+    );
+    delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+    expect(description()).toBe('Pay per token.');
+});
+
+it.each([false, true])(
+    'releases a second silent probe at 360s and accepts new demand (pinned %s)',
+    async (pinned) => {
+        const routes = offer.routes
+            .slice(0, pinned ? 2 : 1)
+            .map((r) => ({ ...r }));
+        const request = gatewayFetch({ ...offer, routes }, () => 'k');
+        const scope = { requests: 0, durationMs: 0 };
+        mockProvider(200);
+        const call = () =>
+            pinned
+                ? kodusCall.run(scope, () => request('', payload))
+                : request('', payload);
+        await call();
+        mockProvider(503);
+        for (let n = 0; n < 5; n++)
+            await expect(call()).rejects.toThrow(
+                new Error('Unconfirmed Kodus completion HTTP 503'),
+            );
+        await jest.advanceTimersByTimeAsync(60000);
+        mockProvider(200);
+        const fetcher = global.fetch;
+        const start = Date.now();
+        const times: number[] = [];
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return fetcher(url, init);
+            times.push(Date.now() - start);
+            if (Date.now() - start < 240000)
+                return new Promise<Response>(() => {});
+            return fetcher(url, init);
+        };
+        for (const ms of [180000, 360000]) {
+            const failure = expect(call()).rejects.toThrow(
+                new Error('Kodus recovery probe expired'),
+            );
+            await jest.advanceTimersByTimeAsync(ms);
+            await failure;
+        }
+        expect((await call()).status).toBe(200);
+        expect(times).toEqual([0, 180000, 540000]);
+    },
+);
+
 it('allows an organization fallback when no platform key is configured', () => {
     delete process.env.API_KODUS_PROVIDER_SILK_API_KEY;
     delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;

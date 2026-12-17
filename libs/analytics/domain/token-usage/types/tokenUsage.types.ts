@@ -79,6 +79,7 @@ export interface BaseUsageContract {
  * with its `isByok`.
  */
 export type RuntimeTokenUsageQueryContract = {
+    gatewayIds?: string[];
     organizationId: string;
     start: Date;
     end: Date;

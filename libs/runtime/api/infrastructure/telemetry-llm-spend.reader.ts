@@ -78,7 +78,9 @@ export class TelemetryRuntimeLlmSpendReader implements RuntimeLlmSpendReader {
         const resolver = this.find<PricingResolver>(PricingResolver);
         if (!repository?.getRuntimeUsage) return undefined;
         if (query.runIds && !query.runIds.length) return [];
-        const [rows, overrides] = await Promise.all([repository.getRuntimeUsage(query), this.overridesOf(query.organizationId)]);
+        const config = this.find<SpendLimitConfigService>(SpendLimitConfigService);
+        const routes = await config?.getLegacyRoutes?.({ organizationId: query.organizationId, teamId: '' });
+        const [rows, overrides] = await Promise.all([repository.getRuntimeUsage(routes ? { ...query, gatewayIds: routes.gatewayIds } : query), this.overridesOf(query.organizationId)]);
         const prices = new Map<string, Promise<ResolvedModelPricing | null>>();
         const priceOf = (model: string) => {
             if (!model || !resolver) return Promise.resolve(null);

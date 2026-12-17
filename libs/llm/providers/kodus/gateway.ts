@@ -407,8 +407,10 @@ export function gatewayFetch(
                     // Generation can delay headers even when streaming.
                     // Only recovery probes have a shorter initial lease.
                     progress(
-                        probe && !extended
-                            ? UPSTREAM_IDLE_MS
+                        probe
+                            ? extended
+                                ? 2 * UPSTREAM_IDLE_MS
+                                : UPSTREAM_IDLE_MS
                             : LLM_CALL_TIMEOUT_MS,
                     );
                     const started = Date.now();
@@ -443,7 +445,10 @@ export function gatewayFetch(
                     if (attempt) attempt.dispatched = true;
                     let lastActivity = Date.now();
                     // Ordinary JSON keeps the original wall-clock deadline through EOF.
-                    if ((probe && !extended) || body.stream) progress();
+                    if (probe || body.stream)
+                        progress(
+                            extended ? 2 * UPSTREAM_IDLE_MS : UPSTREAM_IDLE_MS,
+                        );
                     if (reply.status === 429) {
                         fail('rate limited');
                         void throttled?.body?.cancel().catch(() => undefined);
@@ -482,7 +487,12 @@ export function gatewayFetch(
                                     transform(chunk, controller) {
                                         if (chunk.byteLength) {
                                             lastActivity = Date.now();
-                                            if (probe && !extended) progress();
+                                            if (probe)
+                                                progress(
+                                                    extended
+                                                        ? 2 * UPSTREAM_IDLE_MS
+                                                        : UPSTREAM_IDLE_MS,
+                                                );
                                         }
                                         controller.enqueue(chunk);
                                     },

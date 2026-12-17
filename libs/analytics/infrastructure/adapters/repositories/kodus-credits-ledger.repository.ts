@@ -102,62 +102,55 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
         // An aggregation, not `find()`: the pipeline is handed to the driver
         // untouched (no schema casting of `$expr` / the undeclared
         // `timestamp` path), as every other telemetry read in libs/analytics.
+        const routed = {
+            'attributes.organizationId': params.organizationId,
+            'attributes.tu.total': { $gt: 0 },
+            '$expr': KODUS_ROUTED_SPAN_EXPR,
+        };
+        const published = params.publishedAfter;
         return (await this.telemetryModel
             .aggregate([
                 {
                     $match: {
-                        'attributes.organizationId': params.organizationId,
-                        // Keep the ordinary event-time scan narrow. A WAL replay
-                        // can publish an older call after that cursor has passed.
-                        ...(params.publishedAfter
-                            ? {
-                                  $or: [
-                                      {
-                                          timestamp: {
-                                              $gt: params.after,
-                                              $lte: params.upTo,
-                                          },
-                                      },
-                                      {
-                                          kodusPublishedAt: {
-                                              $gt: params.publishedAfter,
-                                          },
-                                          timestamp: {
-                                              $gt: new Date(
-                                                  params.publishedAfter.getTime() -
-                                                      24 * 60 * 60 * 1000,
-                                              ),
-                                              $lte: params.after,
-                                          },
-                                      },
-                                  ],
-                              }
-                            : {
-                                  timestamp: {
-                                      $gt: params.after,
-                                      $lte: params.upTo,
-                                  },
-                              }),
-                        'attributes.tu.total': { $gt: 0 },
-                        '$expr': KODUS_ROUTED_SPAN_EXPR,
+                        ...routed,
+                        timestamp: { $gt: params.after, $lte: params.upTo },
                     },
                 },
-                // The exporter stamps each insert attempt. Filter before
-                // the join, preserving the event-time index and legacy spans.
-                ...(params.publishedAfter
+                ...(published
                     ? [
                           {
                               $match: {
                                   $or: [
-                                      {
-                                          kodusPublishedAt: {
-                                              $gt: params.publishedAfter,
-                                          },
-                                      },
+                                      { kodusPublishedAt: { $gt: published } },
                                       { kodusPublishedAt: null },
+                                      { timestamp: { $gt: published } },
+                                  ],
+                              },
+                          },
+                          // Disjoint event windows let the late branch use the
+                          // publication index without widening the normal cursor.
+                          {
+                              $unionWith: {
+                                  coll: this.telemetryModel.collection.name,
+                                  pipeline: [
                                       {
-                                          timestamp: {
-                                              $gt: params.publishedAfter,
+                                          $match: {
+                                              ...routed,
+                                              kodusPublishedAt: {
+                                                  $gt: published,
+                                              },
+                                              timestamp: {
+                                                  $gt: new Date(
+                                                      published.getTime() -
+                                                          24 * 60 * 60 * 1000,
+                                                  ),
+                                                  $lte: new Date(
+                                                      Math.min(
+                                                          params.after.getTime(),
+                                                          params.upTo.getTime(),
+                                                      ),
+                                                  ),
+                                              },
                                           },
                                       },
                                   ],
