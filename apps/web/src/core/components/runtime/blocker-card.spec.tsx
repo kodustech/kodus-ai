@@ -583,6 +583,25 @@ describe("BlockerCard allowing a host", () => {
             ).toBeInTheDocument();
         });
 
+        it("on the largest size while its setup runs, says the setup is running instead of asking for a lighter build", () => {
+            render(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={OOM}
+                    canApply
+                    setupInFlight
+                    machineSize={{ current: "medium" }}
+                />,
+            );
+            const fix = machineFix();
+            expect(
+                within(fix).getByText(
+                    "The environment is being set up on M · 16 GB · 4 CPUs. This page updates when it finishes.",
+                ),
+            ).toBeInTheDocument();
+            expect(within(fix).queryByText(/has to need less/)).not.toBeInTheDocument();
+        });
+
         it("says the largest size offered is reached and keeps the recipe fix", () => {
             render(
                 <BlockerCard

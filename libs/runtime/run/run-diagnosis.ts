@@ -1,3 +1,4 @@
+import { LARGER_MACHINE_SIGNATURES } from '@libs/runtime/contracts/blocker-signatures';
 import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
 
 import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
@@ -29,6 +30,7 @@ export const DIAGNOSIS_CAUSES = [
     ...DIAGNOSIS_HOST_FAILURES.map((r) => `host_${r}` as const),
     'setup_failed',
     'boot_failed',
+    'out_of_memory',
     'needs_setup',
     'errored',
     'cancelled',
@@ -79,7 +81,7 @@ export interface RunDiagnosisInput {
     coldBuild?: { side: 'base' | 'pr' };
     uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
-    bootFailure?: { signature: string; title: string; errorLine?: string; logTail?: string[] };
+    bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
     errorCause?: string;
     budgetCause?: string;
@@ -136,6 +138,20 @@ const HOST_VERDICT = 'Could not test: the machine did not start';
 
 type Core = Pick<RunDiagnosis, 'verdict' | 'cause' | 'causeText' | 'fix'>;
 
+/**
+ * A side killed for its memory (LARGER_MACHINE_SIGNATURES): the same code needs a larger machine, so running it again
+ * on this one fails the same way. The Run page and the environment's blocker card both offer the next size in one click.
+ */
+const outOfMemoryOf = (b: RunDiagnosisInput['bootFailure']): Pick<Core, 'cause' | 'causeText' | 'fix'> | undefined => {
+    if (!b || !LARGER_MACHINE_SIGNATURES.has(b.signature)) return undefined;
+    const who = b.side === 'pr' ? 'this pull request' : b.side === 'base' ? 'the base' : 'the app';
+    return {
+        cause: 'out_of_memory',
+        causeText: `${who} did not boot: ${b.title.charAt(0).toLowerCase()}${b.title.slice(1)}`,
+        fix: "Give the environment the next machine size (Run the setup on the next size, on this page or in the environment's Machine size), let its setup finish, then run again.",
+    };
+};
+
 const coreOf = (i: RunDiagnosisInput): Core => {
     switch (i.state) {
         case 'no_regressions':
@@ -156,6 +172,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
                 return { verdict: 'Partly tested', cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
+            const oomPartly = outOfMemoryOf(i.bootFailure);
+            if (oomPartly) return { verdict: 'Partly tested', ...oomPartly };
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
@@ -169,6 +187,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 if (r) return { verdict: HOST_VERDICT, cause: `host_${r}`, causeText: HOST_FAILURE_WORDS[r].cause, fix: HOST_FAILURE_WORDS[r].fix };
                 return { verdict: HOST_VERDICT, cause: 'host_unavailable', causeText: UNKNOWN_HOST_FAILURE_WORDS.cause, fix: UNKNOWN_HOST_FAILURE_WORDS.fix };
             }
+            const oom = outOfMemoryOf(b);
+            if (oom) return { verdict: 'Could not test: the machine ran out of memory', ...oom };
             if (b?.signature === 'environment_not_prepared') return { verdict: 'Could not test: the environment is not prepared', cause: 'needs_setup', causeText: 'the cell holds no prepared image of the environment', fix: "Run the environment's setup, then run again." };
             return { verdict: 'Could not test: the app did not boot', cause: 'boot_failed', causeText: b ? `${b.title}${b.errorLine ? `: ${b.errorLine}` : ''}` : 'the app did not boot', fix: "Fix the boot failure the Run's blocker card names (it shows the line and the fix), then run again." };
         }

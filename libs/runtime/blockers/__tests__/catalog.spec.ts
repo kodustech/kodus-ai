@@ -1,7 +1,7 @@
 import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import type { FailureBundle } from '@libs/runtime/protocol';
 
-import { BUILD_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
+import { BUILD_OOM_SIGNATURE, LARGER_MACHINE_SIGNATURES } from '@libs/runtime/contracts/blocker-signatures';
 import { isolationUnavailable } from '@libs/runtime/environment/isolation-blocker';
 
 import { classifyBlocker, matchedBlockerLine, notReadyWaited } from '../catalog';
@@ -25,6 +25,12 @@ const composeUp = (b: FailureBundle) => ({
 });
 
 describe('classifyBlocker', () => {
+    it.each([...LARGER_MACHINE_SIGNATURES])('answers %s, a memory failure the Run page offers the next size for, with the larger machine first', (signature) => {
+        const c = classifyBlocker({ kind: 'resources', signature, message: `${signature}: build api passed 5795 MB, the memory each build got` });
+        expect(c.signature).toBe(signature);
+        expect(c.fixes[0].id).toBe('bump_machine');
+    });
+
     it('reads a missing env var from the logs and offers a test value through the recipe', () => {
         const c = classifyBlocker(composeUp(logs('api', 'booting', 'Error: Missing required environment variable: STRIPE_SECRET_KEY')));
         expect(c).toMatchObject({

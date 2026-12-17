@@ -204,7 +204,7 @@ export type MachineSizeStep = {
  * machineSizeSetup), the same as choosing it in the Machine size section. On the largest size offered it says so,
  * and the recipe fix is what is left.
  */
-const NextMachineSize = ({
+export const NextMachineSize = ({
     environmentId,
     step,
     recommended,
@@ -222,8 +222,10 @@ const NextMachineSize = ({
     if (!next)
         return (
             <p className="text-text-tertiary text-xs">
-                {machineSizeChoiceLabel(step.current)} is the largest size
-                available here, so the build has to need less.
+                {setupInFlight
+                    ? // Just moved here: whether the build fits is what this setup finds out.
+                      `The environment is being set up on ${machineSizeChoiceLabel(step.current)}. This page updates when it finishes.`
+                    : `${machineSizeChoiceLabel(step.current)} is the largest size available here, so the build has to need less.`}
             </p>
         );
     const label = machineSizeChoiceLabel(next);

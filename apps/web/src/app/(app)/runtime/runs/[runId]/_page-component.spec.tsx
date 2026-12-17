@@ -21,7 +21,9 @@ const mockState: {
     run?: RuntimeRun;
     view?: RunStreamView;
     suite?: RuntimeSuiteRun | null;
+    env?: Record<string, unknown>;
 } = {};
+const mockUpdateSettings = jest.fn();
 /** Kodus's own record of the PR (its code review executions); none by default. */
 const mockExecutions: { items: Array<Record<string, unknown>> } = { items: [] };
 const mockIntent = jest.fn();
@@ -75,7 +77,12 @@ jest.mock("@services/runtime/queries", () => {
         useRetryRunSuite: idle,
         useFindingFeedback: idle,
         useFindingIntent: () => ({ mutate: mockIntent, isPending: false }),
-        useRuntimeEnvironment: () => ({ data: undefined }),
+        useRuntimeEnvironment: () => ({ data: mockState.env }),
+        useUpdateEnvironmentSettings: () => ({
+            mutate: mockUpdateSettings,
+            isPending: false,
+            isSuccess: false,
+        }),
         useRunPreviews: () => ({ data: undefined }),
         useStopRunPreview: idle,
         useRerunRun: idle,
@@ -99,7 +106,80 @@ describe("RunDetailPage", () => {
         mockIntent.mockReset();
         mockExecutions.items = [];
         mockState.suite = undefined;
+        mockState.env = undefined;
+        mockUpdateSettings.mockReset();
         mockSearch.tab = null;
+    });
+
+    describe("a side killed for its memory", () => {
+        const oomRun = () =>
+            bootFailureRun({
+                bootFailure: {
+                    side: "pr",
+                    kind: "resources",
+                    signature: "build_out_of_memory",
+                    title: "The build ran out of memory (5795 MB per build)",
+                    errorLine: "exit code: 137",
+                    logTail: ["#9 ERROR: exit code: 137"],
+                    at: "2026-11-24T10:04:00.000Z",
+                },
+            });
+        const onSmall = {
+            environmentId: "env-1",
+            state: "active",
+            machineSize: "small",
+            machineSizeOffer: { defaultPreset: "small", unavailable: {} },
+        };
+
+        it("offers the next machine size under the log in one click, and the verdict says why", () => {
+            mockState.env = onSmall;
+            const run = oomRun();
+            show(run, partlyTestedView());
+            fireEvent.click(
+                screen.getByRole("button", {
+                    name: "Run the setup on M · 16 GB · 4 CPUs",
+                }),
+            );
+            expect(mockUpdateSettings).toHaveBeenCalledWith(
+                { environmentId: run.environmentId, machineSize: "medium" },
+                expect.any(Object),
+            );
+            expect(
+                screen.getAllByText(/next machine size/).length,
+            ).toBeGreaterThan(0);
+        });
+
+        it("after a setup that finished once the Run ended, says to run again instead of offering a size", () => {
+            const run = oomRun();
+            mockState.env = {
+                ...onSmall,
+                machineSize: "medium",
+                setup: {
+                    state: "active",
+                    requestedAt: "2026-11-24T10:10:00.000Z",
+                    updatedAt: "2026-11-24T10:12:00.000Z",
+                    finishedAt: "2099-01-01T00:00:00.000Z",
+                },
+            };
+            show(run, partlyTestedView());
+            expect(
+                screen.getByText(
+                    "The environment was set up on M · 16 GB · 4 CPUs after this Run. Run again to boot on it.",
+                ),
+            ).toBeInTheDocument();
+            expect(
+                screen.queryByRole("button", { name: /Run the setup on/ }),
+            ).not.toBeInTheDocument();
+            expect(screen.queryByText(/has to need less/)).not.toBeInTheDocument();
+        });
+
+        it("is not offered for a boot failure that is not about memory", () => {
+            mockState.env = onSmall;
+            show(bootFailureRun(), partlyTestedView());
+            expect(
+                screen.queryByRole("button", { name: /Run the setup on/ }),
+            ).not.toBeInTheDocument();
+        });
     });
 
     describe("the e2e suite tab", () => {
