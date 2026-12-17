@@ -4,8 +4,19 @@ jest.mock(
     { virtual: true },
 );
 
+const forgejoListHooks = jest.fn();
+const forgejoCreateHook = jest.fn();
+const forgejoEditHook = jest.fn();
+jest.mock('@llamaduck/forgejo-ts', () => ({
+    ...jest.requireActual('@llamaduck/forgejo-ts'),
+    repoListHooks: (...args: unknown[]) => forgejoListHooks(...args),
+    repoCreateHook: (...args: unknown[]) => forgejoCreateHook(...args),
+    repoEditHook: (...args: unknown[]) => forgejoEditHook(...args),
+}));
+
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
+import { ForgejoService } from './forgejo.service';
 import { GithubService } from './github/github.service';
 
 /**
@@ -99,5 +110,77 @@ describe('GitHub token hook', () => {
             }),
         );
         expect(repos.createWebhook).not.toHaveBeenCalled();
+    });
+});
+
+describe('Forgejo hook', () => {
+    const make = (existing?: { events: string[] }) => {
+        const service = quiet(Object.create(ForgejoService.prototype));
+        Object.defineProperty(service, 'configService', {
+            value: { get: () => URL_ },
+        });
+        jest.spyOn(service, 'getAuthDetails').mockResolvedValue({});
+        jest.spyOn(service, 'createForgejoClient').mockReturnValue({});
+        forgejoListHooks.mockResolvedValue({
+            data: existing
+                ? [{ id: 1, config: { url: URL_ }, events: existing.events }]
+                : [],
+            response: { status: 200 },
+        });
+        forgejoCreateHook.mockResolvedValue({
+            data: { id: 2 },
+            response: { status: 201 },
+        });
+        forgejoEditHook.mockResolvedValue({
+            data: { id: 1 },
+            response: { status: 200 },
+        });
+        return service;
+    };
+    const forgejoRepositories = [{ id: '1', name: 'acme/r1' }];
+
+    afterEach(() => jest.clearAllMocks());
+
+    it('subscribes a new hook to label changes', async () => {
+        await make().ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: forgejoRepositories,
+        });
+
+        expect(forgejoCreateHook).toHaveBeenCalledWith(
+            expect.objectContaining({
+                body: expect.objectContaining({
+                    events: expect.arrayContaining([
+                        'pull_request',
+                        'pull_request_label',
+                    ]),
+                }),
+            }),
+        );
+    });
+
+    it('adds label changes to a hook created before them', async () => {
+        await make({
+            events: [
+                'push',
+                'pull_request',
+                'issue_comment',
+                'pull_request_review',
+                'pull_request_review_comment',
+            ],
+        }).ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: forgejoRepositories,
+        });
+
+        expect(forgejoEditHook).toHaveBeenCalledWith(
+            expect.objectContaining({
+                path: expect.objectContaining({ id: 1 }),
+                body: expect.objectContaining({
+                    events: expect.arrayContaining(['pull_request_label']),
+                }),
+            }),
+        );
+        expect(forgejoCreateHook).not.toHaveBeenCalled();
     });
 });

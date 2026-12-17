@@ -4998,6 +4998,8 @@ export class ForgejoService implements Omit<
             'issue_comment',
             'pull_request_review',
             'pull_request_review_comment',
+            // A label change re-checks the PR's approval.
+            'pull_request_label',
         ];
 
         const result = await runWebhookSetup(

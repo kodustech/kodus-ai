@@ -51,6 +51,9 @@ export class ForgejoController {
                 WebhookForgejoHookIssueAction.SYNCHRONIZED,
                 WebhookForgejoHookIssueAction.REOPENED,
                 WebhookForgejoHookIssueAction.CLOSED,
+                // Label conditions of auto-approval.
+                WebhookForgejoHookIssueAction.LABEL_UPDATED,
+                WebhookForgejoHookIssueAction.LABEL_CLEARED,
             ];
 
             if (!allowedActions.includes(payload?.action)) {
