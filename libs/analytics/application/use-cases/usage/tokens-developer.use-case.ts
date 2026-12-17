@@ -160,10 +160,25 @@ export class TokensByDeveloperUseCase {
     ): UsageByDeveloperResultContract[] {
         const grouped = new Map<string, UsageByDeveloperResultContract>();
 
+        const rates = new Map<
+            string,
+            Map<
+                string,
+                NonNullable<
+                    UsageByDeveloperResultContract['kodusRates']
+                >[number]
+            >
+        >();
         for (const usage of usages) {
             const { developer, model, ...rest } = usage;
             const key = JSON.stringify([developer, model, !!usage.kodusCost]);
 
+            if (usage.kodusRates?.length) {
+                const seen = rates.get(key) ?? new Map();
+                for (const rate of usage.kodusRates)
+                    seen.set(JSON.stringify(rate), rate);
+                rates.set(key, seen);
+            }
             if (!grouped.has(key)) {
                 grouped.set(
                     key,
@@ -212,6 +227,8 @@ export class TokensByDeveloperUseCase {
             }
         }
 
+        for (const [key, seen] of rates)
+            grouped.get(key)!.kodusRates = [...seen.values()];
         return Array.from(grouped.values());
     }
 }

@@ -247,6 +247,117 @@ let available = false;
             },
         );
 
+        it('uses the journal for removed keys and delayed sweeps without crossing tenants or overriding receipts', async () => {
+            const id =
+                'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813';
+            const org = 'journal-history';
+            const docs = [
+                'removed',
+                'removed',
+                'own',
+                'removed',
+                'removed',
+            ].map((credentialId, i) => {
+                const doc = span(
+                    {
+                        model: id,
+                        credentialId,
+                        isByok: true,
+                        input: 1000000,
+                        cacheRead: 0,
+                        cacheWrite: 0,
+                        output: 0,
+                        total: 1000000,
+                        reasoning: 0,
+                    },
+                    i === 4
+                        ? '2026-11-07T12:00:00Z'
+                        : '2026-10-1' + i + 'T12:00:00Z',
+                );
+                return {
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        prNumber: 42,
+                        organizationId: org,
+                        ...(i === 3 && {
+                            kodusReceipt: {
+                                pricing: {
+                                    inputPerMillion: 8,
+                                    outputPerMillion: 2,
+                                },
+                            },
+                            kodusAmountUsd: 8,
+                        }),
+                    },
+                };
+            });
+            const { insertedIds } = await model.collection.insertMany(
+                docs as any[],
+            );
+            const journal = connection!.collection('kodus_credit_charges');
+            await journal.createIndex({ spanId: 1 }, { unique: true });
+            await journal.insertMany(
+                docs.map((_, i) => ({
+                    spanId: String(insertedIds[i]),
+                    organizationId: i === 2 ? 'unrelated' : org,
+                    amountUsd: [0.31, 0, 90, 100, 1.32][i],
+                    status: i === 1 ? 'unpriced' : 'charged',
+                    pricingAsOf: i === 4 ? '2026-09-09' : '2026-11-03',
+                })),
+            );
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const query = {
+                organizationId: org,
+                start: new Date('2026-10-01'),
+                end,
+                byok: true,
+                models: id,
+                gatewayIds: [],
+            };
+            const overview = await repo.getUsageOverview({
+                ...query,
+                splitCredentials: true,
+            });
+            for (const rows of [
+                overview.daily,
+                await repo.getDailyUsageByPr(query),
+                await repo.getDailyUsage(query),
+            ]) {
+                expect(rows.map((r) => r.kodusCost?.total)).toEqual([
+                    0.31,
+                    0,
+                    undefined,
+                    8,
+                    1.32,
+                ]);
+                expect(rows[1].kodusRates).toEqual([]);
+                expect(
+                    rows[4].kodusRates?.map((p) => p.inputPerMillion),
+                ).toEqual([1.32]);
+                expect(
+                    rows[0].kodusRates?.map((p) => p.inputPerMillion),
+                ).toEqual([0.3]);
+                for (const row of rows)
+                    expect(row).not.toHaveProperty('credentialId');
+            }
+            for (const rows of [
+                overview.byPr,
+                overview.byArea,
+                overview.byModel,
+                await repo.getUsageByReview(query),
+                await repo.getUsageByPr(query),
+            ]) {
+                expect(rows).toHaveLength(2);
+                expect(rows.find((r) => r.kodusCost)?.kodusCost?.total).toBe(
+                    9.63,
+                );
+                expect(rows.find((r) => !r.kodusCost)?.input).toBe(1000000);
+            }
+        });
+
         it('prices each legacy gateway call before merging cache buckets across overview facets', async () => {
             const id = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
             const docs = ['gateway', 'gateway', 'gateway', 'own'].map(

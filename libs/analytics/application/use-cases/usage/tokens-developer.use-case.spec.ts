@@ -20,6 +20,9 @@ it('sums all PR debits by developer separately from customer-key usage', async (
             cacheRead: 0,
             cacheWrite: 0,
         },
+        kodusRates: [
+            { inputPerMillion: prNumber === 1 ? 1 : 2, outputPerMillion: 4 },
+        ],
         kodusCacheSavings: 0.1,
     }));
     const service = new TokensByDeveloperUseCase(
@@ -58,6 +61,10 @@ it('sums all PR debits by developer separately from customer-key usage', async (
         ['dev', 10, 2, 1, 11, undefined],
     ]);
     expect(result[0].kodusCacheSavings).toBeCloseTo(0.3);
+    expect(result[0].kodusRates).toEqual([
+        { inputPerMillion: 1, outputPerMillion: 4 },
+        { inputPerMillion: 2, outputPerMillion: 4 },
+    ]);
     expect(rows[0].kodusCost.total).toBe(0.5);
 });
 

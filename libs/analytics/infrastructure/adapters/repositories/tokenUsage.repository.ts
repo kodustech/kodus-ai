@@ -40,7 +40,7 @@ type RawAggRow = {
     };
     billed?: number;
     legacyMicros?: number;
-    previousCatalog?: boolean;
+    catalogVersion?: string;
     credentialId?: string;
     model: string;
     /** Bracket index: 0 = default band, k = above the k-th input threshold. */
@@ -234,14 +234,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         const grouped = new Map<string, T>();
         const seenRates = new Set<string>();
         for (const row of rows) {
+            const cost = servingCost(row);
             // Pool different serving tariffs only after pricing each one.
             // A customer-owned model can have the same name as a gateway ID.
-            const key = JSON.stringify([
-                keyOf(row),
-                !!row.quote,
-                row.credentialId,
-            ]);
-            const cost = servingCost(row);
+            const key = JSON.stringify([keyOf(row), !!cost, row.credentialId]);
             const kodusCacheSavings =
                 row.quote && cost
                     ? Math.max(
@@ -279,12 +275,11 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     ...(row.credentialId !== undefined && {
                         credentialId: row.credentialId,
                     }),
-                    ...(cost &&
-                        row.quote && {
-                            kodusCost: cost,
-                            kodusCacheSavings,
-                            kodusRates: [row.quote],
-                        }),
+                    ...(cost && {
+                        kodusCost: cost,
+                        kodusCacheSavings,
+                        kodusRates: row.quote ? [row.quote] : [],
+                    }),
                     input: row.input,
                     output: row.output,
                     total: row.total,
@@ -413,7 +408,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         tier: this._bracketExpr(distinct),
                         ...(priceLegacy && {
                             credentialId: '$attributes.tu.credentialId',
-                            previousCatalog: previousCatalogExpr,
+                            catalogVersion: catalogVersionExpr,
                         }),
                         ...groupById,
                     },
@@ -434,7 +429,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 $project: {
                     ...(priceLegacy && {
                         credentialId: '$_id.credentialId',
-                        previousCatalog: '$_id.previousCatalog',
+                        catalogVersion: '$_id.catalogVersion',
                     }),
                     ...projectExtras,
                     _id: 0,
@@ -494,6 +489,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 { $replaceRoot: { newRoot: '$rows' } },
             );
         }
+        if (priceLegacy) pipeline.splice(1, 0, ...journalStages(query));
         const rows = await this.observabilityTelemetryModel
             .aggregate<RawAggRow>(pipeline as any)
             // The $group stages hold one entry per (model, bracket, keys)
@@ -904,7 +900,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 billed: '$attributes.kodusAmountUsd',
                 ...(split && {
                     legacyMicros: legacyMicrosExpr(),
-                    previousCatalog: previousCatalogExpr,
+                    catalogVersion: catalogVersionExpr,
                 }),
                 pr: '$attributes.prNumber',
                 area: { $ifNull: ['$attributes.tu.area', AREA_FALLBACK] },
@@ -957,7 +953,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         },
                         ...(split && {
                             credentialId: '$credentialId',
-                            previousCatalog: '$previousCatalog',
+                            catalogVersion: '$catalogVersion',
                         }),
                         ...groupById,
                     },
@@ -970,7 +966,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 $project: {
                     ...(split && {
                         credentialId: '$_id.credentialId',
-                        previousCatalog: '$_id.previousCatalog',
+                        catalogVersion: '$_id.catalogVersion',
                     }),
                     ...projectExtras,
                     _id: 0,
@@ -994,6 +990,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
 
         const pipeline = [
             { $match: this._tuMatch(query) },
+            ...(split ? journalStages(query) : []),
             projectTu,
             {
                 $facet: {
@@ -1200,7 +1197,17 @@ function addTier(target: TierUsage, src: TierUsage): void {
 // the same calculator as the wallet, before any date or model grouping.
 function servingCost(row: RawAggRow): CostBreakdown | undefined {
     const p = row.quote;
-    if (!p) return undefined;
+    // Unpriced journal entries carry an explicit zero, with no unit rate.
+    if (!p)
+        return row.billed === undefined
+            ? undefined
+            : {
+                  input: 0,
+                  output: 0,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                  total: row.billed,
+              };
     const input =
         (Math.max(0, row.input - row.cacheRead - row.cacheWrite) *
             p.inputPerMillion) /
@@ -1219,10 +1226,91 @@ function servingCost(row: RawAggRow): CostBreakdown | undefined {
     };
 }
 
+const fireworksPrefix = 'fireworks/accounts/fireworks/models/';
+
+// Match on the ledger's unique spanId index. A journal entry survives a
+// removed key and can reflect a different tariff if the sweep ran late.
+// Never replace a receipt, or use another tenant's debit.
+function journalStages(query: TokenUsageQueryContract) {
+    if (
+        query.models &&
+        !query.models.split(',').some((id) => id.startsWith(fireworksPrefix))
+    )
+        return [];
+    const hasReceipt = { $ifNull: ['$attributes.kodusReceipt', false] };
+    const isFireworks = {
+        $eq: [{ $indexOfBytes: ['$attributes.tu.model', fireworksPrefix] }, 0],
+    };
+    const legacySpanId = {
+        $cond: [
+            { $and: [{ $not: [hasReceipt] }, isFireworks] },
+            { $toString: '$_id' },
+            [],
+        ],
+    };
+    return [
+        { $set: { legacySpanId } },
+        {
+            $lookup: {
+                from: 'kodus_credit_charges',
+                localField: 'legacySpanId',
+                foreignField: 'spanId',
+                as: 'debits',
+            },
+        },
+        {
+            $set: {
+                legacyDebit: {
+                    $cond: [
+                        {
+                            $eq: [
+                                { $first: '$debits.organizationId' },
+                                { $literal: query.organizationId },
+                            ],
+                        },
+                        { $first: '$debits' },
+                        '$$REMOVE',
+                    ],
+                },
+            },
+        },
+        {
+            $set: {
+                'attributes.kodusAmountUsd': {
+                    $ifNull: [
+                        '$legacyDebit.amountUsd',
+                        '$attributes.kodusAmountUsd',
+                    ],
+                },
+            },
+        },
+    ];
+}
+
 // Fireworks catalog at 1cd0754c0, before f1762dd7a retired three models.
-// A span without a receipt can only be estimated by its event timestamp.
-const previousCatalogExpr = {
-    $lt: ['$timestamp', new Date('2026-11-06T18:30:06Z')],
+// Only estimate by event time when no catalog version was journaled.
+const catalogVersionExpr = {
+    $cond: [
+        { $eq: ['$legacyDebit.status', 'unpriced'] },
+        'unpriced',
+        {
+            $ifNull: [
+                '$legacyDebit.pricingAsOf',
+                {
+                    $cond: [
+                        {
+                            $lt: [
+                                '$timestamp',
+                                new Date('2026-11-06T18:30:06Z'),
+                            ],
+                        },
+                        '2026-09-09',
+                        null,
+                    ],
+                },
+            ],
+        },
+    ],
 };
 const previousRates = new Map<string, NonNullable<RawAggRow['quote']>>();
 for (const [suffix, inputPerMillion, outputPerMillion, cacheReadPerMillion] of [
@@ -1231,6 +1319,7 @@ for (const [suffix, inputPerMillion, outputPerMillion, cacheReadPerMillion] of [
     ['deepseek-v4-pro-0813', 1.32, 3.96, 0.044],
     ['kimi-k2p7-code', 0.95, 4, 0.19],
     ['glm-5p2', 1.4, 4.4, 0.14],
+    ['glm-5p3-flash', 0.15, 0.5, 0.03],
 ] as const) {
     previousRates.set('fireworks/accounts/fireworks/models/' + suffix, {
         inputPerMillion,
@@ -1238,6 +1327,39 @@ for (const [suffix, inputPerMillion, outputPerMillion, cacheReadPerMillion] of [
         cacheReadPerMillion,
     });
 }
+
+// Freeze the replacement IDs too. A future alias change must not reprice
+// a journal entry or change the rates displayed beside its recorded total.
+const novemberFlash = {
+    inputPerMillion: 0.3,
+    outputPerMillion: 1.2,
+    cacheReadPerMillion: 0.006,
+};
+const novemberGlm = {
+    inputPerMillion: 1.4,
+    outputPerMillion: 4.4,
+    cacheReadPerMillion: 0.26,
+};
+const novemberRates = new Map([
+    [fireworksPrefix + 'deepseek-v4p1-flash', novemberFlash],
+    [fireworksPrefix + 'deepseek-v4-flash-0731', novemberFlash],
+    [fireworksPrefix + 'deepseek-v4-pro-0813', novemberFlash],
+    [fireworksPrefix + 'glm-5p3', novemberGlm],
+    [fireworksPrefix + 'glm-5p2', novemberGlm],
+    [fireworksPrefix + 'kimi-k2p7-code', novemberGlm],
+    [
+        fireworksPrefix + 'glm-5p3-flash',
+        {
+            inputPerMillion: 0.15,
+            outputPerMillion: 0.5,
+            cacheReadPerMillion: 0.03,
+        },
+    ],
+]);
+const journalRates = new Map([
+    ['2026-09-09', previousRates],
+    ['2026-11-03', novemberRates],
+]);
 
 // Compute a candidate debit before grouping. Only a matching credential
 // (possibly proven by a later receipt in the same window) may use it.
@@ -1262,7 +1384,7 @@ function legacyMicrosExpr() {
                     p,
                     condition: {
                         $and: [
-                            previousCatalogExpr,
+                            { $eq: [catalogVersionExpr, '2026-09-09'] },
                             { $eq: ['$attributes.tu.model', id] },
                         ],
                     },
@@ -1322,16 +1444,17 @@ function applyLegacyQuotes(rows: RawAggRow[], gateway: Set<string>) {
     for (const row of rows) {
         if (
             row.quote ||
-            !row.credentialId ||
-            !gateway.has(row.credentialId) ||
-            !row.model.startsWith('fireworks/accounts/fireworks/models/')
+            (row.billed === undefined &&
+                (!row.credentialId || !gateway.has(row.credentialId))) ||
+            !row.model.startsWith(fireworksPrefix)
         )
             continue;
-        const pricing =
-            (row.previousCatalog ? previousRates.get(row.model) : undefined) ??
-            kodusModelPricing(row.model);
+        const pricing = row.catalogVersion
+            ? journalRates.get(row.catalogVersion)?.get(row.model)
+            : kodusModelPricing(row.model);
         if (!pricing) continue;
         row.quote = pricing;
-        if (row.legacyMicros !== undefined) row.billed = row.legacyMicros / 1e6;
+        if (row.legacyMicros !== undefined)
+            row.billed ??= row.legacyMicros / 1e6;
     }
 }
