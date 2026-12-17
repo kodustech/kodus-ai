@@ -18,6 +18,7 @@ import { Controller, useForm } from "react-hook-form";
 import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
 import { cn } from "src/core/utils/components";
+import { sameSitePath } from "src/core/utils/same-site-path";
 import { completeUserInvitation } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
@@ -142,7 +143,8 @@ export const AcceptInviteForm = (props: {
             email: props.email,
             password,
             redirect: true,
-            redirectTo: callbackUrl ?? "/",
+            redirectTo:
+                sameSitePath(callbackUrl, window.location.origin) ?? "/",
         });
     });
 

@@ -17,6 +17,7 @@ import { signIn } from "next-auth/react";
 import { Controller, useForm } from "react-hook-form";
 import { Button } from "src/core/components/ui/button";
 import { Input } from "src/core/components/ui/input";
+import { sameSitePath } from "src/core/utils/same-site-path";
 import { ssoCheck, ssoLogin } from "src/lib/auth/fetchers";
 import { z } from "zod";
 
@@ -96,10 +97,12 @@ export function UserAuthForm() {
     const displayReasonMessage = detailedReasonMessage || reasonMessage;
 
     useEffect(() => {
-        if (callbackUrl?.includes("setup_action=install")) {
-            const urlParams = new URL(callbackUrl);
-            const installationId =
-                urlParams.searchParams.get("installation_id");
+        const { origin } = window.location;
+        const returnPath = sameSitePath(callbackUrl, origin);
+        if (returnPath?.includes("setup_action=install")) {
+            const installationId = new URL(returnPath, origin).searchParams.get(
+                "installation_id",
+            );
             router.push(
                 `/github-integration?installation_id=${installationId}`,
             );
@@ -168,7 +171,8 @@ export function UserAuthForm() {
                 email,
                 password,
                 redirect: true,
-                redirectTo: callbackUrl ?? "/",
+                redirectTo:
+                    sameSitePath(callbackUrl, window.location.origin) ?? "/",
             });
             setIsSubmitting(false);
         },

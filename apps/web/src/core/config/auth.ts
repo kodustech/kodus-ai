@@ -21,6 +21,7 @@ import {
 } from "src/lib/auth/types";
 
 import { isJwtExpired, parseJwt } from "../utils/helpers";
+import { sameSitePath } from "../utils/same-site-path";
 
 const getDataFromPayload = (accessToken: string) => {
     const payload = parseJwt(accessToken)?.payload;
@@ -147,7 +148,9 @@ const authOptions: NextAuthConfig = {
             : undefined),
     pages: { signIn: "/sign-in", error: "/error" },
     callbacks: {
-        redirect: ({ url }) => url, // let middleware control redirects
+        // Always a relative path: behind a proxy, baseUrl may not be the public
+        // origin. The middleware takes over from there.
+        redirect: ({ url, baseUrl }) => sameSitePath(url, baseUrl) ?? "/",
         authorized: ({ auth }) => !!auth,
         async jwt({ token, user, trigger }) {
             // on trigger update

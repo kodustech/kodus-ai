@@ -5,17 +5,18 @@ import { Button } from "@components/ui/button";
 import { SvgGithub } from "@components/ui/icons/SvgGithub";
 import { SvgGitlab } from "@components/ui/icons/SvgGitlab";
 import { signIn } from "next-auth/react";
+import { sameSitePath } from "src/core/utils/same-site-path";
 import { AuthProviders } from "src/lib/auth/types";
 
 export const OAuthButtons = ({ isSignUp = false }: { isSignUp?: boolean }) => {
     const searchParams = useSearchParams();
-    let callbackUrl = searchParams.get("callbackUrl");
-    if (isSignUp) callbackUrl = "/setup";
+    const callbackUrl = isSignUp ? "/setup" : searchParams.get("callbackUrl");
 
     const handleProviderLogin = async (provider: AuthProviders) => {
         await signIn(provider, {
             redirect: true,
-            redirectTo: callbackUrl ?? (isSignUp ? "/setup" : "/"),
+            redirectTo:
+                sameSitePath(callbackUrl, window.location.origin) ?? "/",
         });
     };
 
