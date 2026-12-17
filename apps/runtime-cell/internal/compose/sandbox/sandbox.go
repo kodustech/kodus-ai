@@ -346,6 +346,9 @@ var loggingOptions = map[string]bool{"max-size": true, "max-file": true, "compre
 type checker struct {
 	// addrs are the services' fixed addresses (Options.Subnet).
 	addrs map[string]netip.Addr
+	// hosts are the names the services resolve in extra_hosts: addrs and
+	// the hostnames and aliases they take (claimHosts).
+	hosts map[string]netip.Addr
 	// mem is each service's memory (planMemory).
 	mem memPlan
 	// memSum is what VerifyCanonical read the services' limits add up to.
@@ -404,6 +407,7 @@ func Apply(raw []byte, o Options) ([]byte, error) {
 	for _, name := range sortedKeys(services) {
 		c.checkService(name, services[name], declared)
 	}
+	c.checkCellNames(services)
 	if len(c.v) > 0 {
 		return nil, &RefusedError{Violations: c.v}
 	}
@@ -412,6 +416,7 @@ func Apply(raw []byte, o Options) ([]byte, error) {
 		return nil, err
 	}
 	c.addrs = addrs
+	c.hosts = claimHosts(services, addrs, false)
 	if c.mem, err = o.planMemory(services); err != nil {
 		return nil, err
 	}
@@ -989,8 +994,12 @@ func (c *checker) rewriteService(name string, svc map[string]any) {
 		svc["networks"] = []any{ClaimNetworkKey}
 	}
 	if a, ok := c.addrs[name]; ok {
-		svc["networks"] = map[string]any{ClaimNetworkKey: map[string]any{"ipv4_address": a.String(), "mac_address": ServiceMAC(a)}}
-		svc["extra_hosts"] = extraHosts(c.addrs)
+		at := map[string]any{"ipv4_address": a.String(), "mac_address": ServiceMAC(a)}
+		if aliases := aliasesAt(c.hosts, name, a); len(aliases) > 0 {
+			at["aliases"] = aliases
+		}
+		svc["networks"] = map[string]any{ClaimNetworkKey: at}
+		svc["extra_hosts"] = extraHosts(c.hosts)
 	}
 	if o.Resolv != "" {
 		vols, _ := svc["volumes"].([]any)

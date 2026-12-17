@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 
 import { z } from 'zod';
 
+import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+
 import { ImageStoreConfigSchema } from './image-store';
 
 // Host pools and host classes (docs/runtime/host-providers.md §5.1). A pool is
@@ -46,6 +48,19 @@ export const AGENT37_NETWORK_ENTRY = /^(?:(?:\*\.)?(?=.{1,253}$)[a-z0-9](?:[a-z0
 
 /** agent37 VM shapes (vCPU x GB of memory), www.agent37.com/docs/agents-api/vm-instances (read 2026-12-03). */
 export const AGENT37_SIZES = ['4x8', '4x16', '4x32', '8x64'] as const;
+
+/**
+ * The machine size preset each agent37 VM shape is (contracts/machine-size.ts): the environment's size IS the VM, so a perRun
+ * pool of class 4x32 serves the large environments and only them (placement, `PoolView.serves`).
+ */
+export const PRESET_OF_AGENT37_SIZE: Readonly<Record<(typeof AGENT37_SIZES)[number], MachineSizePreset>> = { '4x8': 'small', '4x16': 'medium', '4x32': 'large', '8x64': 'xlarge' };
+
+/** The preset a stored pool's hosts are, from its class (the raw spec JSON, as placement and the API read it); undefined: not an agent37 shape. */
+export function presetOfPoolClass(hostClass: unknown): MachineSizePreset | undefined {
+    const c = hostClass as { provider?: unknown; agent37?: { size?: unknown } } | null | undefined;
+    const size = c?.provider === 'agent37' ? c.agent37?.size : undefined;
+    return typeof size === 'string' && Object.prototype.hasOwnProperty.call(PRESET_OF_AGENT37_SIZE, size) ? PRESET_OF_AGENT37_SIZE[size as (typeof AGENT37_SIZES)[number]] : undefined;
+}
 
 /**
  * agent37 instance types a host can be (www.agent37.com/docs/agents-api/billing, read 2026-12-10): `vm` (2.5x the
@@ -181,9 +196,8 @@ export const HostPoolSchema = z
                     })
                     .optional(),
                 /**
-                 * A Run's base and PR always get a host each (`run:<org>/<run>/<side>`), even when the pair fits one host, so
-                 * the PR's code never shares a machine with the base it is compared to. Costs one more host per Run. Absent or
-                 * false: one host for the pair when it fits, as before. Warm hosts serve each side (section 7.0.1).
+                 * Kept so pool files that name it still apply; it changes nothing. A Run's base and PR always get a host each
+                 * (`run:<org>/<run>/<side>`) on a perRun pool: the environment's size is one VM (candidate-pools.ts).
                  */
                 ownHostPerSide: z.boolean().optional(),
             })

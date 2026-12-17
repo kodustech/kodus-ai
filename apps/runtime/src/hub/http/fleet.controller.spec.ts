@@ -155,6 +155,25 @@ describe('the hub fleet routes', () => {
             expect(e?.getResponse()).toEqual({ code: 'refused', cellCode: 'bake_failed_timeout' });
         });
 
+        it("forwards a failed bake's error text (the nack message) as the cell detail, redacted again and on one line", async () => {
+            const token = 'ghp_' + 'a'.repeat(36);
+            const { store, controller } = withConnections({ type: 'nack', body: { code: 'bake_failed_error', message: `RUN npm ci: exit status 1\nauth ${token}` } });
+            await register(store, controller, 'tpl-1', 'template:org-a/env-1');
+            const e = await controller.seal({ socket: undefined }, 'tpl-1').then(() => undefined, (x: { getStatus(): number; getResponse(): unknown }) => x);
+            expect(e?.getStatus()).toBe(409);
+            const res = e?.getResponse() as { code: string; cellCode: string; cellDetail: string };
+            expect(res).toMatchObject({ code: 'refused', cellCode: 'bake_failed_error' });
+            expect(res.cellDetail.startsWith('RUN npm ci: exit status 1 auth ')).toBe(true);
+            expect(res.cellDetail).not.toContain(token);
+        });
+
+        it("keeps the nack message of any other refusal out of the answer (only a failed bake's text is a cause)", async () => {
+            const { store, controller } = withConnections({ type: 'nack', body: { code: 'claim_live', message: 'a claim is live on this cell' } });
+            await register(store, controller, 'tpl-1', 'template:org-a/env-1');
+            const e = await controller.seal({ socket: undefined }, 'tpl-1').then(() => undefined, (x: { getResponse(): unknown }) => x);
+            expect(e?.getResponse()).toEqual({ code: 'refused', cellCode: 'claim_live' });
+        });
+
         it('refuses a host whose cell is bound to a Run or to nothing, and never asks its cell', async () => {
             const { store, controller, sent } = withConnections();
             await register(store, controller, 'run-1', 'run:org-a/r-1');

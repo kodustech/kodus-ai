@@ -14,6 +14,9 @@ var (
 	argLine  = regexp.MustCompile(`(?i)^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(\S*))?\s*$`)
 	fromLine = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$`)
 	argRef   = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+	// directiveLine is a parser directive ("# key=value"); syntax names
+	// the frontend image BuildKit pulls before it reads the Dockerfile.
+	directiveLine = regexp.MustCompile(`^#\s*([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(\S*)\s*$`)
 )
 
 // DockerHubPin is a Docker Hub image as the mirror pins it: repo:tag or
@@ -55,17 +58,35 @@ func DockerHubPin(image string) (pin string, ok bool) {
 	return name + ":" + tag, true
 }
 
-// DockerfilePins are the Docker Hub images a Dockerfile's FROM lines name,
-// with ARG defaults declared before them substituted. A FROM of an earlier
-// stage, scratch, or an argument without a default pins nothing.
+// DockerfilePins are the Docker Hub images a Dockerfile names: the frontend
+// of its "# syntax=" parser directive, and its FROM lines with ARG defaults
+// declared before them substituted. A FROM of an earlier stage, scratch, or
+// an argument without a default pins nothing. The frontend is pinned so the
+// builder pulls it from the mirror like a base image: unpinned, the mirror
+// refused it and the builder went to Docker Hub itself, whose blob redirect
+// to its S3 bucket the deny list refuses a claim.
 func DockerfilePins(data []byte) []string {
 	args := map[string]string{}
 	stages := map[string]bool{}
 	var pins []string
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	header := true // parser directives only come before any other line
 	for sc.Scan() {
 		line := sc.Text()
+		if header {
+			m := directiveLine.FindStringSubmatch(strings.TrimSpace(line))
+			if m == nil {
+				header = false
+			} else {
+				if strings.EqualFold(m[1], "syntax") {
+					if pin, ok := DockerHubPin(m[2]); ok {
+						pins = append(pins, pin)
+					}
+				}
+				continue
+			}
+		}
 		if m := argLine.FindStringSubmatch(line); m != nil {
 			if _, set := args[m[1]]; !set && m[2] != "" {
 				args[m[1]] = strings.Trim(m[2], `"'`)

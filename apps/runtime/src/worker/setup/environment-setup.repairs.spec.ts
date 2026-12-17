@@ -538,6 +538,7 @@ describe('repairs of a recipe Kody wrote, inside one setup', () => {
             ['a machine size no cell grants', blockedOn('resources', 'size_unavailable')],
             ['the boot outliving the setup', blockedOn('resources', 'boot_timeout', 'the boot did not finish in 44 min, the most a setup waits')],
             ['the machine memory', blockedOn('resources', 'out_of_memory', 'the build was killed: memory passed 4g')],
+            ['the memory one build got', blockedOn('resources', 'build_out_of_memory', 'build api passed 3072m, the memory each build got (Small)')],
             ['a credential sent out', blockedOn('security_violation', 'canary_egress')],
             ['no cell connected', blockedOn('platform', 'cell_unavailable')],
         ])('after a failure on %s', async (_name, boot) => {

@@ -44,6 +44,8 @@ func VerifyCanonical(configJSON []byte, o Options) error {
 		return err
 	}
 	c.addrs = addrs
+	c.hosts = claimHosts(services, addrs, true)
+	c.checkCellNames(services)
 	for _, name := range sortedKeys(services) {
 		svc, _ := services[name].(map[string]any)
 		c.verifyService(name, svc)
@@ -189,8 +191,8 @@ func (c *checker) verifyService(name string, svc map[string]any) {
 		}
 	}
 	if c.addrs != nil {
-		if !sameHosts(svc["extra_hosts"], c.addrs) {
-			c.add(path+".extra_hosts", "not the claim's service names")
+		if !sameHosts(svc["extra_hosts"], c.hosts) {
+			c.add(path+".extra_hosts", "not the claim's service names and aliases")
 		}
 	} else if nonEmpty(svc["extra_hosts"]) {
 		c.add(path+".extra_hosts", "set")

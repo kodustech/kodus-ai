@@ -170,6 +170,22 @@ describe('the template rebuild pass', () => {
             expect(old.finished).toEqual([]);
             expect(mute.finished).toEqual([]);
         });
+        // dev 2026-12-17: a bake the cell got wrong failed; the base rebuilt with the fix kept the environment cold until a new setup.
+        it('builds again an environment whose build failed on an older revision, and still backs off one that failed on this revision', async () => {
+            const failedOn = async (w: ReturnType<typeof world>, baseRevision: string) => {
+                await w.templates.begin({ ...tpl, cellBase: base, baseRevision });
+                await w.templates.fail(tpl, 'bake_failed:error: bake volume logs_data');
+            };
+            const older = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await failedOn(older, 'r1');
+            const same = world([record()], v, undefined, undefined, imagesAt('r2'));
+            await failedOn(same, 'r2');
+            await older.pass.tick();
+            await same.pass.tick();
+            expect(older.finished).toHaveLength(1);
+            expect(older.opts[0]).toBeUndefined();
+            expect(same.finished).toEqual([]);
+        });
     });
     it('tries again two minutes after a save the provider failed, not after the half hour a broken bake waits', async () => {
         const w = world([record()]);

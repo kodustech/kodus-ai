@@ -9,6 +9,11 @@ prints both for one Run. Names follow the taxonomy ([observability.md](observabi
   the bound it passed) and the Health screen lists the same items ([observability.md part 4](observability.md#4-hang-detection)).
 - **A host that had trouble.** Its cell journal and dmesg are in the fleet's log (`fleet.host_log`), written just before
   the host is destroyed ([run-path.md](run-path.md)).
+- **Kodus's provider account refused a machine.** One `fleet.provider.account_refused` line on `runtime-fleet` per
+  refused create (`code`: agent37's `insufficient_balance`, `instance_suspended`, `tier_limit`, `invalid_api_key`, ...;
+  `status`; `purpose` run or template; never a full account, which waits for room). Every host fails the same way until
+  the account is fixed; the customer is told it is Kodus's side and to run it again later
+  ([host-failure-words.ts](../../libs/runtime/run/host-failure-words.ts)). Written 2026-12-17, not proven live.
 - **Safe triage only.** Never put credentials in command arguments, dump `.env` or container environments, print raw
   payloads, prompts or reasons, or inspect private proof manifests or TLS bundles. Database examples run only inside an
   approved read-only session. No step here starts work or changes resources.

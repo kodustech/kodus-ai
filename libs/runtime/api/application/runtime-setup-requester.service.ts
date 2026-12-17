@@ -11,7 +11,9 @@ import {
 } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 
-import { machineSizeOf, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+import { describeMachineSize, machineSizeOf, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+import { sizeServed } from '../domain/machine-size-plan';
+import { RuntimeMachineCapacity } from './runtime-machine-capacity.service';
 
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { resolveRecipeResources } from '@libs/runtime/run/recipe-resources';
@@ -108,6 +110,9 @@ export class RuntimeSetupRequester {
         private readonly members?: RuntimeEnvironmentMembers,
         @Inject(ENVIRONMENT_CONFIGURATION_STORE) private readonly configuration?: EnvironmentConfigurationStore,
         @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
+        // What the org's hosts grant one machine, and the size of an environment with none chosen; without it (the
+        // older tests) an unset size asks none and only the plan bounds a chosen one.
+        @Optional() private readonly capacity?: RuntimeMachineCapacity,
     ) {}
 
     /**
@@ -251,6 +256,7 @@ export class RuntimeSetupRequester {
                 : env.submittedRecipe?.followDefaultBranch
                 ? `Correct ${recipe.path} on the default branch: ${parsed.error}`
                 : invalidRecipeMessage(recipe.path, parsed.error), { ...base, ref, recipe });
+        const capacity = this.capacity ? await this.capacity.of(env.organizationId) : undefined;
         const resources = resolveRecipeResources({
             ...(parsed?.ok && parsed.recipe.size
                 ? { recipe: parsed.recipe.size }
@@ -258,6 +264,8 @@ export class RuntimeSetupRequester {
             ...(env.machineSize
                 ? { admin: machineSizeOf(env.machineSize) }
                 : {}),
+            // None chosen and none in the recipe: the default preset (S), never the cell's smaller default.
+            ...(capacity?.defaultPreset ? { fallback: machineSizeOf(capacity.defaultPreset) } : {}),
             ceiling: MACHINE_SIZES[this.config.machineSize.maxPreset],
         });
         if (resources.ok === false)
@@ -266,6 +274,9 @@ export class RuntimeSetupRequester {
                 ref,
                 recipe,
             });
+        // The size is a VM shape: one no pool of the installation serves would wait for a machine nothing makes. Blocked here.
+        if (resources.size && !sizeServed(resources.size, capacity?.served))
+            return blocked('resources', `The machine size ${describeMachineSize(resources.size)} is not available on this installation: no machine of that size is offered. Choose another machine size; no machine was started.`, { ...base, ref, recipe });
         const sized = resources.size ? { machineSize: resources.size } : {};
 
         // The token last: it lives 1 h and starts counting now. It travels sealed to this setup.

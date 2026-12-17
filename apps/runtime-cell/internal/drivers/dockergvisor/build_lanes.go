@@ -33,7 +33,18 @@ const defaultClaimBuilds = maxClaimBuilds
 
 // minBuilderMB is the least memory a builder gets when builds share the
 // claim's: a claim with less runs fewer at once instead of smaller ones.
+// It holds where the claim's cgroup parent bounds the builders together
+// (-gvisor-claim-limits required): each builder may then use the claim's
+// whole memory (laneMemory), and the floor only bounds how many start.
 const minBuilderMB = 2048
+
+// minSplitBuilderMB is the least memory a builder gets where nothing bounds
+// the claim's builders together (no claim cgroup parent, the fleet's hosts):
+// each then has a hard part of the claim's memory as its own --memory, and a
+// part under this starves a bundler's build (prod 2026-12-16: three builds of
+// an 8 GB claim at 2730m each, webpack killed; the same build passed alone
+// with 8 GB). Under it the claim builds fewer at once, serially at worst.
+const minSplitBuilderMB = 4096
 
 // claimBuilds is the most builds of one claim that run at once.
 func (d *Driver) claimBuilds() int {
@@ -55,8 +66,8 @@ type buildLanes struct {
 }
 
 // newBuildLanes is the lanes for a call that runs builds builds: no more
-// than the claim's bound, than the builders its memory holds at minBuilderMB
-// each, or than there are builds; one for a build that seeds.
+// than the claim's bound, than the builders its memory holds at the floor
+// each (builderFloorMB), or than there are builds; one for a build that seeds.
 func (d *Driver) newBuildLanes(ref driver.MachineRef, builds int) *buildLanes {
 	n := min(builds, d.claimBuilds())
 	if m := d.peek(ref.MachineID); m.setup && m.seeds {
@@ -64,7 +75,7 @@ func (d *Driver) newBuildLanes(ref driver.MachineRef, builds int) *buildLanes {
 	}
 	if mem, _ := d.limits(ref.MachineID); n > 1 {
 		if mb, err := parseMemMB(mem); err == nil {
-			n = min(n, mb/minBuilderMB)
+			n = min(n, mb/d.builderFloorMB())
 		}
 	}
 	n = max(n, 1)
@@ -130,14 +141,43 @@ func buildLane(ctx context.Context) (index, size int) {
 	return l.index, l.size
 }
 
-// laneMemory is a builder's memory limit when size builds share the claim's:
+// builderFloorMB is the least memory a lane's builder is planned for: the
+// claim's cgroup parent bounds its builders together when the cell enforces
+// claim limits (groupFromHolder refuses a build without one), so a builder is
+// not held to its part there (minBuilderMB); elsewhere its part is a hard
+// limit (minSplitBuilderMB).
+func (d *Driver) builderFloorMB() int {
+	if d.cfg.ClaimLimits != nil {
+		return minBuilderMB
+	}
+	return minSplitBuilderMB
+}
+
+// parentMemMB is the memory the claim's cgroup parent holds every builder of
+// the claim to, in MB: what the holder's limit labels say, checked against the
+// cgroup (groupFromHolder's Verify) and never above a ceiling lowered since
+// (lowered). 0 without a parent.
+func parentMemMB(g limitGroup) int {
+	if g.parent == "" || g.limits.MemoryBytes <= 0 {
+		return 0
+	}
+	return int(g.limits.MemoryBytes >> 20)
+}
+
+// laneMemory is a builder's memory limit when size builds share the claim's.
+// Under a claim cgroup parent that bounds them together (parentMB > 0) each
+// builder may use all of it, capped at the parent's: the kernel bounds the
+// sum, and a heavy build is not starved while the others idle. Without one,
 // an equal part of it, as docker takes it ("4g" among two is "2048m").
-func laneMemory(mem string, size int) string {
-	if size <= 1 {
+func laneMemory(mem string, size, parentMB int) string {
+	mb, err := parseMemMB(mem)
+	if parentMB > 0 {
+		if err != nil || mb > parentMB {
+			return fmt.Sprintf("%dm", parentMB)
+		}
 		return mem
 	}
-	mb, err := parseMemMB(mem)
-	if err != nil {
+	if size <= 1 || err != nil {
 		return mem
 	}
 	return fmt.Sprintf("%dm", mb/size)

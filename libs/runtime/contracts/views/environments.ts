@@ -2,7 +2,7 @@ import type { EgressApprovalRow, EgressBlockedRow, GitRecipeSource, ProductEnvir
 import type { PoolPolicy, PoolReason } from '@libs/runtime/api/domain/pool';
 import type { BlockerEvidence, BlockerFixView } from '@libs/runtime/blockers/catalog';
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
-import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import type { MachineSize, MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { EnvironmentLearnRecord, EnvironmentRecipeRecord, EnvironmentSetupRecord } from '@libs/runtime/run/environment-setup';
 
@@ -71,6 +71,17 @@ export interface RuntimeEnvironmentView {
      * the next setup; `setup.machineSize` is what the last one booted at.
      */
     machineSize?: MachineSizePreset | null;
+    /**
+     * What the Machine size card may offer (only on the environment's own page): the preset an environment with none
+     * chosen boots at (null: the host's own default), and why each preset that cannot be chosen is not offered (above
+     * the plan, or no pool of the installation runs its VM shape or a larger one). A preset absent from `unavailable` can be
+     * chosen. `runsOn`: a preset that has no pool of its own shape yet and runs on the smallest larger one (placement's upsize).
+     */
+    machineSizeOffer?: {
+        defaultPreset: MachineSizePreset | null;
+        unavailable: Partial<Record<MachineSizePreset, { reason: 'plan' | 'unserved'; message: string }>>;
+        runsOn?: Partial<Record<MachineSizePreset, MachineSizePreset>>;
+    };
     /** What a PR from a fork does (contracts/enums.ts); set only for an environment of the product table. */
     forkPullRequests?: ForkPullRequestPolicy;
     /**
@@ -117,9 +128,11 @@ export interface RuntimeEnvironmentView {
     template?: { mainSha?: string; builtAt: string; commitsBehind: number };
     /**
      * The environment's template stopped rebuilding by itself after `failures` failures in a row on the same cell base; `reason` is
-     * the last failure's own. An org admin tries again with POST /runtime/environments/:id/template/retry. Absent: not stopped.
+     * the last failure's own. An org admin tries again with POST /runtime/environments/:id/template/retry. `failed`: its last
+     * build failed (`reason`, the cause the fleet recorded) and it has no ready template, so every Run boots from the cell base
+     * while the fleet tries again on its own. Absent: neither.
      */
-    templateRetry?: { state: 'stopped'; failures: number; reason: string; stoppedAt: string };
+    templateRetry?: { state: 'stopped'; failures: number; reason: string; stoppedAt: string } | TemplateFailedView;
     metrics: {
         bootRate7d?: number;
         readyP50Ms?: number;
@@ -146,6 +159,11 @@ export interface RuntimeEnvironmentView {
                 /** The build files under .kodus/ that boot with such a recipe (Kody's, or the developer's agent's). */
                 files?: Array<{ path: string; content: string }>;
             };
+        /**
+         * While this setup is not active (setting up, or blocked) and an earlier one was: the size that earlier setup booted at,
+         * which the environment's Runs still use (null: the host's default). Absent: this setup is the one Runs use.
+         */
+        servingMachineSize?: MachineSize | null;
         /** Kody's learn loop: what it tried and how each attempt ended, in Kodus's words (S-23). */
         learn?: RuntimeLearnView;
         /** Past the hang detector's bound (libs/runtime/health/stuck.ts): reported, nothing was stopped. */
@@ -206,3 +224,10 @@ export interface RuntimeBlockerGroupView {
     fixes: RuntimeBlockerFixView[];
 }
 
+
+/** The environment's last template build failed and it has no ready template: Runs boot from the cell base (templateRetry). */
+export interface TemplateFailedView {
+    state: 'failed';
+    reason: string;
+    failedAt: string;
+}

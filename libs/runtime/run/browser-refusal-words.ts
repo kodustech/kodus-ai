@@ -58,7 +58,7 @@ export const BROWSER_REFUSAL_WORDS: Record<BrowserRefusal, { what: string; fix: 
     },
     network_other: {
         what: 'The browser network policy stopped the page for a reason not listed here',
-        fix: 'Open the Run details; if it repeats, report it to the Runtime operator.',
+        fix: 'Open the Run details; if it repeats, tell Kodus support: nothing to change on your side.',
         count: 'its network was stopped',
     },
     target_not_exposed: {
@@ -68,12 +68,12 @@ export const BROWSER_REFUSAL_WORDS: Record<BrowserRefusal, { what: string; fix: 
     },
     probe_refused: {
         what: 'Kody refused the probe steps before the browser started',
-        fix: 'Run again; if it repeats, the test plan is invalid and the operator should read the Run trace.',
+        fix: 'Run again; if it repeats, the check Kody planned is invalid: nothing to change on your side, tell Kodus support.',
         count: 'its steps were refused',
     },
     runner_unavailable: {
         what: 'The browser runner was unavailable on the host',
-        fix: 'Run again; if it repeats, the operator should check the browser image on the cell host.',
+        fix: "Run again; if it repeats, tell Kodus support: the browser is on Kodus's side.",
         count: 'the browser runner was unavailable',
     },
     runner_crashed: {

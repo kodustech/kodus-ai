@@ -199,6 +199,24 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'info',
     },
 
+    // ── Git integration ────────────────────────────────────────
+
+    // Every automatic review of the connection is skipped until it is
+    // reconnected, so it pages the owners like a failed payment.
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+        criticality: Criticality.CRITICAL,
+        category: 'review',
+        label: 'Git Provider Rejected the Credential',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        pageSeverity: true,
+        actionLabel: 'Reconnect',
+        defaultRoles: [Role.OWNER],
+    },
+
     // ── Billing ────────────────────────────────────────────────
 
     [NotificationEvent.BILLING_PAYMENT_FAILED]: {

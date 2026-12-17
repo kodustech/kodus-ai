@@ -11,7 +11,7 @@ import { PgAdmissionStore } from '../shared/admission/pg-admission-store';
 import { PgPhysicalAdmissionDirectory } from '../shared/admission/physical-admission-directory';
 import { FleetAuthGuard, WorkerAuthGuard } from '../shared/identity/internal-auth.guard';
 import { configureDegrade } from '../shared/observability/degrade';
-import { RuntimeLogger } from '../shared/observability/logger';
+import { placementLog, RuntimeLogger } from '../shared/observability/logger';
 import { PgRunStreamStore } from '@libs/runtime/run/adapters/pg-run-stream.store';
 import { ensureDatabase, ensureRuntimeSchema } from '../shared/persistence/runtime-schema';
 import { createCa } from './ca/x509';
@@ -111,7 +111,7 @@ type ClaimSecretTokensAtStart = { tokens: OpenBaoClaimSecretTokens; stop(): void
                     ...(secretTokens ? { secretTokens } : {}),
                     ...(c.durableAdmission ? { admission: {
                         ownership: new PgAdmissionStore(pool),
-                        directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool) }),
+                        directory: new PgPhysicalAdmissionDirectory(pool, { sharedClaimCap: c.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool), log: placementLog('runtime-hub') }),
                     } } : {}),
                 });
                 if (c.allowInsecureCells) logger.write('warn', 'RUNTIME_DEV_ALLOW_INSECURE_CELLS=1: cells with isolation none are accepted. Never in production.');

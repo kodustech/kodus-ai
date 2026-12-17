@@ -12,11 +12,11 @@ import {
     UnknownCheckConclusionError,
     UpdateCheckRunParams,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
-import { classifyGitHubError } from '@libs/core/workflow/domain/errors/classify-github-error';
 import { RateLimitError } from '@libs/core/workflow/domain/errors/rate-limit.error';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { Injectable } from '@nestjs/common';
 import { Octokit } from '@octokit/rest';
+import { isGitHubRateLimited } from './github-comment-permission';
 import { GithubService } from './github.service';
 
 enum GithubCheckStatus {
@@ -129,13 +129,7 @@ export function toGithubCommitStatusState(
 export function isCommitStatusPermissionRefusal(error: unknown): boolean {
     const status = (error as { status?: number })?.status;
     const message = String((error as { message?: unknown })?.message ?? '');
-    const headers = (error as { response?: { headers?: Record<string, unknown> } })?.response?.headers ?? {};
-    const rateLimited =
-        classifyGitHubError(error) instanceof RateLimitError ||
-        /rate limit/i.test(message) ||
-        String(headers['x-ratelimit-remaining']) === '0' ||
-        headers['retry-after'] !== undefined;
-    if (rateLimited) return false;
+    if (isGitHubRateLimited(error)) return false;
     return status === 403 || (status === 404 && /resource not accessible/i.test(message));
 }
 

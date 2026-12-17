@@ -974,6 +974,7 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
         threadId?: number,
         platformType = PlatformType.GITHUB,
         hideNewComment?: boolean,
+        extraLine?: string,
     ) =>
         service.updateOverallComment(
             { organizationId: 'org', teamId: 'team' } as any,
@@ -986,7 +987,17 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
             { languageResultPrompt: LanguageValue.ENGLISH } as any,
             threadId,
             'Review done',
-            ...(Array(11).fill(undefined) as []),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            extraLine,
+            undefined,
+            undefined,
             hideNewComment,
         );
     const request = {
@@ -1063,6 +1074,19 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
 
         expect(createIssueComment).toHaveBeenCalledWith(request, undefined);
         expect(updateIssueComment).not.toHaveBeenCalled();
+    });
+
+    it('writes the notice of the review in the new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
+        const notice =
+            '> Risk assessment did not run: it is not available for this organization.';
+
+        await finish(undefined, undefined, undefined, undefined, notice);
+
+        expect(createIssueComment).toHaveBeenCalledWith(
+            { ...request, body: `Review done\n\n${notice}` },
+            undefined,
+        );
     });
 
     it('fails, and logs a failed create, when the host takes that one neither', async () => {

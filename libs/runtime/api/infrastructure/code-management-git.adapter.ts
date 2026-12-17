@@ -543,7 +543,9 @@ export class IntegrationConfigOrgRepositories implements RuntimeOrgRepositories 
     ) {}
 
     async list(organizationId: string) {
-        const team = await this.teams.findOneByOrganizationId(organizationId);
+        // The org's workspace: its first active team. A plain findOne by org
+        // can land on a removed team, whose repositories row is empty.
+        const team = await this.teams.findFirstCreatedTeam(organizationId);
         const teamId = team?.uuid;
         if (!teamId) return { teamId: '', repositories: [] };
         const rows = await this.integrationConfig.findAllOfTeamByConfigKey(

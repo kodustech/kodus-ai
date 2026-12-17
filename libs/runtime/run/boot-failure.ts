@@ -1,4 +1,5 @@
 import { type BlockerInput, classifyBlocker, deniedEgressBundle, matchedBlockerLine } from '@libs/runtime/blockers/catalog';
+import { firstExceptionLine, tailKeepingException } from '@libs/runtime/blockers/exception-line';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
 import type { BootPhases } from '@libs/runtime/protocol/messages';
 
@@ -77,11 +78,12 @@ export function bootOutputOf(b: Pick<BlockerInput, 'message' | 'bundle'>, clean:
     const boot = services.find((s) => s.name === BOOT_OUTPUT_SERVICE)?.logTail;
     const lines = (boot?.length ? boot : message.split(/\r?\n/)).map(oneLine).filter((l) => l.trim().length > 0);
     const matched = matchedBlockerLine({ message, ...(b.bundle ? { bundle: { ...b.bundle, services } } : {}) });
-    const errorLine = (matched !== undefined ? oneLine(matched) : [...lines].reverse().find((l) => ERROR_LINE.test(l)))?.trim();
+    const exception = firstExceptionLine(lines);
+    const errorLine = (matched !== undefined ? oneLine(matched) : exception >= 0 ? lines[exception] : [...lines].reverse().find((l) => ERROR_LINE.test(l)))?.trim();
     const bounded = (l: string) => clipMiddle(l, BOOT_FAILURE_LINE_MAX);
     return {
         ...(errorLine ? { errorLine: bounded(errorLine) } : {}),
-        logTail: lines.slice(-BOOT_FAILURE_TAIL_LINES).map(bounded),
+        logTail: tailKeepingException(lines, BOOT_FAILURE_TAIL_LINES).map(bounded),
     };
 }
 

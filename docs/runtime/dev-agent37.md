@@ -123,7 +123,7 @@ The worker and fleet restart with the stack (step 5 above), and the dev stack's 
 - Port 3410 (the runtime hub) must be reachable from the agent37 hosts. The script never edits cloud firewalls. agent37 hosts are IPv4 only; open inbound TCP 3410 to the sources your team accepts. On runo VMs the shared security group cannot be edited: create a dedicated security group that opens only inbound TCP 3410 and attach it to the VM as an extra group.
 - Set the environment's machine size in the UI. `medium` places the base and PR sides on separate hosts automatically; there is no need to shrink the recipe to 7 GB per side.
 - Trigger a Run by commenting `@kody runtime` on a PR of a connected repo.
-- With `--image-store`, the registry itself (certificate, `docs/runtime/shared-image-store.md`) is yours; the script only writes the hub's signing key and the pool block.
+- With `--image-store`, the registry itself (certificate, `docs/runtime/shared-image-store.md`) is yours; the script only writes the hub's signing key and the pool block. Give it a host name, not an IP: a seeding setup's builder exports the build cache through the cell egress proxy, which refuses IP addresses, and the script refuses an IP. On a VM with only a public IP, a wildcard DNS name such as `store.<ip-with-dashes>.sslip.io` in front of the same registry works (2026-12-17, the dev stack's Caddy, with `tls { on_demand }` when a `*.` on-demand site already covers that name).
 
 ## Check it
 

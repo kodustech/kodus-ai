@@ -63,3 +63,48 @@ describe("TemplateRetryNotice", () => {
         expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 });
+
+// prod 2026-12-16: the setup page showed every step done while the template bake had failed and every Run booted cold.
+describe("TemplateRetryNotice for a failed template build", () => {
+    const failed = {
+        ...stopped,
+        templateRetry: {
+            state: "failed",
+            reason: "bake_failed:error: RUN npm ci: exit status 1",
+            failedAt: "2026-12-16T10:00:00.000Z",
+        },
+    } as unknown as RuntimeEnvironment;
+
+    it("says the template failed, why, that Runs can't start without it and to run the setup again, with no retry button", () => {
+        render(<TemplateRetryNotice env={failed} />);
+        const notice = screen.getByTestId("template-failed-notice");
+        expect(notice).toHaveTextContent("failed to build (bake_failed:error: RUN npm ci: exit status 1)");
+        expect(notice).toHaveTextContent("Runs can't start without it: run the setup again");
+        expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    });
+});
+
+// dev 2026-12-16: a repository Kodus could no longer read stopped the template with a bare `bake_failed`, and nothing said what to do.
+describe("TemplateRetryNotice for a setup Kodus refused", () => {
+    const refused = {
+        ...stopped,
+        templateRetry: {
+            state: "stopped",
+            failures: 1,
+            reason: "setup_refused:setup:token_unavailable: The repository download token could not be issued.",
+            stoppedAt: "2026-12-16T10:00:00.000Z",
+        },
+    } as unknown as RuntimeEnvironment;
+
+    it("says why in plain words, what to change, and offers Try again, without the internal reason or a count", () => {
+        render(<TemplateRetryNotice env={refused} />);
+        const notice = screen.getByTestId("template-retry-notice");
+        expect(notice).toHaveTextContent(
+            "Kody can't build this environment's template: The repository download token could not be issued.",
+        );
+        expect(notice).toHaveTextContent("Check that the repository is still connected to Kodus, then try again.");
+        expect(notice).not.toHaveTextContent("setup_refused");
+        expect(notice).not.toHaveTextContent("times in a row");
+        expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    });
+});

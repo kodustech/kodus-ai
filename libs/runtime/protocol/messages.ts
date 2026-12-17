@@ -537,6 +537,11 @@ export const CELL_FEATURES = [
     // so the bytes never cross the hub. The hub sends it only to a cell that names this and refuses the claim
     // otherwise (source_unavailable). At the end, like the features before it.
     'linkSource',
+    // image.bake_failed detail (cell to hub): the bake's error text, redacted with the setup claim's known values and the
+    // token patterns, then clipped (MAX_BAKE_FAILURE_DETAIL), so the cause outlives the host the fleet deletes after a
+    // failed bake. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the field. At the
+    // end, like the features before it.
+    'bakeFailureDetail',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -552,6 +557,9 @@ export const HELLO_FEATURES_OLDER_HUB_MAX = 32;
 /** Why a bake that was accepted ended with no image (image.bake_failed): the 90 min bake ceiling, the driver's cleanup that is still pending, any other error. */
 export const BAKE_FAILURE_REASONS = ['timeout', 'cleanup_pending', 'error'] as const;
 export type BakeFailureReason = (typeof BAKE_FAILURE_REASONS)[number];
+
+/** The most characters of a failed bake's error text (image.bake_failed detail, feature bakeFailureDetail; the cell.seal nack message). */
+export const MAX_BAKE_FAILURE_DETAIL = 512;
 
 /**
  * claim.exercised (feature exercisedLines): which of the PR's changed lines
@@ -613,7 +621,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1487,6 +1495,7 @@ export const MessageBodySchemas = {
     // Cell to hub, unsolicited (feature bakeOutcome, only to a hub that accepts it): a bake the cell accepted (image.bake
     // acked) ended without an image. The key is the image.bake's own; `reason` is a short word (BAKE_FAILURE_REASONS).
     // The hub logs it and the cell then refuses cell.seal with bake_failed_<reason>, so a template is never saved on it.
+    // `detail` (feature bakeFailureDetail) is the bake's error text, redacted and clipped by the cell.
     'image.bake_failed': z.strictObject({
         orgId: id,
         environmentId: id,
@@ -1494,6 +1503,7 @@ export const MessageBodySchemas = {
         sha: z.string().regex(/^[0-9a-f]{40}$/),
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         reason: z.enum(BAKE_FAILURE_REASONS),
+        detail: z.string().min(1).max(MAX_BAKE_FAILURE_DETAIL).optional(),
     }),
     // Cell to hub, on the claim that built the PR side (feature imageStore, only to a hub that accepts it): the images it
     // pushed to the PR's repository by fingerprint and digest, with what the push cost, or `failed` with a short code.

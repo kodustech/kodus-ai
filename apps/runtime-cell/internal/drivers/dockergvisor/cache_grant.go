@@ -135,6 +135,10 @@ func (d *Driver) attachRemoteCache(ctx context.Context, ref driver.MachineRef, s
 		log.Warn("build.cache.grant.skipped", "err", err)
 		return stop
 	}
+	// A store the host cannot reach is not handed to the builder: its export would retry for minutes, then fail.
+	if !d.storeReachable(ctx, host, insecure) {
+		return stop
+	}
 	d.transfers.mu.Lock()
 	d.transfers.seq++
 	n := d.transfers.seq

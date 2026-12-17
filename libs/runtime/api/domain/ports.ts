@@ -12,7 +12,7 @@ import { MAX_WORKSPACE_REPOSITORIES } from '@libs/runtime/contracts/workspace';
 import type { S3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
 import type { RuntimeLlmBudgetLimits } from './budget';
 import type { CellTopology } from '@libs/runtime/contracts/cell-token';
-import type { RuntimeMachineSizePlan } from './machine-size-plan';
+import type { MachineShapePool, RuntimeMachineSizePlan } from './machine-size-plan';
 import type { CellHostPrice, RunClaimUsage } from './run-cost';
 import type { RuntimeLlmSpendRow } from './llm-spend';
 import type { MachineUnitPrices, UsageClaimRecord, UsageReportFilters, UsageRunRecord, UsageSandboxOperations } from './usage-report';
@@ -28,6 +28,7 @@ export const RUNTIME_RUN_PROJECTION_STORE = Symbol.for('RuntimeApi.RunProjection
 export const RUNTIME_RUN_STREAM_STORE = Symbol.for('RuntimeApi.RunStreamStore');
 export const RUNTIME_CELL_READER = Symbol.for('RuntimeApi.CellReader');
 export const RUNTIME_SANDBOX_CELL_FACTS_READER = Symbol.for('RuntimeApi.SandboxCellFactsReader');
+export const RUNTIME_MACHINE_GRANT_READER = Symbol.for('RuntimeApi.MachineGrantReader');
 export const RUNTIME_CELL_TOKEN_READER = Symbol.for('RuntimeApi.CellTokenReader');
 export const RUNTIME_ENVIRONMENT_READER = Symbol.for('RuntimeApi.EnvironmentReader');
 export const RUNTIME_GIT_PORT = Symbol.for('RuntimeApi.GitPort');
@@ -188,6 +189,21 @@ export interface SandboxCellFactsRow {
 export interface SandboxCellFactsReader {
     /** Cells of this install (owner other than kodus) with a live session and a heartbeat in the last two minutes. */
     liveCells(): Promise<SandboxCellFactsRow[]>;
+}
+
+/**
+ * The VM shapes the installation serves an org, from the Runtime database (read-only): every perRun pool the org may use (its
+ * own, or a Kodus pool whose admission does not leave it out), not cordoned, with the preset its class's shape is and the
+ * hosts its account holds awake at once.
+ */
+export interface RuntimeMachineGrantFacts {
+    pools: MachineShapePool[];
+    /** The org registered cells of its own (not revoked): its environments run on its hosts. */
+    ownCells: boolean;
+}
+
+export interface RuntimeMachineGrantReader {
+    factsFor(organizationId: string): Promise<RuntimeMachineGrantFacts>;
 }
 
 export interface RuntimeCellReader {
@@ -1127,6 +1143,8 @@ export interface RuntimeTemplateReader {
     readyFor(organizationId: string, environmentId: string): Promise<{ mainSha?: string; builtAt: string; commitsBehind: number } | null>;
     /** The environment's template the Runtime stopped rebuilding after repeated failures (`retries_stopped`): how many failures, the last failure's reason and when. Null when none. */
     stoppedFor(organizationId: string, environmentId: string): Promise<{ failures: number; reason: string; stoppedAt: string } | null>;
+    /** The environment's newest failed template build while it has no ready template: Runs boot from the cell base. Null when none. Optional: a reader without it says nothing. */
+    failedFor?(organizationId: string, environmentId: string): Promise<{ reason: string; failedAt: string } | null>;
 }
 
 export const RUNTIME_TEMPLATE_READER = Symbol.for('RuntimeApi.TemplateReader');

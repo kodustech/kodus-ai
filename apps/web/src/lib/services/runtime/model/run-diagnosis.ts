@@ -26,6 +26,7 @@ export const runDiagnosisOf = (run: RuntimeRun): RunDiagnosis | undefined => {
         uncovered: run.uncovered,
         bootFailure: failure
             ? {
+                  side: failure.side,
                   signature: failure.signature,
                   title: failure.title,
                   errorLine: failure.errorLine,

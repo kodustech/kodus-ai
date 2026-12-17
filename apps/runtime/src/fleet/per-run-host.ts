@@ -1,3 +1,4 @@
+import { signalAccountRefusal } from './provider-account-signal';
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
@@ -10,6 +11,7 @@ import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 import { classHashOf, SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
+import { ownFailureOf, SETUP_REFUSED_FAILURE } from './template/template-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
@@ -87,6 +89,15 @@ export interface SetupHostAdopter {
 
 /** The start of a build failure that is the environment's own (its recipe or setup did not bake); any other failure is the platform's. */
 export const ENVIRONMENT_FAILURE = 'bake_failed';
+/**
+ * A build failure that is the environment's own: its setup did not bake, or the product refused its setup before it booted
+ * anything (the download token, no commit, an unreadable recipe). Read under the `retries_stopped:<n>:` a stop puts in front,
+ * which every third bake failure and every setup refusal carries.
+ */
+export const isEnvironmentFailure = (failed: string) => {
+    const own = ownFailureOf(failed);
+    return own.startsWith(ENVIRONMENT_FAILURE) || own.startsWith(SETUP_REFUSED_FAILURE);
+};
 
 export interface PerRunTiming {
     /** Between provider reads while the host boots. */
@@ -341,13 +352,19 @@ async function waitForTemplate(
             FLEET_STEP_RETRY,
         );
         if (s.build !== 'building') {
-            // Nothing was waited for: a template that is simply absent, or a failure from before this Run, keeps the cold boot.
-            if (!waitedMs) return { template: null, waitedMs };
+            if (!waitedMs) {
+                // The environment's own setup did not bake (or was refused, isEnvironmentFailure) and that failure holds the build back (a failure on an older revision of the
+                // cell base does not: the trigger built again, and this Run waits above). A cold boot on the Run's own host can never
+                // pass (a cold pair needs both sides on one cell, run-orchestrator.ts coldPair): the Run is told now, not after two VMs.
+                if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
+                // A template that is simply absent, or a platform failure from before this Run, keeps the cold boot.
+                return { template: null, waitedMs };
+            }
             // A read that never triggers: after a failed build a triggering resolve could start another one and wait for its row.
             const ready = await d.step('template.after', () => (d.templates.peek ? d.templates.peek(req) : d.templates.resolve(req)), FLEET_STEP_RETRY);
             if (ready) return { template: ready, waitedMs };
-            // Only the environment's own failure (its setup did not bake) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
-            if (s.build && s.build.failed.startsWith(ENVIRONMENT_FAILURE)) throw new HostFailed('template_failed');
+            // Only the environment's own failure (its setup did not bake or was refused) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
+            if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
             return { template: null, waitedMs };
         }
         if (!s.asked) throw new RunNoLongerAsks();
@@ -470,6 +487,8 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
             } catch (e) {
                 // The provider's own answer, once per refused create: a host that ends provider_unavailable says why.
                 if (isProviderError(e)) d.log?.('fleet.host.create_refused', { hostId, attempt, kind: e.kind, code: e.code, status: e.detail.status ?? null });
+                // Kodus's own provider account refused (no balance, suspended, credentials): its own line, for ops.
+                signalAccountRefusal(d.log, e, { hostId, poolId, purpose: 'run' });
                 // A lost answer may hide a host the provider did make: adopt it now, not after a wait the registration window may not have.
                 if (isProviderError(e) && e.retryable && provider.findByHost) {
                     const found = await provider.findByHost({ installation: d.installation, host: hostId }).catch((err: unknown) => {

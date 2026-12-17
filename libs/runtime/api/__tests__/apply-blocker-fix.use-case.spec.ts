@@ -57,7 +57,7 @@ const setupRecord = (over: Partial<EnvironmentSetupRecord> = {}): EnvironmentSet
     ...over,
 });
 
-function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submittedRecipe?: string | null; deny?: boolean; runs?: unknown[] } = {}) {
+function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submittedRecipe?: string | null; deny?: boolean; runs?: unknown[]; product?: Record<string, unknown>; now?: Date } = {}) {
     const git = {
         getDefaultBranchHead: jest.fn().mockResolvedValue({
             status: 'ok',
@@ -105,7 +105,7 @@ function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submi
                     },
                 };
     const products = {
-        get: jest.fn().mockResolvedValue(storedProduct),
+        get: jest.fn().mockResolvedValue({ ...storedProduct, ...opts.product }),
         setSubmittedRecipe: jest.fn().mockResolvedValue(undefined),
     };
     const useCase = new ApplyBlockerFixUseCase(
@@ -115,6 +115,8 @@ function make(rec = setupRecord(), opts: { recipeOnBranch?: string | null; submi
         setups as any,
         approveEgress as any,
         git as any,
+        undefined,
+        opts.now ? () => opts.now! : undefined,
     );
     return { useCase, git, setups, approveEgress, authorization, products };
 }
@@ -279,6 +281,23 @@ describe('ApplyBlockerFixUseCase', () => {
                 fixId: 'retry_setup',
             }),
         ).resolves.toEqual({ action: 'retry_setup', setupRequested: true });
+    });
+
+    it('answers a second "Run the setup again" with the setup already on its way, never a second one', async () => {
+        const blocked = setupRecord({
+            blockers: [{ kind: 'platform', signature: 'repo_fetch', message: 'download: 502', at: '2026-11-03T12:00:00.000Z' }],
+            failureBundle: undefined,
+        });
+        const retry = { user, environmentId: 'env-1', signature: 'repo_fetch', fixId: 'retry_setup' };
+        // The first click marked the product row; the worker has not answered it yet.
+        const requested = { state: 'setup_requested', setupRequestedAt: '2026-11-03T13:00:00.000Z' };
+        const t = make(blocked, { product: requested, now: new Date('2026-11-03T13:02:00.000Z') });
+        await expect(t.useCase.execute(retry)).resolves.toEqual({ action: 'retry_setup', setupRequested: true });
+        expect(t.setups.request).not.toHaveBeenCalled();
+        // A request the worker never answered for hours is taken as lost: a new click starts a setup.
+        const stale = make(blocked, { product: requested, now: new Date('2026-11-03T17:00:00.000Z') });
+        await stale.useCase.execute(retry);
+        expect(stale.setups.request).toHaveBeenCalledTimes(1);
     });
 
     it('applies only what the catalog offers for that blocker now', async () => {
