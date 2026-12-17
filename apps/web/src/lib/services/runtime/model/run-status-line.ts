@@ -61,6 +61,14 @@ export const publicationWarnings = (
                 title: `${KIND_LABEL[kind]} not posted: the GitHub token can't write commit statuses.`,
                 fix: line.detail,
             });
+        else if (
+            view.status === "skipped" &&
+            view.reason === "comment_permission_missing"
+        )
+            out.push({
+                title: `${KIND_LABEL[kind]} not posted: the GitHub token can't write comments on this repository.`,
+                fix: line.detail,
+            });
     }
     return out;
 };

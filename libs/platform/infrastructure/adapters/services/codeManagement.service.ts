@@ -1069,6 +1069,8 @@ export class CodeManagementService implements ICodeManagementService {
             prNumber: number;
             body: string;
             suggestion?: ISuggestionByPR;
+            /** 'throw': a refused permission (GitHub) throws CommentPermissionRefusedError instead of answering null. */
+            refusal?: 'throw';
         },
         type?: PlatformType,
     ) {

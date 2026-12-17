@@ -1744,6 +1744,20 @@ describe('what Kody understood and why it did not fully test', () => {
         expect(body).toContain("The environment's setup failed, so this Run had nothing to start from");
     });
 
+    // Dev stack 2026-12-17: a Run whose base came up with no prepared image read "Kody booted main and this PR in 7m".
+    it('a Run that could not boot never says Kody booted main and this PR', () => {
+        const notPrepared = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootMs: 7 * 60_000,
+            bootFailure: { failsOnBase: false, kind: 'platform', needsSetup: true },
+        });
+        expect(RuntimeRunReportSchema.safeParse(notPrepared).success).toBe(true);
+        expect(renderReportComment(notPrepared, links)).not.toContain('Kody booted');
+    });
+
     it('a fully tested Run carries no diagnosis line', () => {
         const tested = report({
             state: 'no_regressions',

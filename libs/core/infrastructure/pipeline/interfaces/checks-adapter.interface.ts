@@ -120,6 +120,19 @@ export interface CreateCommitStatusParams {
  */
 export type CommitStatusOutcome = 'posted' | 'permission_missing' | 'failed';
 
+/**
+ * The platform refused a comment because the token connected to Kodus may not
+ * write comments on the repository (a GitHub personal access token without
+ * write access). Thrown only to a caller that asked for it (`refusal: 'throw'`):
+ * only the customer can fix it, so it is never retried.
+ */
+export class CommentPermissionRefusedError extends Error {
+    constructor() {
+        super('the token connected to Kodus cannot write comments on this repository');
+        this.name = 'CommentPermissionRefusedError';
+    }
+}
+
 export interface IChecksAdapter {
     createCheckRun(
         params: CreateCheckRunParams,

@@ -30,6 +30,8 @@ import {
 } from '../integration-link-error';
 import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
 import { extractDiffHunks } from './extract-diff-hunks';
+import { isCommentPermissionRefusal } from './github-comment-permission';
+import { CommentPermissionRefusedError } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import {
     DOWNLOAD_TOKEN_PERMISSIONS,
     downloadTokenProblem,
@@ -7274,6 +7276,16 @@ This is an experimental feature that generates committable changes. Review the d
 
             return response.data;
         } catch (error) {
+            // A caller that tells a refused permission apart (the Runtime's PR comment) gets it as its own error, never retried.
+            if (params.refusal === 'throw' && isCommentPermissionRefusal(error)) {
+                this.logger.warn({
+                    message: 'Comment not created: the token connected to Kodus cannot write comments on this repository',
+                    context: GithubService.name,
+                    serviceName: 'GithubService createIssueComment',
+                    metadata: { organizationId: params.organizationAndTeamData?.organizationId, repository: params.repository?.name, prNumber: params.prNumber },
+                });
+                throw new CommentPermissionRefusedError();
+            }
             this.logger.error({
                 message: 'Error creating the comment:',
                 context: GithubService.name,

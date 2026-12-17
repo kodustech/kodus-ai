@@ -1365,7 +1365,8 @@ function summarySentence(
     report: RuntimeRunReport,
     n: { regressions: number; newEndpointErrors: number; newEndpoints: number },
 ): string | undefined {
-    const boot = report.bootMs !== undefined ? formatDuration(report.bootMs) : undefined;
+    // A Run that could not boot never says it booted: its bootMs is how long the machines took to be refused or to fail.
+    const boot = report.bootMs !== undefined && report.state !== 'could_not_boot' && !report.bootFailure ? formatDuration(report.bootMs) : undefined;
     if (!report.paths.length) return boot ? `Kody booted main and this PR in ${boot}.` : undefined;
     const found = [
         plural(n.regressions, 'regression'),

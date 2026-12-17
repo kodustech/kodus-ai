@@ -75,11 +75,11 @@ describe("TemplateRetryNotice for a failed template build", () => {
         },
     } as unknown as RuntimeEnvironment;
 
-    it("says the template failed, why, and that Runs boot cold, with no retry button", () => {
+    it("says the template failed, why, that Runs can't start without it and to run the setup again, with no retry button", () => {
         render(<TemplateRetryNotice env={failed} />);
         const notice = screen.getByTestId("template-failed-notice");
         expect(notice).toHaveTextContent("failed to build (bake_failed:error: RUN npm ci: exit status 1)");
-        expect(notice).toHaveTextContent("Runs boot cold");
+        expect(notice).toHaveTextContent("Runs can't start without it: run the setup again");
         expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
 });
