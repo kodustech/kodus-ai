@@ -4992,14 +4992,14 @@ export class ForgejoService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
+        // `pull_request` also turns on its sub-events, among them
+        // `pull_request_label`, whose changes re-check the PR's approval.
         const desiredEvents = [
             'push',
             'pull_request',
             'issue_comment',
             'pull_request_review',
             'pull_request_review_comment',
-            // A label change re-checks the PR's approval.
-            'pull_request_label',
         ];
 
         const result = await runWebhookSetup(

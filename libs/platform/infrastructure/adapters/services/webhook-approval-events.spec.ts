@@ -6,12 +6,10 @@ jest.mock(
 
 const forgejoListHooks = jest.fn();
 const forgejoCreateHook = jest.fn();
-const forgejoEditHook = jest.fn();
 jest.mock('@llamaduck/forgejo-ts', () => ({
     ...jest.requireActual('@llamaduck/forgejo-ts'),
     repoListHooks: (...args: unknown[]) => forgejoListHooks(...args),
     repoCreateHook: (...args: unknown[]) => forgejoCreateHook(...args),
-    repoEditHook: (...args: unknown[]) => forgejoEditHook(...args),
 }));
 
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
@@ -45,13 +43,13 @@ const GITHUB_EVENTS = [
     'pull_request_review',
     'pull_request_review_thread',
 ];
+// `pull_request` turns on its sub-events too, label changes among them.
 const FORGEJO_EVENTS = [
     'push',
     'pull_request',
     'issue_comment',
     'pull_request_review',
     'pull_request_review_comment',
-    'pull_request_label',
 ];
 const BITBUCKET_EVENTS = [
     'pullrequest:created',
@@ -141,7 +139,7 @@ describe('GitHub token hook', () => {
 });
 
 describe('Forgejo hook', () => {
-    const make = (existing?: { events: string[] }) => {
+    const make = () => {
         const service = quiet(Object.create(ForgejoService.prototype));
         Object.defineProperty(service, 'configService', {
             value: { get: () => URL_ },
@@ -149,18 +147,12 @@ describe('Forgejo hook', () => {
         jest.spyOn(service, 'getAuthDetails').mockResolvedValue({});
         jest.spyOn(service, 'createForgejoClient').mockReturnValue({});
         forgejoListHooks.mockResolvedValue({
-            data: existing
-                ? [{ id: 1, config: { url: URL_ }, events: existing.events }]
-                : [],
+            data: [],
             response: { status: 200 },
         });
         forgejoCreateHook.mockResolvedValue({
             data: { id: 2 },
             response: { status: 201 },
-        });
-        forgejoEditHook.mockResolvedValue({
-            data: { id: 1 },
-            response: { status: 200 },
         });
         return service;
     };
@@ -168,7 +160,7 @@ describe('Forgejo hook', () => {
 
     afterEach(() => jest.clearAllMocks());
 
-    it('subscribes a new hook to label changes', async () => {
+    it('subscribes a new hook to pull requests, label changes included', async () => {
         await make().ensureRepositoryWebhooks({
             organizationAndTeamData: orgTeam,
             repositories: forgejoRepositories,
@@ -184,32 +176,6 @@ describe('Forgejo hook', () => {
                 active: true,
             },
         });
-    });
-
-    it('adds label changes to a hook created before them', async () => {
-        await make({
-            events: [
-                'push',
-                'pull_request',
-                'issue_comment',
-                'pull_request_review',
-                'pull_request_review_comment',
-            ],
-        }).ensureRepositoryWebhooks({
-            organizationAndTeamData: orgTeam,
-            repositories: forgejoRepositories,
-        });
-
-        expect(forgejoEditHook).toHaveBeenCalledWith({
-            client: {},
-            path: { owner: 'acme', repo: 'r1', id: 1 },
-            body: {
-                config: { url: URL_, content_type: 'json' },
-                events: FORGEJO_EVENTS,
-                active: true,
-            },
-        });
-        expect(forgejoCreateHook).not.toHaveBeenCalled();
     });
 });
 
