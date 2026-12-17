@@ -1,8 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Checkbox } from "@components/ui/checkbox";
+import { Input } from "@components/ui/input";
+import { RadioGroup } from "@components/ui/radio-group";
 import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import type { Connection, Provider } from "@services/security-scans/cloud";
+
+function Choice({
+    id,
+    label,
+    hint,
+    control,
+}: {
+    id: string;
+    label: string;
+    hint?: string;
+    control: ReactNode;
+}) {
+    return (
+        <div className="flex items-start gap-3">
+            <span className="pt-0.5">{control}</span>
+            <label htmlFor={id} className="cursor-pointer">
+                {label}
+                {hint && (
+                    <span className="text-text-secondary block text-xs">
+                        {hint}
+                    </span>
+                )}
+            </label>
+        </div>
+    );
+}
 
 /** What a connection may read; the template grants exactly these. */
 export function ModuleFields({
@@ -13,53 +42,52 @@ export function ModuleFields({
     initial?: Connection["modules"];
 }) {
     return (
-        <fieldset className="space-y-2 rounded-lg border px-4 py-3">
+        <fieldset className="space-y-3 rounded-lg border px-4 py-3">
             <legend className="px-1 font-medium">What Kodus may read</legend>
-            <label className="flex items-start gap-2">
-                <input type="checkbox" checked disabled className="mt-1" />
-                <span>
-                    Posture
-                    <span className="text-text-secondary block text-xs">
-                        Storage settings: versioning, public access, encryption,
-                        logging. Never objects or data.
-                    </span>
-                </span>
-            </label>
-            {provider === "aws" && (
-                <>
-                    <label className="flex items-start gap-2">
-                        <input
-                            type="checkbox"
-                            name="threats"
-                            defaultChecked={initial.includes("threats")}
-                            className="mt-1"
-                        />
-                        <span>
-                            Threats
-                            <span className="text-text-secondary block text-xs">
-                                Security Hub findings (GuardDuty, Inspector,
-                                Config), or GuardDuty directly.
-                            </span>
-                        </span>
-                    </label>
-                    <label className="flex items-start gap-2">
-                        <input
-                            type="checkbox"
-                            name="cost"
-                            defaultChecked={initial.includes("cost")}
-                            className="mt-1"
-                        />
-                        <span>
-                            Cost
-                            <span className="text-text-secondary block text-xs">
-                                Cost anomalies and cost per service. AWS charges
-                                your account US$0.01 per Cost Explorer request;
-                                Kodus reads at most once a day.
-                            </span>
-                        </span>
-                    </label>
-                </>
-            )}
+            <Choice
+                id="module-posture"
+                label="Posture"
+                hint="Storage settings: versioning, public access, encryption, logging. Never objects or data."
+                control={
+                    <Checkbox
+                        id="module-posture"
+                        size="icon-xs"
+                        checked
+                        disabled
+                    />
+                }
+            />
+            {provider === "aws" &&
+                (
+                    [
+                        [
+                            "threats",
+                            "Threats",
+                            "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
+                        ],
+                        [
+                            "cost",
+                            "Cost",
+                            "Cost anomalies and cost per service. AWS charges your account US$0.01 per Cost Explorer request; Kodus reads at most once a day.",
+                        ],
+                    ] as const
+                ).map(([name, label, hint]) => (
+                    <Choice
+                        key={name}
+                        id={"module-" + name}
+                        label={label}
+                        hint={hint}
+                        control={
+                            <Checkbox
+                                id={"module-" + name}
+                                name={name}
+                                value="on"
+                                size="icon-xs"
+                                defaultChecked={initial.includes(name)}
+                            />
+                        }
+                    />
+                ))}
         </fieldset>
     );
 }
@@ -77,6 +105,9 @@ export function IacFields({
     );
     const chosen =
         initial?.kind === "terraform" ? initial.repositories : undefined;
+    const [selected, setSelected] = useState<string[]>(
+        chosen?.map((r) => r.id) ?? [],
+    );
     const {
         data: repositories = [],
         isLoading,
@@ -84,43 +115,45 @@ export function IacFields({
         refetch,
     } = useGetSelectedRepositories(teamId, kind === "terraform");
     return (
-        <fieldset className="space-y-2 rounded-lg border px-4 py-3">
+        <fieldset className="space-y-3 rounded-lg border px-4 py-3">
             <legend className="px-1 font-medium">
                 How is this account managed?
             </legend>
-            {(
-                [
+            <RadioGroup.Root
+                name="iacKind"
+                value={kind}
+                onValueChange={(v) => setKind(v as typeof kind)}>
+                {(
                     [
-                        "none",
-                        "Console or another tool",
-                        "Findings come without a code location; fixes come as CLI steps.",
-                    ],
-                    [
-                        "terraform",
-                        "Terraform",
-                        "Findings point to the file and line, and fixes come as pull requests.",
-                    ],
-                ] as const
-            ).map(([value, label, hint]) => (
-                <label key={value} className="flex items-start gap-2">
-                    <input
-                        type="radio"
-                        name="iacKind"
-                        value={value}
-                        checked={kind === value}
-                        onChange={() => setKind(value)}
-                        className="mt-1"
+                        [
+                            "none",
+                            "Console or another tool",
+                            "Findings come without a code location; fixes come as CLI steps.",
+                        ],
+                        [
+                            "terraform",
+                            "Terraform",
+                            "Findings point to the file and line, and fixes come as pull requests.",
+                        ],
+                    ] as const
+                ).map(([value, label, hint]) => (
+                    <Choice
+                        key={value}
+                        id={"iac-" + value}
+                        label={label}
+                        hint={hint}
+                        control={
+                            <RadioGroup.Item
+                                id={"iac-" + value}
+                                value={value}
+                                size="icon-xs"
+                            />
+                        }
                     />
-                    <span>
-                        {label}
-                        <span className="text-text-secondary block text-xs">
-                            {hint}
-                        </span>
-                    </span>
-                </label>
-            ))}
+                ))}
+            </RadioGroup.Root>
             {kind === "terraform" && (
-                <div className="space-y-2 pl-6">
+                <div className="space-y-3 pl-7">
                     {isLoading ? (
                         <p
                             role="status"
@@ -137,41 +170,85 @@ export function IacFields({
                                 Try again
                             </button>
                         </p>
+                    ) : !repositories.length ? (
+                        <p
+                            role="status"
+                            className="text-text-secondary text-xs">
+                            This team has no repositories yet. Add the one with
+                            the Terraform in Repositories first.
+                        </p>
                     ) : (
-                        !repositories.length && (
-                            <p
-                                role="status"
-                                className="text-text-secondary text-xs">
-                                This team has no repositories yet. Add the one
-                                with the Terraform in Repositories first.
-                            </p>
-                        )
+                        <fieldset className="space-y-2">
+                            <legend className="mb-2">
+                                Repositories with the Terraform (up to 5)
+                            </legend>
+                            <ul className="flex max-h-56 flex-col gap-2 overflow-y-auto">
+                                {repositories.map((r, i) => {
+                                    const id = "iac-repo-" + r.id;
+                                    const on = selected.includes(r.id);
+                                    return (
+                                        <li key={r.id}>
+                                            <Choice
+                                                id={id}
+                                                label={
+                                                    r.organizationName +
+                                                    "/" +
+                                                    r.name
+                                                }
+                                                control={
+                                                    <Checkbox
+                                                        id={id}
+                                                        name="iacRepositories"
+                                                        value={r.id}
+                                                        size="icon-xs"
+                                                        checked={on}
+                                                        // The browser asks for one when none is picked.
+                                                        required={
+                                                            !selected.length &&
+                                                            i === 0
+                                                        }
+                                                        disabled={
+                                                            !on &&
+                                                            selected.length >= 5
+                                                        }
+                                                        onCheckedChange={(
+                                                            next,
+                                                        ) =>
+                                                            setSelected(
+                                                                (ids) =>
+                                                                    next ===
+                                                                    true
+                                                                        ? [
+                                                                              ...ids,
+                                                                              r.id,
+                                                                          ]
+                                                                        : ids.filter(
+                                                                              (
+                                                                                  x,
+                                                                              ) =>
+                                                                                  x !==
+                                                                                  r.id,
+                                                                          ),
+                                                            )
+                                                        }
+                                                    />
+                                                }
+                                            />
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </fieldset>
                     )}
-                    <label className="flex flex-col gap-1">
-                        Repositories with the Terraform (up to 5)
-                        <select
-                            name="iacRepositories"
-                            multiple
-                            required
-                            defaultValue={chosen?.map((r) => r.id)}
-                            size={Math.min(6, Math.max(3, repositories.length))}
-                            className="bg-card-lv2 rounded-lg border p-2">
-                            {repositories.map((r) => (
-                                <option key={r.id} value={r.id}>
-                                    {r.organizationName}/{r.name}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label className="flex flex-col gap-1">
+                    <label className="flex flex-col gap-2">
                         Folder (optional)
-                        <input
+                        <Input
+                            size="md"
                             name="iacPath"
                             defaultValue={chosen?.[0]?.path}
-                            placeholder="infra/prod"
+                            placeholder="Empty reads the whole repository, e.g. infra/prod"
                             pattern="(?!.*\.\.)(?!/)[\w./\-]{0,200}"
                             title="A folder inside the repository, like infra/prod"
-                            className="bg-card-lv2 rounded-lg border p-2"
                         />
                     </label>
                 </div>

@@ -8,6 +8,13 @@ import {
 
 import { CloudPlugins } from "./cloud-plugins";
 
+// Radix checkboxes and radios measure their box; jsdom has no ResizeObserver.
+(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+};
+
 /** Answers the account check's report with none, and everything else in order. */
 function answer(...responses: unknown[]) {
     mockSave.mockReset();
@@ -302,10 +309,9 @@ it("sends the chosen modules and the Terraform source with the connection", asyn
     });
     fireEvent.click(screen.getByRole("checkbox", { name: /Threats/ }));
     fireEvent.click(screen.getByRole("radio", { name: /Terraform/ }));
-    const repos = screen.getByLabelText(/Repositories with the Terraform/);
-    (
-        repos.querySelector('option[value="repo"]') as HTMLOptionElement
-    ).selected = true;
+    fireEvent.click(
+        await screen.findByRole("checkbox", { name: "example/app" }),
+    );
     fireEvent.change(screen.getByLabelText(/Folder/), {
         target: { value: "infra/prod" },
     });
@@ -379,9 +385,10 @@ it("waits for AWS before turning on a module added to a connected account, and t
     expect(screen.queryByText("View setup instructions")).toBeNull();
     fireEvent.click(screen.getByText("Change what Kodus reads"));
     expect(
-        (screen.getByRole("radio", { name: /Terraform/ }) as HTMLInputElement)
-            .checked,
-    ).toBe(true);
+        screen
+            .getByRole("radio", { name: /Terraform/ })
+            .getAttribute("aria-checked"),
+    ).toBe("true");
     fireEvent.click(screen.getByRole("checkbox", { name: /Cost/ }));
     fireEvent.click(screen.getByText("Save changes"));
     await screen.findByText("Cost: waiting for AWS");
