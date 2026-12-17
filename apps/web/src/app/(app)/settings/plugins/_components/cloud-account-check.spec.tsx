@@ -118,6 +118,38 @@ it("opens how to fix from Fix first, with the console link and each resource's c
     );
 });
 
+it("shows where a resource is declared in Terraform and says to fix it there", async () => {
+    const data = report.report as Record<string, any>;
+    data.findings[0] = {
+        ...data.findings[0],
+        code: {
+            repository: "infra",
+            file: "aws/s3.tf",
+            line: 12,
+            address: "aws_s3_bucket.assets",
+        },
+    };
+    data.code = { files: 4, mapped: 1, partial: true };
+    renderPanel();
+    expect(
+        await screen.findByText(/1 finding traced to Terraform/),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            /Some of the connection’s Terraform could not be read/,
+        ),
+    ).toBeTruthy();
+    const first = screen.getByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    expect(
+        within(exposed).getByText(
+            /infra · aws\/s3\.tf:12 · aws_s3_bucket\.assets/,
+        ),
+    ).toBeTruthy();
+    expect(within(exposed).getByText(/undone by the next apply/)).toBeTruthy();
+});
+
 it("asks why before not acting on an issue, and lists it apart with undo", async () => {
     renderPanel();
     const exposed = await screen.findByRole("region", {

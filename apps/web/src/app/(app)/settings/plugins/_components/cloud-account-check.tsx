@@ -169,6 +169,9 @@ export function AccountCheckPanel({
                                   report.threats &&
                                       report.threats.source !== "none" &&
                                       "findings from " + report.threats.source,
+                                  report.code &&
+                                      plural(report.code.mapped, "finding") +
+                                          " traced to Terraform",
                               ]
                                   .filter(Boolean)
                                   .join(" · ")
@@ -222,6 +225,14 @@ export function AccountCheckPanel({
                     account controls, CVEs and attacks are not checked. Turn on
                     Security Hub to see them.
                 </Notice>
+            )}
+            {report?.code?.partial && (
+                <p className="text-text-secondary text-xs">
+                    Some of the connection’s Terraform could not be read (a
+                    repository left the team, a file too large, or the Git
+                    provider refused); issues declared there show without a
+                    file.
+                </p>
             )}
             {report?.posture?.truncated && (
                 <p className="text-text-secondary text-xs">
@@ -514,6 +525,13 @@ function IssueRow({
                             {issue.fix?.text ??
                                 "AWS sent no recommendation for this one. Open it in the AWS console."}
                         </p>
+                        {issue.resources.some((r) => r.code) && (
+                            <p className="text-text-secondary">
+                                Declared in Terraform: change it in the file
+                                below and apply through your pipeline. A console
+                                or CLI fix is undone by the next apply.
+                            </p>
+                        )}
                         {url && (
                             <a
                                 href={url}
@@ -539,9 +557,18 @@ function IssueRow({
                                 <li
                                     key={r.id + r.title}
                                     className="flex items-center justify-between gap-2">
-                                    <code className="min-w-0 truncate">
-                                        {r.id}
-                                    </code>
+                                    <span className="min-w-0">
+                                        <code className="block truncate">
+                                            {r.id}
+                                        </code>
+                                        {r.code && (
+                                            <span className="text-text-secondary block truncate">
+                                                {r.code.repository} ·{" "}
+                                                {r.code.file}:{r.code.line} ·{" "}
+                                                {r.code.address}
+                                            </span>
+                                        )}
+                                    </span>
                                     {r.command && (
                                         <Button
                                             size="xs"

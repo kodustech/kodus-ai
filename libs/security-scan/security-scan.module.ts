@@ -1,4 +1,5 @@
 import { CloudConnections } from './application/cloud-connections';
+import { TerraformCode } from './application/terraform-code';
 import {
     CLOUD_SIGNER_TOKEN,
     createCloudSigner,
@@ -83,6 +84,7 @@ import {
     ],
     providers: [
         CloudConnections,
+        TerraformCode,
         // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
         { provide: CLOUD_SIGNER_TOKEN, useFactory: () => createCloudSigner() },
         {

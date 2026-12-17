@@ -623,6 +623,12 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
     );
 }
 type ReportView = "overview" | Exclude<Analysis, "code">;
+/** What each report reads and how to get one, for its empty state. */
+const emptyHelp: Partial<Record<ReportView, string>> = {
+    supply: "Lists the packages your lockfiles pin, and the known advisories of those exact versions. Run deep scan on a repository with Supply Chain selected.",
+    infrastructure:
+        "Reads the repository's Terraform, Dockerfiles, Kubernetes manifests and Helm charts: what it runs, the base images, the storage it declares. Run deep scan on a repository with Infrastructure selected; deep scans use the team's AI provider key.",
+};
 export function ApplicationResults({
     scans,
     view = "overview",
@@ -645,7 +651,14 @@ export function ApplicationResults({
         return view === "overview" || hideEmpty ? null : (
             <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-sm">
                 <FileSearch className="size-6" aria-hidden />
-                No {analysisNames[view]} reports yet.
+                <span className="text-text-primary font-medium">
+                    No {analysisNames[view]} reports yet.
+                </span>
+                {emptyHelp[view] && (
+                    <span className="max-w-md text-center text-xs leading-5">
+                        {emptyHelp[view]}
+                    </span>
+                )}
             </div>
         );
     return (

@@ -467,13 +467,37 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 ...env,
                 API_FRONTEND_URL: 'https://dashboard.example.com',
             };
-            const store = new CloudConnections(db, fakeCloudSigner());
+            const iac = {
+                kind: 'terraform' as const,
+                repositories: [{ id: '7' }],
+            };
+            const terraform = {
+                read: jest.fn().mockResolvedValue({
+                    declarations: [
+                        {
+                            repository: 'infra',
+                            file: 's3.tf',
+                            line: 2,
+                            address: 'aws_s3_bucket.open',
+                            name: 'open',
+                        },
+                    ],
+                    files: 1,
+                    partial: false,
+                }),
+            };
+            const store = new CloudConnections(
+                db,
+                fakeCloudSigner(),
+                terraform as never,
+            );
             const { id } = await store.prepare(scope, {
                 provider: 'aws',
                 region: 'us-east-1',
                 accountId: '123456789012',
                 name: 'Prod',
                 buckets: [],
+                iac,
             });
             await expect(store.check(scope, id)).rejects.toThrow(/Verify/);
             await db
@@ -533,10 +557,22 @@ const gate = resolveMongoTestGate('kodus_test', false);
                             severity: 'critical',
                             title: 'Bucket is public',
                             resource: 'open',
+                            code: {
+                                repository: 'infra',
+                                file: 's3.tf',
+                                line: 2,
+                                address: 'aws_s3_bucket.open',
+                            },
                         },
                     ],
+                    code: { files: 1, mapped: 1, partial: false },
                 },
             });
+            // The connection's own Terraform source, read for its own team.
+            expect(terraform.read).toHaveBeenCalledWith(
+                { organizationId: scope.organizationId, teamId: 'one' },
+                iac,
+            );
             // One run despite two clicks: the bucket list was read once.
             expect(
                 (S3Client.prototype.send as jest.Mock).mock.calls.filter(

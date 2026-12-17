@@ -78,6 +78,8 @@ export type AccountFinding = {
     package?: string;
     fixedIn?: string;
     impact?: number;
+    /** Where the resource is declared in the connection's Terraform. */
+    code?: { repository: string; file: string; line: number; address: string };
 };
 export type AccountReport = {
     checkedAt: string;
@@ -99,6 +101,8 @@ export type AccountReport = {
     };
     costReadAt?: string;
     signIn?: { error: string };
+    /** The connection's Terraform: files read, findings traced, partial read. */
+    code?: { files: number; mapped: number; partial: boolean };
 };
 export type AccountCheck =
     | { status: "none" }

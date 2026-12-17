@@ -54,6 +54,8 @@ export type AccountFinding = {
     fixedIn?: string;
     /** Cost anomalies: spend above the expected, in the report's unit. */
     impact?: number;
+    /** Where the resource is declared in the connection's Terraform. */
+    code?: { repository: string; file: string; line: number; address: string };
 };
 /**
  * - threat: a possible attack in progress (GuardDuty).
@@ -92,6 +94,11 @@ export type AccountReport = {
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
      */
     signIn?: { error: string };
+    /**
+     * The connection's Terraform, when it names one: files read, findings
+     * traced to a declaration, and whether some file could not be read.
+     */
+    code?: { files: number; mapped: number; partial: boolean };
 };
 /** Cost Explorer is read at most once a day per connection. */
 export const COST_TTL_MS = 24 * 60 * 60 * 1000;

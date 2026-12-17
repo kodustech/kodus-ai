@@ -55,7 +55,12 @@ export type Issue = {
     /** Cost anomalies: summed spend above the expected. */
     impact?: number;
     /** Each affected resource, with its own fix command when there is one. */
-    resources: { id: string; command?: string; title: string }[];
+    resources: {
+        id: string;
+        command?: string;
+        title: string;
+        code?: AccountFinding["code"];
+    }[];
 };
 
 /** A finding from a check before kinds were recorded. */
@@ -113,6 +118,7 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 id: f.resource,
                 title: f.title,
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
+                ...(f.code ? { code: f.code } : {}),
             });
     }
     return [...byKey.values()].sort(

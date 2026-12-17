@@ -5,6 +5,7 @@ import {
     Inject,
     Injectable,
     NotFoundException,
+    Optional,
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
@@ -28,6 +29,8 @@ import { assertion, issuerFor } from './cloud-identity';
 import { guidedConfig, onboarding } from './cloud-onboarding';
 import { checkModules, type ModuleState } from './cloud-modules';
 import { readAccount, type AccountReport } from './cloud-account';
+import { TerraformCode } from './terraform-code';
+import { traceToCode } from './terraform-map';
 
 type Scope = { organizationId?: string; teamId?: string };
 /** A connection is the team's cloud account; each scan reads what its own repository declares. */
@@ -124,6 +127,7 @@ export class CloudConnections {
     constructor(
         @InjectConnection() private readonly connection: Connection,
         @Inject(CLOUD_SIGNER_TOKEN) private readonly signer: CloudSigner,
+        @Optional() private readonly terraform?: TerraformCode,
     ) {}
     private get entries() {
         return this.connection.collection<Entry>('deep_scan_cloud_connections');
@@ -194,6 +198,11 @@ export class CloudConnections {
             const report = await readAccount(this.profile(entry), {
                 previous,
             });
+            // Code is a bonus: a failed read leaves the findings untraced.
+            const code = await this.terraform
+                ?.read(binding, entry.config.iac ?? { kind: 'none' })
+                .catch(() => ({ declarations: [], files: 0, partial: true }));
+            if (code && !report.signIn) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
             });
