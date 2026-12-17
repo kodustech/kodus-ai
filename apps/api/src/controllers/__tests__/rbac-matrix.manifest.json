@@ -3087,7 +3087,7 @@
       "owner": "allow",
       "billing_manager": "deny",
       "repo_admin": "allow",
-      "contributor": "deny"
+      "contributor": "allow"
     }
   },
   {
