@@ -22,11 +22,13 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
  */
 const HOOK_EVENTS_REVISION = 'approval-recheck';
 
-/** The hosts whose hook gained an event in this revision. */
+/**
+ * The hosts whose hook gained an event in this revision. Forgejo's hook
+ * already had label changes: its `pull_request` event covers them.
+ */
 const UPGRADED_PLATFORMS: ReadonlySet<PlatformType> = new Set([
     PlatformType.GITHUB,
     PlatformType.BITBUCKET,
-    PlatformType.FORGEJO,
 ]);
 
 /** Setting a hook up is idempotent: this only bounds the host calls. */

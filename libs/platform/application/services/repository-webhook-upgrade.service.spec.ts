@@ -55,11 +55,7 @@ describe('RepositoryWebhookUpgradeService', () => {
             repositoryId: 'r1',
         });
 
-    it.each([
-        PlatformType.GITHUB,
-        PlatformType.BITBUCKET,
-        PlatformType.FORGEJO,
-    ])(
+    it.each([PlatformType.GITHUB, PlatformType.BITBUCKET])(
         'sets up the stored repository hook on %s once per window',
         async (platformType) => {
             await upgrade(platformType);
@@ -90,15 +86,17 @@ describe('RepositoryWebhookUpgradeService', () => {
         expect(ensureRepositoryWebhooks).not.toHaveBeenCalled();
     });
 
-    it.each([PlatformType.GITLAB, PlatformType.AZURE_REPOS])(
-        'leaves %s alone: its hook gained no event',
-        async (platformType) => {
-            await upgrade(platformType);
+    // Forgejo's `pull_request` event already covers label changes.
+    it.each([
+        PlatformType.GITLAB,
+        PlatformType.AZURE_REPOS,
+        PlatformType.FORGEJO,
+    ])('leaves %s alone: its hook gained no event', async (platformType) => {
+        await upgrade(platformType);
 
-            expect(claim).not.toHaveBeenCalled();
-            expect(ensureRepositoryWebhooks).not.toHaveBeenCalled();
-        },
-    );
+        expect(claim).not.toHaveBeenCalled();
+        expect(ensureRepositoryWebhooks).not.toHaveBeenCalled();
+    });
 
     it.each([
         [
