@@ -701,13 +701,18 @@ describe('Kody Rule evidence recovery retry', () => {
                 ([entry]) =>
                     entry.message === 'Kody Rule evidence recovery failed',
             )?.[0];
-        expect(failure).toEqual(
-            expect.objectContaining({
-                metadata: expect.objectContaining({
-                    errorCategory: 'RATE_LIMIT',
-                }),
-            }),
-        );
+        expect(failure).toStrictEqual({
+            message: 'Kody Rule evidence recovery failed',
+            context: 'KodyRuleEvidence',
+            metadata: {
+                prNumber: undefined,
+                filename: 'src/Component.vue',
+                line: 1,
+                ruleId: 'rule',
+                shardRuleId: 1,
+                errorCategory: 'RATE_LIMIT',
+            },
+        });
         expect(JSON.stringify(failure)).not.toContain(
             'private prompt and credentials',
         );
