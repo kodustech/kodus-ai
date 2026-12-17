@@ -9,7 +9,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { degrade } from '../../shared/observability/degrade';
 import type { AdoptionAnswer, SetupHostAdoption, TemplateResolver } from '../per-run-host';
-import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
+import { bakeFingerprintOf, setupAtOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
 import { refreshFingerprintOf } from './template-freshness';
 import type { FleetMetrics } from '../fleet-metrics';
@@ -264,7 +264,7 @@ export class TemplateBuildTrigger {
             const found = await this.d.store.find(req.organizationId, req.environmentId, req.poolId, inputKey);
             if (found?.state === 'ready' && found.cellBase === cellBase) return skipped('template_ready');
             const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter)) return skipped('held');
+            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter, setupAtOf(rec))) return skipped('held');
             let began: boolean | undefined;
             building = true;
             // The other admitted image pools build the old way once this one ends (the environment's key is one per process, so not before).
@@ -358,7 +358,7 @@ export class TemplateBuildTrigger {
             // rebuild pass's own decision, already taken against the same bound.
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter)) {
+                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter, setupAtOf(rec))) {
                     const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch((err: unknown) => {
                         // The hold is still logged; only its cause could not be read.
                         this.d.log?.('template.held_failure_unread', { environmentId, poolId, error: err instanceof Error ? err.message : String(err) });

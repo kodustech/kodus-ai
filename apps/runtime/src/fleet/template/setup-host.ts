@@ -18,7 +18,7 @@ import type { KeptHostRef, SetupHostPort } from './build-template';
 // on the host). No exec is used here; whatever implements HostSealer decides how the seal reaches the host.
 
 /** `cellId`: the cell the setup ran on (its record); a bake counts only on the template host's own cell. */
-export type BakeState = { state: 'running' } | { state: 'done'; /** The setup's bake was accepted by its cell (the record's imageId is set): the cell must hold what it baked. */ baked?: true; fingerprint: string; ref: 'default_branch' | 'other'; sha?: string; cellId?: string; cacheSaved?: false } | { state: 'failed'; reason: string };
+export type BakeState = { state: 'running' } | { state: 'done'; /** The setup's bake was accepted by its cell (the record's imageId is set): the cell must hold what it baked. */ baked?: true; fingerprint: string; ref: 'default_branch' | 'other'; sha?: string; cellId?: string; cacheSaved?: false } | { state: 'failed'; reason: string; /** The blocked setup's blocker, `<signature>: <message>` (bake-probe.ts blockedCauseOf). */ cause?: string };
 
 /** How the environment's setup on its template host ended, read from the setup records (never from the host). */
 export interface BakeProbe {
@@ -169,7 +169,7 @@ export class SetupHost implements SetupHostPort {
                 if (!s.cellId || !own || s.cellId !== own) return { ok: false as const, reason: 'bake_elsewhere' };
                 return s.ref === 'default_branch' ? { ok: true as const, ...(s.baked ? { baked: true as const } : {}), fingerprint: s.fingerprint, ref: 'default_branch' as const, ...(s.sha ? { sha: s.sha } : {}), ...(s.cacheSaved === false ? { cacheSaved: false as const } : {}) } : { ok: false as const, reason: 'not_default_branch' };
             }
-            if (s.state === 'failed') return { ok: false as const, reason: s.reason };
+            if (s.state === 'failed') return { ok: false as const, reason: s.reason, ...(s.cause ? { cause: s.cause } : {}) };
             await this.deps.poll.sleep(this.deps.poll.intervalMs ?? 10_000);
         }
         return { ok: false as const, reason: 'bake_timeout' };

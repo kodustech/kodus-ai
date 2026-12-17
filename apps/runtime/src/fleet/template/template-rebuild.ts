@@ -4,7 +4,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { FleetMetrics } from '../fleet-metrics';
-import { bakeFingerprintOf } from './bake-probe';
+import { bakeFingerprintOf, setupAtOf } from './bake-probe';
 import type { SetupCandidatesReader } from './setup-candidates-store';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
 import { shapedPools, type ImagePool, type TemplateBuildTrigger } from './template-trigger';
@@ -148,11 +148,12 @@ export class TemplateRebuildPass {
         const fingerprint = bakeFingerprintOf(rec);
         if (!fingerprint) return null;
         const failedAfter = new Date(now - REBUILD_FAILURE_BACKOFF_MS);
+        const setupAt = setupAtOf(rec);
         let stale: 'max_age' | 'max_main_commits' | 'base_revision' | null = null;
         // A template of the pool's former cell base holds nothing: the pool moved to a new cell, and the template is built again on it.
         for (const p of pools) {
             const cellBase = cellBaseOf(p.pool.hostClass) ?? '';
-            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase }, failedAfter))) return 'new';
+            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase }, failedAfter, setupAt))) return 'new';
             if (!this.d.freshness && !this.d.images) continue;
             const key = { organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, cellBase, inputKey: fingerprint };
             const ready = await this.d.templates.readyOfKey(key);
@@ -161,7 +162,7 @@ export class TemplateRebuildPass {
             // The base rebuilt under the same name: the template holds the old cell code (dev 2026-12-04, three hand-made `replaced`).
             const current = await this.baseRevisionOf(cellBase);
             const reason = current && ready.baseRevision && current !== ready.baseRevision ? 'base_revision' : this.d.freshness ? staleReason(ready, this.d.freshness) : null;
-            if (reason && !(await this.d.templates.refreshInFlight(key, failedAfter))) stale ??= reason;
+            if (reason && !(await this.d.templates.refreshInFlight(key, failedAfter, setupAt))) stale ??= reason;
         }
         return stale;
     }

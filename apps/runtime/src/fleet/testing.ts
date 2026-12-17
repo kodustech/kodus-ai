@@ -4,7 +4,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { countsTowardStop, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
+import { countsTowardStop, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -372,8 +372,9 @@ export class InMemoryTemplateStore implements TemplateStore {
         if (r?.state !== 'building' || (setupHostId !== undefined && r.setupHostId !== setupHostId)) return;
         const counted = countsTowardStop(reason);
         const n = (r.failures ?? 0) + (counted ? 1 : 0);
-        Object.assign(r, { state: 'failed', failures: n, failure: counted && n >= TEMPLATE_STOP_AFTER_FAILURES ? `${RETRIES_STOPPED_PREFIX}:${n}:${reason}` : reason, failedAt: Date.now(), seq: ++this.at });
-        return counted && n >= TEMPLATE_STOP_AFTER_FAILURES ? { stopped: n } : undefined;
+        const stop = counted && (stopsAtOnce(reason) || n >= TEMPLATE_STOP_AFTER_FAILURES);
+        Object.assign(r, { state: 'failed', failures: n, failure: stop ? `${RETRIES_STOPPED_PREFIX}:${n}:${reason}` : reason, failedAt: Date.now(), seq: ++this.at });
+        return stop ? { stopped: n } : undefined;
     }
     async releaseStopped(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint'>, cellBase: string) {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
@@ -425,7 +426,12 @@ export class InMemoryTemplateStore implements TemplateStore {
     async savedSnapshots() {
         return new Set(this.rows.filter((r) => r.state === 'ready' || r.state === 'building' || ((r.state === 'replaced' || r.state === 'failed') && !r.gone)).map((r) => r.name)).size;
     }
-    async holds(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint' | 'cellBase'>, failedAfter: Date) {
+    /** A stopped setup refusal of the environment on any pool, newer than `setupAt` (PgTemplateStore's SETUP_REFUSED_HOLD). */
+    private setupRefused(o: string, e: string, setupAt?: Date) {
+        return this.rows.some((r) => r.organizationId === o && r.environmentId === e && r.state === 'failed' && (r.failures ?? 0) > 0 && !!r.failure?.startsWith(`${RETRIES_STOPPED_PREFIX}:`) && r.failure.includes(`:${SETUP_REFUSED_FAILURE}`) && (!setupAt || (r.failedAt ?? 0) > setupAt.getTime()));
+    }
+    async holds(t: Pick<TemplateRow, 'organizationId' | 'environmentId' | 'poolId' | 'fingerprint' | 'cellBase'>, failedAfter: Date, setupAt?: Date) {
+        if (this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.fingerprint).some(
             (r) => (r.state === 'ready' && r.cellBase === t.cellBase) || (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter, t.cellBase),
         );
@@ -438,7 +444,8 @@ export class InMemoryTemplateStore implements TemplateStore {
         for (const r of this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey))
             if (r.state === 'ready' && r.cellBase === t.cellBase && r.mainSha !== sha && r.mainSeen !== sha) Object.assign(r, { mainSeen: sha, behind: (r.behind ?? 0) + 1 });
     }
-    async refreshInFlight(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }, failedAfter: Date) {
+    async refreshInFlight(t: { organizationId: string; environmentId: string; poolId: string; cellBase: string; inputKey: string }, failedAfter: Date, setupAt?: Date) {
+        if (this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         return this.ofKey(t.organizationId, t.environmentId, t.poolId, t.inputKey).some(
             (r) => (r.state === 'building' && r.cellBase === t.cellBase) || backsOff(r, failedAfter, t.cellBase),
         );

@@ -582,6 +582,53 @@ describe("a Run's demand for an environment whose template build failed lately",
         await w.demandNow();
         expect(w.builds).toHaveLength(1);
     });
+    // dev 2026-12-16: a repository Kodus could no longer read (no download token) paid a setup host on every pool, build after build.
+    describe('a build whose setup the product refused (no download token)', () => {
+        async function refusedWorld(setupFinishedAt: string) {
+            const store = new InMemoryTemplateStore();
+            const fingerprint = bakeFingerprintOf(record())!;
+            const other = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'other-pool', fingerprint };
+            await store.begin({ ...other, name: 'n', cellBase: 'another-base' });
+            await store.fail(other, 'setup_refused:setup:token_unavailable: The repository download token could not be issued.');
+            let rec = record({ finishedAt: setupFinishedAt });
+            const builds: unknown[] = [];
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => rec },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
+                build: async (req) => (builds.push(req), { ok: false, reason: 'setup_refused' }),
+            });
+            const demandNow = async () => {
+                await trigger.onDemand(demand);
+                await jest.advanceTimersByTimeAsync(0);
+            };
+            return { builds, demandNow, store, setRec: (r: EnvironmentSetupRecord) => (rec = r), trigger };
+        }
+
+        it("holds every other pool and cell base, past the 30 minutes and on the environment's next setup end too", async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            jest.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+            await w.demandNow();
+            await w.trigger.onSetupFinished(record({ finishedAt: '2026-11-30T11:00:00Z' }));
+            expect(w.builds).toHaveLength(0);
+        });
+
+        it('builds again once the environment set up again after the refusal (the repository reconnected, a recipe fixed)', async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            w.setRec(record({ finishedAt: '2026-11-30T12:10:00Z' }));
+            jest.setSystemTime(new Date('2026-11-30T12:11:00Z'));
+            await w.demandNow();
+            expect(w.builds).toHaveLength(1);
+        });
+
+        it("builds again once an admin asks for the template again (the retry sets the count to 0)", async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            for (const r of w.store.rows) r.failures = 0;
+            await w.demandNow();
+            expect(w.builds).toHaveLength(1);
+        });
+    });
 });
 
 describe('the template build outcomes the trigger counts', () => {

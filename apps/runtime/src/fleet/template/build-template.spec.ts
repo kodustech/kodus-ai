@@ -28,7 +28,7 @@ class FakeSetupHosts implements SetupHostPort {
     readonly events: string[] = [];
     /** What each setup host was created from, in order. */
     readonly from: string[] = [];
-    bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
+    bake: { ok: true; baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; cacheSaved?: false } | { ok: false; reason: string; cause?: string } = { ok: true, fingerprint: FP, ref: 'default_branch' };
     constructor(private readonly provider: FakeHostProvider) {}
     /** Room waits the provider's account makes the boot go through before it creates the host. */
     roomWaits = 0;
@@ -263,6 +263,30 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
         expect(w.hosts.booted).toHaveLength(2);
         expect(new Set(w.hosts.booted).size).toBe(2);
         for (const id of w.hosts.booted) expect(id).toMatch(/^tpl-[a-z0-9-]{1,60}$/);
+    });
+
+    it("stores the blocked setup's cause on the failed row, not only bake_failed, and destroys the setup host", async () => {
+        const w = world();
+        w.hosts.bake = { ok: false, reason: 'bake_failed', cause: 'boot:compose_up: Error: Cannot find module x' };
+        const r = await buildEnvironmentTemplate(w.req, w.deps);
+        expect(r).toEqual({ ok: false, reason: 'bake_failed', cause: 'boot:compose_up: Error: Cannot find module x', source: 'base' });
+        expect(w.store.rows[0]).toMatchObject({ state: 'failed', failure: 'bake_failed:boot:compose_up: Error: Cannot find module x' });
+        expect(w.hosts.destroyed).toHaveLength(1);
+    });
+    it("names the setup host's own reason when the setup said none (a bake that timed out, ran elsewhere)", async () => {
+        const w = world();
+        w.hosts.bake = { ok: false, reason: 'bake_timeout' };
+        expect(await buildEnvironmentTemplate(w.req, w.deps)).toMatchObject({ reason: 'bake_failed', cause: 'bake_timeout' });
+    });
+    it('stops at once a setup the product refused (no download token): no other try, and the row is what the screen reads', async () => {
+        const w = world();
+        const logs: Array<[string, Record<string, unknown>]> = [];
+        w.hosts.bake = { ok: false, reason: 'setup_refused', cause: 'setup:token_unavailable: The repository download token could not be issued.' };
+        const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
+        expect(r).toMatchObject({ ok: false, reason: 'setup_refused', cause: 'setup:token_unavailable: The repository download token could not be issued.' });
+        expect(w.store.rows[0]).toMatchObject({ state: 'failed', failures: 1, failure: 'retries_stopped:1:setup_refused:setup:token_unavailable: The repository download token could not be issued.' });
+        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).toMatchObject({ consecutiveFailures: 1, reason: 'setup_refused' });
+        expect(await w.store.holds({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-other-pool', fingerprint: 'e'.repeat(64), cellBase: 'another-base' }, new Date())).toBe(true);
     });
 
     it('records why the provider failed (its code, never its message) on the failed template, and still destroys the setup host', async () => {

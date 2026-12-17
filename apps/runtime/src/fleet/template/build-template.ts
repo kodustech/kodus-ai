@@ -8,7 +8,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { KeptBuildHostKey, KeptBuildHostStore } from './kept-build-hosts';
 import { KeptResumeError, type SealCounts } from './setup-host';
 import { templateNameOf } from './template-name';
-import { PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, type TemplateStore } from './template-store';
+import { PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, SETUP_REFUSED_FAILURE, type TemplateStore } from './template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template-watchdog';
 
 // The environment template on the image provider (docs/runtime/host-providers.md §8.2): a
@@ -41,7 +41,7 @@ export interface SetupHostPort {
      */
     boot(req: { hostId: string; organizationId: string; environmentId: string; poolId: string; fingerprint: string; base: string; from?: string; kept?: KeptHostRef; onWaitingForRoom?: () => Promise<void> }): Promise<{ providerId: string; source: TemplateSource }>;
     /** Waits for the environment's setup on that host; what it baked, and on which ref. */
-    waitForBake(req: { hostId: string; organizationId: string; environmentId: string; /** Set for an adopted host: the environment's own setup it ran, whose record is read (8.2.4). */ setupKey?: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string }>;
+    waitForBake(req: { hostId: string; organizationId: string; environmentId: string; /** Set for an adopted host: the environment's own setup it ran, whose record is read (8.2.4). */ setupKey?: string }): Promise<{ ok: true; /** The setup's bake was accepted: a template of it must hold images. */ baked?: true; fingerprint: string; ref: 'default_branch'; sha?: string; /** false: the build's cache export did not land (the setup record's timing.buildSteps.buildCache). */ cacheSaved?: false } | { ok: false; reason: string; /** The blocked setup's blocker, `<signature>: <message>`. */ cause?: string }>;
     /** Stops the cell and removes its identity, the token file and /tmp, so the saved disk holds none. */
     seal(hostId: string): Promise<SealCounts | void>;
     destroy(hostId: string): Promise<void>;
@@ -96,7 +96,7 @@ export interface BuildTemplateRequest {
 /** `source`: what the setup host was created from; absent when no host was made (reused, refused, or the boot itself threw). */
 export type BuildTemplateResult =
     | { ok: true; name: string; reused: boolean; source?: TemplateSource; /** true: the template is ready but its build cache was not saved, so a PR build starts cold. */ cacheNotSaved?: true }
-    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'provider_transient' | 'superseded'; cause?: string; source?: TemplateSource };
+    | { ok: false; reason: 'org_not_admitted' | 'no_images' | 'already_building' | 'bake_failed' | 'template_empty' | 'not_default_branch' | 'fingerprint_mismatch' | 'save_failed' | 'build_error' | 'provider_blocked' | 'provider_transient' | 'superseded' | 'setup_refused'; cause?: string; source?: TemplateSource };
 
 /** Why a step threw, safe to log and store: a provider's code, or one of this module's own error words; never a free message. */
 function causeOf(e: unknown): string {
@@ -271,7 +271,9 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
         // The watchdog ended this build (dev 2026-11-28: the pool moved to a new cell base) or another build took the row: stop
         // waiting now, write nothing and save nothing (the row and the snapshot name are the next build's), and free the environment.
         if ('reaped' in bake) return SUPERSEDED;
-        if (bake.ok === false) return await fail('bake_failed');
+        // The blocked setup's cause goes into the row (the environment screen shows it). A setup the product refused before any boot
+        // (SETUP_REFUSED_SIGNATURES) stops at once on every pool: another host, pool or try gets the same answer.
+        if (bake.ok === false) return await fail(bake.reason === SETUP_REFUSED_FAILURE ? SETUP_REFUSED_FAILURE : 'bake_failed', bake.cause ?? (bake.reason !== 'bake_failed' ? bake.reason : undefined));
         if (bake.ref !== 'default_branch') return await fail('not_default_branch');
         if (bake.fingerprint !== (req.inputKey ?? req.fingerprint)) return await fail('fingerprint_mismatch');
         if (!(await d.store.stillBuilding(key, hostId))) return SUPERSEDED;

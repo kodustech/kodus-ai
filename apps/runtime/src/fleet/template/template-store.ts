@@ -32,10 +32,26 @@ export const PROVIDER_TRANSIENT_FAILURE = 'provider_transient' as const;
  * A save the provider failed, a provider refusal and a watchdog-ended build are not counted: they say nothing about the bake.
  */
 export const TEMPLATE_STOP_AFTER_FAILURES = 3;
+/**
+ * The start of the failure of a build whose setup the product refused before it booted anything (bake-probe.ts
+ * `SETUP_REFUSED_SIGNATURES`: the repository download token could not be issued, no commit to build, a recipe that cannot be
+ * read). No other pool, cell base or retry changes that answer (dev 2026-12-16: a token refusal paid a setup host on every pool,
+ * build after build), so it stops at once (`retries_stopped:1:setup_refused:<cause>`) and `holds` keeps every pool of the
+ * environment held until the environment's setup runs again or an admin asks for the template again.
+ */
+export const SETUP_REFUSED_FAILURE = 'setup_refused' as const;
 /** The start of the failure the build that reached the limit stores: `retries_stopped:<n>:<its own failure>`, what the environment screen shows. */
 export const RETRIES_STOPPED_PREFIX = 'retries_stopped' as const;
 const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_TRANSIENT_FAILURE, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
 export const countsTowardStop = (reason: string) => !NOT_COUNTED.some((p) => reason.startsWith(p));
+/** A failure that stops the retries at its first occurrence: nothing another try changes. */
+export const stopsAtOnce = (reason: string) => reason.startsWith(SETUP_REFUSED_FAILURE);
+/**
+ * A stopped setup refusal of the environment ($1, $2) on any pool and cell base, newer than the environment's last setup ($3,
+ * null: any): it holds every build of the environment. An admin's retry (count to 0) or a newer setup releases it.
+ */
+const SETUP_REFUSED_HOLD = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND consecutive_failures > 0
+    AND failure LIKE '${RETRIES_STOPPED_PREFIX}:%:${SETUP_REFUSED_FAILURE}%' AND ($3::timestamptz IS NULL OR updated_at > $3) LIMIT 1`;
 /** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
 const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
 
@@ -106,7 +122,7 @@ export interface TemplateStore {
      */
     noteMain(t: KeyOf, sha: string): Promise<void>;
     /** Whether a build of this key other than the ready one is under way, or failed after `failedAfter` (a watchdog-ended one never counts): a freshness rebuild is not started again. */
-    refreshInFlight(t: KeyOf, failedAfter: Date): Promise<boolean>;
+    refreshInFlight(t: KeyOf, failedAfter: Date, setupAt?: Date): Promise<boolean>;
     /** The setup hosts of the templates building now (recently touched): the orphan pass spares them. */
     buildingSetupHosts(): Promise<string[]>;
     /** Ends the building row as failed; with `setupHostId`, only while the row still names that setup host. */
@@ -155,8 +171,10 @@ export interface TemplateStore {
     /**
      * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
      * `failedAfter`, or the provider's account refused it in the last PROVIDER_BLOCKED_BACKOFF_HOURS (a watchdog-ended build never backs off).
+     * Also, on every pool and cell base, a stopped setup refusal of the environment newer than `setupAt` (the environment's last
+     * setup finished; absent: any): SETUP_REFUSED_FAILURE.
      */
-    holds(t: TemplateKey & { cellBase: string }, failedAfter: Date): Promise<boolean>;
+    holds(t: TemplateKey & { cellBase: string }, failedAfter: Date, setupAt?: Date): Promise<boolean>;
 }
 
 export class PgTemplateStore implements TemplateStore {
@@ -211,17 +229,25 @@ export class PgTemplateStore implements TemplateStore {
 
     async fail(t: TemplateKey, reason: string, setupHostId?: string) {
         const counted = countsTowardStop(reason);
+        const now = stopsAtOnce(reason);
         const r = await this.db.query(
             `UPDATE runtime.runtime_env_templates
                 SET state = 'failed', updated_at = now(),
                     consecutive_failures = consecutive_failures + CASE WHEN $7 THEN 1 ELSE 0 END,
-                    failure = CASE WHEN $7 AND consecutive_failures + 1 >= ${TEMPLATE_STOP_AFTER_FAILURES} THEN '${RETRIES_STOPPED_PREFIX}:' || (consecutive_failures + 1) || ':' || $5 ELSE $5 END
+                    failure = CASE WHEN $7 AND ($8 OR consecutive_failures + 1 >= ${TEMPLATE_STOP_AFTER_FAILURES}) THEN '${RETRIES_STOPPED_PREFIX}:' || (consecutive_failures + 1) || ':' || $5 ELSE $5 END
               WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND fingerprint = $4 AND state = 'building' AND ($6::text IS NULL OR setup_host_id = $6)
               RETURNING consecutive_failures`,
-            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, reason, setupHostId ?? null, counted],
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, reason, setupHostId ?? null, counted, now],
         );
-        const n = Number(r.rows[0]?.consecutive_failures ?? 0);
-        return counted && n >= TEMPLATE_STOP_AFTER_FAILURES ? { stopped: n } : undefined;
+        if (!r.rows[0]) return undefined;
+        const n = Number(r.rows[0].consecutive_failures ?? 0);
+        return counted && (now || n >= TEMPLATE_STOP_AFTER_FAILURES) ? { stopped: n } : undefined;
+    }
+
+    /** Whether a stopped setup refusal newer than `setupAt` holds the environment's builds on every pool (SETUP_REFUSED_HOLD). */
+    private async setupRefused(organizationId: string, environmentId: string, setupAt?: Date): Promise<boolean> {
+        const r = await this.db.query(SETUP_REFUSED_HOLD, [organizationId, environmentId, setupAt ?? null]);
+        return r.rows.length > 0;
     }
 
     async releaseStopped(t: TemplateKey, cellBase: string) {
@@ -306,7 +332,8 @@ export class PgTemplateStore implements TemplateStore {
         return Number(r.rows[0]?.n ?? 0);
     }
 
-    async holds(t: TemplateKey & { cellBase: string }, failedAfter: Date) {
+    async holds(t: TemplateKey & { cellBase: string }, failedAfter: Date, setupAt?: Date) {
+        if (await this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
                AND ((state = 'ready' AND cell_base = $6) OR (state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
@@ -335,7 +362,8 @@ export class PgTemplateStore implements TemplateStore {
         );
     }
 
-    async refreshInFlight(t: KeyOf, failedAfter: Date) {
+    async refreshInFlight(t: KeyOf, failedAfter: Date, setupAt?: Date) {
+        if (await this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
                AND ((state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
