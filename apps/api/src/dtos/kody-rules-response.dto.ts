@@ -176,6 +176,60 @@ export class KodyRuleSyncErrorDto {
     details: Record<string, unknown>;
 }
 
+export class KodyRuleConversationSourceRepositoryDto {
+    @ApiProperty()
+    id: string;
+
+    @ApiProperty({ description: 'Full name when known, e.g. `acme/ledger`.' })
+    name: string;
+}
+
+export class KodyRuleConversationSourcePullRequestDto {
+    @ApiProperty()
+    number: number;
+
+    @ApiPropertyOptional()
+    url?: string;
+}
+
+export class KodyRuleConversationSourceCommentDto {
+    @ApiProperty()
+    id: string;
+
+    @ApiPropertyOptional()
+    url?: string;
+}
+
+export class KodyRuleConversationSourceRequesterDto {
+    @ApiProperty({ description: "The requester's login on the code host." })
+    login: string;
+
+    @ApiPropertyOptional()
+    name?: string;
+
+    @ApiPropertyOptional()
+    id?: string;
+}
+
+export class KodyRuleConversationSourceDto {
+    @ApiProperty({
+        enum: ['GITHUB', 'GITLAB', 'BITBUCKET', 'AZURE_REPOS', 'FORGEJO'],
+    })
+    platformType: string;
+
+    @ApiProperty({ type: KodyRuleConversationSourceRepositoryDto })
+    repository: KodyRuleConversationSourceRepositoryDto;
+
+    @ApiProperty({ type: KodyRuleConversationSourcePullRequestDto })
+    pullRequest: KodyRuleConversationSourcePullRequestDto;
+
+    @ApiProperty({ type: KodyRuleConversationSourceCommentDto })
+    comment: KodyRuleConversationSourceCommentDto;
+
+    @ApiProperty({ type: KodyRuleConversationSourceRequesterDto })
+    requestedBy: KodyRuleConversationSourceRequesterDto;
+}
+
 export class KodyRuleDto {
     @ApiProperty({ format: 'uuid' })
     uuid: string;
@@ -215,6 +269,13 @@ export class KodyRuleDto {
             'Explicit provenance (manual, library, past_reviews, repo_file_sync, onboarding_repo_analysis, mcp_agent, cli).',
     })
     origin?: string;
+
+    @ApiPropertyOptional({
+        type: KodyRuleConversationSourceDto,
+        description:
+            'Set when Kody wrote the rule or memory from a pull request conversation: the PR, the comment that asked and who wrote it.',
+    })
+    conversationSource?: KodyRuleConversationSourceDto;
 
     @ApiProperty()
     scope: string;

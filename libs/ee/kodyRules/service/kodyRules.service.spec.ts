@@ -1687,3 +1687,169 @@ describe("KodyRulesService.findMemories — a connection's own global memories",
         ]);
     });
 });
+
+describe('KodyRulesService: the conversation source of a chat-written item', () => {
+    const ORG = { organizationId: 'org-1', teamId: 'team-1' } as any;
+    const SYSTEM = {
+        userId: 'kody-memory-mcp-tool',
+        userEmail: 'kody@kodus.io',
+    };
+    const conversationSource = {
+        platformType: 'GITHUB',
+        repository: { id: '42', name: 'acme/ledger' },
+        pullRequest: {
+            number: 7,
+            url: 'https://github.com/acme/ledger/pull/7',
+        },
+        comment: {
+            id: '99',
+            url: 'https://github.com/acme/ledger/pull/7#discussion_r99',
+        },
+        requestedBy: { login: 'dev', id: '1' },
+    };
+
+    let repo: {
+        findByOrganizationId: jest.Mock;
+        create: jest.Mock;
+        addRule: jest.Mock;
+        updateRule: jest.Mock;
+    };
+    let codeBaseConfig: { getSimpleConfig: jest.Mock };
+    let svc: KodyRulesService;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        repo = {
+            findByOrganizationId: jest.fn().mockResolvedValue({
+                uuid: 'doc-1',
+                rules: [],
+            }),
+            create: jest.fn(async (doc: any) => doc),
+            addRule: jest.fn(async (_doc: string, rule: any) => ({
+                rules: [rule],
+            })),
+            updateRule: jest.fn(),
+        };
+        codeBaseConfig = {
+            getSimpleConfig: jest.fn().mockResolvedValue({
+                kodyKnowledgeApproval: { enabled: true },
+            }),
+        };
+        svc = new KodyRulesService(
+            repo as any,
+            { emit: jest.fn() } as any,
+            {} as any,
+            {} as any,
+            {
+                validateRulesLimit: jest.fn().mockResolvedValue(true),
+            } as any,
+            {} as any,
+            {} as any,
+            { resolveTaskSlot: jest.fn().mockResolvedValue(null) } as any,
+            {
+                get: jest.fn(() => {
+                    throw new Error('not wired');
+                }),
+            } as any,
+            codeBaseConfig as any,
+            undefined,
+        );
+        jest.spyOn((svc as any).logger, 'log').mockImplementation(() => {});
+        jest.spyOn((svc as any).logger, 'error').mockImplementation(() => {});
+    });
+
+    const chatRule = (over: Record<string, unknown> = {}) =>
+        ({
+            title: 'Use the ledger client',
+            rule: 'Call the ledger through its client',
+            type: KodyRulesType.STANDARD,
+            severity: 'medium',
+            repositoryId: '42',
+            origin: KodyRulesOrigin.MCP_AGENT,
+            status: KodyRulesStatus.PENDING,
+            conversationSource,
+            ...over,
+        }) as any;
+
+    it("keeps it on the organization's first rule", async () => {
+        repo.findByOrganizationId.mockResolvedValue(null);
+
+        await svc.createOrUpdate(ORG, chatRule(), SYSTEM);
+
+        expect(
+            repo.create.mock.calls[0][0].rules[0].conversationSource,
+        ).toEqual(conversationSource);
+    });
+
+    it('keeps it on a rule added to the organization', async () => {
+        await svc.createOrUpdate(ORG, chatRule(), SYSTEM);
+
+        expect(repo.addRule.mock.calls[0][1].conversationSource).toEqual(
+            conversationSource,
+        );
+    });
+
+    it('keeps it on a memory waiting for approval', async () => {
+        const result = await svc.createOrUpdateMemory(
+            ORG,
+            {
+                title: 'Ledger calls go through its client',
+                rule: 'Call the ledger through its client',
+                type: KodyRulesType.MEMORY,
+                origin: KodyRulesOrigin.MCP_AGENT,
+                status: KodyRulesStatus.ACTIVE,
+                repositoryId: '42',
+                directoryId: null,
+                path: null,
+                conversationSource,
+            } as any,
+            SYSTEM,
+        );
+
+        expect(result?.requiresApproval).toBe(true);
+        const pending = repo.addRule.mock.calls[0][1];
+        expect(pending.status).toBe(KodyRulesStatus.PENDING);
+        expect(pending.conversationSource).toEqual(conversationSource);
+    });
+
+    it('keeps it on a request to change an existing memory', async () => {
+        const existing = {
+            uuid: 'm1',
+            type: KodyRulesType.MEMORY,
+            status: KodyRulesStatus.ACTIVE,
+            title: 'Ledger calls',
+            rule: 'Use the ledger',
+            repositoryId: '42',
+            origin: KodyRulesOrigin.MANUAL,
+        };
+        repo.findByOrganizationId.mockResolvedValue({
+            uuid: 'doc-1',
+            rules: [existing],
+        });
+        llmRun.mockResolvedValue({
+            action: 'update',
+            targetMemoryUuid: 'm1',
+            updatedRule: 'Call the ledger through its client',
+        });
+
+        await svc.createOrUpdateMemory(
+            ORG,
+            {
+                title: 'Ledger calls',
+                rule: 'Call the ledger through its client',
+                type: KodyRulesType.MEMORY,
+                origin: KodyRulesOrigin.MCP_AGENT,
+                status: KodyRulesStatus.ACTIVE,
+                repositoryId: '42',
+                directoryId: null,
+                path: null,
+                conversationSource,
+            } as any,
+            SYSTEM,
+        );
+
+        const request = repo.addRule.mock.calls[0][1];
+        expect(request.targetRuleUuid).toBe('m1');
+        expect(request.conversationSource).toEqual(conversationSource);
+    });
+});
