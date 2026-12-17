@@ -173,6 +173,49 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
     expect(run).toHaveBeenCalledTimes(6);
 });
+it('reads the MCP config before a long list of skills', async () => {
+    const hash = 'c'.repeat(40);
+    const blobs = [
+        '---\nname: s\n---\nRun the tests.',
+        JSON.stringify({ mcpServers: { a: { command: 'npx', args: ['a'] } } }),
+    ];
+    const entry = (path: string, i: number) =>
+        '100644 blob ' +
+        String(i).repeat(40) +
+        '  ' +
+        blobs[i].length +
+        '\t' +
+        path +
+        '\0';
+    const tree =
+        Array.from({ length: 45 }, (_, i) =>
+            entry('.claude/skills/s' + i + '/SKILL.md', 0),
+        ).join('') + entry('.mcp.json', 1);
+    const run = jest.fn(async (cmd: string) => ({
+        exitCode: 0,
+        stdout: cmd.includes('rev-parse')
+            ? hash
+            : cmd.includes('ls-tree')
+              ? tree
+              : Buffer.from(
+                    (cmd.match(/[0-9]{40}/g) ?? [])
+                        .map((h) => {
+                            const body = blobs[Number(h[0])];
+                            return (
+                                h + ' blob ' + body.length + '\n' + body + '\n'
+                            );
+                        })
+                        .join(''),
+                ).toString('base64'),
+    }));
+    const output = await readContext(
+        { repoDir: '/repo', run } as unknown as SandboxInstance,
+        repository,
+    );
+    expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
+    // 41 files fit the agent budget of 40 only by leaving skills out.
+    expect(output.partial).toBe(true);
+});
 it.each(['yarn.lock', 'chart/templates/helper.tpl'])(
     'marks uncovered input %s partial',
     async (path) => {

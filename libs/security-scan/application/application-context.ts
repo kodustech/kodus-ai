@@ -9,7 +9,7 @@ import {
     type Source,
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/rabbit-contract';
-import { isAgentFile } from '../domain/agent-surface';
+import { isAgentFile, SKILL } from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import {
@@ -108,8 +108,13 @@ export async function readContext(
                     hash,
                     size: Number(size),
                     path,
-                    // Few config files, maybe many workflows: configs first.
-                    rank: path.startsWith('.github/workflows/') ? 1 : 0,
+                    // Few config files, maybe many skills and workflows:
+                    // configs first, so a long list cannot crowd them out.
+                    rank: path.startsWith('.github/workflows/')
+                        ? 2
+                        : SKILL.test(path)
+                          ? 1
+                          : 0,
                 });
                 continue;
             }

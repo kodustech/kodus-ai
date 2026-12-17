@@ -65,6 +65,11 @@ const SENSITIVE =
     /^\/(etc|proc|sys|root|boot|dev|home|var\/lib\/docker|var\/lib\/kubelet|var\/run|run)?\/?$|^\/(etc|proc|sys|root|boot|var\/lib\/docker|var\/lib\/kubelet)\//;
 const SOCKET = /(^|\/)(docker|containerd|crio)\.sock$/;
 
+// Official images whose entrypoint switches to their own user (gosu, su-exec)
+// before the service starts: no USER is the documented way to run them.
+const DROPS_ROOT =
+    /^(docker\.io\/)?(library\/)?(postgres|mysql|mariadb|mongo|redis|valkey|rabbitmq|elasticsearch|memcached|openbao\/openbao|hashicorp\/vault)(:|@|$)/;
+
 const MAX = 100;
 
 export function containerRisks(
@@ -185,6 +190,7 @@ function dockerfile(path: string, body: string, risks: ContainerRisk[]) {
         fromLine &&
         base !== 'scratch' &&
         !/nonroot|rootless/.test(base) &&
+        !DROPS_ROOT.test(base) &&
         (user === undefined || user === 'root' || user === '0')
     )
         risks.push({

@@ -38,6 +38,18 @@ describe('containerRisks', () => {
                 ),
             ).toEqual([]);
             expect(rules('Dockerfile', 'FROM scratch\n')).toEqual([]);
+            // The official image switches to its own user at start.
+            expect(
+                rules(
+                    'Dockerfile',
+                    'FROM docker.io/library/rabbitmq:4.3-management@sha256:' +
+                        'a'.repeat(64) +
+                        '\nRUN apt-get upgrade -y\n',
+                ),
+            ).toEqual([]);
+            expect(rules('Dockerfile', 'FROM nginx:1.27\n')).toEqual([
+                ['container-runs-as-root', 1],
+            ]);
         });
 
         it('flags USER root as root', () => {

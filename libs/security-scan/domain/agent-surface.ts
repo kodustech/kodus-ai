@@ -15,6 +15,8 @@ export type AgentRule =
     | 'mcp-unpinned'
     | 'mcp-plain-http'
     | 'mcp-literal-secret'
+    | 'agent-file-secret'
+    | 'skill-remote-script'
     | 'hidden-instructions';
 
 export type AgentRisk = {
@@ -33,11 +35,16 @@ const SETTINGS = /(^|\/)\.claude\/settings(\.local)?\.json$/;
 const INSTRUCTIONS =
     /(^|\/)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.github\/copilot-instructions\.md|\.github\/instructions\/[^/]+\.md|\.cursor\/rules\/[^/]+\.mdc?)$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+// Skills, commands and subagents: instructions an agent follows, often with
+// tools, loaded by name. Only the markdown; scripts a skill ships are code.
+export const SKILL =
+    /(^|\/)\.(claude|agents|codex|cursor|gemini|opencode)\/(skills\/[^/]+\/SKILL\.md|commands\/[^/]+\.md|agents\/[^/]+\.md)$/;
 
 export const isAgentFile = (path: string) =>
     MCP.test(path) ||
     SETTINGS.test(path) ||
     INSTRUCTIONS.test(path) ||
+    SKILL.test(path) ||
     WORKFLOW.test(path);
 
 const named = (s: unknown): string | undefined =>
@@ -55,7 +62,12 @@ export function agentRisks(path: string, body: string): AgentRisk[] {
         if (WORKFLOW.test(path)) return workflowRisks(path, body);
         if (MCP.test(path)) return mcpRisks(path, body);
         if (SETTINGS.test(path)) return settingsRisks(path, body);
-        if (INSTRUCTIONS.test(path)) return instructionRisks(path, body);
+        if (INSTRUCTIONS.test(path))
+            return [
+                ...instructionRisks(path, body),
+                ...credentialRisks(path, body),
+            ];
+        if (SKILL.test(path)) return skillRisks(path, body);
     } catch {
         // A file that does not parse tells nothing; the inventory marks it.
     }
@@ -284,4 +296,78 @@ function instructionRisks(path: string, body: string): AgentRisk[] {
             facts: [hidden.length + ' hidden characters: ' + points.join(', ')],
         },
     ];
+}
+
+// Credentials by their published shapes. A name like "token" is not
+// enough in prose: only a value that looks issued counts.
+const CREDENTIALS: [string, RegExp][] = [
+    ['AWS access key', /\b(AKIA|ASIA)[0-9A-Z]{16}\b/],
+    ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,})\b/],
+    ['GitLab token', /\bglpat-[\w-]{20,}\b/],
+    ['Slack token', /\bxox[abposr]-[\w-]{10,}\b/],
+    ['Anthropic key', /\bsk-ant-[\w-]{20,}\b/],
+    ['OpenAI key', /\bsk-(proj-)?[A-Za-z0-9]{32,}\b/],
+    ['Google API key', /\bAIza[\w-]{35}\b/],
+    ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+];
+
+function credentialRisks(path: string, body: string): AgentRisk[] {
+    for (const [kind, re] of CREDENTIALS) {
+        const line = lineOf(body, re);
+        // The kind only: the value is the secret.
+        if (line)
+            return [
+                {
+                    rule: 'agent-file-secret',
+                    severity: 'high',
+                    path,
+                    line,
+                    facts: [kind],
+                },
+            ];
+    }
+    return [];
+}
+
+/** The YAML frontmatter of a markdown file, or nothing. */
+function frontmatter(body: string): any {
+    const m = /^\uFEFF?---\r?\n([\s\S]{0,8192}?)\r?\n---\r?$/m.exec(body);
+    if (!m || m.index !== 0) return undefined;
+    try {
+        return yaml.load(m[1], { json: true });
+    } catch {
+        return undefined;
+    }
+}
+
+function skillRisks(path: string, body: string): AgentRisk[] {
+    const risks = [
+        ...instructionRisks(path, body),
+        ...credentialRisks(path, body),
+    ];
+    const line = lineOf(body, REMOTE_SCRIPT);
+    if (line)
+        // Medium: a skill often documents an install step; it is still code
+        // from a URL an agent runs without a person reading it.
+        risks.push({
+            rule: 'skill-remote-script',
+            severity: 'medium',
+            path,
+            line,
+        });
+    const tools = frontmatter(body)?.['allowed-tools'];
+    const list: unknown[] = Array.isArray(tools)
+        ? tools
+        : typeof tools === 'string'
+          ? tools.split(/,\s*|\s+(?![^(]*\))/)
+          : [];
+    if (list.some((t) => t === 'Bash' || t === 'Bash(*)' || t === 'Bash(*:*)'))
+        risks.push({
+            rule: 'agent-unrestricted-shell',
+            severity: 'medium',
+            path,
+            line: lineOf(body, /^allowed-tools\s*:/m),
+            facts: ['skill may run any shell command'],
+        });
+    return risks;
 }
