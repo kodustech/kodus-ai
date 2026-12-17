@@ -656,6 +656,17 @@ export class LocalSandboxService implements ISandboxProvider {
                 } catch (error: any) {
                     // rg exits with code 1 when no matches found
                     if (error.code === 1) return '';
+                    // A name with very many matches (generated docs) can print
+                    // past the stdout cap. Keep the complete matches collected
+                    // before it instead of failing the lookup, as the E2B
+                    // sandbox answers with its head too (#3087).
+                    if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+                        const head = String(error.stdout ?? '');
+                        const lastLine = head.lastIndexOf('\n');
+                        return `${
+                            lastLine >= 0 ? head.slice(0, lastLine + 1) : head
+                        }\n[output truncated]`;
+                    }
                     throw error;
                 }
             },
