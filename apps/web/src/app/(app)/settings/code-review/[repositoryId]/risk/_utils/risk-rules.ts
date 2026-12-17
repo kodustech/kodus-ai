@@ -31,8 +31,7 @@ const stored = (rule: RiskCriterion): RiskCriterion => {
             instructions: rule.instructions,
         }),
     };
-    for (const key of FILTERS)
-        if (rule[key] !== undefined) entry[key] = rule[key];
+    for (const key of FILTERS) if (rule[key]?.length) entry[key] = rule[key];
     return entry;
 };
 
