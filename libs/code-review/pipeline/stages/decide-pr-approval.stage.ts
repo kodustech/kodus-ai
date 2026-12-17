@@ -26,6 +26,8 @@ import {
     riskContextFor,
     riskRulesFor,
 } from '@libs/code-review/domain/risk/assess-pr-risk';
+import { riskRulesOutOfAuthorScope } from '@libs/code-review/domain/risk/risk-rule-authors';
+import { memoizeTeamMembership } from '@libs/code-review/domain/author-condition';
 import { reviewsOnlyIgnoredFiles } from '@libs/code-review/infrastructure/agents/custom-agents/custom-agent-scope';
 import {
     riskApprovalVeto,
@@ -288,6 +290,19 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                     };
                 });
             }
+            const { outOfScope } = await riskRulesOutOfAuthorScope(
+                config.riskCriteria,
+                fullFiles,
+                author,
+                memoizeTeamMembership((team, login) =>
+                    this.codeManagement.getApprovalTeamMembership({
+                        organizationAndTeamData,
+                        repository,
+                        team,
+                        author: login,
+                    }),
+                ),
+            );
             risk = await assessApprovalRisk({
                 organizationId,
                 prNumber: pullRequest.number,
@@ -297,9 +312,13 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 files: fullFiles,
                 // The team's rules and its old free-text instruction as
                 // context, as the shared assessment sends them.
-                rules: riskRulesFor(config.riskCriteria, fullFiles),
+                rules: riskRulesFor(config.riskCriteria, fullFiles, outOfScope),
                 teamContext:
-                    riskContextFor(config.riskCriteria, fullFiles) ??
+                    riskContextFor(
+                        config.riskCriteria,
+                        fullFiles,
+                        outOfScope,
+                    ) ??
                     (policy.riskInstructions?.trim() || undefined),
                 language: config.languageResultPrompt,
                 areaMap,

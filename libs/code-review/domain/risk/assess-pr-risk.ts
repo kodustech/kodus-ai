@@ -13,6 +13,7 @@ import { assessChangeRisk, type RiskRule } from './assess-change-risk';
 import { effectiveRiskCriteria } from './default-risk-criteria';
 import { approvalPathsOf } from '../approval/approval-decision';
 import type { RiskAssessmentResult, RiskSnapshot } from './risk-assessment';
+import type { RiskAuthorScope } from './risk-rule-authors';
 
 export { approvalRiskOutputSchema as prRiskOutputSchema } from './assess-change-risk';
 
@@ -29,6 +30,8 @@ export interface AssessPrRiskInput {
     language?: string;
     areaMap?: CodeAreaRiskMap | null;
     modelSlot?: NormalizedModel;
+    /** Rules this PR's author puts out of play; absent means none. */
+    authorScope?: RiskAuthorScope;
 }
 
 export function applicableRiskCriteria(
@@ -56,17 +59,21 @@ export const LEGACY_RISK_CRITERION_ID = 'legacy-risk';
 
 /**
  * The rules a PR is judged against: the Kodus defaults with the team's
- * overrides, then its own rules, each enabled and matching a changed file. A
- * rule with file filters names the changed paths it applies to. The migrated
- * free-text instruction is not a rule; it travels as `riskContextFor`.
+ * overrides, then its own rules, each enabled, matching a changed file and not
+ * left out by the PR's author. A rule with file filters names the changed
+ * paths it applies to. The migrated free-text instruction is not a rule; it
+ * travels as `riskContextFor`.
  */
 export function riskRulesFor(
     criteria: readonly RiskCriterion[] | undefined,
     files: FileChange[],
+    outOfAuthorScope: readonly string[] = [],
 ): RiskRule[] {
     return applicableRiskCriteria(
         effectiveRiskCriteria(criteria).filter(
-            (criterion) => criterion.id !== LEGACY_RISK_CRITERION_ID,
+            (criterion) =>
+                criterion.id !== LEGACY_RISK_CRITERION_ID &&
+                !outOfAuthorScope.includes(criterion.id),
         ),
         files,
     ).map((criterion) => ({
@@ -87,12 +94,14 @@ export function riskRulesFor(
 export function riskContextFor(
     criteria: readonly RiskCriterion[] | undefined,
     files: FileChange[],
+    outOfAuthorScope: readonly string[] = [],
 ): string | undefined {
     const legacy = criteria?.find(
         (criterion) => criterion.id === LEGACY_RISK_CRITERION_ID,
     );
     // A team that scoped or turned it off on the risk page is obeyed.
-    if (!legacy?.instructions?.trim()) return undefined;
+    if (!legacy?.instructions?.trim() || outOfAuthorScope.includes(legacy.id))
+        return undefined;
     return applicableRiskCriteria([legacy], files).length
         ? legacy.instructions.trim()
         : undefined;
@@ -115,6 +124,15 @@ export function prRiskSnapshot(input: AssessPrRiskInput): RiskSnapshot {
                     configurationKey,
                     ...normalizedPrText(input),
                     areaMapVersion: input.areaMap?.version,
+                    // Only when it changes the rules sent, so assessments
+                    // stored before author scopes keep their identity.
+                    ...(input.authorScope?.outOfScope.length
+                        ? {
+                              outOfAuthorScope: [
+                                  ...input.authorScope.outOfScope,
+                              ].sort(),
+                          }
+                        : {}),
                     files: input.files.map((file) => ({
                         path: file.filename,
                         previous: file.previous_filename,
@@ -149,8 +167,16 @@ export async function assessPrRisk(
         body: input.body,
         headSha: input.headSha,
         files: input.files,
-        rules: riskRulesFor(input.criteria, input.files),
-        teamContext: riskContextFor(input.criteria, input.files),
+        rules: riskRulesFor(
+            input.criteria,
+            input.files,
+            input.authorScope?.outOfScope,
+        ),
+        teamContext: riskContextFor(
+            input.criteria,
+            input.files,
+            input.authorScope?.outOfScope,
+        ),
         language: input.language,
         areaMap: input.areaMap,
         modelSlot: input.modelSlot,

@@ -491,6 +491,46 @@ it('judges the legacy approval path against the rules the team configured', asyn
     expect(ids).toContain('tenant');
 });
 
+it('leaves out, on the legacy approval path, a rule the PR author is outside of', async () => {
+    (LLM.run as jest.Mock).mockResolvedValue({
+        matchedRules: [],
+        reason: 'Small isolated change.',
+    });
+    (codeManagement as any).getApprovalTeamMembership = jest
+        .fn()
+        .mockResolvedValue('member');
+    await stage.execute(
+        context({
+            approvalRiskActive: true,
+            riskCriteria: [
+                {
+                    id: 'kodus-security',
+                    enabled: true,
+                    excludedAuthors: ['Alice'],
+                },
+                {
+                    id: 'tenant',
+                    name: 'Tenant isolation',
+                    enabled: true,
+                    instructions: 'Data must not cross tenants.',
+                    authorTeams: ['acme/data'],
+                },
+            ],
+        }),
+    );
+    const ids = JSON.parse(
+        (LLM.run as jest.Mock).mock.calls[0][0].user,
+    ).riskRules.map((rule: { id: string }) => rule.id);
+    expect(ids).not.toContain('kodus-security');
+    expect(ids).toContain('tenant');
+    expect(
+        (codeManagement as any).getApprovalTeamMembership,
+    ).toHaveBeenCalledWith(
+        expect.objectContaining({ team: 'acme/data', author: 'alice' }),
+    );
+    delete (codeManagement as any).getApprovalTeamMembership;
+});
+
 it('records that risk alone held a PR, so the cron can lift it after a low reassessment', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({
         matchedRules: ['kodus-security'],
