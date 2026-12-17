@@ -42,6 +42,14 @@ const CHECK_ID_PREFIX = 'sha:';
 const STATUS_READ_PAGE_SIZE = 50;
 // 1000 contexts on one commit. Past that the read answers "cannot tell".
 const STATUS_READ_MAX_PAGES = 20;
+// Forgejo's states other than `pending`; any other reads as "cannot tell".
+const FINAL_STATUS_STATES = new Set<string | undefined>([
+    'success',
+    'failure',
+    'error',
+    'warning',
+    'skipped',
+]);
 
 /** The commit status context a check name posts under. */
 const contextOf = (name: string | undefined): string =>
@@ -224,10 +232,25 @@ export class ForgejoChecksService implements IChecksAdapter {
                 );
 
                 if (status) {
-                    return (
+                    if (
                         status.status ===
                         statusStateMap[CheckStatus.IN_PROGRESS]
-                    );
+                    ) {
+                        return true;
+                    }
+                    if (FINAL_STATUS_STATES.has(status.status)) {
+                        return false;
+                    }
+                    this.logger.warn({
+                        message: 'Unknown Forgejo commit status state',
+                        context: ForgejoChecksService.name,
+                        metadata: {
+                            checkRunId,
+                            repository: repository.name,
+                            state: status.status ?? null,
+                        },
+                    });
+                    return null;
                 }
 
                 if (!statuses.length) {

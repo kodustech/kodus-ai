@@ -188,6 +188,9 @@ describe('ForgejoChecksService', () => {
             ['pending', true],
             ['success', false],
             ['failure', false],
+            ['error', false],
+            ['warning', false],
+            ['skipped', false],
         ])('reads a %s Kodus status as open: %s', async (status, open) => {
             mockRepoGetCombinedStatusByRef.mockResolvedValue(
                 statuses(
@@ -201,6 +204,22 @@ describe('ForgejoChecksService', () => {
             expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledWith(
                 readOfPage(1),
             );
+        });
+
+        it.each([
+            ['an unknown state', { status: 'running' }],
+            ['no state', {}],
+        ])('cannot tell from a Kodus status with %s', async (_shape, entry) => {
+            mockRepoGetCombinedStatusByRef.mockResolvedValue({
+                data: {
+                    statuses: [
+                        { context: 'ci/build', status: 'success' },
+                        { context: 'Kodus Code Review', ...entry },
+                    ],
+                },
+            });
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
         });
 
         it.each([
