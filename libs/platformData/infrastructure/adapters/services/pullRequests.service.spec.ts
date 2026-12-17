@@ -334,11 +334,33 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
 
     // Webhook jobs run in parallel: a synchronize sent before the merge can
     // be saved after it, still carrying `open`.
-    it('leaves a stored close alone on an open event the provider does not confirm', async () => {
+    it('leaves a stored merge alone on an open event, without asking the provider', async () => {
         pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
             uuid: 'merged',
             status: 'closed',
             merged: true,
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const getPullRequest = jest.fn();
+        (service as any).codeManagement = { getPullRequest };
+
+        await saveState('open');
+
+        expect(getPullRequest).not.toHaveBeenCalled();
+        const written = (service as any).update.mock.calls[0][1];
+        expect(written).not.toHaveProperty('status');
+        expect(written).not.toHaveProperty('merged');
+        expect(written).not.toHaveProperty('closedAt');
+    });
+
+    it('leaves a stored close alone on an open event the provider does not confirm', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'declined',
+            status: 'closed',
+            merged: false,
         });
         jest.spyOn(
             service as any,
@@ -377,6 +399,104 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         expect((service as any).update.mock.calls[0][1]).toMatchObject({
             status: 'open',
             merged: false,
+        });
+    });
+
+    const saveOver = async (
+        stored: Record<string, unknown>,
+        incoming: Record<string, unknown>,
+        platform: PlatformType,
+    ) => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'stored',
+            ...stored,
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        (service as any).codeManagement = { getPullRequest: jest.fn() };
+        await (service as any).aggregateAndSaveDataStructure(
+            { number: 2, user: { username: 'someone' }, ...incoming },
+            stubRepository,
+            [],
+            [],
+            [],
+            platform,
+            stubOrg,
+        );
+        return (service as any).update.mock.calls[0][1];
+    };
+
+    it('stores an Azure completion as merged', async () => {
+        const written = await saveOver(
+            { status: 'open', merged: false },
+            { status: 'completed', closedDate: '2026-12-09T13:00:00Z' },
+            PlatformType.AZURE_REPOS,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps a stored merge when an Azure completion arrives after it', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            { status: 'completed', closedDate: '' },
+            PlatformType.AZURE_REPOS,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps the close date of a merged GitLab MR on a later update', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            {
+                state: 'merged',
+                action: 'update',
+                updated_at: '2026-12-15T08:00:00Z',
+            },
+            PlatformType.GITLAB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('keeps a GitHub merge when a later event carries `merged: false`', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+            { state: 'closed', merged: false, closed_at: null },
+            PlatformType.GITHUB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
         });
     });
 

@@ -5,6 +5,7 @@ import { IntegrationConfigKey } from '@libs/core/domain/enums';
 import { PullRequestState } from '@libs/core/domain/enums/pullRequestState.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { createLogger } from '@libs/core/log/logger';
+import { answersForRepository } from '@libs/platformData/domain/pullRequests/provider-repository-match';
 import {
     IIntegrationConfigService,
     INTEGRATION_CONFIG_SERVICE_TOKEN,
@@ -31,6 +32,8 @@ export type ReconcileOutcome = {
     unreachable: number;
     /** The provider answered with a state the adapter did not map. */
     unknown: number;
+    /** The answer was about another repository: nothing was stored. */
+    mismatched: number;
 };
 
 /**
@@ -93,6 +96,7 @@ export class ReconcilePullRequestStateUseCase {
             merged: 0,
             unreachable: 0,
             unknown: 0,
+            mismatched: 0,
         };
 
         const repositories =
@@ -198,6 +202,22 @@ export class ReconcilePullRequestStateUseCase {
 
         if (!remote) {
             outcome.unreachable += 1;
+            return false;
+        }
+
+        if (!answersForRepository(remote, candidate.repositoryId)) {
+            outcome.mismatched += 1;
+            this.logger.warn({
+                message:
+                    'Provider answered about another repository; pull request state left as stored',
+                context: ReconcilePullRequestStateUseCase.name,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: candidate.repositoryId,
+                    answeredRepositoryId: remote.base?.repo?.id,
+                    prNumber: candidate.number,
+                },
+            });
             return false;
         }
 

@@ -38,6 +38,7 @@ import { PlatformType, PullRequestState } from '@libs/core/domain/enums';
 import { Repository } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
+import { answersForRepository } from '@libs/platformData/domain/pullRequests/provider-repository-match';
 import { Inject, Injectable } from '@nestjs/common';
 
 import { v4 as uuidv4 } from 'uuid';
@@ -1063,8 +1064,31 @@ export class PullRequestsService implements IPullRequestsService {
             );
         }
 
-        // The review passes the PR as it was when it started: a close or merge
-        // stored meanwhile must not be overwritten with `open`.
+        const user = await this.extractUser(
+            pullRequest.user,
+            organizationAndTeamData,
+            platformType,
+            pullRequest?.number,
+        );
+        const reviewers = await this.extractUsers(
+            (pullRequest.reviewers || pullRequest?.requested_reviewers) ??
+                enrichedPullRequest.reviewers,
+            organizationAndTeamData,
+            platformType,
+            pullRequest?.number,
+        );
+        const assignees = await this.extractUsers(
+            (pullRequest.assignees || pullRequest?.participants) ??
+                enrichedPullRequest.assignees,
+            organizationAndTeamData,
+            platformType,
+            pullRequest?.number,
+        );
+
+        // Decided last, right before the write: the provider is asked as
+        // late as possible, so an event stored while this one waited on the
+        // lookups above is seen. The review passes the PR as it was when it
+        // started: a close or merge stored meanwhile must not be overwritten.
         const lifecycle = options?.keepStoredState
             ? {}
             : await this.lifecycleToWrite(
@@ -1073,6 +1097,7 @@ export class PullRequestsService implements IPullRequestsService {
                   repository,
                   platformType,
                   organizationAndTeamData,
+                  options?.reopened === true,
               );
         const updatedPr = await this.update(existingPR, {
             ...lifecycle,
@@ -1082,26 +1107,9 @@ export class PullRequestsService implements IPullRequestsService {
                 ? { heavy: pullRequest.heavy }
                 : {}),
             updatedAt: new Date().toISOString(),
-            user: await this.extractUser(
-                pullRequest.user,
-                organizationAndTeamData,
-                platformType,
-                pullRequest?.number,
-            ),
-            reviewers: await this.extractUsers(
-                (pullRequest.reviewers || pullRequest?.requested_reviewers) ??
-                    enrichedPullRequest.reviewers,
-                organizationAndTeamData,
-                platformType,
-                pullRequest?.number,
-            ),
-            assignees: await this.extractUsers(
-                (pullRequest.assignees || pullRequest?.participants) ??
-                    enrichedPullRequest.assignees,
-                organizationAndTeamData,
-                platformType,
-                pullRequest?.number,
-            ),
+            user,
+            reviewers,
+            assignees,
             // An event that fetched nothing carries no commits: the stored
             // ones stay.
             ...(options?.filesUnchanged
@@ -1276,52 +1284,87 @@ export class PullRequestsService implements IPullRequestsService {
      */
     private async lifecycleToWrite(
         pullRequest: any,
-        existingPR: { status?: string; merged?: boolean },
+        existingPR: { status?: string; merged?: boolean; closedAt?: string },
         repository: any,
         platformType: PlatformType,
         organizationAndTeamData: OrganizationAndTeamData,
+        reopened: boolean,
     ): Promise<Partial<IPullRequests>> {
         const incoming = {
             status: await this.identifyPullRequestStatus(pullRequest),
             merged: this.extractMergedStatus(pullRequest),
             closedAt: this.extractClosedAt(pullRequest),
         };
+        const storedMerged = existingPR?.merged === true;
+        const storedClosed =
+            existingPR?.status === PullRequestState.CLOSED || storedMerged;
+        const askProvider = () =>
+            this.providerStateOf(
+                pullRequest?.number,
+                repository,
+                platformType,
+                organizationAndTeamData,
+            );
+
         if (incoming.status !== PullRequestState.OPENED) {
+            if (storedClosed) {
+                // Any later event on a closed PR (a comment, a label, the
+                // completion again) may carry less than what is stored: a
+                // merge and its date are never taken back.
+                return {
+                    status: PullRequestState.CLOSED,
+                    merged: storedMerged || incoming.merged,
+                    // The first close date stays: a later event on a closed
+                    // PR (GitLab sends its own update time) is not when it
+                    // closed.
+                    closedAt: existingPR?.closedAt || incoming.closedAt || '',
+                };
+            }
+            // A merge is final. A close without one can be stale: a PR
+            // closed and reopened seconds apart can have the close saved
+            // last. Skipped only when the provider clearly says open; when it
+            // cannot tell, the close is written (the reconciliation reopens
+            // nothing, but it closes what is open).
+            if (!incoming.merged && (await askProvider()) === 'open') {
+                return {};
+            }
             return incoming;
         }
 
-        const storedClosed =
-            existingPR?.status === PullRequestState.CLOSED ||
-            existingPR?.merged === true;
         // Already open: writing `open` again could only undo a close stored
-        // since the PR was read.
-        if (!storedClosed) {
+        // since the PR was read. A merged PR does not reopen.
+        if (!storedClosed || storedMerged) {
             return {};
         }
 
-        // An `open` over a stored close, a reopen event included: events
-        // arrive out of order (a `synchronize` or `reopened` sent before the
-        // merge can land after it), so only the provider says it is open now.
-
-        return (await this.isOpenOnProvider(
-            pullRequest?.number,
-            repository,
-            platformType,
-            organizationAndTeamData,
-        ))
+        // An `open` over a stored close: events arrive out of order (a
+        // `synchronize` or `reopened` sent before a close can land after it),
+        // so the provider decides. When it cannot tell, an explicit reopen
+        // is trusted: a wrong open is closed again by the reconciliation, a
+        // wrong close would stay.
+        const remote = await askProvider();
+        return remote === 'open' || (remote === 'unknown' && reopened)
             ? incoming
             : {};
     }
 
-    /** Whether the provider says the PR is open; false when it cannot tell. */
-    private async isOpenOnProvider(
+    /**
+     * What the provider says about the PR now. `unknown` when it cannot be
+     * read (the adapters answer `null` for errors and rate limits), when it
+     * answers about another repository, or with a state no adapter mapped.
+     */
+    private async providerStateOf(
         prNumber: number,
         repository: any,
         platformType: PlatformType,
         organizationAndTeamData: OrganizationAndTeamData,
-    ): Promise<boolean> {
+    ): Promise<'open' | 'closed' | 'unknown'> {
+        let remote: Awaited<
+            ReturnType<CodeManagementService['getPullRequest']>
+        > = null;
+        let error: unknown;
         try {
-            const remote = await this.codeManagement.getPullRequest(
+            remote = await this.codeManagement.getPullRequest(
                 {
                     organizationAndTeamData,
                     repository: {
@@ -1334,19 +1377,33 @@ export class PullRequestsService implements IPullRequestsService {
                 },
                 platformType,
             );
-            return remote?.state === PullRequestState.OPENED;
-        } catch (error) {
-            this.logger.warn({
-                message: `Could not confirm PR#${prNumber} reopened on the provider; keeping its stored close`,
-                context: PullRequestsService.name,
-                error,
-                metadata: {
-                    repositoryId: repository?.id,
-                    organizationAndTeamData,
-                },
-            });
-            return false;
+        } catch (thrown) {
+            error = thrown;
         }
+
+        if (remote && answersForRepository(remote, repository?.id)) {
+            if (remote.state === PullRequestState.OPENED) return 'open';
+            if (
+                remote.state === PullRequestState.CLOSED ||
+                remote.state === PullRequestState.MERGED ||
+                !!remote.merged_at
+            ) {
+                return 'closed';
+            }
+        }
+
+        this.logger.warn({
+            message: `Could not confirm the state of PR#${prNumber} on the provider`,
+            context: PullRequestsService.name,
+            ...(error instanceof Error && { error }),
+            metadata: {
+                repositoryId: repository?.id,
+                answeredRepositoryId: remote?.base?.repo?.id,
+                answeredState: remote?.state,
+                organizationAndTeamData,
+            },
+        });
+        return 'unknown';
     }
 
     private async identifyPullRequestStatus(pullRequest: any): Promise<string> {
@@ -2586,11 +2643,14 @@ export class PullRequestsService implements IPullRequestsService {
 
     private extractMergedStatus(pullRequest: any): boolean {
         return (
-            pullRequest?.merged ||
+            pullRequest?.merged === true ||
             pullRequest?.state === 'merged' ||
             pullRequest?.state === 'MERGED' ||
             pullRequest?.action === 'merge' ||
-            false
+            // Azure: a completed PR is a merged one.
+            pullRequest?.status === 'completed' ||
+            // GitHub sends only `closed`; the merge is in `merged_at`.
+            !!pullRequest?.merged_at
         );
     }
 
@@ -2613,7 +2673,14 @@ export class PullRequestsService implements IPullRequestsService {
     }
 
     private extractClosedAt(pullRequest: any): string {
-        const closedStatus = ['MERGED', 'DECLINED', 'merge', 'close'];
+        const closedStatus = [
+            'MERGED',
+            'DECLINED',
+            'SUPERSEDED',
+            'merge',
+            'merged',
+            'close',
+        ];
 
         // bitbucket && gitlab
         if (
@@ -2623,7 +2690,12 @@ export class PullRequestsService implements IPullRequestsService {
             return pullRequest?.updated_at || pullRequest?.updated_on || '';
         }
 
-        return pullRequest.closed_at || pullRequest.closedDate || '';
+        return (
+            pullRequest.closed_at ||
+            pullRequest.closedDate ||
+            pullRequest.merged_at ||
+            ''
+        );
     }
 
     private extractRepoFullName(pullRequest: any): string {

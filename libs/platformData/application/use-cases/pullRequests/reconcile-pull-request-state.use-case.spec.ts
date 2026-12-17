@@ -133,6 +133,7 @@ describe('ReconcilePullRequestStateUseCase', () => {
             merged: 1,
             unreachable: 2,
             unknown: 0,
+            mismatched: 0,
         });
         expect(
             pullRequestsRepository.findOpenPullRequestsToReconcile,
@@ -224,6 +225,7 @@ describe('ReconcilePullRequestStateUseCase', () => {
             merged: 0,
             unreachable: 0,
             unknown: 1,
+            mismatched: 0,
         });
         expect(
             pullRequestsRepository.closeReconciledPullRequest,
@@ -231,6 +233,60 @@ describe('ReconcilePullRequestStateUseCase', () => {
         expect(
             pullRequestsRepository.markPullRequestStateChecked,
         ).toHaveBeenCalledWith('org-1', 'repo-a', [1], NOW);
+    });
+
+    it('stores nothing when the provider answered about another repository', async () => {
+        const { useCase, pullRequestsRepository } = build({
+            1: {
+                state: PullRequestState.MERGED,
+                merged_at: '2026-12-09T13:00:00Z',
+                closed_at: '2026-12-09T13:00:00Z',
+                base: { repo: { id: 'repo-b' } },
+            },
+        });
+        pullRequestsRepository.findOpenPullRequestsToReconcile.mockResolvedValue(
+            [{ number: 1, repositoryId: 'repo-a' }],
+        );
+
+        const outcome = await useCase.execute({
+            organizationAndTeamData: ORG_TEAM,
+            limit: 50,
+            now: NOW,
+        });
+
+        expect(outcome).toEqual({
+            checked: 1,
+            closed: 0,
+            merged: 0,
+            unreachable: 0,
+            unknown: 0,
+            mismatched: 1,
+        });
+        expect(
+            pullRequestsRepository.closeReconciledPullRequest,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('closes when the answer names the same repository in another format', async () => {
+        const { useCase, pullRequestsRepository } = build({
+            1: {
+                state: PullRequestState.MERGED,
+                merged_at: '2026-12-09T13:00:00Z',
+                closed_at: '2026-12-09T13:00:00Z',
+                base: { repo: { id: '{REPO-A}' } },
+            },
+        });
+        pullRequestsRepository.findOpenPullRequestsToReconcile.mockResolvedValue(
+            [{ number: 1, repositoryId: 'repo-a' }],
+        );
+
+        const outcome = await useCase.execute({
+            organizationAndTeamData: ORG_TEAM,
+            limit: 50,
+            now: NOW,
+        });
+
+        expect(outcome.closed).toBe(1);
     });
 
     it('asks nothing when the team has no repositories', async () => {

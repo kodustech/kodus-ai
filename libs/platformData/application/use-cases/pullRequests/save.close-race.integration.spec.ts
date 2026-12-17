@@ -82,6 +82,7 @@ let available = false;
         let filesFetched: Promise<void> = Promise.resolve();
         // What the provider answers when the save asks for the PR's state.
         let providerState: string | undefined;
+        let providerCalls = 0;
 
         beforeAll(async () => {
             connection = await mongoose
@@ -105,8 +106,10 @@ let available = false;
                         return [file];
                     },
                     getCommitsForPullRequestForCodeReview: async () => [],
-                    getPullRequest: async () =>
-                        providerState ? { state: providerState } : null,
+                    getPullRequest: async () => {
+                        providerCalls += 1;
+                        return providerState ? { state: providerState } : null;
+                    },
                 } as Record<string, unknown>,
                 {
                     get: (target, key: string) =>
@@ -142,6 +145,7 @@ let available = false;
             await model.deleteMany({});
             filesFetched = Promise.resolve();
             providerState = undefined;
+            providerCalls = 0;
         });
 
         afterAll(async () => {
@@ -213,6 +217,77 @@ let available = false;
             expect(await stored()).toMatchObject({
                 status: 'closed',
                 merged: true,
+            });
+        });
+
+        it('keeps a reopened PR open when its close is saved after the reopen', async () => {
+            await save(payload('opened', { state: 'open' }));
+
+            providerState = 'open';
+            await save(payload('closed', { state: 'closed' }));
+
+            expect(await stored()).toMatchObject({
+                status: 'open',
+                merged: false,
+            });
+        });
+
+        it('writes a close the provider cannot confirm either way', async () => {
+            await save(payload('opened', { state: 'open' }));
+
+            providerState = undefined;
+            await save(payload('closed', { state: 'closed' }));
+
+            expect((await stored())?.status).toBe('closed');
+        });
+
+        it('writes an explicit reopen the provider cannot confirm', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed' }));
+
+            providerState = undefined;
+            await save(payload('reopened', { state: 'open' }));
+
+            expect((await stored())?.status).toBe('open');
+        });
+
+        it('keeps a close when a synchronize cannot be confirmed', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed' }));
+
+            providerState = undefined;
+            await save(payload('synchronize', { state: 'open' }));
+
+            expect((await stored())?.status).toBe('closed');
+        });
+
+        it('never reopens a merge, and does not ask the provider', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed', merged: true }));
+            providerCalls = 0;
+
+            providerState = 'open';
+            await save(payload('reopened', { state: 'open' }));
+
+            expect(providerCalls).toBe(0);
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+            });
+        });
+
+        it('keeps the merge and its date when a later event on the merged PR carries neither', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed', merged: true }));
+
+            const later = payload('assigned', { state: 'closed' });
+            later.pull_request.closed_at = null;
+            await save(later);
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:05Z',
             });
         });
 
