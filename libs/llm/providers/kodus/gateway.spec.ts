@@ -1257,39 +1257,114 @@ it.each([false, true])(
     },
 );
 
-it('counts prolonged pre-header silence once per caller deadline when the one-shot timer wins', async () => {
+it.each([
+    [1200000, false],
+    [90000, false],
+    [90000, true],
+] as const)(
+    'counts silence once per %i ms deadline (early headers %s)',
+    async (duration, early) => {
+        mockProvider(200);
+        const transport = global.fetch;
+        const sent: string[] = [];
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return transport(url, init);
+            sent.push(new URL(String(url)).hostname);
+            if (String(url).includes('silkcompute'))
+                return early
+                    ? new Response(new ReadableStream())
+                    : new Promise<Response>(() => {});
+            return transport(url, init);
+        };
+        const request = isolatedRequest();
+        for (let i = 0; i < 5; i++) {
+            const scope = new AbortController();
+            const timeout = new DOMException('deadline', 'TimeoutError');
+            setTimeout(() => scope.abort(timeout), duration);
+            const pending = Promise.allSettled(
+                Array.from({ length: i === 0 ? 5 : 1 }, () =>
+                    request('', { ...payload, signal: scope.signal }),
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(duration + 1);
+            expect(
+                (await pending).map(
+                    (r) => r.status === 'rejected' && r.reason === timeout,
+                ),
+            ).toEqual(Array(i === 0 ? 5 : 1).fill(true));
+        }
+        const next = request('', payload);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(sent).toEqual([
+            ...Array(9).fill('api.silkcompute.com'),
+            'api.refuseless.com',
+        ]);
+        expect((await next).status).toBe(200);
+    },
+);
+
+it.each([90000, 180000])(
+    'pauses a stalled recovery probe after %i ms when the alternate can serve the next span',
+    async (duration) => {
+        const request = isolatedRequest();
+        mockProvider(503);
+        for (let i = 0; i < 5; i++)
+            await expect(request('', payload)).rejects.toThrow(
+                new Error('Unconfirmed Kodus completion HTTP 503'),
+            );
+        jest.advanceTimersByTime(61000);
+        const transport = global.fetch;
+        const sent: string[] = [];
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return transport(url, init);
+            sent.push(new URL(String(url)).hostname);
+            if (String(url).includes('silkcompute'))
+                return new Promise<Response>(() => {});
+            return transport(url, init);
+        };
+        const scope = new AbortController();
+        const timeout = new DOMException('severity', 'TimeoutError');
+        const stalled = expect(
+            request('', { ...payload, signal: scope.signal }),
+        ).rejects;
+        const check =
+            duration === 90000
+                ? stalled.toBe(timeout)
+                : stalled.toThrow(new Error('Kodus recovery probe expired'));
+        if (duration === 90000)
+            setTimeout(() => scope.abort(timeout), duration);
+        await jest.advanceTimersByTimeAsync(duration + 1);
+        await check;
+        const next = request('', payload);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(sent).toEqual(['api.silkcompute.com', 'api.refuseless.com']);
+        expect((await next).status).toBe(200);
+    },
+);
+
+it('allows a normal JSON body to finish 200s after early headers', async () => {
     mockProvider(200);
     const transport = global.fetch;
-    const sent: string[] = [];
-    global.fetch = async (url, init) => {
-        if (String(url).endsWith('/models')) return transport(url, init);
-        sent.push(new URL(String(url)).hostname);
-        if (String(url).includes('silkcompute'))
-            return new Promise<Response>(() => {});
-        return transport(url, init);
-    };
-    const request = isolatedRequest();
-    for (let i = 0; i < 5; i++) {
-        const scope = new AbortController();
-        const reason = new DOMException('run deadline', 'TimeoutError');
-        setTimeout(() => scope.abort(reason), 1200000);
-        const runs = Promise.allSettled(
-            Array.from({ length: i === 0 ? 5 : 1 }, () =>
-                request('', { ...payload, signal: scope.signal }),
-            ),
-        );
-        await jest.advanceTimersByTimeAsync(1200001);
-        expect(
-            (await runs).map(
-                (r) => r.status === 'rejected' && r.reason === reason,
-            ),
-        ).toEqual(Array(i === 0 ? 5 : 1).fill(true));
-    }
-    const next = request('', payload);
-    await jest.advanceTimersByTimeAsync(1);
-    expect(sent).toEqual([
-        ...Array(9).fill('api.silkcompute.com'),
-        'api.refuseless.com',
-    ]);
-    expect((await next).status).toBe(200);
+    global.fetch = async (url, init) =>
+        String(url).endsWith('/models')
+            ? transport(url, init)
+            : new Response(
+                  new ReadableStream({
+                      start(controller) {
+                          setTimeout(() => {
+                              controller.enqueue(
+                                  new TextEncoder().encode(
+                                      '{"answer":"critical"}',
+                                  ),
+                              );
+                              controller.close();
+                          }, 200000);
+                      },
+                  }),
+              );
+    const result = expect(
+        isolatedRequest()('', payload).then((r) => r.json()),
+    ).resolves.toEqual({ answer: 'critical' });
+    await jest.advanceTimersByTimeAsync(200001);
+    await result;
 });

@@ -24,6 +24,8 @@ import {
 } from './routes';
 
 const UPSTREAM_IDLE_MS = 180_000;
+// Include the 90s severity deadline while ignoring short caller budgets.
+const MIN_TIMEOUT_SILENCE_MS = 60_000;
 const PROBE_RECHECK_MS = 20_000;
 type Probe = { expires: number };
 const probes = new Map<Route, Probe>();
@@ -80,20 +82,20 @@ function connectionRefused(error: unknown): boolean {
 }
 
 // A shared deadline may cancel multiple lenses at once. Only prolonged
-// silence before headers is a health signal, once per deadline and route.
+// silence before or during JSON generation is a health signal, once per deadline and route.
 const observedDeadlines = new WeakMap<object, Set<Route>>();
 function recordTransportFailure(
     route: Route,
     signal?: AbortSignal,
-    started?: number,
+    lastActivity?: number,
 ) {
     if (signal?.aborted) {
         const reason = signal.reason;
         if (
-            started !== undefined &&
+            lastActivity !== undefined &&
             typeof reason === 'object' &&
             reason?.name === 'TimeoutError' &&
-            Date.now() - started >= UPSTREAM_IDLE_MS
+            Date.now() - lastActivity >= MIN_TIMEOUT_SILENCE_MS
         ) {
             const seen = observedDeadlines.get(reason) ?? new Set<Route>();
             if (!seen.has(route)) {
@@ -336,6 +338,15 @@ export function gatewayFetch(
                     signal = signal
                         ? AbortSignal.any([signal, controller.signal])
                         : controller.signal;
+                    const alternatives =
+                        probe && !pinned
+                            ? candidates.filter(
+                                  (other) =>
+                                      other !== route &&
+                                      withinCap(offering.routes[0], other) &&
+                                      keyFor(other.upstream),
+                              )
+                            : [];
                     const progress = (timeoutMs = UPSTREAM_IDLE_MS) => {
                         if (!current() || signal?.aborted) return;
                         if (probe)
@@ -344,8 +355,18 @@ export function gatewayFetch(
                         deadline = setTimeout(() => {
                             if (current() && !signal?.aborted) {
                                 if (probe) {
-                                    // Already waited a full cooldown. Allow one replacement.
-                                    failed(route, 'transport', 0);
+                                    // Yield to a ready alternate. A sole route can retry immediately.
+                                    const ready = alternatives.some(
+                                        (other) =>
+                                            !probes.has(other) &&
+                                            (circuits.get(other)?.retryAt ??
+                                                0) <= Date.now(),
+                                    );
+                                    failed(
+                                        route,
+                                        'transport',
+                                        ready ? undefined : 0,
+                                    );
                                     probes.delete(route);
                                 } else fail('transport');
                             }
@@ -362,6 +383,7 @@ export function gatewayFetch(
                     // Only recovery probes have a shorter initial lease.
                     progress(probe ? UPSTREAM_IDLE_MS : LLM_CALL_TIMEOUT_MS);
                     const started = Date.now();
+                    let lastActivity = started;
                     let reply: Response;
                     try {
                         const pending = fetch(
@@ -391,7 +413,8 @@ export function gatewayFetch(
                     // A connection refusal can fall through to a cooling
                     // alternate without ever reaching a provider.
                     if (attempt) attempt.dispatched = true;
-                    progress();
+                    // Ordinary JSON keeps the original wall-clock deadline through EOF.
+                    if (probe || body.stream) progress();
                     if (reply.status === 429) {
                         fail('rate limited');
                         void throttled?.body?.cancel().catch(() => undefined);
@@ -428,7 +451,10 @@ export function gatewayFetch(
                             reply.body.pipeThrough(
                                 new TransformStream<Uint8Array, Uint8Array>({
                                     transform(chunk, controller) {
-                                        progress();
+                                        if (chunk.byteLength) {
+                                            lastActivity = Date.now();
+                                            if (probe) progress();
+                                        }
                                         controller.enqueue(chunk);
                                     },
                                 }),
@@ -440,7 +466,11 @@ export function gatewayFetch(
                             signal,
                         ).catch(() => {
                             if (current())
-                                recordTransportFailure(route, signal);
+                                recordTransportFailure(
+                                    route,
+                                    signal,
+                                    lastActivity,
+                                );
                             else signal?.throwIfAborted();
                             throw new KodusRouteUnavailable(
                                 'Interrupted Kodus completion',
