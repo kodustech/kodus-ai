@@ -160,6 +160,29 @@ describe('skip notices', () => {
         );
     });
 
+    it.each([SkipReason.NO_FILES_CHANGED, SkipReason.NO_CHANGED_FILES_IN_PR])(
+        '%s after an earlier review says nothing changed since it',
+        (reason) => {
+            const body = skipNoticeBody(
+                reason,
+                context({ lastExecution: { lastAnalyzedCommit: 'abc123' } }),
+            );
+
+            expect(body).toContain(
+                'Nothing in this PR changed since Kody last reviewed it.',
+            );
+            expect(body).not.toContain('This PR has no changed files');
+        },
+    );
+
+    it('a PR never reviewed before has no changed files Kody can review', () => {
+        const body = skipNoticeBody(SkipReason.NO_FILES_CHANGED, context());
+
+        expect(body).toContain(
+            'This PR has no changed files Kody can review. Deleted files are not reviewed.',
+        );
+    });
+
     it('recognizes only the reasons it has a notice for', () => {
         expect(isSkipReason(SkipReason.DRAFT)).toBe(true);
         expect(isSkipReason('no_new_commits')).toBe(false);

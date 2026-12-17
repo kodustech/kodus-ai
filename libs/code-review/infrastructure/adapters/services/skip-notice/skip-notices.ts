@@ -10,7 +10,7 @@ import { kodyCommentBody } from '@libs/core/infrastructure/pipeline/constants/pi
 
 type NoticeContext = Pick<
     CodeReviewPipelineContext,
-    'platformType' | 'pullRequest' | 'codeReviewConfig'
+    'platformType' | 'pullRequest' | 'codeReviewConfig' | 'lastExecution'
 >;
 
 type SkipNotice = {
@@ -41,8 +41,11 @@ const FORCE_REVIEW_AGAIN =
     'Push a code change, or comment `@kody review --force` to review the whole PR again.';
 
 const NO_FILES: Omit<SkipNotice, 'label'> = {
-    why: () =>
-        'This PR has no changed files Kody can review. Deleted files are not reviewed.',
+    // A command on a PR with nothing new since its last review ends here too.
+    why: (context) =>
+        context.lastExecution?.lastAnalyzedCommit
+            ? 'Nothing in this PR changed since Kody last reviewed it.'
+            : 'This PR has no changed files Kody can review. Deleted files are not reviewed.',
     next: 'Push a change, or comment `@kody review --force` to review the whole PR.',
 };
 
