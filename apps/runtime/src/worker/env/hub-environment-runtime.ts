@@ -364,6 +364,13 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message: `the Run's other side ran on ${r.driver}${r.isolation ? ` (${r.isolation})` : ''}, and no connected cell that may serve this organization runs it now; both sides must run on one backend, so the claim was not started`,
             };
         case 'size_unavailable': {
+            if (r.unserved) {
+                return {
+                    kind: 'resources',
+                    signature: 'size_unavailable',
+                    message: `asked ${describeMachineSize(r.size)}, and no machine of that size serves this organization yet; the claim was not started`,
+                };
+            }
             const largest = r.largest ? `the largest any of them grants is ${describeMachineSize(r.largest)}` : 'none of them grants a machine size (a cell older than machine sizes grants none)';
             return {
                 kind: 'resources',

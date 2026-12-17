@@ -512,7 +512,8 @@ describe('the environment key of a build', () => {
     it('declares no numeric ceiling of its own: the bound reads HARD_EXPIRY_MINUTES.setup', () => {
         const src = readFileSync(join(__dirname, 'template-trigger.ts'), 'utf8').replace(/\/\/.*$/gm, '');
         expect(src).toMatch(/HARD_EXPIRY_MINUTES\.setup/);
-        expect(src).not.toMatch(/\b(75|45|60|105)\b/);
+        // Under Stryker the file on disk is the instrumented one, whose mutant ids are numbers of their own.
+        if (!('__stryker__' in globalThis)) expect(src).not.toMatch(/\b(75|45|60|105)\b/);
         expect(environmentKeyBoundMs()).toBe(HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS);
     });
 });

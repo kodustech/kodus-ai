@@ -165,6 +165,8 @@ export const sizeUnavailableRule = bySignature('size_unavailable', ({ input }) =
             ...largerMachine(
                 `In the environment's Machine size, choose a size within what the host grants and run the setup again. ${SELF_HOSTED_MEMORY} A host of a build older than machine sizes grants none until it is updated.`,
             ),
+            // Never the one-click resize (`bump_machine`): it moves up a size, and this card needs a size a host grants.
+            id: 'smaller_machine',
             label: 'Choose a machine size a host grants',
         },
         useOwnCell,

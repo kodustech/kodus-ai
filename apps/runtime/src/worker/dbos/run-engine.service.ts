@@ -13,6 +13,7 @@ import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { CommandStore } from '../../shared/persistence/pg-command-store';
 import { admissionWaitMs, hostFailureOfAdmission, type AdmissionReason, type AdmissionRecord, type AdmissionRef } from '../../shared/admission/admission-contract';
 import { capacityBlocked } from '../env/hub-environment-runtime';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { TimeoutCause } from '@libs/runtime/contracts/enums';
 import { awaitForkApproval, finalizeStoppedRun, QUEUE_TIMEOUT_MS, RUN_TIMEOUT_MS, RunOptions, runRuntimeRun } from '../run/run-orchestrator';
 import type { ForkApprovalMessage, RunDeps } from '../run/ports';
@@ -91,6 +92,21 @@ const admissionMessage = (reason: string) => `Runtime admission: ${reason}; Run 
 export function hostFailedBlocked(reason: string): ReturnType<typeof capacityBlocked> | undefined {
     const failure = hostFailureOfAdmission(reason);
     return failure ? capacityBlocked({ refused: 'host_unavailable', pool: '', reason: failure }) : undefined;
+}
+
+/**
+ * A refusal because no host pool of the environment's machine size (or larger) serves the org (placement `sizeUnserved`):
+ * the size_unavailable blocker, so the Run and the setup end on the machine-size card. Running again is refused the same
+ * way; only another size changes it. Undefined for any other refusal.
+ */
+export function sizeUnservedBlocked(reason: string, size: MachineSize | undefined): ReturnType<typeof capacityBlocked> | undefined {
+    return reason === 'size_unavailable' ? capacityBlocked({ refused: 'size_unavailable', size: size ?? { ...MACHINE_SIZES[DEFAULT_MACHINE_SIZE_PRESET] }, largest: null, unserved: true }) : undefined;
+}
+
+/** The setup's blocker for an environment whose machine size no host serves: size_unavailable, kind resources. */
+function sizeUnservedBlocker(reason: string, size: MachineSize | undefined): { kind: 'resources'; signature: string; message: string } | undefined {
+    const b = sizeUnservedBlocked(reason, size)?.blockers[0];
+    return b ? { kind: 'resources', signature: b.signature, message: b.message } : undefined;
 }
 
 /** The setup's blocker for a host the fleet gave up: host_unavailable, kind capacity, with the host's words. */
@@ -487,9 +503,9 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         };
         try {
             if (decision.status === 'refused') {
-                // The Run's host could not be made (account_too_small, provider_refused, ...): it ends could_not_boot with the
+                // The Run's host could not be made (account_too_small, provider_refused, ...) or no host of its size serves the org: it ends could_not_boot with the
                 // host's own words, as on the placement path, not errored "Runtime admission: unavailable".
-                const hostFailed = hostFailedBlocked(decision.reason);
+                const hostFailed = hostFailedBlocked(decision.reason) ?? sizeUnservedBlocked(decision.reason, req.environment.size);
                 if (hostFailed) {
                     const deps = this.depsFactory.forRun(req);
                     const result = await runRuntimeRun(req, { ...deps, env: blockedEnv(deps.env, hostFailed), step: dbosStep, cancellationSignal: () => DBOS.stepStatus?.cancelSignal }, { ...opts, noCapacityWait: true, onRunEnded: finishOnce });
@@ -574,7 +590,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             }
             const options = decision.status === 'ready'
                 ? { admissionTicket: decision.ticket, noCapacityWait: true }
-                : { admissionBlocker: hostFailedBlocker(decision.reason) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };
+                : { admissionBlocker: hostFailedBlocker(decision.reason) ?? sizeUnservedBlocker(decision.reason, cmd.machineSize) ?? { kind: 'resources' as const, signature: decision.reason, message: admissionMessage(decision.reason) } };
             const result = await this.setup.run(cmd, dbosStep, () => DBOS.stepStatus?.cancelSignal, options);
             completed = true;
             return result;

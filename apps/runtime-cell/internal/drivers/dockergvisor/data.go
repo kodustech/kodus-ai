@@ -75,11 +75,18 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 		return nil, err
 	}
 	mounted := map[string]bool{}
+	// A mount whose source compose interpolates (`${PG_VOL:-pgdata}:/data`)
+	// names a volume only the environment knows: every declared volume is
+	// kept, as before the filter, rather than dropping the one it names.
+	interpolated := false
 	for _, svc := range doc.Services {
 		if len(svc.Profiles) > 0 {
 			continue
 		}
 		for _, v := range svc.Volumes {
+			if mountSourceInterpolated(v) {
+				interpolated = true
+			}
 			if k := namedVolumeOf(v); k != "" {
 				mounted[k] = true
 			}
@@ -87,7 +94,7 @@ func dataKeys(composeFile []byte, projectDir string) ([]string, error) {
 	}
 	keys := make([]string, 0, len(doc.Volumes))
 	for k := range doc.Volumes {
-		if mounted[k] {
+		if interpolated || mounted[k] {
 			keys = append(keys, k)
 		}
 	}
@@ -115,6 +122,20 @@ func namedVolumeOf(v any) string {
 		return src
 	}
 	return ""
+}
+
+// mountSourceInterpolated reports whether a service mount's source is
+// written with a variable compose fills in, in either syntax.
+func mountSourceInterpolated(v any) bool {
+	switch m := v.(type) {
+	case string:
+		src, _, _ := strings.Cut(m, ":")
+		return strings.Contains(src, "$")
+	case map[string]any:
+		src, _ := m["source"].(string)
+		return strings.Contains(src, "$")
+	}
+	return false
 }
 
 // projectVolume is how compose names a project's volume.

@@ -138,6 +138,9 @@ type stepOutput struct {
 	exitCode   int
 	segfaulted bool
 	killed     bool
+	// selfKill: the step's own command sends SIGKILL (`kill -9 $PID` on a
+	// server it started), so a "Killed" line it prints is no memory evidence.
+	selfKill bool
 }
 
 // keptLine is a line a step printed with its place in the step's output, so
@@ -187,6 +190,10 @@ type Failure struct {
 // killedLine is how a shell, or a tool that ran a child, says the child was
 // SIGKILLed: the shell's bare "Killed" (after BuildKit's "#19 52.70 "), bash's
 // "line 1:    42 Killed    node build.js", a runner's "signal SIGKILL".
+// selfKillCommand is a step command that sends SIGKILL itself: kill, pkill,
+// killall or timeout with signal 9 / KILL in any of their spellings.
+var selfKillCommand = regexp.MustCompile(`\b(?:kill|pkill|killall|timeout)\b[^;&|\n]*?(?:\s-(?:9|KILL|SIGKILL)\b|\s-s\s*(?:9|KILL|SIGKILL)\b|--signal[ =](?:9|KILL|SIGKILL)\b)`)
+
 var killedLine = regexp.MustCompile(`^(?:#\d+\s+[\d.]+\s+)?Killed$|:\s+\d+\s+Killed\s|\bsignal:? SIGKILL\b`)
 
 // segfaultLine is how a shell, or a tool that ran a child, says the child died
@@ -282,6 +289,7 @@ func (t *Tracker) Line(line string) {
 			t.importID = id
 		}
 		t.output(id).cacheMount = strings.Contains(rest, "--mount=type=cache")
+		t.output(id).selfKill = selfKillCommand.MatchString(rest)
 	default:
 		t.status(id, rest, now)
 	}
@@ -416,7 +424,7 @@ func (t *Tracker) Failure() (Failure, bool) {
 		f.Step = "#" + strconv.Itoa(t.failedFirst)
 	}
 	if o := t.out[t.failedFirst]; o != nil {
-		f.ProcessExit, f.CacheMount, f.ExitCode, f.Segfaulted, f.Killed = o.exited, o.cacheMount, o.exitCode, o.segfaulted, o.killed
+		f.ProcessExit, f.CacheMount, f.ExitCode, f.Segfaulted, f.Killed = o.exited, o.cacheMount, o.exitCode, o.segfaulted, o.killed && !o.selfKill
 		// An error line that is still in the tail is told once, where it was printed.
 		for _, l := range o.errors {
 			if len(o.tail) == 0 || l.n < o.tail[0].n {

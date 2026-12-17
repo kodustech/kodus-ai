@@ -76,8 +76,11 @@ export type CellRefusal =
     | { refused: 'no_capacity'; hosts?: number; nextFreeAt?: string; pool?: string; hostStarting?: true; awaitingTemplate?: true; hostProvisioning?: true }
     /** The Run's perRun host could not be made (the fleet marked its demand failed): `reason` from a closed set. */
     | { refused: 'host_unavailable'; pool: string; reason: string }
-    /** Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any). */
-    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null }
+    /**
+     * Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any).
+     * `unserved`: no host pool of that size or larger serves the org at all (placement `sizeUnserved`), so no cell will ever be asked.
+     */
+    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null; unserved?: true }
     /** Cells are connected for the org, but none runs claims under the isolation asked or above. */
     | { refused: 'isolation_unavailable'; isolation: IsolationMinimum }
     /** The claim's other side runs on a backend (driver, isolation) no connected cell of the org runs any more. */

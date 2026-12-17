@@ -67,6 +67,8 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     other imports are type-only, so only the two files are copied.
 #   - libs/runtime/run/failure-cause.ts — the environment page names a failed
 #     step's cause with the worker's own rule. It imports nothing.
+#   - libs/runtime/run/host-failure-words.ts — the environment page reads a
+#     host failure back from the words the worker wrote. It imports nothing.
 #   - libs/runtime/contracts/suite-ci-events.ts — shared event defaults and path validation.
 #   - libs/identity/domain/account-password.ts — the screens that set a
 #     password check it with the API's own rule. It imports nothing.
@@ -87,6 +89,7 @@ COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts
 COPY libs/runtime/run/browser-refusal-words.ts ./libs/runtime/run/browser-refusal-words.ts
 COPY libs/runtime/run/failure-cause.ts ./libs/runtime/run/failure-cause.ts
+COPY libs/runtime/run/host-failure-words.ts ./libs/runtime/run/host-failure-words.ts
 COPY libs/identity/domain/account-password.ts ./libs/identity/domain/account-password.ts
 
 WORKDIR /usr/src/app/apps/web

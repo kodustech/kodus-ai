@@ -123,7 +123,7 @@ func TestVerifyCanonicalHoldsTheAliases(t *testing.T) {
 	bad := map[string]string{
 		"an alias at another address": strings.Replace(s, `"broker.local:10.213.7.12"`, `"broker.local:10.213.7.99"`, 1),
 		"an alias not on the network": strings.Replace(s, `"aliases":["broker.local","rabbitmq-local"]`, `"aliases":["rabbitmq-local"]`, 1),
-		"a cell name":                 strings.Replace(s, "broker.local", "mirror.cell.internal", -1),
+		"a cell name":                 strings.ReplaceAll(s, "broker.local", "mirror.cell.internal"),
 	}
 	for name, cfg := range bad {
 		if cfg == s {

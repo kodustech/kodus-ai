@@ -75,6 +75,22 @@ volumes:
 	}
 }
 
+// A source compose fills in from the environment names a volume the cell
+// cannot read off the file: every declared volume is baked, as before the
+// filter, so the database still starts from its baked data.
+func TestDataKeysAnInterpolatedSourceKeepsEveryDeclaredVolume(t *testing.T) {
+	for name, mount := range map[string]string{
+		"short": "      - ${PG_VOL:-pgdata}:/var/lib/postgresql/data",
+		"long":  "      - type: volume\n        source: $PG_VOL\n        target: /var/lib/postgresql/data",
+	} {
+		file := "services:\n  db:\n    image: postgres:16\n    volumes:\n" + mount + "\nvolumes:\n  pgdata: {}\n  cache: {}\n"
+		keys, err := dataKeys([]byte(file), recipeDir(t, "snapshot"))
+		if err != nil || strings.Join(keys, ",") != "cache,pgdata" {
+			t.Fatalf("%s: keys %v %v", name, keys, err)
+		}
+	}
+}
+
 // holder plants the machine's holder container, as Create makes it.
 func holder(docker *memDocker, ref driver.MachineRef) {
 	docker.plant(dockercli.Container{ID: "h-" + ref.MachineID, Name: ref.MachineID, Labels: map[string]string{dockercli.LabelFromTag(driver.TagCell): "cell-1"}})

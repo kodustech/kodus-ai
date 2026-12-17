@@ -44,6 +44,8 @@ export const SETUP_REFUSED_FAILURE = 'setup_refused' as const;
 export const RETRIES_STOPPED_PREFIX = 'retries_stopped' as const;
 const NOT_COUNTED = [SAVE_FAILED_PREFIX, PROVIDER_TRANSIENT_FAILURE, PROVIDER_BLOCKED_FAILURE, WATCHDOG_FAILURE_PREFIX];
 export const countsTowardStop = (reason: string) => !NOT_COUNTED.some((p) => reason.startsWith(p));
+/** A stored failure without the `retries_stopped:<n>:` its stop put in front: the build's own failure. */
+export const ownFailureOf = (failure: string) => failure.replace(new RegExp(`^${RETRIES_STOPPED_PREFIX}:\\d+:`), '');
 /** A failure that stops the retries at its first occurrence: nothing another try changes. */
 export const stopsAtOnce = (reason: string) => reason.startsWith(SETUP_REFUSED_FAILURE);
 /**

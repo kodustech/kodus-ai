@@ -505,6 +505,8 @@ describe('an entry the cell refuses to unpack', () => {
         expect(routed).toMatchObject({ kind: 'resources', signature: 'size_unavailable', title: 'No host grants this machine size' });
         expect(routed.evidence?.lines?.join(' ')).toContain('the largest any of them grants is 8192 MB / 4 CPUs');
         expect(routed.fixes.map((f) => f.action)).toEqual(['bump_machine', 'use_own_cell']);
+        // The web's one-click resize moves up a size: it shows only on `bump_machine` ids, never on this card.
+        expect(routed.fixes[0].id).toBe('smaller_machine');
     });
 
     it("a Run side whose other side's backend no cell runs now is a capacity card that says to run it again, not to change the repository", () => {

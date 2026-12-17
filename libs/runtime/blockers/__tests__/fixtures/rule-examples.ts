@@ -147,7 +147,7 @@ export const RULE_EXAMPLES: RuleExample[] = [
     {
         rule: 'size_unavailable',
         behavior: 'reads a machine size no cell grants as a smaller size to choose',
-        card: { kind: 'resources', signature: 'size_unavailable', fixes: ['bump_machine', 'use_own_cell'] },
+        card: { kind: 'resources', signature: 'size_unavailable', fixes: ['smaller_machine', 'use_own_cell'] },
         input: { kind: 'resources', signature: 'size_unavailable', message: 'asked large, the cell grants medium' },
     },
     {
