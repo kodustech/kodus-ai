@@ -137,6 +137,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 // The rebuild pass leaves a setup whose own per-run host is still up: its workflow offers the host to the build as it ends.
                 // Only a host the build can adopt (the image provider's): a setup host of any other pool ends with its setup and builds nothing.
                 setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key), imageProvider.kind),
+                // A Run's demand retries a template that failed on an older revision of the cell base (rebuilt under its name).
+                baseRevisionOf: async (cellBase) => (imageProvider.images ? ((await imageProvider.images.get(cellBase))?.revision ?? null) : null),
                 build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, adoptedHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,

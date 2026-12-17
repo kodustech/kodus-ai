@@ -153,16 +153,17 @@ export class TemplateRebuildPass {
         // A template of the pool's former cell base holds nothing: the pool moved to a new cell, and the template is built again on it.
         for (const p of pools) {
             const cellBase = cellBaseOf(p.pool.hostClass) ?? '';
-            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase }, failedAfter, setupAt))) return 'new';
+            // A build that failed on an older revision of this base holds nothing back: the base rebuilt under its name may fix it.
+            const current = await this.baseRevisionOf(cellBase);
+            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase, baseRevision: current }, failedAfter, setupAt))) return 'new';
             if (!this.d.freshness && !this.d.images) continue;
             const key = { organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, cellBase, inputKey: fingerprint };
             const ready = await this.d.templates.readyOfKey(key);
             if (!ready) continue;
             if (this.d.freshness && rec.sha) await this.d.templates.noteMain(key, rec.sha);
             // The base rebuilt under the same name: the template holds the old cell code (dev 2026-12-04, three hand-made `replaced`).
-            const current = await this.baseRevisionOf(cellBase);
             const reason = current && ready.baseRevision && current !== ready.baseRevision ? 'base_revision' : this.d.freshness ? staleReason(ready, this.d.freshness) : null;
-            if (reason && !(await this.d.templates.refreshInFlight(key, failedAfter, setupAt))) stale ??= reason;
+            if (reason && !(await this.d.templates.refreshInFlight({ ...key, baseRevision: current }, failedAfter, setupAt))) stale ??= reason;
         }
         return stale;
     }

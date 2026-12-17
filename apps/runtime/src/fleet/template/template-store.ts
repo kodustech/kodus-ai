@@ -52,8 +52,8 @@ export const stopsAtOnce = (reason: string) => reason.startsWith(SETUP_REFUSED_F
  */
 const SETUP_REFUSED_HOLD = `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND state = 'failed' AND consecutive_failures > 0
     AND failure LIKE '${RETRIES_STOPPED_PREFIX}:%:${SETUP_REFUSED_FAILURE}%' AND ($3::timestamptz IS NULL OR updated_at > $3) LIMIT 1`;
-/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one. */
-const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
+/** A failed row of the pool's cell base ($6) that still backs a fingerprint off: failed after `failedAt` ($5) (a save the provider failed: in the last SAVE_FAILED_BACKOFF_MINUTES instead), or refused by the provider's account in the last PROVIDER_BLOCKED_BACKOFF_HOURS. Never a watchdog-ended build; a failure on a former base never blocks the first build on the new one, and neither does one on a former revision of the same base ($7, the base's revision now; null: unknown, the row backs off): the base rebuilt under its name may fix what failed. */
+const BACKS_OFF = `(state = 'failed' AND cell_base = $6 AND ($7::text IS NULL OR base_revision IS NULL OR base_revision = $7) AND (consecutive_failures >= ${TEMPLATE_STOP_AFTER_FAILURES} OR failure NOT LIKE '${WATCHDOG_FAILURE_PREFIX}%' AND ((updated_at > $5 AND failure NOT LIKE '${SAVE_FAILED_PREFIX}%' AND failure NOT LIKE '${PROVIDER_TRANSIENT_FAILURE}%') OR ((failure LIKE '${SAVE_FAILED_PREFIX}%' OR failure LIKE '${PROVIDER_TRANSIENT_FAILURE}%') AND updated_at > now() - interval '${SAVE_FAILED_BACKOFF_MINUTES} minutes') OR (failure LIKE '${PROVIDER_BLOCKED_FAILURE}%' AND updated_at > now() - interval '${PROVIDER_BLOCKED_BACKOFF_HOURS} hours'))))`;
 
 // runtime_env_templates (docs/runtime/host-providers.md §8.2): which saved
 // snapshot each environment's Run hosts start from, per pool. runtime-fleet
@@ -122,7 +122,7 @@ export interface TemplateStore {
      */
     noteMain(t: KeyOf, sha: string): Promise<void>;
     /** Whether a build of this key other than the ready one is under way, or failed after `failedAfter` (a watchdog-ended one never counts): a freshness rebuild is not started again. */
-    refreshInFlight(t: KeyOf, failedAfter: Date, setupAt?: Date): Promise<boolean>;
+    refreshInFlight(t: KeyOf & { baseRevision?: string | null }, failedAfter: Date, setupAt?: Date): Promise<boolean>;
     /** The setup hosts of the templates building now (recently touched): the orphan pass spares them. */
     buildingSetupHosts(): Promise<string[]>;
     /** Ends the building row as failed; with `setupHostId`, only while the row still names that setup host. */
@@ -172,9 +172,10 @@ export interface TemplateStore {
      * Whether this fingerprint needs no build now: a template ready or building on `cellBase` holds it, or its build failed after
      * `failedAfter`, or the provider's account refused it in the last PROVIDER_BLOCKED_BACKOFF_HOURS (a watchdog-ended build never backs off).
      * Also, on every pool and cell base, a stopped setup refusal of the environment newer than `setupAt` (the environment's last
-     * setup finished; absent: any): SETUP_REFUSED_FAILURE.
+     * setup finished; absent: any): SETUP_REFUSED_FAILURE. `baseRevision`: the cell base's revision now; a build that failed on
+     * another revision of the base never backs off (null or absent: unknown, every failure counts).
      */
-    holds(t: TemplateKey & { cellBase: string }, failedAfter: Date, setupAt?: Date): Promise<boolean>;
+    holds(t: TemplateKey & { cellBase: string; baseRevision?: string | null }, failedAfter: Date, setupAt?: Date): Promise<boolean>;
 }
 
 export class PgTemplateStore implements TemplateStore {
@@ -206,7 +207,7 @@ export class PgTemplateStore implements TemplateStore {
             `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key, base_revision) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8, $9)
              ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, snapshot_gone_at = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
                  snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key, base_revision = EXCLUDED.base_revision,
-                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base THEN 0 ELSE runtime_env_templates.consecutive_failures END,
+                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base OR (EXCLUDED.base_revision IS NOT NULL AND runtime_env_templates.base_revision IS DISTINCT FROM EXCLUDED.base_revision) THEN 0 ELSE runtime_env_templates.consecutive_failures END,
                  retired_snapshot = CASE WHEN runtime_env_templates.state = 'ready' AND runtime_env_templates.snapshot_name <> EXCLUDED.snapshot_name THEN runtime_env_templates.snapshot_name ELSE runtime_env_templates.retired_snapshot END,
                  updated_at = now()
              WHERE runtime_env_templates.state IN ('failed', 'replaced')
@@ -332,12 +333,12 @@ export class PgTemplateStore implements TemplateStore {
         return Number(r.rows[0]?.n ?? 0);
     }
 
-    async holds(t: TemplateKey & { cellBase: string }, failedAfter: Date, setupAt?: Date) {
+    async holds(t: TemplateKey & { cellBase: string; baseRevision?: string | null }, failedAfter: Date, setupAt?: Date) {
         if (await this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
                AND ((state = 'ready' AND cell_base = $6) OR (state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
-            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, failedAfter, t.cellBase],
+            [t.organizationId, t.environmentId, t.poolId, t.fingerprint, failedAfter, t.cellBase, t.baseRevision ?? null],
         );
         return r.rows.length > 0;
     }
@@ -362,12 +363,12 @@ export class PgTemplateStore implements TemplateStore {
         );
     }
 
-    async refreshInFlight(t: KeyOf, failedAfter: Date, setupAt?: Date) {
+    async refreshInFlight(t: KeyOf & { baseRevision?: string | null }, failedAfter: Date, setupAt?: Date) {
         if (await this.setupRefused(t.organizationId, t.environmentId, setupAt)) return true;
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2 AND pool_id = $3 AND COALESCE(input_key, fingerprint) = $4
                AND ((state = 'building' AND cell_base = $6 AND updated_at > now() - interval '3 hours') OR ${BACKS_OFF}) LIMIT 1`,
-            [t.organizationId, t.environmentId, t.poolId, t.inputKey, failedAfter, t.cellBase],
+            [t.organizationId, t.environmentId, t.poolId, t.inputKey, failedAfter, t.cellBase, t.baseRevision ?? null],
         );
         return r.rows.length > 0;
     }

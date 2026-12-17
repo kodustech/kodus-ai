@@ -342,8 +342,14 @@ async function waitForTemplate(
             FLEET_STEP_RETRY,
         );
         if (s.build !== 'building') {
-            // Nothing was waited for: a template that is simply absent, or a failure from before this Run, keeps the cold boot.
-            if (!waitedMs) return { template: null, waitedMs };
+            if (!waitedMs) {
+                // The environment's own setup did not bake and that failure holds the build back (a failure on an older revision of the
+                // cell base does not: the trigger built again, and this Run waits above). A cold boot on the Run's own host can never
+                // pass (a cold pair needs both sides on one cell, run-orchestrator.ts coldPair): the Run is told now, not after two VMs.
+                if (s.build && s.build.failed.startsWith(ENVIRONMENT_FAILURE)) throw new HostFailed('template_failed');
+                // A template that is simply absent, or a platform failure from before this Run, keeps the cold boot.
+                return { template: null, waitedMs };
+            }
             // A read that never triggers: after a failed build a triggering resolve could start another one and wait for its row.
             const ready = await d.step('template.after', () => (d.templates.peek ? d.templates.peek(req) : d.templates.resolve(req)), FLEET_STEP_RETRY);
             if (ready) return { template: ready, waitedMs };

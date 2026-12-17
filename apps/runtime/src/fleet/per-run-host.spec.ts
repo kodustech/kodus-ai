@@ -263,6 +263,19 @@ describe('the perRun host workflow', () => {
             expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual([BASE]);
         });
 
+        it("the environment's own setup failure from before this Run (nothing building) ends the demand `template_failed` at once: no cold host that could never pass", async () => {
+            const w = world({ provider: 'agent37', base: BASE, template: null });
+            const templates = await building(w);
+            await templates.fail(key, 'bake_failed:error: bake volume logs_data', 'setup-1');
+            w.runEndsAt(w.clock.t + 60 * 60_000);
+            const asked = w.clock.t;
+            expect(await runPerRunHost(w.input, w.deps)).toEqual({ outcome: 'failed', failure: 'template_failed' });
+            expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
+            expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_failed');
+            expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
+            expect(w.clock.t - asked).toBeLessThan(60_000);
+        });
+
         it("a suite shard's host does not wait for the template", async () => {
             const w = world({ provider: 'agent37', base: BASE, template: null, boundKey: 'suite:org-a/sr-1/0' });
             await building(w);

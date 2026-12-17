@@ -80,6 +80,11 @@ export interface TemplateTriggerDeps {
      * adopt it (§8.2.4). While it is, the rebuild pass leaves the setup alone instead of booting a second host. Absent: never deferred.
      */
     setupHostLive?(rec: EnvironmentSetupRecord): Promise<boolean>;
+    /**
+     * The provider's revision of the cell base now (null: unknown). A build that failed on an older revision of the same base never
+     * holds a new one back: the base rebuilt under its name may fix what failed. Absent: unknown, every failure backs off as before.
+     */
+    baseRevisionOf?(cellBase: string): Promise<string | null>;
 }
 
 /** The environment's own recipe declares a suite whose baseline is not turned off (`suite.baseline: false`); a recipe that does not parse declares none. */
@@ -215,6 +220,17 @@ export class TemplateBuildTrigger {
         }
     }
 
+    /** The base's revision now, or null when unknown (no name, no reader, a read that failed: every failure then backs off, as before). */
+    private async baseRevisionOf(cellBase: string): Promise<string | null> {
+        if (!cellBase || !this.d.baseRevisionOf) return null;
+        try {
+            return await this.d.baseRevisionOf(cellBase);
+        } catch (e) {
+            this.d.log?.('template.base_revision_unreadable', { cellBase, error: (e as Error).message });
+            return null;
+        }
+    }
+
     /** A host read that fails is no host: a store blip never loses the build. */
     private async setupHostLive(rec: EnvironmentSetupRecord): Promise<boolean> {
         try {
@@ -264,7 +280,7 @@ export class TemplateBuildTrigger {
             const found = await this.d.store.find(req.organizationId, req.environmentId, req.poolId, inputKey);
             if (found?.state === 'ready' && found.cellBase === cellBase) return skipped('template_ready');
             const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter, setupAtOf(rec))) return skipped('held');
+            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase, baseRevision: await this.baseRevisionOf(cellBase) }, failedAfter, setupAtOf(rec))) return skipped('held');
             let began: boolean | undefined;
             building = true;
             // The other admitted image pools build the old way once this one ends (the environment's key is one per process, so not before).
@@ -358,7 +374,8 @@ export class TemplateBuildTrigger {
             // rebuild pass's own decision, already taken against the same bound.
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter, setupAtOf(rec))) {
+                const cellBase = cellBaseOf(pool.hostClass) ?? '';
+                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase, baseRevision: await this.baseRevisionOf(cellBase) }, failedAfter, setupAtOf(rec))) {
                     const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch((err: unknown) => {
                         // The hold is still logged; only its cause could not be read.
                         this.d.log?.('template.held_failure_unread', { environmentId, poolId, error: err instanceof Error ? err.message : String(err) });

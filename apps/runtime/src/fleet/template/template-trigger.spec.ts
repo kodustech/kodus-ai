@@ -582,6 +582,51 @@ describe("a Run's demand for an environment whose template build failed lately",
         await w.demandNow();
         expect(w.builds).toHaveLength(1);
     });
+
+    // dev 2026-12-17: a bake failed on the cell, the cell base was rebuilt under its name with the fix, and every Run still booted
+    // cold (and could not boot) because the failure on the old revision held the build back until someone set the environment up again.
+    describe('a cell base rebuilt under its name since the build failed', () => {
+        const basePool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x8', base: 'kodus-cell-dev' } } });
+        async function revisionWorld(failedOn: string, now: (() => Promise<string | null>) | undefined) {
+            const store = new InMemoryTemplateStore();
+            const key = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: bakeFingerprintOf(record())! };
+            await store.begin({ ...key, name: 'n', cellBase: 'kodus-cell-dev', baseRevision: failedOn });
+            await store.fail(key, 'bake_failed:error: bake volume logs_data');
+            const builds: unknown[] = [];
+            const logs: string[] = [];
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool: basePool }),
+                imagePoolsOf: async () => [{ poolId: 'p', pool: basePool }],
+                build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
+                log: (m) => void logs.push(m),
+                ...(now ? { baseRevisionOf: now } : {}),
+            });
+            await trigger.onDemand(demand);
+            await jest.advanceTimersByTimeAsync(0);
+            return { builds, logs };
+        }
+
+        it("builds again at once for a Run's demand: the failure was on the old revision", async () => {
+            expect((await revisionWorld('3', async () => '4')).builds).toHaveLength(1);
+        });
+
+        it('still backs off a failure on the revision the base has now', async () => {
+            const w = await revisionWorld('4', async () => '4');
+            expect(w.builds).toHaveLength(0);
+            expect(w.logs).toContain('template.held');
+        });
+
+        it('backs off as before when the revision cannot be read, and says so', async () => {
+            const w = await revisionWorld('3', async () => {
+                throw new Error('provider down');
+            });
+            expect(w.builds).toHaveLength(0);
+            expect(w.logs).toEqual(expect.arrayContaining(['template.base_revision_unreadable', 'template.held']));
+            expect((await revisionWorld('3', undefined)).builds).toHaveLength(0);
+        });
+    });
     // dev 2026-12-16: a repository Kodus could no longer read (no download token) paid a setup host on every pool, build after build.
     describe('a build whose setup the product refused (no download token)', () => {
         async function refusedWorld(setupFinishedAt: string) {
