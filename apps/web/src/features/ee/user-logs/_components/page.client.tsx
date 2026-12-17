@@ -11,6 +11,10 @@ import { getUserLogs } from "@services/userLogs/fetch";
 import { hashKey, useQuery } from "@tanstack/react-query";
 import { endOfDay, parseISO, startOfDay } from "date-fns";
 import { SearchIcon } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 import { columns } from "./columns";
 import { DateRangeFilter } from "./date-range-filter";
@@ -45,18 +49,26 @@ export const UserLogsPageClient = () => {
         ...filters,
     };
 
-    const { data, isPending, isPlaceholderData, isError, refetch } = useQuery({
-        queryKey: [USER_LOGS_PATHS.GET_LOGS, filters, pagination.pageIndex],
-        queryFn: () => getUserLogs(params),
-        // Keeps the page count on screen while another page loads. The count of
-        // other filters would offer pages the new result may not have.
-        placeholderData: (previous, previousQuery) =>
-            previousQuery &&
-            hashKey([previousQuery.queryKey[1]]) === hashKey([filters])
-                ? previous
-                : undefined,
-        staleTime: 0,
-    });
+    const { data, isPending, isPlaceholderData, isError, error, refetch } =
+        useQuery({
+            queryKey: [
+                USER_LOGS_PATHS.SEARCH_LOGS,
+                filters,
+                pagination.pageIndex,
+            ],
+            queryFn: () => getUserLogs(params),
+            // Keeps the page count on screen while another page loads. The count of
+            // other filters would offer pages the new result may not have.
+            placeholderData: (previous, previousQuery) =>
+                previousQuery &&
+                hashKey([previousQuery.queryKey[1]]) === hashKey([filters])
+                    ? previous
+                    : undefined,
+            staleTime: 0,
+        });
+
+    // The same text is refused again, so there is nothing to retry.
+    const isBlocked = isBlockedBeforeApi(error);
 
     const handleDateRangeChange = (range: { from: string; to: string }) => {
         setDateRange(range);
@@ -97,8 +109,12 @@ export const UserLogsPageClient = () => {
             <Page.Content className="overflow-auto px-0 [&_[data-slot=pagination]]:px-5 [&_[data-slot=pagination]]:pb-3">
                 {isError ? (
                     <ErrorCard
-                        message="Could not load the activity logs."
-                        onRetry={() => refetch()}
+                        message={
+                            isBlocked
+                                ? BLOCKED_BEFORE_API_MESSAGE
+                                : "Could not load the activity logs."
+                        }
+                        onRetry={isBlocked ? undefined : () => refetch()}
                     />
                 ) : (
                     <DataTable
