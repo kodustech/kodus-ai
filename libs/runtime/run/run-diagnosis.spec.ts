@@ -1,4 +1,5 @@
 import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
+import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import { hostFailureMessage } from './host-failure-words';
 import { ReportDiagnosisSchema } from './run-report';
 
@@ -120,6 +121,22 @@ describe('diagnoseRun', () => {
         expect(d.cause).toBe('tested');
         expect(d.notes.map((n) => n.code)).toEqual(expect.arrayContaining(['cache_import_error']));
         expect(d.notes[0].cause).toMatch(/11 minutes/);
+    });
+
+    // The diagnosis of a capacity wait and of an internal error goes into the PR comment: it told the customer that "the operator
+    // can raise the pool size" and "should read the Run trace", words of Kodus's own operations, and no move of theirs.
+    it('never tells the customer about operators, pools or Run traces, and says when the move is not theirs', () => {
+        const ds = [
+            diagnoseRun(base({ state: 'timed_out', timeoutCause: 'capacity', capacityWaitMs: 1_800_000 })),
+            diagnoseRun(base({ state: 'errored', errorCause: 'worker_crashed' })),
+            diagnoseRun(base({ buildCache: [{ side: 'base', imported: 'hit', exported: 'failed' }] })),
+            ...DIAGNOSIS_HOST_FAILURES.map((r) => diagnoseRun(host(r))),
+        ];
+        const texts = [...ds.flatMap((d) => [d.causeText, d.fix, ...d.notes.flatMap((n) => [n.cause, n.fix])]), ...Object.values(BROWSER_REFUSAL_WORDS).map((w) => w.fix)];
+        for (const t of texts) expect(t).not.toMatch(/\boperator\b|\bpool\b|Run trace|cache registry|docs\/runtime/i);
+        expect(ds[0].fix).toMatch(/^Nothing to change in the pull request/);
+        expect(ds[1].fix).toMatch(/^Nothing to change on your side/);
+        expect(ds[2].notes.find((n) => n.code === 'cache_export_failed')?.fix).toMatch(/^Nothing to change on your side/);
     });
 
     it('explains a cancelled Run', () => {

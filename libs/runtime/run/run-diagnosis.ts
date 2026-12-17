@@ -126,7 +126,7 @@ const notesOf = (i: RunDiagnosisInput): RunDiagnosis['notes'] => {
             fix: "Check that the cell can reach the build cache registry and holds valid credentials (docs/runtime/build-cache.md, 'Signals'); the next build is cold until an export lands.",
         });
     }
-    if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: 'Check the cache registry is writable from the cell (docs/runtime/build-cache.md).' });
+    if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: "Nothing to change on your side: the cache is Kodus's, and the next setup of the default branch saves it again." });
     if (i.coldBuild) notes.push({ code: 'cold_build_evicted', cause: "the cell had evicted the environment's build state to free disk, so a build ran with no cache", fix: "Run the environment's setup again to restore its build state." });
     if (!importErr && slowest.ms >= 300_000) notes.push({ code: 'slow_build', cause: `the ${sideName(slowest.s)} image build took ${minutes(slowest.ms)}`, fix: "Open the Run's build steps to see the slowest step; a cached or smaller layer is the usual fix." });
     return notes;
@@ -173,13 +173,13 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             return { verdict: 'Could not test: the app did not boot', cause: 'boot_failed', causeText: b ? `${b.title}${b.errorLine ? `: ${b.errorLine}` : ''}` : 'the app did not boot', fix: "Fix the boot failure the Run's blocker card names (it shows the line and the fix), then run again." };
         }
         case 'timed_out':
-            if (i.timeoutCause === 'capacity') return { verdict: 'Could not test: waited too long for a machine', cause: 'capacity_timeout', causeText: `no machine was free for ${i.capacityWaitMs !== undefined ? minutes(i.capacityWaitMs) : 'the whole wait limit'}`, fix: 'Run it again when fewer Runs are active; the operator can raise the pool size or the per-organization cap.' };
+            if (i.timeoutCause === 'capacity') return { verdict: 'Could not test: waited too long for a machine', cause: 'capacity_timeout', causeText: `no machine was free for ${i.capacityWaitMs !== undefined ? minutes(i.capacityWaitMs) : 'the whole wait limit'}`, fix: 'Nothing to change in the pull request: run it again in a few minutes, when fewer Runs are active.' };
             if (i.timeoutCause === 'approval_expired') return { verdict: 'Not tested: approval expired', cause: 'approval_expired', causeText: 'a maintainer did not approve the fork pull request in time', fix: 'A maintainer approves the Run, or ask Kody to run again.' };
             return { verdict: 'Could not finish: the Run ran too long', cause: 'ran_too_long', causeText: 'the Run exceeded its time limit', fix: 'Open the phase bar to see which phase took the time; a slow build or a long suite is the usual cause.' };
         case 'errored':
             if (i.providerQuota) return { verdict: 'Could not finish: the model provider is out of quota', cause: 'errored', causeText: `your model provider ran out of quota${i.providerQuota.resetsAt ? ` until ${i.providerQuota.resetsAt}` : ''}`, fix: 'Raise the provider quota or wait for it to reset, then run again.' };
             if (i.budgetCause) return { verdict: 'Could not finish: a budget was spent', cause: 'errored', causeText: `the ${i.budgetCause.replace(/_/g, ' ')} budget was spent`, fix: 'Raise the budget in the Runtime settings, then run again.' };
-            return { verdict: 'Could not finish: the Run errored', cause: 'errored', causeText: `the Run stopped on an internal error${i.errorCause ? ` (${i.errorCause.replace(/_/g, ' ')})` : ''}`, fix: 'Run it again; if it repeats, the operator should read the Run trace.' };
+            return { verdict: 'Could not finish: the Run errored', cause: 'errored', causeText: `the Run stopped on an internal error${i.errorCause ? ` (${i.errorCause.replace(/_/g, ' ')})` : ''}`, fix: 'Nothing to change on your side: run it again. If it stops the same way, tell Kodus support.' };
         case 'cancelled':
             return { verdict: 'Cancelled', cause: 'cancelled', causeText: 'the Run was cancelled before it finished', fix: 'Run it again if you still want the result.' };
         case 'superseded':
