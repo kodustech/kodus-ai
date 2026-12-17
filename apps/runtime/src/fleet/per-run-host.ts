@@ -11,7 +11,7 @@ import type { FleetMetrics } from './fleet-metrics';
 import { collectHostLogs, HOST_LOG_PIECE_CHARS, hostLogLines, scrubLogs } from './host-logs';
 import type { FleetStore, HostFailure } from './fleet-store';
 import { classHashOf, SPARE_RESUME_LIMIT_MS, type SpareHostStore } from './spare-hosts';
-import { ownFailureOf, SETUP_REFUSED_FAILURE } from './template/template-store';
+import { isPlatformBakeFailure, ownFailureOf, SETUP_REFUSED_FAILURE } from './template/template-store';
 
 // The perRun lifecycle (docs/runtime/host-providers.md §7.0): one DBOS
 // workflow per host, `fleet.perRun:<hostId>`. Create from the environment's
@@ -92,12 +92,17 @@ export const ENVIRONMENT_FAILURE = 'bake_failed';
 /**
  * A build failure that is the environment's own: its setup did not bake, or the product refused its setup before it booted
  * anything (the download token, no commit, an unreadable recipe). Read under the `retries_stopped:<n>:` a stop puts in front,
- * which every third bake failure and every setup refusal carries.
+ * which every third bake failure and every setup refusal carries. A failed image bake after a ready setup (isPlatformBakeFailure,
+ * including the `bake_failed:<cell reason>` rows written before it had its own word) is Kodus's, never the environment's.
  */
 export const isEnvironmentFailure = (failed: string) => {
+    if (isPlatformBakeFailure(failed)) return false;
     const own = ownFailureOf(failed);
     return own.startsWith(ENVIRONMENT_FAILURE) || own.startsWith(SETUP_REFUSED_FAILURE);
 };
+
+/** A Run whose sides run on hosts of their own (`run:<org>/<run>/base` and `/pr`): a cold side cannot pass alone (run-orchestrator.ts coldPair). */
+const isSplitRunSide = (boundKey: string) => /^run:.+\/(base|pr)$/.test(boundKey);
 
 export interface PerRunTiming {
     /** Between provider reads while the host boots. */
@@ -333,7 +338,7 @@ class RunNoLongerAsks extends Error {}
  * The environment's template is being built (the Run that triggered it, or an earlier one, started it): the host is not
  * made yet. The Run's demand stays unmet, so its acquire keeps getting `no_capacity` (hostStarting) and waits within the
  * Run's own budget; checked every `serveCheckMs`, durable. When the build ends ready the host starts from it; when it ends
- * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), and any other failure boots cold; when the Run stops asking,
+ * failed with the environment's own failure (`bake_failed`) the demand fails `template_failed` (the Run says the environment's setup failed; the pool's breaker is not touched), a failed image bake (Kodus's) fails a Run split per side `template_unavailable` and boots a shared pair cold, and any other failure boots cold; when the Run stops asking,
  * or `maxRunMinutes` pass, nothing more is waited for (the host then builds cold, as before).
  */
 async function waitForTemplate(
@@ -357,6 +362,7 @@ async function waitForTemplate(
                 // cell base does not: the trigger built again, and this Run waits above). A cold boot on the Run's own host can never
                 // pass (a cold pair needs both sides on one cell, run-orchestrator.ts coldPair): the Run is told now, not after two VMs.
                 if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
+                platformBakeFailed(s.build);
                 // A template that is simply absent, or a platform failure from before this Run, keeps the cold boot.
                 return { template: null, waitedMs };
             }
@@ -365,12 +371,24 @@ async function waitForTemplate(
             if (ready) return { template: ready, waitedMs };
             // Only the environment's own failure (its setup did not bake or was refused) is told to the Run; a platform failure (provider, save, watchdog) boots cold as before.
             if (s.build && isEnvironmentFailure(s.build.failed)) throw new HostFailed('template_failed');
+            platformBakeFailed(s.build);
             return { template: null, waitedMs };
         }
         if (!s.asked) throw new RunNoLongerAsks();
         if (s.now - startedAt >= pool.perRun.maxRunMinutes * 60_000) return { template: null, waitedMs };
         await d.sleep(t.serveCheckMs);
         waitedMs = s.now - startedAt + t.serveCheckMs;
+    }
+
+    /**
+     * The image bake failed on Kodus's side (isPlatformBakeFailure): never the environment's setup. A Run whose pair shares this host
+     * boots it cold; a Run split per side cannot pass with a cold side, so its demand ends `template_unavailable` now (Kodus's
+     * words, the build is tried again by itself) instead of after two cold VMs. An alarm either way is the build's own log.
+     */
+    function platformBakeFailed(build: 'building' | { failed: string } | null) {
+        if (!build || build === 'building' || !isPlatformBakeFailure(build.failed) || !isSplitRunSide(input.boundKey)) return;
+        d.log?.('fleet.host.template_unavailable', { hostId: input.hostId, poolId: input.poolId, boundKey: input.boundKey, failure: build.failed, alarm: true });
+        throw new HostFailed('template_unavailable');
     }
 }
 
@@ -428,8 +446,9 @@ async function recordFailure(input: PerRunHostInput, failure: HostFailure, d: Pe
     const writes: Array<[string, () => Promise<void>]> = [
         ['demand.fail', () => d.store.failDemand(poolId, boundKey, failure)],
         // The environment's own setup failure is the environment's, not the pool's: it never trips the breaker every tenant shares.
-        // Nor is a full provider account: the host waited for room to its deadline, and every tenant would share the breaker's 5 min of no hosts.
-        ...(failure === 'template_failed' || room ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
+        // Nor is a template Kodus could not bake (one environment's image, not the pool's hosts), nor a full provider account: the
+        // host waited for room to its deadline, and every tenant would share the breaker's 5 min of no hosts.
+        ...(failure === 'template_failed' || failure === 'template_unavailable' || room ? [] : [['pool.failed', () => d.store.recordPoolOutcome(poolId, { ok: false, reason: failure })] as [string, () => Promise<void>]]),
         ['host.failed', () => d.store.moveHost(hostId, 'failed', 'failed', { lastError: failure })],
     ];
     let first: unknown;
