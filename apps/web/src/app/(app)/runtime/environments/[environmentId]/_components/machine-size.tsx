@@ -230,7 +230,7 @@ export const MachineSizeSetting = ({
                                       ? "border-primary-light/60 bg-primary-light/5 cursor-pointer"
                                       : "border-card-lv3/40 hover:bg-card-lv2/50 cursor-pointer"
                             }`}>
-                            <span className="flex min-w-0 items-center gap-2.5">
+                            <span className="flex min-w-0 flex-1 items-center gap-2.5">
                                 <RadioGroup.Item
                                     value={o.value}
                                     disabled={!!reason}
@@ -243,8 +243,8 @@ export const MachineSizeSetting = ({
                                 <span className="text-text-primary w-6 font-semibold">
                                     {o.label}
                                 </span>
-                                <span className="flex min-w-0 flex-col">
-                                    <span className="text-text-secondary text-xs font-normal whitespace-nowrap">
+                                <span className="flex min-w-0 flex-1 flex-col">
+                                    <span className="text-text-secondary text-xs font-normal">
                                         {o.size
                                             ? formatMachineSize(o.size)
                                             : "Host configuration"}
@@ -253,10 +253,10 @@ export const MachineSizeSetting = ({
                                             " · Default"}
                                     </span>
                                     {!selfHosted && o.usableMemoryMb && (
-                                        <span className="text-text-tertiary text-xs font-normal whitespace-nowrap">
+                                        <span className="text-text-tertiary text-xs font-normal">
                                             About{" "}
                                             {formatMemoryGb(o.usableMemoryMb)}{" "}
-                                            usable by builds and services
+                                            usable
                                         </span>
                                     )}
                                     {reason && (
