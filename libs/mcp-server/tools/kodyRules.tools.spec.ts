@@ -9,13 +9,18 @@ import {
     KODY_RULES_SERVICE_TOKEN,
 } from '@libs/kodyRules/domain/contracts/kodyRules.service.contract';
 import {
+    IKodyRule,
     KodyRulesScope,
     KodyRulesStatus,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 
 import { z } from 'zod';
 
-import { McpToolDefinition } from '../types/mcp-tool.interface';
+import { toMcpAuthInfo } from '../auth/mcp-principal';
+import {
+    CONVERSATION_SOURCE_META_KEY,
+    McpToolDefinition,
+} from '../types/mcp-tool.interface';
 import { KodyRulesTools } from './kodyRules.tools';
 
 // A tool may declare its output as a zod object or as a raw shape.
@@ -509,4 +514,154 @@ describe('KodyRulesTools rule listings', () => {
             ).not.toThrow();
         },
     );
+});
+
+describe('KodyRulesTools: where a chat-written rule or memory was asked for', () => {
+    const source = {
+        platformType: 'GITHUB',
+        repository: { id: '42', name: 'acme/ledger' },
+        pullRequest: {
+            number: 7,
+            url: 'https://github.com/acme/ledger/pull/7',
+        },
+        comment: {
+            id: '99',
+            url: 'https://github.com/acme/ledger/pull/7#discussion_r99',
+        },
+        requestedBy: { login: 'dev', id: '1' },
+    };
+    const extraFrom = (
+        principal: Parameters<typeof toMcpAuthInfo>[1],
+        meta?: unknown,
+    ) => ({
+        authInfo: toMcpAuthInfo('token', principal),
+        ...(meta === undefined
+            ? {}
+            : { _meta: { [CONVERSATION_SOURCE_META_KEY]: meta } }),
+    });
+    const service = { kind: 'service' as const, organizationId: 'org-1' };
+    const teamKey = {
+        kind: 'team-key' as const,
+        organizationId: 'org-1',
+        teamId: 'team-1',
+    };
+
+    let tools: KodyRulesTools;
+    let kodyRulesService: jest.Mocked<IKodyRulesService>;
+    let centralized: jest.Mocked<CentralizedConfigPrService>;
+
+    beforeEach(() => {
+        kodyRulesService = {
+            createOrUpdate: jest.fn().mockResolvedValue({
+                uuid: 'rule-1',
+                status: KodyRulesStatus.PENDING,
+                repositoryId: '42',
+            }),
+            createOrUpdateMemory: jest.fn().mockResolvedValue({
+                rule: {
+                    uuid: 'mem-1',
+                    title: 't',
+                    rule: 'r',
+                    status: KodyRulesStatus.PENDING,
+                    repositoryId: '42',
+                },
+                action: 'created',
+                requiresApproval: true,
+                link: 'https://app.kodus.io/x',
+            }),
+        } as unknown as jest.Mocked<IKodyRulesService>;
+        centralized = {
+            createMutationPullRequestIfEnabled: jest
+                .fn()
+                .mockResolvedValue({ mode: 'direct' }),
+            resolveDirectoryGroupFolderName: jest.fn().mockResolvedValue(null),
+        } as unknown as jest.Mocked<CentralizedConfigPrService>;
+        tools = new KodyRulesTools(
+            kodyRulesService,
+            centralized,
+            {} as never,
+            { scheduleDetectorCompile: jest.fn() } as never,
+        );
+    });
+
+    const createMemory = (extra: unknown) =>
+        tools.createMemoryRule().execute(
+            {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                kodyRule: { title: 't', rule: 'r', repositoryId: '42' },
+            } as any,
+            extra,
+        );
+    const createRule = (extra: unknown) =>
+        tools.createKodyRule().execute(
+            {
+                organizationId: 'org-1',
+                kodyRule: {
+                    title: 't',
+                    rule: 'r',
+                    severity: KodyRuleSeverity.MEDIUM,
+                    scope: KodyRulesScope.PULL_REQUEST,
+                    repositoryId: '42',
+                    teamId: 'team-1',
+                },
+            } as any,
+            extra,
+        );
+    const storedMemory = () =>
+        kodyRulesService.createOrUpdateMemory.mock.calls[0][1];
+    const storedRule = () =>
+        kodyRulesService.createOrUpdate.mock.calls[0][1] as Partial<IKodyRule>;
+
+    it("stores the source Kody's own conversation sent", async () => {
+        await createMemory(extraFrom(service, source));
+        await createRule(extraFrom(service, source));
+
+        expect(storedMemory().conversationSource).toEqual(source);
+        expect(storedRule().conversationSource).toEqual(source);
+    });
+
+    it('ignores a source sent with a team key: only Kody may name who asked', async () => {
+        await createMemory(extraFrom(teamKey, source));
+        await createRule(extraFrom(teamKey, source));
+
+        expect(storedMemory()).not.toHaveProperty('conversationSource');
+        expect(storedRule()).not.toHaveProperty('conversationSource');
+    });
+
+    it('ignores a source that does not parse', async () => {
+        await createMemory(
+            extraFrom(service, {
+                ...source,
+                comment: { id: '99', url: 'javascript:alert(1)' },
+            }),
+        );
+
+        expect(storedMemory()).not.toHaveProperty('conversationSource');
+    });
+
+    it('writes as before when no source came', async () => {
+        await createMemory(extraFrom(service));
+        await createRule(undefined);
+
+        expect(storedMemory()).not.toHaveProperty('conversationSource');
+        expect(storedRule()).not.toHaveProperty('conversationSource');
+    });
+
+    it('hands the source to the centralized config PR, where a chat rule is all that is written', async () => {
+        centralized.createMutationPullRequestIfEnabled.mockResolvedValueOnce({
+            mode: 'centralized-pr',
+            prUrl: 'https://github.com/acme/config/pull/3',
+            message: 'Centralized config is enabled.',
+        } as any);
+
+        await createRule(extraFrom(service, source));
+
+        const request =
+            centralized.createMutationPullRequestIfEnabled.mock.calls[0][0];
+        expect(request.description).toContain(
+            'https://github.com/acme/ledger/pull/7#discussion_r99',
+        );
+        expect(kodyRulesService.createOrUpdate).not.toHaveBeenCalled();
+    });
 });
