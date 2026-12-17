@@ -344,7 +344,9 @@ describe('the perRun host workflow', () => {
             expect(w.provider.calls.filter((c) => c.op === 'create')).toEqual([]);
             expect(w.store.demand.get(`${w.poolId}\n${w.boundKey}`)?.failure).toBe('template_unavailable');
             expect(w.store.pools.get(w.poolId)!.status.consecutiveFailures ?? 0).toBe(0);
-            expect(logged).toContainEqual({ msg: 'fleet.host.template_unavailable', fields: expect.objectContaining({ boundKey: 'run:org-a/r-1/pr', failure: 'image_bake_failed:error', alarm: true }) });
+            expect(logged).toContainEqual({ msg: 'fleet.host.template_unavailable', fields: expect.objectContaining({ boundKey: 'run:org-a/r-1/pr', failure: 'image_bake_failed:error' }) });
+            // One alarm per failed build (template.bake_failed), never one per host of every Run that waits on it.
+            expect(logged.find((l) => l.msg === 'fleet.host.template_unavailable')?.fields).not.toHaveProperty('alarm');
         });
 
         it('a platform bake failure while the Run waits ends a split Run `template_unavailable`, and a blocked setup still ends it `template_failed`', async () => {

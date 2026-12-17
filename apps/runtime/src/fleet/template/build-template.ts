@@ -169,9 +169,11 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
     const fail = async (reason: Exclude<BuildTemplateResult, { ok: true }>['reason'], cause?: string) => {
         const failure = `${cause ? `${reason}:${cause}` : reason}${source === 'template' || source === 'kept' ? TEMPLATE_SOURCED_FAILURE : ''}`;
         const stop = await d.store.fail(key, failure, hostId);
-        // A stop is an alarm: the environment's Runs start without a template until it resumes. A failed image bake resumes by itself.
+        // A stopped failed image bake is Kodus's, so it is an alarm (it resumes by itself). A stopped setup failure is the
+        // environment's: its page says so and its admin retries; paging the team for every customer setup would bury the alarm.
+        const platform = isPlatformBakeFailure(failure);
         if (stop)
-            d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: isPlatformBakeFailure(failure) ? `after_${PLATFORM_BAKE_RETRY_HOURS}h_new_cell_base_new_fingerprint_or_explicit_retry` : 'new_cell_base_new_fingerprint_or_explicit_retry', alarm: true });
+            d.log?.('template.retries_stopped', { environmentId: req.environmentId, poolId: req.poolId, fingerprint: req.fingerprint, cellBase: d.cellBase, consecutiveFailures: stop.stopped, reason, ...(cause ? { cause } : {}), resume: platform ? `after_${PLATFORM_BAKE_RETRY_HOURS}h_new_cell_base_new_fingerprint_or_explicit_retry` : 'new_cell_base_new_fingerprint_or_explicit_retry', ...(platform ? { alarm: true } : {}) });
         return { ok: false as const, reason, ...(cause ? { cause } : {}), ...(source ? { source } : {}) };
     };
     const REAPED = { reaped: true } as const;

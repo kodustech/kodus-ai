@@ -387,11 +387,12 @@ async function waitForTemplate(
     /**
      * The image bake failed on Kodus's side (isPlatformBakeFailure): never the environment's setup. A Run whose pair shares this host
      * boots it cold; a Run split per side cannot pass with a cold side, so its demand ends `template_unavailable` now (Kodus's
-     * words, the build is tried again by itself) instead of after two cold VMs. An alarm either way is the build's own log.
+     * words, the build is tried again by itself) instead of after two cold VMs. The alarm is the build's own log (template.bake_failed),
+     * once per failure: not one per host of every Run while the build waits.
      */
     function platformBakeFailed(build: 'building' | { failed: string } | null) {
         if (!build || build === 'building' || !isPlatformBakeFailure(build.failed) || !isSplitRunSide(input.boundKey)) return;
-        d.log?.('fleet.host.template_unavailable', { hostId: input.hostId, poolId: input.poolId, boundKey: input.boundKey, failure: build.failed, alarm: true });
+        d.log?.('fleet.host.template_unavailable', { hostId: input.hostId, poolId: input.poolId, boundKey: input.boundKey, failure: build.failed });
         throw new HostFailed('template_unavailable');
     }
 }

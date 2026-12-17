@@ -22,7 +22,7 @@ const PLATFORM_BAKE =
 
 /** The sentence for a template Kodus could not bake: nothing for the user to change. */
 const PLATFORM_BAKE_WORDS =
-    "The problem is on Kodus's side, not in your setup: Kody tries again by itself and the team is alerted. Pull request Runs start without it until then.";
+    "The problem is on Kodus's side, not in your setup: Kody tries again by itself and the team is alerted. Pull request Runs wait for it: run them again once it is ready.";
 
 /** What to change for a refused setup, by its blocker signature; a signature not listed gets the generic sentence. */
 const REFUSED_FIX: Record<string, string> = {
