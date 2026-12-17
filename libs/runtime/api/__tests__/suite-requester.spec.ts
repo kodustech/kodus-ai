@@ -357,6 +357,16 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             expect(reads).toEqual([{ paths: ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts', 'cypress/e2e/c.cy.ts', 'e2e/areas.json'], sha: HEAD }]);
         });
 
+        // An app in a subdirectory: the PR's files are from the repository root, the map's globs from areas.root.
+        it('matches the changed files inside areas.root with its prefix taken off, and no file outside it', async () => {
+            const rooted = withRule.replace('areas: { file: e2e/areas.json,', 'areas: { file: e2e/areas.json, root: legacy/app,');
+            expect((await ask({ recipe: rooted, diff: [{ path: 'legacy/app/src/billing/pay.ts' }] })).prSelection).toMatchObject({ specs: ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts'], areas: ['billing'] });
+            // The same path from the repository root is outside the root: only the always specs run.
+            expect((await ask({ recipe: rooted, diff: [{ path: 'src/billing/pay.ts' }] })).prSelection).toMatchObject({ specs: ['cypress/e2e/a.cy.ts'], areas: [] });
+            // Without the root, a subdirectory app's files match nothing: the behavior a recipe without the field keeps.
+            expect((await ask({ diff: [{ path: 'legacy/app/src/billing/pay.ts' }] })).prSelection).toMatchObject({ specs: ['cypress/e2e/a.cy.ts'], areas: [] });
+        });
+
         // Fail safe: anything the product cannot read or trust sends no selection, and the worker selects as it does without one.
         it.each([
             ['the recipe has no rule', { recipe }],

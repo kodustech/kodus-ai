@@ -317,6 +317,12 @@ const RecipeSuiteSchema = z.strictObject({
             areas: z
                 .strictObject({
                     file: z.string().min(1).max(512).describe('A JSON file at the pull request head, relative to the repository root: { "<area>": ["<glob>", ...] }. A changed file that matches a glob touches its area.'),
+                    root: z
+                        .string()
+                        .min(1)
+                        .max(512)
+                        .optional()
+                        .describe("The directory the map's globs are relative to, from the repository root (default: the root). Only a changed file inside it can touch an area, matched with this prefix taken off."),
                     tag: suiteTag.describe('The spec header tag that names its areas: `// @<tag> a b`, split on whitespace.'),
                     when: suiteTagEquals.optional().describe("Only a spec whose first `// @<tag>` value is this one runs for its areas."),
                 })
@@ -493,7 +499,7 @@ export interface RecipeSuite {
 export interface RecipePrSelection {
     headerLines: number;
     always?: { tag: string; value: string };
-    areas?: { file: string; tag: string; when?: { tag: string; value: string } };
+    areas?: { file: string; tag: string; when?: { tag: string; value: string }; root?: string };
 }
 
 /** One other repository a recipe boots beside its own, its alias resolved. */
@@ -691,6 +697,7 @@ function suiteRules(s: RecipeSuite): string | undefined {
     for (const u of s.unskippable) if (u === '@') return `suite.unskippable: bad entry ${JSON.stringify(u)}`;
     if (s.prSelection && !s.prSelection.always && !s.prSelection.areas) return 'suite.pr_selection: name always, areas or both';
     if (s.prSelection?.areas && !insideRepo(s.prSelection.areas.file)) return `suite.pr_selection.areas.file: ${JSON.stringify(s.prSelection.areas.file)} must be a path inside the repo`;
+    if (s.prSelection?.areas?.root !== undefined && !insideRepo(s.prSelection.areas.root)) return `suite.pr_selection.areas.root: ${JSON.stringify(s.prSelection.areas.root)} must be a path inside the repo`;
     if (s.results?.junit !== undefined && !insideRepo(s.results.junit)) return `suite.results.junit: ${JSON.stringify(s.results.junit)} must be a path inside the repo`;
     if ((s.results?.artifacts.length ?? 0) > SUITE_LIMITS.artifacts) return `suite.results.artifacts: at most ${SUITE_LIMITS.artifacts} paths`;
     for (const a of s.results?.artifacts ?? []) if (!insideRepo(a)) return `suite.results.artifacts: ${JSON.stringify(a)} must be a path inside the repo`;
@@ -892,7 +899,14 @@ export function parseRecipe(text: string): RecipeParseResult {
                           headerLines: x.pr_selection.header_lines ?? DEFAULT_PR_SELECTION_HEADER_LINES,
                           ...(x.pr_selection.always ? { always: { ...x.pr_selection.always } } : {}),
                           ...(x.pr_selection.areas
-                              ? { areas: { file: x.pr_selection.areas.file, tag: x.pr_selection.areas.tag, ...(x.pr_selection.areas.when ? { when: { ...x.pr_selection.areas.when } } : {}) } }
+                              ? {
+                                    areas: {
+                                        file: x.pr_selection.areas.file,
+                                        tag: x.pr_selection.areas.tag,
+                                        ...(x.pr_selection.areas.when ? { when: { ...x.pr_selection.areas.when } } : {}),
+                                        ...(x.pr_selection.areas.root !== undefined ? { root: x.pr_selection.areas.root } : {}),
+                                    },
+                                }
                               : {}),
                       },
                   }

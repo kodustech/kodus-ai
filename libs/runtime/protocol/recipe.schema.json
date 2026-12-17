@@ -665,6 +665,12 @@
                   "maxLength": 512,
                   "description": "A JSON file at the pull request head, relative to the repository root: { \"<area>\": [\"<glob>\", ...] }. A changed file that matches a glob touches its area."
                 },
+                "root": {
+                  "description": "The directory the map's globs are relative to, from the repository root (default: the root). Only a changed file inside it can touch an area, matched with this prefix taken off.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
                 "tag": {
                   "type": "string",
                   "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$",
