@@ -3,6 +3,7 @@
 import { useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { Button } from "@components/ui/button";
+import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
 import { agentPrompt } from "@services/security-scans/agent-prompt";
 import {
@@ -461,12 +462,17 @@ export function IssueRow({
     open,
     onToggle,
     onIgnore,
+    selected,
+    onSelect,
 }: {
     issue: Issue;
     open: boolean;
     onToggle: (open: boolean) => void;
     /** Absent where nothing is recorded to ignore by, as for base images. */
     onIgnore?: (key: string, reason?: string) => Promise<boolean>;
+    /** With onSelect, a checkbox to pick the issue for one shared prompt. */
+    selected?: boolean;
+    onSelect?: (selected: boolean) => void;
 }) {
     const [reason, setReason] = useState<string | null>(null);
     const [copied, setCopied] = useState("");
@@ -481,6 +487,14 @@ export function IssueRow({
                 onToggle={(e) => onToggle(e.currentTarget.open)}
                 className="group/issue">
                 <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
+                    {onSelect && (
+                        <Checkbox
+                            checked={!!selected}
+                            aria-label={"Select " + issue.title}
+                            onClick={(e) => e.stopPropagation()}
+                            onCheckedChange={(v) => onSelect(v === true)}
+                        />
+                    )}
                     <ChevronRight className="text-text-secondary size-3.5 shrink-0 transition-transform group-open/issue:rotate-90" />
                     <Dot severity={issue.severity} />
                     <span className="min-w-0 flex-1 truncate font-medium">

@@ -1,16 +1,20 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@components/ui/button";
 import { agentIssues } from "@services/security-scans/agent-issues";
+import { fixPrompt } from "@services/security-scans/agent-prompt";
 import type { Issue } from "@services/security-scans/cloud-issues";
 import { containerIssues } from "@services/security-scans/container-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
+import { Copy } from "lucide-react";
 import {
     anchor,
     FixFirst,
     IssueRow,
 } from "src/app/(app)/settings/plugins/_components/cloud-account-check";
+import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
@@ -29,6 +33,9 @@ function ChecksSection({
     issues: Issue[];
 }) {
     const [open, setOpen] = useState<string[]>([]);
+    const [picked, setPicked] = useState<string[]>([]);
+    const [copied, setCopied] = useState(false);
+    const chosen = issues.filter((i) => picked.includes(i.key));
     const show = (key: string) => {
         setOpen((o) => (o.includes(key) ? o : [...o, key]));
         requestAnimationFrame(() =>
@@ -54,6 +61,41 @@ function ChecksSection({
                 )}
                 onShow={show}
             />
+            {issues.length > 1 && (
+                <div className="flex items-center justify-end gap-2">
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        onClick={() =>
+                            setPicked(
+                                chosen.length === issues.length
+                                    ? []
+                                    : issues.map((i) => i.key),
+                            )
+                        }>
+                        {chosen.length === issues.length
+                            ? "Clear selection"
+                            : "Select all"}
+                    </Button>
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        leftIcon={<Copy />}
+                        disabled={!chosen.length}
+                        onClick={() => {
+                            ClipboardHelpers.copyTextToClipboard(
+                                fixPrompt(chosen),
+                            );
+                            setCopied(true);
+                        }}>
+                        {copied && chosen.length
+                            ? "Copied"
+                            : chosen.length
+                              ? `Copy prompt for ${chosen.length} selected`
+                              : "Select issues to copy one prompt"}
+                    </Button>
+                </div>
+            )}
             {issues.length > 0 && (
                 <ul className="divide-y rounded-lg border">
                     {issues.map((issue) => (
@@ -61,6 +103,15 @@ function ChecksSection({
                             key={issue.key}
                             issue={issue}
                             open={open.includes(issue.key)}
+                            selected={picked.includes(issue.key)}
+                            onSelect={(on) => {
+                                setCopied(false);
+                                setPicked((all) =>
+                                    on
+                                        ? [...all, issue.key]
+                                        : all.filter((k) => k !== issue.key),
+                                );
+                            }}
                             onToggle={(o) =>
                                 setOpen((all) =>
                                     o

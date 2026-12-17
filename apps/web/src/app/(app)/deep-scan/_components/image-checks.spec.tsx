@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { ImageChecks } from "./image-checks";
+import { ContainerChecks, ImageChecks } from "./image-checks";
 
 const mockCopy = jest.fn();
 jest.mock("src/core/utils/clipboard", () => ({
@@ -78,4 +78,54 @@ it("says so when every image is pinned, and shows nothing without images", () =>
         />,
     );
     expect(container.textContent).toBe("");
+});
+
+it("copies one prompt for the issues picked, and only those", () => {
+    mockCopy.mockClear();
+    render(
+        <ContainerChecks
+            sources={[
+                {
+                    ...(source([]) as object),
+                    containerRisks: [
+                        {
+                            rule: "container-privileged",
+                            severity: "high",
+                            path: "compose.yml",
+                            line: 4,
+                            name: "api",
+                        },
+                        {
+                            rule: "container-no-limits",
+                            severity: "low",
+                            path: "k8s/api.yaml",
+                            line: 9,
+                        },
+                        {
+                            rule: "dockerfile-add-url",
+                            severity: "low",
+                            path: "Dockerfile",
+                            line: 3,
+                        },
+                    ],
+                } as never,
+            ]}
+        />,
+    );
+    const copy = screen.getByRole("button", {
+        name: /Select issues to copy one prompt/,
+    }) as HTMLButtonElement;
+    expect(copy.disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText("Select Container runs privileged"));
+    fireEvent.click(
+        screen.getByLabelText("Select ADD fetches a URL without a checksum"),
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: /Copy prompt for 2 selected/ }),
+    );
+    const prompt = mockCopy.mock.calls[0][0] as string;
+    expect(prompt).toMatch(/^Fix these 2 security issues/);
+    expect(prompt).toContain("compose.yml:4");
+    expect(prompt).toContain("Dockerfile:3");
+    expect(prompt).not.toContain("k8s/api.yaml");
 });
