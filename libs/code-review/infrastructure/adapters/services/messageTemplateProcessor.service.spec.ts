@@ -209,9 +209,19 @@ describe('MessageTemplateProcessor', () => {
             expect(tables(body)).toEqual([
                 { files: firstFiles(249), omitted: 1751 },
             ]);
-            expect(body.match(/<\/details>/g)).toHaveLength(2);
             // The totals still cover every file.
-            expect(body).toContain('**Total Files**: 2000');
+            expect(body.slice(body.lastIndexOf('<details>'))).toBe(
+                [
+                    '<details>',
+                    '<summary>📊 Summary of Changes</summary>',
+                    '',
+                    '- **Total Files**: 2000',
+                    '- **Total Lines Added**: 20000',
+                    '- **Total Lines Removed**: 4000',
+                    '- **Total Changes**: 24000',
+                    '</details>',
+                ].join('\n'),
+            );
         });
 
         it('lists every file when the table fits', async () => {
@@ -237,7 +247,10 @@ describe('MessageTemplateProcessor', () => {
             expect(tables(body)).toEqual([
                 { files: firstFiles(50), omitted: 1950 },
             ]);
-            expect(body).toContain('x'.repeat(2_000));
+            // Whole prompts only, the first ones.
+            expect(body.match(/x{6,}/g)).toEqual(
+                Array(23).fill('x'.repeat(2_000)),
+            );
         });
 
         it('splits the budget when the template repeats the table', async () => {
@@ -253,6 +266,7 @@ describe('MessageTemplateProcessor', () => {
         const row = async (
             filename: string,
             blob_url: string | null = null,
+            platformType = PlatformType.GITHUB,
         ) => {
             const body = await processor.processTemplate('@changedFiles', {
                 changedFiles: [
@@ -266,6 +280,7 @@ describe('MessageTemplateProcessor', () => {
                     } as any,
                 ],
                 language: 'en-US',
+                platformType,
             });
             return body
                 .split('\n')
@@ -302,10 +317,33 @@ describe('MessageTemplateProcessor', () => {
         // Hosts read no mention or reference inside a link.
         it('breaks mentions and references where the name has no link', async () => {
             expect(await row('packages/@acme/ui/#12.ts')).toBe(
-                'packages/@&#8203;acme/ui/#&#8203;12.ts',
+                'packages/@\u200Bacme/ui/#\u200B12.ts',
             );
             expect(await row('packages/@acme/ui.ts', url)).toBe(
                 `[packages/@acme/ui.ts](${url})`,
+            );
+        });
+
+        // Entities were only seen to render on GitHub: elsewhere a name must not
+        // depend on the host decoding one.
+        it.each([
+            PlatformType.GITLAB,
+            PlatformType.BITBUCKET,
+            PlatformType.AZURE_REPOS,
+            PlatformType.FORGEJO,
+        ])('sends no entity to %s, and keeps the row whole', async (host) => {
+            for (const name of [
+                '__init__.py',
+                'pages/_app.tsx',
+                'a/__tests__/b.ts',
+                'app/[repositoryId]/page.tsx',
+            ]) {
+                expect(await row(name, null, host)).toBe(name);
+            }
+            expect(await row('a|b.ts', null, host)).toBe('a\uFF5Cb.ts');
+            expect(await row('a\nb.ts', null, host)).toBe('a b.ts');
+            expect(await row('packages/@acme/ui.ts', null, host)).toBe(
+                'packages/@\u200Bacme/ui.ts',
             );
         });
 
@@ -334,10 +372,22 @@ describe('MessageTemplateProcessor', () => {
                     language: 'en-US',
                 },
             );
-            for (const name of names) expect(body).toContain(`[${name}](`);
-            expect(body.match(/Total Files/g)).toHaveLength(1);
-            expect(body.match(/end$/g)).toHaveLength(1);
-            expect(body.split('\nend')).toHaveLength(2);
+            const [table, rest] = body.split('\n</details>\n');
+            expect(table.split('\n').slice(-2)).toEqual(
+                names.map(
+                    (name) => `| [${name}](${url}) | added | 1 | 0 | 1 |`,
+                ),
+            );
+            expect(rest.split('\n')).toEqual([
+                '<details>',
+                '<summary>📊 Summary of Changes</summary>',
+                '',
+                '- **Total Files**: 2',
+                '- **Total Lines Added**: 2',
+                '- **Total Lines Removed**: 0',
+                '- **Total Changes**: 2',
+            ]);
+            expect(body.endsWith('\n</details>\nend')).toBe(true);
         });
     });
 

@@ -46,22 +46,35 @@ const commentBodyLimit = (platformType?: PlatformType): number =>
     COMMENT_BODY_LIMITS[PlatformType.GITHUB];
 
 /**
- * A repository path as inert text in a markdown table cell. Entities, not
- * backslashes: every host decodes them, and none reads one as markup. Names
- * without markup come out unchanged.
+ * Entities, not backslashes: GitHub never reads one as markup. Only GitHub gets
+ * them, since it is the only host where they were seen to render as the name.
  */
-const escapePath = (path: string): string =>
+const escapeMarkup = (path: string): string =>
     path
-        .replace(/[\r\n]+/g, ' ')
         .replace(/&(?=#?\w+;)/g, '&amp;')
         .replace(
             /[\\`*[\]<>|~]|(?<![a-z0-9])_|_(?![a-z0-9])/gi,
             (char) => `&#${char.charCodeAt(0)};`,
         );
 
-/** Same, where nothing links the name: `@group` or `#12` would notify or link. */
-const escapeUnlinkedPath = (path: string): string =>
-    escapePath(path).replace(/(?<![\w&])([@#!])(?=[\w{&])/g, '$1&#8203;');
+/**
+ * A repository path as text in one table cell. Off GitHub a pipe becomes its
+ * full-width twin, the one form that cannot end the cell in any renderer, and
+ * other markup stays as the author wrote it. Names without markup are unchanged.
+ */
+const pathText = (path: string, platformType?: PlatformType): string => {
+    const line = path.replace(/[\r\n]+/g, ' ');
+    return platformType === PlatformType.GITHUB
+        ? escapeMarkup(line)
+        : line.replace(/\|/g, '\uFF5C');
+};
+
+/**
+ * Where nothing links the name, `@group` or `#12` would notify or cross-link.
+ * The zero-width space is the character itself, so no host has to decode it.
+ */
+const withoutReferences = (text: string): string =>
+    text.replace(/(?<![\w&])([@#!])(?=[\w{&<])/g, '$1\u200B');
 
 /** The host already encodes the URL; this keeps it inside `(…)` and the cell. */
 const escapeUrl = (url: string): string =>
@@ -223,9 +236,10 @@ export class MessageTemplateProcessor {
         // Only GitHub gives a page for the file; elsewhere the name stands
         // alone instead of linking to "undefined".
         const rows = context.changedFiles.map((file) => {
+            const text = pathText(file.filename, context.platformType);
             const name = file.blob_url
-                ? `[${escapePath(file.filename)}](${escapeUrl(file.blob_url)})`
-                : escapeUnlinkedPath(file.filename);
+                ? `[${text}](${escapeUrl(file.blob_url)})`
+                : withoutReferences(text);
             return `| ${name} | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`;
         });
         const filesTable = this.fitRows(rows, context).join('\n');
