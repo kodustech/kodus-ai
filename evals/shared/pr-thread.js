@@ -24,12 +24,19 @@ const { AiSdkAgentRunner } = require('../../libs/agent-harness/infrastructure/ai
 const { GithubService } = require('../../libs/platform/infrastructure/adapters/services/github/github.service.ts');
 const { getTranslationsForLanguageByCategory, TranslationsCategory } = require('../../libs/common/utils/translations/translations.ts');
 const { getOriginalKodyComment, getOthersReplies, prepareContext } = require('../../libs/platform/application/use-cases/codeManagement/reply-thread.ts');
+const { conversationSourceOf } = require('../../libs/platform/application/services/conversation-source.ts');
 const { PlatformType } = require('../../libs/core/domain/enums/platform-type.enum.ts');
 const { writePullRequestRemote } = require('./pr-remote');
 const { startGithubRest } = require('./github-rest');
 
 const OWNER = 'acme';
 const REPOSITORY = { id: '41000001', name: 'service', fullName: `${OWNER}/service` };
+
+// Where every thread's reply was written, as GitHub links it: what a memory or
+// rule Kody writes from the thread records (conversationSourceOf).
+const PULL_REQUEST_NUMBER = 7;
+const PULL_REQUEST_URL = `https://github.com/${REPOSITORY.fullName}/pull/${PULL_REQUEST_NUMBER}`;
+const REPLY = { id: 99, url: `${PULL_REQUEST_URL}#discussion_r99`, author: 'dev' };
 
 // The run state of each thread, to read the decision the agent declared (the
 // provider returns only the reply text) and the prompt it was given. Observed,
@@ -67,22 +74,32 @@ function threadContext(t, suggestionId) {
     const comments = [
         { id: 1, body, path: t.kodyComment.file, diff_hunk: t.kodyComment.diffHunk, user: { login: 'kody-ai[bot]', type: 'Bot' }, created_at: at(0) },
         ...(t.otherReplies || []).map((r, i) => ({ id: 10 + i, body: r.text, path: t.kodyComment.file, in_reply_to_id: 1, user: { login: r.author, type: 'User' }, created_at: at(1 + i) })),
-        { id: 99, body: t.reply, path: t.kodyComment.file, in_reply_to_id: 1, user: { login: 'dev', type: 'User' }, created_at: at(9) },
+        { id: REPLY.id, body: t.reply, path: t.kodyComment.file, in_reply_to_id: 1, user: { login: REPLY.author, type: 'User' }, created_at: at(9) },
     ];
     const reply = comments[comments.length - 1];
+    // The pull_request_review_comment webhook that delivered the reply.
+    const webhook = {
+        platformType: PlatformType.GITHUB,
+        payload: {
+            action: 'created',
+            comment: { ...reply, html_url: REPLY.url, user: { login: REPLY.author, id: 1, type: 'User' } },
+            pull_request: { number: PULL_REQUEST_NUMBER, html_url: PULL_REQUEST_URL },
+        },
+    };
     return prepareContext({
         comment: reply,
         originalKodyComment: getOriginalKodyComment(reply, comments, PlatformType.GITHUB),
         originalSuggestion: { suggestionId, label, brokenKodyRulesIds: t.kodyComment.ruleIds || [] },
         gitUser: { id: 1, username: 'dev' },
         othersReplies: getOthersReplies(reply, comments, PlatformType.GITHUB),
-        pullRequestNumber: 7,
+        pullRequestNumber: PULL_REQUEST_NUMBER,
         repository: REPOSITORY,
         pullRequestDescription: '',
         platformType: PlatformType.GITHUB,
         headRef: 'feature',
         baseRef: 'main',
         defaultBranch: 'main',
+        conversationSource: conversationSourceOf(webhook, { repository: REPOSITORY, pullRequestNumber: PULL_REQUEST_NUMBER }),
     });
 }
 
@@ -144,4 +161,4 @@ async function runThread(t, { index, kodus, id = `t${index}`, rules = [] }) {
     }
 }
 
-module.exports = { runThread, orgOf, OWNER, REPOSITORY };
+module.exports = { runThread, orgOf, OWNER, REPOSITORY, PULL_REQUEST_NUMBER, PULL_REQUEST_URL, REPLY };
