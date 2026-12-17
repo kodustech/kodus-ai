@@ -62,11 +62,13 @@ Kody muestra el estado de una revisión como una reacción en tu proveedor de Gi
 
 ### Desactivar el feedback de omisión y de bloqueo
 
-**Code review → General → Review feedback → Show status feedback** controla las reacciones 👀 y 👎 y los comentarios de suscripción. Con él desactivado, Kody sigue mostrando 🚀, 🎉 y 😕. Con **Automated code review** desactivado, Kody no reacciona a los PRs que omite.
+**Code review → General → Review feedback → Show status feedback** controla las reacciones 👀 y 👎, los comentarios de omisión y los comentarios de suscripción. Con él desactivado, Kody sigue mostrando 🚀, 🎉 y 😕. Con **Automated code review** desactivado, Kody no reacciona ni comenta en los PRs que omite.
 
 ## Cuándo omite Kody
 
 A menos que el feedback de estado esté desactivado, Kody muestra 👀 en una revisión omitida. En cualquier caso registra el motivo. El motivo aparece en el check **Kody Code Review** (GitHub App y Forgejo). Los PRs bloqueados por la configuración (licencia, cadencia manual o en pausa, autor ignorado) aparecen en la página **Pull Requests** bajo **Kody skipped**.
+
+En las omisiones en las que puedes actuar, Kody también comenta en el PR el motivo y qué hacer: Only Merge Commits, Rebase Without Changes, Rebase Only Removed Changes, Provider Rate Limited, Changes Unreadable, No Files Changed, No changed files in this pull request, All Files Ignored, Too Many Files, Draft PR Skipped, Title Ignored, Branch Mismatch y Manual mode requires @kody start-review. Comenta una vez por PR para cada motivo, y cada vez que se omite un comando de revisión. En Azure DevOps y Bitbucket, este comentario reemplaza al 👀.
 
 | Motivo | Por qué | Qué hacer |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ A menos que el feedback de estado esté desactivado, Kody muestra 👀 en una re
 | PR is Closed, PR is Locked | Las revisiones automáticas omiten los PRs cerrados y fusionados, y `@kody review --force` también. Un `@kody review` simple revisa un PR cerrado o fusionado. Los PRs bloqueados no se revisan. | Reabre o desbloquea el PR, o comenta `@kody review` en uno cerrado. |
 | No New Commits | Los últimos commits ya se revisaron. | Comenta `@kody review --force`. |
 | Only Merge Commits | Los nuevos commits solo fusionan otra rama. | Envía un cambio de código, o comenta `@kody review --force`. |
-| Rebase Without Changes | Un rebase no cambió nada en el código ya revisado. | Comenta `@kody review --force`. |
+| Rebase Without Changes, Rebase Only Removed Changes | Un rebase no cambió nada en el código ya revisado, o solo quitó cambios ya revisados. | Comenta `@kody review --force`. |
 | No Files Changed, No changed files in this pull request, All Files Ignored | Ningún archivo modificado puede revisarse en esta ejecución. Los archivos eliminados quedan excluidos. Los archivos ignorados solo entran cuando un agente personalizado de esta ejecución los incluye explícitamente. Una revisión solicitada en un PR sin commits desde la última revisión también puede terminar aquí. | Revisa **Ignored files**, o comenta `@kody review --force` para revisar todo el PR. |
 | Too Many Files | Hay más de 2.000 archivos revisables entre la revisión principal y los agentes personalizados. | Divide el PR. |
 | Changes Unreadable, Provider Rate Limited | El proveedor de Git no devolvió el diff completo, o limitó la solicitud. | Vuelve a ejecutar la revisión más tarde. |
