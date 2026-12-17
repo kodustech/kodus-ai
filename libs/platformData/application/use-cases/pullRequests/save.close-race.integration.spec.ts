@@ -83,6 +83,10 @@ let available = false;
         // What the provider answers when the save asks for the PR's state.
         let providerState: string | undefined;
         let providerCalls = 0;
+        // Holds the next save on its user lookups, after it read the stored
+        // PR, until the test lets it go.
+        let holdNextLookup: Promise<void> | null = null;
+        let lookupReached: () => void = () => undefined;
 
         beforeAll(async () => {
             connection = await mongoose
@@ -136,6 +140,16 @@ let available = false;
                 service as any,
                 codeManagement as any,
             );
+            const extractUser = (service as any).extractUser.bind(service);
+            (service as any).extractUser = async (...args: unknown[]) => {
+                const hold = holdNextLookup;
+                holdNextLookup = null;
+                if (hold) {
+                    lookupReached();
+                    await hold;
+                }
+                return extractUser(...args);
+            };
             for (const target of [service, useCase] as any[]) {
                 target.logger = { log() {}, warn() {}, error() {}, debug() {} };
             }
@@ -146,6 +160,7 @@ let available = false;
             filesFetched = Promise.resolve();
             providerState = undefined;
             providerCalls = 0;
+            holdNextLookup = null;
         });
 
         afterAll(async () => {
@@ -168,6 +183,28 @@ let available = false;
 
         const stored = () =>
             model.collection.findOne({ organizationId: ORG, number: 9 });
+
+        /**
+         * Starts `waiting`, lets `meanwhile` run while it is held on its user
+         * lookups (after it read the stored PR), then lets it finish.
+         */
+        const saveWhileHeld = async (
+            waiting: ReturnType<typeof payload>,
+            meanwhile: () => Promise<void>,
+        ) => {
+            let release: () => void = () => undefined;
+            holdNextLookup = new Promise((resolve) => {
+                release = resolve;
+            });
+            const reached = new Promise<void>((resolve) => {
+                lookupReached = resolve;
+            });
+            const held = save(waiting);
+            await reached;
+            await meanwhile();
+            release();
+            await held;
+        };
 
         it('keeps the merge when the synchronize sent before it writes after it', async () => {
             await save(payload('opened', { state: 'open' }));
@@ -302,6 +339,82 @@ let available = false;
             providerState = 'open';
             await save(payload('synchronize', { state: 'open' }));
             expect((await stored())?.status).toBe('open');
+        });
+
+        it('keeps a merge stored while a late close waited on its lookups', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed' }));
+
+            await saveWhileHeld(
+                payload('closed', { state: 'closed' }),
+                async () => {
+                    providerState = 'open';
+                    await save(payload('reopened', { state: 'open' }));
+                    const merge = payload('closed', {
+                        state: 'closed',
+                        merged: true,
+                    });
+                    merge.pull_request.closed_at = '2026-12-10T09:00:00Z';
+                    merge.pull_request.merged_at = '2026-12-10T09:00:00Z';
+                    await save(merge);
+                    providerState = 'merged';
+                },
+            );
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-10T09:00:00Z',
+            });
+        });
+
+        it('keeps the close date stored while an event without one waited', async () => {
+            await save(payload('opened', { state: 'open' }));
+
+            const label = payload('unassigned', { state: 'closed' });
+            label.pull_request.closed_at = null;
+            providerState = 'closed';
+            await saveWhileHeld(label, async () => {
+                await save(payload('closed', { state: 'closed' }));
+            });
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                closedAt: '2026-12-09T13:00:05Z',
+            });
+        });
+
+        it('keeps a reopen stored while an event on the closed PR waited', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed' }));
+
+            await saveWhileHeld(
+                payload('assigned', { state: 'closed' }),
+                async () => {
+                    providerState = 'open';
+                    await save(payload('reopened', { state: 'open' }));
+                },
+            );
+
+            expect((await stored())?.status).toBe('open');
+        });
+
+        it('takes the merge date when a PR closed before is merged later', async () => {
+            await save(payload('opened', { state: 'open' }));
+            const earlyClose = payload('closed', { state: 'closed' });
+            earlyClose.pull_request.closed_at = '2026-11-02T10:00:00Z';
+            await save(earlyClose);
+
+            // The reopen is read after the merge: the provider says closed.
+            providerState = 'merged';
+            await save(payload('reopened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed', merged: true }));
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:05Z',
+            });
         });
     },
 );

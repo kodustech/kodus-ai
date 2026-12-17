@@ -128,11 +128,16 @@ export function findConfiguredRepository(
     repositories: Repositories[],
     repository: { id?: string | number | null; name?: string | null },
 ): Repositories | null {
-    if (repository?.id != null && repository.id !== '') {
-        return (
-            repositories.find((r) => String(r.id) === String(repository.id)) ??
-            null
+    const hasId = repository?.id != null && repository.id !== '';
+    if (hasId) {
+        const byId = repositories.find(
+            (r) => String(r.id) === String(repository.id),
         );
+        // Some callers (the MCP PR tools) send the name as the id when they
+        // have no id: only then is the name tried, under the same rule.
+        if (byId || String(repository.id) !== repository?.name) {
+            return byId ?? null;
+        }
     }
     if (!repository?.name) {
         return null;

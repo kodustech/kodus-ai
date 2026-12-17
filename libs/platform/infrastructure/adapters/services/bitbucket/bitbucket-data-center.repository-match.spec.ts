@@ -42,6 +42,14 @@ describe('findConfiguredRepository', () => {
             findConfiguredRepository(configured, { name: 'api' }),
         ).toBeNull();
     });
+    it('reads a name sent as the id by the name rule (the MCP PR tools do this)', () => {
+        expect(
+            findConfiguredRepository(configured, { id: 'web', name: 'web' }),
+        ).toBe(configured[2]);
+        expect(
+            findConfiguredRepository(configured, { id: 'api', name: 'api' }),
+        ).toBeNull();
+    });
 });
 
 describe('BitbucketDataCenterService.getPullRequest', () => {

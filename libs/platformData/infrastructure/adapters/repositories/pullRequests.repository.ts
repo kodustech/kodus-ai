@@ -29,6 +29,7 @@ import {
     FileBulkOp,
     IPullRequestsRepository,
     OpenPullRequestToReconcile,
+    StoredPullRequestLifecycle,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IApprovalReasonDeliveryFailure,
@@ -3079,6 +3080,54 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             )
             .lean();
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Omit<Partial<IPullRequests>, 'uuid' | 'id'>,
+    ): Promise<PullRequestsEntity | null> {
+        // A missing field reads as its empty value, so either matches it.
+        const same = (value: unknown, empty: unknown) =>
+            value === undefined || value === null || value === empty
+                ? { $in: [empty, null] }
+                : value;
+        const filter: Record<string, unknown> = {
+            _id: pullRequest.uuid,
+            status: same(expected.status, ''),
+            merged: same(expected.merged, false),
+            closedAt: same(expected.closedAt, ''),
+        };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOneAndUpdate(
+                filter,
+                { $set: updateData },
+                {
+                    returnDocument: 'after',
+                    projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
+                },
+            )
+            .lean();
+        return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null> {
+        const filter: Record<string, unknown> = { _id: pullRequest.uuid };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOne(filter, { status: 1, merged: 1, closedAt: 1 })
+            .lean<StoredPullRequestLifecycle>()
+            .exec();
+        return doc
+            ? { status: doc.status, merged: doc.merged, closedAt: doc.closedAt }
+            : null;
     }
 
     async appendPrLevelSuggestions(

@@ -243,6 +243,17 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
             'handleInitialPullRequest',
         ).mockResolvedValue(null);
         jest.spyOn(service as any, 'update').mockResolvedValue(null);
+        // A state write is an update guarded by the stored state: these tests
+        // read what was written from `update`, so it is handed over to it.
+        jest.spyOn(
+            service as any,
+            'updateIfLifecycleUnchanged',
+        ).mockImplementation(
+            async (entity: any, _expected: any, patch: any) => {
+                await (service as any).update(entity, patch);
+                return { uuid: entity.uuid };
+            },
+        );
     });
 
     function callSave(repository: any) {
@@ -476,6 +487,95 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         );
 
         expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('takes the merge date when a PR closed before is merged later', async () => {
+        const written = await saveOver(
+            {
+                status: 'closed',
+                merged: false,
+                closedAt: '2026-11-02T10:00:00Z',
+            },
+            {
+                state: 'closed',
+                merged: true,
+                closed_at: '2026-12-09T13:00:00Z',
+                merged_at: '2026-12-09T13:00:00Z',
+            },
+            PlatformType.GITHUB,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+    });
+
+    it('stores the close date of a Bitbucket Data Center merge', async () => {
+        const written = await saveOver(
+            { status: 'open', merged: false },
+            {
+                state: 'MERGED',
+                closedDate: Date.parse('2026-12-09T13:00:00Z'),
+                updatedDate: Date.parse('2026-12-09T13:00:01Z'),
+            },
+            PlatformType.BITBUCKET,
+        );
+
+        expect(written).toMatchObject({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00.000Z',
+        });
+    });
+
+    it('decides again from the stored state when another event changed it first', async () => {
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            uuid: 'stored',
+            status: 'closed',
+            merged: false,
+            closedAt: '2026-12-01T00:00:00Z',
+        });
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(null);
+        const guarded = jest
+            .spyOn(service as any, 'updateIfLifecycleUnchanged')
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ uuid: 'stored' });
+        // Merged while this event waited.
+        jest.spyOn(service as any, 'findLifecycle').mockResolvedValue({
+            status: 'closed',
+            merged: true,
+            closedAt: '2026-12-09T13:00:00Z',
+        });
+
+        await (service as any).aggregateAndSaveDataStructure(
+            {
+                number: 2,
+                user: { username: 'someone' },
+                state: 'closed',
+                merged: false,
+                closed_at: null,
+            },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+        );
+
+        expect(guarded).toHaveBeenCalledTimes(2);
+        const [, expected, patch] = guarded.mock.calls[1] as any[];
+        expect(expected).toMatchObject({ merged: true });
+        expect(patch).toMatchObject({
             status: 'closed',
             merged: true,
             closedAt: '2026-12-09T13:00:00Z',
@@ -772,6 +872,8 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
             findByNumberAndRepositoryId: jest.fn().mockResolvedValue(storedPR),
             findByNumberAndRepositoryName: jest.fn().mockResolvedValue(null),
             update: jest.fn().mockResolvedValue(storedPR),
+            // A close is written guarded by the stored state.
+            updateIfLifecycleUnchanged: jest.fn().mockResolvedValue(storedPR),
             appendPrLevelSuggestions: jest.fn(),
         };
         service = new PullRequestsService(
@@ -809,8 +911,12 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
         await save({ filesUnchanged: true });
 
         expect(handleExisting).not.toHaveBeenCalled();
-        expect(pullRequestsRepository.update).toHaveBeenCalledTimes(1);
-        const [, written] = pullRequestsRepository.update.mock.calls[0];
+        expect(pullRequestsRepository.update).not.toHaveBeenCalled();
+        expect(
+            pullRequestsRepository.updateIfLifecycleUnchanged,
+        ).toHaveBeenCalledTimes(1);
+        const [, , written] =
+            pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls[0];
         expect(written).not.toHaveProperty('commits');
         expect(written).toHaveProperty('status');
     });
@@ -831,7 +937,8 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
 
         await save();
 
-        const [, written] = pullRequestsRepository.update.mock.calls[0];
+        const [, , written] =
+            pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls[0];
         expect(written).toHaveProperty('commits', []);
     });
 });

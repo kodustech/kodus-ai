@@ -9,6 +9,7 @@ import {
     IPullRequestsRepository,
     OpenPullRequestToReconcile,
     PULL_REQUESTS_REPOSITORY_TOKEN,
+    StoredPullRequestLifecycle,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IPullRequestsService,
@@ -46,6 +47,14 @@ import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/del
 import { createLogger } from '@libs/core/log/logger';
 
 import type { CustomAgentFindingsScope } from '@libs/platformData/domain/pullRequests/interfaces/custom-agent-findings.interface';
+/** A date as stored: ISO strings as they come, epoch milliseconds converted. */
+function asIsoDate(value: unknown): string {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        return new Date(value).toISOString();
+    }
+    return typeof value === 'string' ? value : '';
+}
+
 @Injectable()
 export class PullRequestsService implements IPullRequestsService {
     private readonly logger = createLogger(PullRequestsService.name);
@@ -831,6 +840,24 @@ export class PullRequestsService implements IPullRequestsService {
         return this.pullRequestsRepository.update(pullRequest, updateData);
     }
 
+    async updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Partial<IPullRequests>,
+    ): Promise<PullRequestsEntity | null> {
+        return this.pullRequestsRepository.updateIfLifecycleUnchanged(
+            pullRequest,
+            expected,
+            updateData,
+        );
+    }
+
+    async findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null> {
+        return this.pullRequestsRepository.findLifecycle(pullRequest);
+    }
+
     async appendPrLevelSuggestions(
         pullRequest: PullRequestsEntity,
         suggestions: ISuggestionByPR[],
@@ -1085,22 +1112,7 @@ export class PullRequestsService implements IPullRequestsService {
             pullRequest?.number,
         );
 
-        // Decided last, right before the write: the provider is asked as
-        // late as possible, so an event stored while this one waited on the
-        // lookups above is seen. The review passes the PR as it was when it
-        // started: a close or merge stored meanwhile must not be overwritten.
-        const lifecycle = options?.keepStoredState
-            ? {}
-            : await this.lifecycleToWrite(
-                  pullRequest,
-                  existingPR,
-                  repository,
-                  platformType,
-                  organizationAndTeamData,
-                  options?.reopened === true,
-              );
-        const updatedPr = await this.update(existingPR, {
-            ...lifecycle,
+        const fields: Partial<IPullRequests> = {
             // Reflect how the last review ran; only overwrite when the caller
             // passed it (review path) so a plain webhook update doesn't clear it.
             ...(pullRequest.heavy !== undefined
@@ -1136,7 +1148,26 @@ export class PullRequestsService implements IPullRequestsService {
                     new Date().toISOString(),
                 updatedAt: new Date().toISOString(),
             },
-        });
+        };
+
+        // The review passes the PR as it was when it started: a close or
+        // merge stored meanwhile must not be overwritten.
+        const updatedPr = options?.keepStoredState
+            ? await this.update(existingPR, fields)
+            : await this.writeWithLifecycle(
+                  existingPR,
+                  fields,
+                  (stored) =>
+                      this.lifecycleToWrite(
+                          pullRequest,
+                          stored,
+                          repository,
+                          platformType,
+                          organizationAndTeamData,
+                          options?.reopened === true,
+                      ),
+                  pullRequest?.number,
+              );
 
         if (prLevelSuggestions && prLevelSuggestions.length > 0) {
             // Append to the record the identity lookup already resolved rather
@@ -1284,7 +1315,7 @@ export class PullRequestsService implements IPullRequestsService {
      */
     private async lifecycleToWrite(
         pullRequest: any,
-        existingPR: { status?: string; merged?: boolean; closedAt?: string },
+        existingPR: StoredPullRequestLifecycle,
         repository: any,
         platformType: PlatformType,
         organizationAndTeamData: OrganizationAndTeamData,
@@ -1317,7 +1348,15 @@ export class PullRequestsService implements IPullRequestsService {
                     // The first close date stays: a later event on a closed
                     // PR (GitLab sends its own update time) is not when it
                     // closed.
-                    closedAt: existingPR?.closedAt || incoming.closedAt || '',
+                    // The merge is the close that counts: a PR closed before
+                    // and merged later takes the merge date.
+                    closedAt:
+                        (!storedMerged &&
+                            incoming.merged &&
+                            incoming.closedAt) ||
+                        existingPR?.closedAt ||
+                        incoming.closedAt ||
+                        '',
                 };
             }
             // A merge is final. A close without one can be stale: a PR
@@ -1346,6 +1385,64 @@ export class PullRequestsService implements IPullRequestsService {
         return remote === 'open' || (remote === 'unknown' && reopened)
             ? incoming
             : {};
+    }
+
+    private static readonly LIFECYCLE_WRITE_ATTEMPTS = 3;
+
+    /**
+     * Writes the event with the lifecycle decided from the stored one, only
+     * while that is still what is stored. Events of one PR run in parallel and
+     * the save waits on user lookups and the provider: when another event
+     * changed the lifecycle meanwhile, the stored one is read again and the
+     * decision made again from it.
+     */
+    private async writeWithLifecycle(
+        existingPR: PullRequestsEntity,
+        fields: Partial<IPullRequests>,
+        decide: (
+            stored: StoredPullRequestLifecycle,
+        ) => Promise<Partial<IPullRequests>>,
+        prNumber: number,
+    ): Promise<PullRequestsEntity | null> {
+        let stored: StoredPullRequestLifecycle = {
+            status: existingPR.status,
+            merged: existingPR.merged,
+            closedAt: existingPR.closedAt,
+        };
+        for (
+            let attempt = 1;
+            attempt <= PullRequestsService.LIFECYCLE_WRITE_ATTEMPTS;
+            attempt++
+        ) {
+            const lifecycle = await decide(stored);
+            // Nothing to change: the stored lifecycle stays whatever it is.
+            if (!Object.keys(lifecycle).length) {
+                return this.update(existingPR, fields);
+            }
+            const written = await this.updateIfLifecycleUnchanged(
+                existingPR,
+                stored,
+                { ...lifecycle, ...fields },
+            );
+            if (written) {
+                return written;
+            }
+            const fresh = await this.findLifecycle(existingPR);
+            if (!fresh) {
+                return null;
+            }
+            stored = fresh;
+        }
+
+        this.logger.warn({
+            message: `PR#${prNumber} state kept changing while it was saved; its state was left as stored`,
+            context: PullRequestsService.name,
+            metadata: {
+                prUuid: existingPR.uuid,
+                organizationId: existingPR.organizationId,
+            },
+        });
+        return this.update(existingPR, fields);
     }
 
     /**
@@ -2687,12 +2784,19 @@ export class PullRequestsService implements IPullRequestsService {
             closedStatus.includes(pullRequest?.state) ||
             closedStatus.includes(pullRequest?.action)
         ) {
-            return pullRequest?.updated_at || pullRequest?.updated_on || '';
+            return (
+                pullRequest?.updated_at ||
+                pullRequest?.updated_on ||
+                // Bitbucket Data Center: epoch milliseconds.
+                asIsoDate(pullRequest?.closedDate) ||
+                asIsoDate(pullRequest?.updatedDate) ||
+                ''
+            );
         }
 
         return (
             pullRequest.closed_at ||
-            pullRequest.closedDate ||
+            asIsoDate(pullRequest.closedDate) ||
             pullRequest.merged_at ||
             ''
         );

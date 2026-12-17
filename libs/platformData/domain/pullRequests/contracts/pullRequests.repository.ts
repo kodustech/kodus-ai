@@ -39,6 +39,13 @@ export const PULL_REQUESTS_REPOSITORY_TOKEN = Symbol.for(
     'PullRequestsRepository',
 );
 
+/** The fields that say whether a PR is open, merged and since when. */
+export interface StoredPullRequestLifecycle {
+    status?: string;
+    merged?: boolean;
+    closedAt?: string;
+}
+
 export interface IPeriodFilter {
     startDate: Date;
     endDate: Date;
@@ -503,6 +510,19 @@ export interface IPullRequestsRepository {
         pullRequest: PullRequestsEntity,
         updateData: Partial<IPullRequests>,
     ): Promise<PullRequestsEntity | null>;
+    /**
+     * `update`, only while the PR's lifecycle is still `expected`: `null`
+     * when another event changed it since it was read.
+     */
+    updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Partial<IPullRequests>,
+    ): Promise<PullRequestsEntity | null>;
+    /** The PR's lifecycle as stored now; `null` when the PR is gone. */
+    findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null>;
     appendPrLevelSuggestions(
         pullRequest: PullRequestsEntity,
         suggestions: ISuggestionByPR[],
