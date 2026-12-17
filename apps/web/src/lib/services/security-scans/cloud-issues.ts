@@ -1,0 +1,158 @@
+import type { AccountFinding } from "./cloud";
+
+/** What acting on an issue means, in the order a team should act. */
+export const kinds = [
+    "threat",
+    "exposure",
+    "account",
+    "vulnerability",
+    "hygiene",
+    "cost",
+] as const;
+export type Kind = (typeof kinds)[number];
+
+export const kindCopy: Record<Kind, { title: string; why: string }> = {
+    threat: {
+        title: "Possible attacks",
+        why: "Activity that looks like an attack. Check these today.",
+    },
+    exposure: {
+        title: "Exposed to anyone",
+        why: "Anyone on the internet can reach these. Fix them first.",
+    },
+    account: {
+        title: "Account security controls",
+        why: "AWS security controls this account fails.",
+    },
+    vulnerability: {
+        title: "Vulnerable packages",
+        why: "Known CVEs in images, functions and hosts. Upgrade the package, rebuild and redeploy.",
+    },
+    hygiene: {
+        title: "Recovery and audit",
+        why: "Settings that matter after an incident: versioning, encryption, access logs.",
+    },
+    cost: {
+        title: "Cost anomalies",
+        why: "Spend above what the account usually spends.",
+    },
+};
+
+const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
+export type Severity = keyof typeof rank;
+
+export type Issue = {
+    /** Stable across checks: what the team ignores by. */
+    key: string;
+    kind: Kind;
+    title: string;
+    severity: Severity;
+    source: string;
+    detail?: string;
+    fix?: AccountFinding["fix"];
+    package?: string;
+    fixedIn?: string;
+    /** Cost anomalies: summed spend above the expected. */
+    impact?: number;
+    /** Each affected resource, with its own fix command when there is one. */
+    resources: { id: string; command?: string; title: string }[];
+};
+
+/** A finding from a check before kinds were recorded. */
+function kindOf(f: AccountFinding): Kind {
+    if (f.kind) return f.kind;
+    if (f.module === "cost") return "cost";
+    if (f.source === "GuardDuty") return "threat";
+    if (f.title === "Bucket is public") return "exposure";
+    if (f.module === "posture") return "hygiene";
+    return /^CVE-/.test(f.title) ? "vulnerability" : "account";
+}
+
+/**
+ * One issue per problem, not per resource: the same CVE package or the same
+ * bucket setting across 27 resources is one thing to decide and fix.
+ */
+export function groupIssues(findings: AccountFinding[]): Issue[] {
+    const byKey = new Map<string, Issue>();
+    for (const f of findings) {
+        const kind = kindOf(f);
+        // Older checks kept no package: the title reads "CVE-… - zlib".
+        const pkg =
+            kind === "vulnerability"
+                ? (f.package ?? /^CVE-\S+ - (.+)$/.exec(f.title)?.[1])
+                : undefined;
+        const group = pkg ?? f.title;
+        const key = kind + ":" + group;
+        let issue = byKey.get(key);
+        if (!issue) {
+            issue = {
+                key,
+                kind,
+                title: pkg ?? f.title,
+                severity: f.severity,
+                source: f.detail || f.source,
+                detail: kind === "vulnerability" ? undefined : f.detail,
+                fix: f.fix,
+                package: pkg,
+                fixedIn: f.fixedIn,
+                resources: [],
+            };
+            byKey.set(key, issue);
+        }
+        if (rank[f.severity] < rank[issue.severity])
+            issue.severity = f.severity;
+        issue.fixedIn ||= f.fixedIn;
+        if (!issue.fix?.text && f.fix?.text) issue.fix = f.fix;
+        if (f.impact) issue.impact = (issue.impact ?? 0) + f.impact;
+        if (
+            !issue.resources.some(
+                (r) => r.id === f.resource && r.title === f.title,
+            )
+        )
+            issue.resources.push({
+                id: f.resource,
+                title: f.title,
+                ...(f.fix?.command ? { command: f.fix.command } : {}),
+            });
+    }
+    return [...byKey.values()].sort(
+        (a, b) =>
+            kinds.indexOf(a.kind) - kinds.indexOf(b.kind) ||
+            rank[a.severity] - rank[b.severity] ||
+            b.resources.length - a.resources.length ||
+            a.title.localeCompare(b.title),
+    );
+}
+
+/**
+ * What to do first: attacks and exposure of any severity, then critical or
+ * high account controls; vulnerabilities only when nothing else is urgent.
+ */
+export function fixFirst(issues: Issue[], limit = 5): Issue[] {
+    const urgent = issues.filter(
+        (i) =>
+            i.kind === "threat" ||
+            i.kind === "exposure" ||
+            (i.kind === "account" &&
+                (i.severity === "critical" || i.severity === "high")),
+    );
+    const pool = urgent.length
+        ? urgent
+        : issues.filter(
+              (i) =>
+                  i.kind === "vulnerability" &&
+                  (i.severity === "critical" || i.severity === "high"),
+          );
+    return pool.slice(0, limit);
+}
+
+/** Distinct CVEs in a vulnerability issue, from the finding titles. */
+export function cvesOf(issue: Issue) {
+    return [
+        ...new Set(
+            issue.resources
+                .map((r) => /^(CVE-\d+-\d+)/.exec(r.title)?.[1])
+                .filter((c): c is string => !!c),
+        ),
+    ];
+}

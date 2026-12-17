@@ -1,0 +1,166 @@
+/** @jest-environment jsdom */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+
+import { AccountCheckPanel } from "./cloud-account-check";
+
+const mockRequest = jest.fn();
+jest.mock("@services/security-scans/cloud", () => ({
+    cloudRequest: (...args: unknown[]) => mockRequest(...args),
+}));
+const mockCopy = jest.fn();
+jest.mock("src/core/utils/clipboard", () => ({
+    ClipboardHelpers: { copyTextToClipboard: (t: string) => mockCopy(t) },
+}));
+
+const id = "c_" + "d".repeat(32);
+const publicBucket = (bucket: string) => ({
+    module: "posture",
+    severity: "critical",
+    title: "Bucket is public",
+    resource: bucket,
+    source: "S3",
+    kind: "exposure",
+    fix: {
+        text: "Turn on Block Public Access.",
+        url: "https://s3.console.aws.amazon.com/s3/buckets/" + bucket,
+        command: "aws s3api put-public-access-block --bucket " + bucket,
+    },
+});
+const cve = (n: number, resource: string) => ({
+    module: "threats",
+    severity: "critical",
+    title: `CVE-2026-${n} - zlib`,
+    resource,
+    source: "Security Hub",
+    detail: "Inspector",
+    kind: "vulnerability",
+    package: "zlib",
+    fixedIn: "1.3.2",
+    fix: { text: "Upgrade zlib to 1.3.2 or later, then rebuild and redeploy." },
+});
+let report: Record<string, unknown>;
+beforeEach(() => {
+    mockRequest.mockReset();
+    report = {
+        status: "done",
+        startedAt: new Date().toISOString(),
+        report: {
+            checkedAt: new Date().toISOString(),
+            modules: { posture: "read", threats: "read" },
+            posture: { buckets: 2, checked: 2, truncated: false },
+            threats: { source: "Security Hub" },
+            findings: [
+                publicBucket("assets"),
+                publicBucket("uploads"),
+                cve(1, "img-a"),
+                cve(1, "img-b"),
+                cve(2, "img-a"),
+                {
+                    module: "posture",
+                    severity: "low",
+                    title: "Access logging is off",
+                    resource: "assets",
+                    source: "S3",
+                    kind: "hygiene",
+                },
+            ],
+        },
+        ignored: [],
+    };
+    mockRequest.mockImplementation(
+        async (_team: string, { operation }: { operation: string }) =>
+            operation === "report" ? report : { ignored: true },
+    );
+});
+const renderPanel = () =>
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel
+                teamId="team"
+                connection={{ id, modules: ["posture", "threats"] }}
+            />
+        </QueryClientProvider>,
+    );
+
+it("puts exposure first and groups one problem across resources into one issue", async () => {
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    expect(within(first).getByText("Bucket is public")).toBeTruthy();
+    expect(within(first).getByText("2 resources")).toBeTruthy();
+    // The zlib CVEs are one issue: 2 CVEs on 3 findings, with the fix version.
+    const packages = screen.getByRole("region", {
+        name: "Vulnerable packages",
+    });
+    expect(within(packages).getByText("zlib")).toBeTruthy();
+    expect(within(packages).getByText(/2 CVEs · 3 resources/)).toBeTruthy();
+    expect(within(packages).getByText(/fixed in 1\.3\.2/)).toBeTruthy();
+    // Sections with nothing say so, instead of disappearing.
+    expect(screen.getByText("No failed security controls.")).toBeTruthy();
+});
+
+it("opens how to fix from Fix first, with the console link and each resource's command", async () => {
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    const link = within(exposed).getByRole("link", {
+        name: /Open in the AWS console/,
+    });
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    const copy = within(exposed).getAllByRole("button", {
+        name: /Copy fix command/,
+    });
+    expect(copy).toHaveLength(2);
+    fireEvent.click(copy[1]);
+    expect(mockCopy).toHaveBeenCalledWith(
+        "aws s3api put-public-access-block --bucket uploads",
+    );
+});
+
+it("asks why before not acting on an issue, and lists it apart with undo", async () => {
+    renderPanel();
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    fireEvent.click(within(exposed).getByText("Bucket is public"));
+    fireEvent.click(
+        within(exposed).getByRole("button", { name: "Don’t act on this" }),
+    );
+    const save = within(exposed).getByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    report = {
+        ...report,
+        ignored: [
+            {
+                key: "exposure:Bucket is public",
+                reason: "serves the website",
+                at: new Date().toISOString(),
+            },
+        ],
+    };
+    fireEvent.change(within(exposed).getByLabelText("Why not act on it"), {
+        target: { value: "serves the website" },
+    });
+    fireEvent.click(save);
+    await screen.findByText("Not acted on (1)");
+    expect(mockRequest).toHaveBeenCalledWith("team", {
+        operation: "ignore",
+        id,
+        config: {
+            key: "exposure:Bucket is public",
+            reason: "serves the website",
+        },
+    });
+    // Nothing urgent left: Fix first falls back to the critical CVEs.
+    const first = screen.getByRole("region", { name: "Fix first" });
+    expect(within(first).queryByText("Bucket is public")).toBeNull();
+    expect(within(first).getByText("zlib")).toBeTruthy();
+    expect(screen.getByText("Nothing exposed to anyone.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(mockRequest).toHaveBeenLastCalledWith("team", {
+        operation: "ignore",
+        id,
+        config: { key: "exposure:Bucket is public", undo: true },
+    });
+});

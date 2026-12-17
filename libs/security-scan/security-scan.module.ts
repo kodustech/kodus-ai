@@ -1,4 +1,8 @@
 import { CloudConnections } from './application/cloud-connections';
+import {
+    CLOUD_SIGNER_TOKEN,
+    createCloudSigner,
+} from './infrastructure/cloud-signer';
 import { forwardRef, Module } from '@nestjs/common';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
 import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
@@ -79,6 +83,8 @@ import {
     ],
     providers: [
         CloudConnections,
+        // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
+        { provide: CLOUD_SIGNER_TOKEN, useFactory: () => createCloudSigner() },
         {
             provide: SECURITY_SCAN_REPOSITORY_TOKEN,
             useClass: SecurityScanRepository,

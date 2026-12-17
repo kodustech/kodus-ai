@@ -27,6 +27,9 @@
 #                              never goes where the API, hub or worker can read
 #                              it; outside dev, keep the secret id offline after
 #                              the first start
+#   deep-scan-role-id/-secret-id  Deep Scan's AppRole (signs cloud connection
+#                              assertions with transit keys; reads no secret)
+#   deep-scan-client.pem/.key  its client certificate, 30 days
 #   pg-password / pgpass       the openbao Postgres role's password, and the
 #                              PGPASSFILE OpenBao reads it from
 # The clients' directory (<certs>/openbao, inside the /certs the API, hub and
@@ -34,6 +37,9 @@
 # certificates), and
 #   api.env / hub.env          the API's API_RUNTIME_OPENBAO_* and the hub's RUNTIME_OPENBAO_*
 #                              (paths as their containers see them)
+# Deep Scan's directory (<certs>/openbao-deep-scan, the only part the worker
+# mounts): ca.pem, deep-scan-* (AppRole ids and client certificate) and
+#   deep-scan.env              API_DEEP_SCAN_OPENBAO_* for the API and the worker
 # When: once per dev machine, before the runtime-secrets profile's first start;
 #   again to renew the certificates (the rest is kept). scripts/runtime/dev-up.sh
 #   runs it when api.env is missing.
@@ -48,17 +54,18 @@
 set -euo pipefail
 CERTS="${1:-${RUNTIME_CERTS_DIR:-.runtime-certs}}"
 CLIENT="$CERTS/openbao"
+DEEP_SCAN="$CERTS/openbao-deep-scan"
 SERVER="${RUNTIME_OPENBAO_DIR:-$(dirname "$CERTS")/.runtime-openbao}"
 command -v openssl >/dev/null || { echo "openssl is required" >&2; exit 1; }
-mkdir -p "$CLIENT" "$SERVER"
-chmod 700 "$CLIENT" "$SERVER"
-CERTS="$(cd "$CERTS" && pwd)" CLIENT="$(cd "$CLIENT" && pwd)" SERVER="$(cd "$SERVER" && pwd)"
+mkdir -p "$CLIENT" "$SERVER" "$DEEP_SCAN"
+chmod 700 "$CLIENT" "$SERVER" "$DEEP_SCAN"
+CERTS="$(cd "$CERTS" && pwd)" CLIENT="$(cd "$CLIENT" && pwd)" SERVER="$(cd "$SERVER" && pwd)" DEEP_SCAN="$(cd "$DEEP_SCAN" && pwd)"
 umask 077
 
 # Material an earlier version of this script wrote into the clients' directory
 # moves to the server's (the unseal key and the AppRole ids must survive: the
 # storage is encrypted under the key and the roles were set from the ids).
-for f in unseal.key api-role-id api-secret-id hub-role-id hub-secret-id ops-admin-role-id ops-admin-secret-id pg-password pgpass tls.pem tls.key own-ca.pem own-ca.key clients-ca.pem clients-ca.key client-ca.pem; do
+for f in unseal.key api-role-id api-secret-id hub-role-id hub-secret-id deep-scan-role-id deep-scan-secret-id ops-admin-role-id ops-admin-secret-id pg-password pgpass tls.pem tls.key own-ca.pem own-ca.key clients-ca.pem clients-ca.key client-ca.pem; do
   if [[ -f "$CLIENT/$f" && ! -f "$SERVER/$f" ]]; then mv "$CLIENT/$f" "$SERVER/$f"; fi
 done
 # Never left where the services mount, whatever wrote it there.
@@ -94,7 +101,7 @@ if [[ ! -f clients-ca.pem ]]; then
   openssl req -x509 -new -key clients-ca.key -sha256 -days 365 -subj "/O=kodus-runtime/CN=openbao clients dev CA" \
     -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -out clients-ca.pem
 fi
-for who in api hub; do
+for who in api hub deep-scan; do
   openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl pkcs8 -topk8 -nocrypt -out "$who-client.key"
   openssl req -new -key "$who-client.key" -subj "/O=kodus-runtime/OU=openbao-client/CN=kodus-runtime-$who" -out "$who-client.csr"
   printf '%s\n' "basicConstraints=critical,CA:FALSE
@@ -111,7 +118,7 @@ if [[ -f "$CERTS/ca.pem" ]]; then cat "$CERTS/ca.pem" >>client-ca.pem; fi
 # Generated once: storage encrypted under the key, and AppRole ids set at the
 # first start, must survive a rerun of this script.
 [[ -f unseal.key ]] || openssl rand -out unseal.key 32
-for f in api-role-id api-secret-id hub-role-id hub-secret-id ops-admin-role-id ops-admin-secret-id pg-password; do
+for f in api-role-id api-secret-id hub-role-id hub-secret-id deep-scan-role-id deep-scan-secret-id ops-admin-role-id ops-admin-secret-id pg-password; do
   # No trailing newline: OpenBao's self-init reads the file as is.
   [[ -f $f ]] || openssl rand -hex 24 | tr -d '\n' >"$f"
 done
@@ -121,6 +128,18 @@ chmod 600 ./*
 
 # What the API (API_RUNTIME_OPENBAO_*) and the hub (RUNTIME_OPENBAO_*) read, and nothing else.
 for f in ca.pem api-role-id api-secret-id hub-role-id hub-secret-id api-client.pem api-client.key hub-client.pem hub-client.key; do cp "$f" "$CLIENT/$f"; done
+# Deep Scan's AppRole goes to its own directory, which the worker mounts alone.
+for f in ca.pem deep-scan-role-id deep-scan-secret-id deep-scan-client.pem deep-scan-client.key; do cp "$f" "$DEEP_SCAN/$f"; done
+cat >"$DEEP_SCAN/deep-scan.env" <<ENV
+API_DEEP_SCAN_OPENBAO_ADDR=https://runtime-openbao:8200
+API_DEEP_SCAN_OPENBAO_TRANSIT_MOUNT=deep-scan-transit
+API_DEEP_SCAN_OPENBAO_CA_FILE=/certs/openbao-deep-scan/ca.pem
+API_DEEP_SCAN_OPENBAO_ROLE_ID_FILE=/certs/openbao-deep-scan/deep-scan-role-id
+API_DEEP_SCAN_OPENBAO_SECRET_ID_FILE=/certs/openbao-deep-scan/deep-scan-secret-id
+API_DEEP_SCAN_OPENBAO_CLIENT_CERT_FILE=/certs/openbao-deep-scan/deep-scan-client.pem
+API_DEEP_SCAN_OPENBAO_CLIENT_KEY_FILE=/certs/openbao-deep-scan/deep-scan-client.key
+ENV
+chmod 600 "$DEEP_SCAN"/*
 cd "$CLIENT"
 cat >api.env <<ENV
 API_RUNTIME_OPENBAO_ADDR=https://runtime-openbao:8200

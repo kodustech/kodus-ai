@@ -43,17 +43,35 @@ export function googleStorageTemplate(
                     permissions: ['storage.buckets.get'],
                 },
             },
-            google_storage_bucket_iam_member: {
-                kodus: {
-                    for_each: ref('toset(' + JSON.stringify(buckets) + ')'),
-                    bucket: ref('each.value'),
-                    role: ref(roleResource + '.id'),
-                    member: principal,
-                    depends_on: [
-                        'google_iam_workload_identity_pool_provider.kodus',
-                    ],
-                },
-            },
+            // No bucket listed: the project's buckets (reads check the project number).
+            ...(buckets.length
+                ? {
+                      google_storage_bucket_iam_member: {
+                          kodus: {
+                              for_each: ref(
+                                  'toset(' + JSON.stringify(buckets) + ')',
+                              ),
+                              bucket: ref('each.value'),
+                              role: ref(roleResource + '.id'),
+                              member: principal,
+                              depends_on: [
+                                  'google_iam_workload_identity_pool_provider.kodus',
+                              ],
+                          },
+                      },
+                  }
+                : {
+                      google_project_iam_member: {
+                          kodus: {
+                              project,
+                              role: ref(roleResource + '.id'),
+                              member: principal,
+                              depends_on: [
+                                  'google_iam_workload_identity_pool_provider.kodus',
+                              ],
+                          },
+                      },
+                  }),
         },
     };
 }

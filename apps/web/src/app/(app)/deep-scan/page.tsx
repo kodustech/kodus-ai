@@ -20,6 +20,7 @@ import { IssueDetailsRightSheet } from "../issues/_components/issue-details-righ
 import { RunSecurityScanButton } from "../issues/_components/security-scan/run-security-scan-dialog";
 import { useRefreshIssuesAsScansProgress } from "../issues/_components/security-scan/use-refresh-issues-as-scans-progress";
 import { ApplicationResults } from "./_components/application-context";
+import { CloudAccounts } from "./_components/cloud-accounts";
 import {
     FindingsList,
     selectShownFindings,
@@ -57,7 +58,16 @@ export default function DeepScanPage() {
     );
     useRefreshIssuesAsScansProgress(allScans, isFetched);
 
-    const [view, setView] = useState<Analysis | "overview">("overview");
+    const [viewParam, setViewParam] = useQueryState("view", {
+        defaultValue: "overview",
+        clearOnDefault: true,
+    });
+    const view: Analysis | "overview" = (
+        ["overview", ...Object.keys(analysisNames)] as string[]
+    ).includes(viewParam)
+        ? (viewParam as Analysis | "overview")
+        : "overview";
+    const setView = (value: Analysis | "overview") => void setViewParam(value);
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
@@ -233,11 +243,13 @@ export default function DeepScanPage() {
                                 />
                             </>
                         )}
+                        {view === "cloud" && <CloudAccounts />}
                         {view !== "code" && (
                             <ApplicationResults
                                 key={view}
                                 scans={scans}
                                 view={view}
+                                hideEmpty={view === "cloud"}
                             />
                         )}
                     </TabsContent>

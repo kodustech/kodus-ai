@@ -13,24 +13,30 @@ import {
 import {
     cloudRequest,
     providers,
+    type Connection,
     type Provider,
 } from "@services/security-scans/cloud";
+import { useQuery } from "@tanstack/react-query";
 import {
     ArrowRight,
     Check,
     ChevronRight,
     CircleAlert,
     CircleCheck,
-    Copy,
     X,
 } from "lucide-react";
+import { apiErrorMessage } from "src/core/utils/api-error";
 
-import {
-    RepositoryCombobox,
-    type RepositoryOption as Repo,
-} from "../../../deep-scan/_components/repository-combobox";
+import { AccountCheckPanel } from "./cloud-account-check";
 import { CloudAuthorization, type Setup } from "./cloud-authorization";
+import {
+    awsRegions,
+    FieldHelp,
+    fieldHelp,
+    invalidBuckets,
+} from "./cloud-field-help";
 import { CloudMark } from "./cloud-mark";
+import { IacFields, ModuleFields, sourceConfig } from "./cloud-source-fields";
 
 const fields = {
     aws: { region: "Region", accountId: "AWS account ID" },
@@ -45,6 +51,42 @@ const fields = {
         resourceGroup: "Resource group",
     },
 };
+const uuid = "[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}";
+/** Browser-side checks that match the API, with the message shown when one fails. */
+const formats: Record<string, { pattern: string; title: string }> = {
+    name: {
+        pattern: "[a-zA-Z0-9][a-zA-Z0-9 _\\-]{0,47}",
+        title: "Letters, digits, spaces, _ and -, up to 48 characters.",
+    },
+    accountId: { pattern: "\\d{12}", title: "12 digits." },
+    projectNumber: { pattern: "\\d{1,20}", title: "Digits only." },
+    projectId: {
+        pattern: "[a-z][a-z0-9\\-]{4,28}[a-z0-9]",
+        title: "6 to 30 lowercase letters, digits and -.",
+    },
+    tenantId: { pattern: uuid, title: "A GUID." },
+    subscriptionId: { pattern: uuid, title: "A GUID." },
+    resourceGroup: {
+        pattern: "[\\w\\-][\\w.\\-]{0,89}",
+        title: "Letters, digits, ., _ and -.",
+    },
+};
+/** Why the list is optional, in each provider's terms. */
+type TestResult = {
+    verified: boolean;
+    observed: number;
+    total: number;
+    modules?: Partial<Record<"posture" | "threats" | "cost", boolean>>;
+    /** Requested modules the cloud has not granted yet. */
+    waiting?: string[];
+};
+const label = (modules: string[]) =>
+    modules.map((m) => m[0].toUpperCase() + m.slice(1)).join(", ");
+const scopeHint = {
+    aws: "Leave empty and Kodus lists the account's buckets and reads their settings, never objects. List names to restrict the role to exactly those buckets, with no listing.",
+    gcp: "Leave empty and Deep Scan reads the buckets this repository declares in Terraform: the role may read bucket settings across the project, never objects. List names to grant the role on exactly those buckets.",
+    azure: "Leave empty and Deep Scan reads the storage accounts this repository declares in Terraform: the role may read blob service settings across the resource group, never data. List names to assign the role on exactly those accounts.",
+};
 const storage = {
     aws: "S3 buckets",
     gcp: "Cloud Storage buckets",
@@ -52,34 +94,59 @@ const storage = {
 };
 export type Panel = {
     provider: Provider;
-    connection?: { id: string; name: string; verified?: boolean };
+    connection?: Pick<
+        Connection,
+        "id" | "name" | "verified" | "modules" | "iac" | "waiting"
+    >;
 };
 export function SetupSheet({
     provider,
     connection,
     teamId,
-    repo,
-    options,
     close,
     refresh,
 }: Panel & {
     teamId: string;
-    repo?: Repo;
-    options: Repo[];
     close: () => void;
-    refresh: (id: string) => Promise<void>;
+    refresh: () => Promise<void>;
 }) {
-    const [repositoryId, pick] = useState(repo?.id ?? "");
-    const [setup, setSetup] = useState<Setup>();
+    // A change still waiting when the panel opens: show the stack update at once.
+    const [openedWaiting] = useState(
+        () =>
+            connection?.verified === true &&
+            (connection.waiting?.length ?? 0) > 0,
+    );
+    const waitingSetup = useQuery({
+        queryKey: ["cloud-setup", teamId, connection?.id],
+        queryFn: () =>
+            cloudRequest<Setup>(teamId, {
+                operation: "setup",
+                id: connection?.id,
+            }),
+        enabled: openedWaiting,
+        staleTime: Infinity,
+    });
+    /** null: cleared on purpose; undefined: nothing chosen yet. */
+    const [chosenSetup, setSetup] = useState<Setup | null>();
+    const setup =
+        chosenSetup === undefined
+            ? openedWaiting
+                ? waitingSetup.data
+                : undefined
+            : (chosenSetup ?? undefined);
     const [busy, setBusy] = useState(false);
     const [confirm, setConfirm] = useState(false);
     const [error, setError] = useState("");
-    const [copied, setCopied] = useState(false);
-    const [test, setTest] = useState<{ observed: number; total: number }>();
+    const [test, setTest] = useState<TestResult>();
     const id = setup?.id ?? connection?.id;
     const [clientId, setClientId] = useState("");
     const [activated, setActivated] = useState(connection?.verified === true);
     const [launch, setLaunch] = useState(false);
+    const [editing, setEditing] = useState(false);
+    const [notice, setNotice] = useState("");
+    /** Modules saved on this connected account that the cloud has not granted yet. */
+    const [waiting, setWaiting] = useState<string[]>(connection?.waiting ?? []);
+    const connected = connection?.verified === true;
     const pending = useRef(false);
     const isClientId = (clientId: string) =>
         /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(clientId);
@@ -88,7 +155,6 @@ export function SetupSheet({
         provider === "azure" &&
         !activated &&
         (!!setup?.provider || connection?.verified === false);
-    const value = setup?.externalId ?? "/var/run/kodus/cloud/" + id + ".jwt";
     async function perform(fn: () => Promise<void>) {
         if (pending.current) return;
         pending.current = true;
@@ -96,9 +162,10 @@ export function SetupSheet({
         setError("");
         try {
             await fn();
-        } catch {
+        } catch (err) {
             setError(
-                "Request failed. Check the provider settings and your repository permissions.",
+                apiErrorMessage(err) ??
+                    "Request failed. Check the provider settings and your repository permissions.",
             );
         } finally {
             pending.current = false;
@@ -106,37 +173,43 @@ export function SetupSheet({
         }
     }
     const dismiss = () => {
-        if (id && !repo) refresh(repositoryId);
+        if (id) refresh();
         close();
     };
     const verify = (candidate = clientId) =>
         perform(async () => {
             if (!id) return;
             setTest(undefined);
-            const result = await cloudRequest<{
-                observed: number;
-                total: number;
-            }>(teamId, repositoryId, {
+            const result = await cloudRequest<TestResult>(teamId, {
                 operation: "test",
                 id,
                 ...(needsId ? { clientId: candidate } : {}),
             });
             setTest(result);
-            if (result.total > 0 && result.observed === result.total) {
+            if (result.waiting) {
+                setWaiting(result.waiting);
+                if (!result.waiting.length) {
+                    setNotice("Granted. Every module you chose is active now.");
+                    setSetup(null);
+                    await refresh();
+                }
+            }
+            if (result.verified) {
                 setActivated(true);
-                if (repo) await refresh(repositoryId);
+                await refresh();
             }
         });
     const verifyOnReturn = useEffectEvent(() => verify());
+    const awaitingCloud = !activated || waiting.length > 0;
     useEffect(() => {
-        if (!launch || needsId || activated) return;
+        if (!launch || needsId || !awaitingCloud) return;
         function returned() {
             setLaunch(false);
             verifyOnReturn();
         }
         window.addEventListener("focus", returned, { once: true });
         return () => window.removeEventListener("focus", returned);
-    }, [launch, needsId, activated]);
+    }, [launch, needsId, awaitingCloud]);
 
     return (
         <Sheet
@@ -144,7 +217,8 @@ export function SetupSheet({
             onOpenChange={(open) => {
                 if (!open && !busy) dismiss();
             }}>
-            <SheetContent className="w-full gap-0 py-0 sm:max-w-[460px]">
+            <SheetContent
+                className={`w-full gap-0 py-0 ${connected ? "sm:max-w-[560px]" : "sm:max-w-[460px]"}`}>
                 <header className="flex items-center gap-3 border-b p-5">
                     <CloudMark provider={provider} />
                     <div className="min-w-0 flex-1">
@@ -155,8 +229,7 @@ export function SetupSheet({
                                     : "Connect " + providers[provider])}
                         </SheetTitle>
                         <SheetDescription className="mt-1 break-all">
-                            {options.find((o) => o.id === repositoryId)
-                                ?.fullName ?? storage[provider]}
+                            {storage[provider]}
                         </SheetDescription>
                     </div>
                     <SheetClose
@@ -202,92 +275,209 @@ export function SetupSheet({
                             id="cloud-setup"
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                if (!repositoryId || busy) return;
+                                if (busy) return;
                                 const form = new FormData(event.currentTarget);
+                                const {
+                                    threats: _threats,
+                                    cost: _cost,
+                                    iacKind: _iacKind,
+                                    iacRepositories: _iacRepositories,
+                                    iacPath: _iacPath,
+                                    ...fields
+                                } = Object.fromEntries(form);
                                 const config = {
-                                    ...Object.fromEntries(form),
+                                    ...fields,
+                                    ...sourceConfig(form),
                                     provider,
                                     buckets: String(form.get("buckets"))
                                         .split(",")
-                                        .map((s) => s.trim()),
+                                        .map((s) => s.trim())
+                                        .filter(Boolean),
                                 };
+                                const bad = invalidBuckets(
+                                    provider,
+                                    config.buckets,
+                                );
+                                if (bad) {
+                                    setError(bad);
+                                    return;
+                                }
                                 perform(async () => {
                                     const result = await cloudRequest<Setup>(
                                         teamId,
-                                        repositoryId,
                                         { operation: "prepare", config },
                                     );
                                     setSetup(result);
-                                    if (repo) await refresh(repositoryId);
+                                    await refresh();
                                 });
                             }}>
                             <fieldset
                                 disabled={busy}
                                 className="flex flex-col gap-4">
-                                {!repo && (
-                                    <RepositoryCombobox
-                                        options={options}
-                                        value={repositoryId}
-                                        onChange={pick}
-                                        placeholder="Choose repository"
-                                        className="w-full"
-                                    />
-                                )}
                                 {Object.entries({
                                     name: "Environment name",
                                     ...fields[provider],
-                                    buckets: storage[provider],
                                 }).map(([key, label]) => (
-                                    <label
-                                        key={key}
-                                        className="flex flex-col gap-2 font-medium">
-                                        {label}
-                                        <Input
-                                            size="md"
-                                            name={key}
-                                            required
-                                            maxLength={
-                                                key === "name" ? 48 : 1500
-                                            }
-                                            placeholder={
-                                                key === "projectId"
-                                                    ? "my-project"
-                                                    : key === "name"
-                                                      ? "Production"
-                                                      : key === "region"
-                                                        ? "us-east-1"
-                                                        : key === "accountId"
-                                                          ? "123456789012"
-                                                          : key === "buckets"
-                                                            ? provider ===
-                                                              "azure"
-                                                                ? "appassets, appbackups"
-                                                                : "app-assets, app-backups"
+                                    <div key={key} className="space-y-2">
+                                        <label className="flex flex-col gap-2 font-medium">
+                                            {label}
+                                            {provider === "aws" &&
+                                            key === "region" ? (
+                                                <select
+                                                    name="region"
+                                                    required
+                                                    defaultValue="us-east-1"
+                                                    aria-describedby="help-region"
+                                                    className="border-card-lv3 bg-card-lv2 text-text-primary focus-visible:ring-primary h-10 w-full rounded-xl border px-5 text-sm font-normal focus:outline-none focus-visible:ring-2">
+                                                    {awsRegions.map((r) => (
+                                                        <option
+                                                            key={r}
+                                                            value={r}>
+                                                            {r}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                            ) : (
+                                                <Input
+                                                    size="md"
+                                                    name={key}
+                                                    required
+                                                    aria-describedby={
+                                                        "help-" + key
+                                                    }
+                                                    inputMode={
+                                                        key === "accountId" ||
+                                                        key === "projectNumber"
+                                                            ? "numeric"
                                                             : undefined
-                                            }
+                                                    }
+                                                    pattern={
+                                                        formats[key]?.pattern
+                                                    }
+                                                    title={formats[key]?.title}
+                                                    maxLength={
+                                                        key === "name"
+                                                            ? 48
+                                                            : 1500
+                                                    }
+                                                    placeholder={
+                                                        key === "projectId"
+                                                            ? "my-project"
+                                                            : key === "name"
+                                                              ? "Production"
+                                                              : key ===
+                                                                  "accountId"
+                                                                ? "123456789012"
+                                                                : undefined
+                                                    }
+                                                />
+                                            )}
+                                        </label>
+                                        <FieldHelp
+                                            id={"help-" + key}
+                                            help={fieldHelp[provider][key]}
                                         />
-                                        {key === "buckets" && (
-                                            <span className="text-text-secondary text-xs font-normal">
-                                                Up to 20 names, separated by
-                                                commas.
-                                            </span>
-                                        )}
-                                    </label>
+                                    </div>
                                 ))}
+                                <ModuleFields provider={provider} />
+                                <IacFields teamId={teamId} />
+                                <details className="group rounded-lg border px-4 py-3">
+                                    <summary className="cursor-pointer font-medium">
+                                        Limit to specific {storage[provider]}{" "}
+                                        <span className="text-text-secondary font-normal">
+                                            (optional)
+                                        </span>
+                                    </summary>
+                                    <div className="mt-3 space-y-2">
+                                        <p className="text-text-secondary text-xs leading-5">
+                                            {scopeHint[provider]}
+                                        </p>
+                                        <label className="flex flex-col gap-2 font-medium">
+                                            {storage[provider]}
+                                            <Input
+                                                size="md"
+                                                name="buckets"
+                                                aria-describedby="help-buckets"
+                                                maxLength={1500}
+                                                placeholder={
+                                                    provider === "azure"
+                                                        ? "appassets, appbackups"
+                                                        : "app-assets, app-backups"
+                                                }
+                                            />
+                                        </label>
+                                        <p className="text-text-secondary text-xs">
+                                            Up to 20 names, separated by commas.
+                                        </p>
+                                        <FieldHelp
+                                            id="help-buckets"
+                                            help={fieldHelp[provider].buckets}
+                                        />
+                                    </div>
+                                </details>
                             </fieldset>
-                            <p className="text-text-secondary mt-5 text-xs leading-5">
-                                Next, authorize access in the provider console.
-                                No access keys are required. Your AI model
-                                receives sample resource names and versioning
-                                states.
-                            </p>
+                            <div className="text-text-secondary mt-5 space-y-1 text-xs leading-5">
+                                <p>
+                                    Next, you deploy a small template in your
+                                    cloud account. It creates one identity that
+                                    can only read whether versioning is on.
+                                    Kodus never reads your files and stores no
+                                    access keys.
+                                </p>
+                                <p>
+                                    Your AI model receives sample resource names
+                                    and versioning states.
+                                </p>
+                            </div>
                         </form>
                     ) : (
                         <>
-                            {setup?.consoleUrl ? (
+                            {connected && waiting.length > 0 && (
+                                <div
+                                    role="status"
+                                    className="border-warning/40 space-y-2 rounded-lg border p-3">
+                                    <p className="font-medium">
+                                        {label(waiting)}: waiting for AWS
+                                    </p>
+                                    <p className="text-text-secondary text-xs leading-5">
+                                        Saved, but Kodus reads nothing new until
+                                        the stack grants it. Update the stack
+                                        with the template below; Kodus tests
+                                        again when you come back, and turns the
+                                        modules on once AWS allows them. Until
+                                        then, the connection keeps working as
+                                        before.
+                                    </p>
+                                    <button
+                                        type="button"
+                                        className="text-text-secondary text-xs underline"
+                                        disabled={busy}
+                                        onClick={() =>
+                                            perform(async () => {
+                                                await cloudRequest(teamId, {
+                                                    operation: "update",
+                                                    id,
+                                                    config: { discard: true },
+                                                });
+                                                setWaiting([]);
+                                                setSetup(null);
+                                                setTest(undefined);
+                                                setNotice(
+                                                    "Change discarded. Nothing changed in AWS or Kodus.",
+                                                );
+                                                await refresh();
+                                            })
+                                        }>
+                                        Discard this change
+                                    </button>
+                                </div>
+                            )}
+                            {setup?.consoleUrl &&
+                            (!connected || setup.change?.deploy) ? (
                                 <CloudAuthorization
                                     setup={setup}
                                     verified={activated}
+                                    deployed={connection?.verified === true}
                                     clientId={clientId}
                                     onClientId={(value) => {
                                         if (busy) return;
@@ -298,46 +488,7 @@ export function SetupSheet({
                                     }}
                                     onOpen={() => setLaunch(true)}
                                 />
-                            ) : setup ? (
-                                <section className="space-y-3">
-                                    <h3 className="font-medium">
-                                        {setup.externalId
-                                            ? "Update your IAM trust policy"
-                                            : "Configure workload identity"}
-                                    </h3>
-                                    <p className="text-text-secondary leading-6">
-                                        {setup.externalId
-                                            ? "Require this external ID when Kodus assumes the role. Then test read access to the selected buckets."
-                                            : "Ask your administrator to mount a rotating OIDC token at this path on the API and worker."}
-                                    </p>
-                                    <div className="bg-card-lv2 flex items-center gap-2 rounded-lg p-3">
-                                        <code className="flex-1 font-mono text-xs break-all">
-                                            {value}
-                                        </code>
-                                        <button
-                                            aria-label="Copy setup value"
-                                            className="p-2"
-                                            onClick={async () => {
-                                                try {
-                                                    await navigator.clipboard.writeText(
-                                                        value,
-                                                    );
-                                                    setCopied(true);
-                                                } catch {
-                                                    setError(
-                                                        "Select and copy the value manually.",
-                                                    );
-                                                }
-                                            }}>
-                                            {copied ? (
-                                                <Check size={16} />
-                                            ) : (
-                                                <Copy size={16} />
-                                            )}
-                                        </button>
-                                    </div>
-                                </section>
-                            ) : (
+                            ) : connected ? null : (
                                 <Button
                                     variant="helper"
                                     disabled={busy}
@@ -347,7 +498,6 @@ export function SetupSheet({
                                             setSetup(
                                                 await cloudRequest<Setup>(
                                                     teamId,
-                                                    repositoryId,
                                                     { operation: "setup", id },
                                                 ),
                                             ),
@@ -360,19 +510,176 @@ export function SetupSheet({
                                 <p
                                     role="status"
                                     className="flex items-center gap-2 rounded-lg border p-3">
-                                    {test.observed === test.total ? (
-                                        <CircleCheck className="text-success size-4" />
+                                    {test.verified ? (
+                                        <CircleCheck className="text-success size-4 shrink-0" />
                                     ) : (
-                                        <CircleAlert className="text-warning size-4" />
+                                        <CircleAlert className="text-warning size-4 shrink-0" />
                                     )}
-                                    {test.observed === test.total
-                                        ? "Access verified."
-                                        : test.observed
-                                          ? "Partial access."
-                                          : "Could not verify access."}{" "}
-                                    Read {test.observed} of {test.total}{" "}
-                                    resources.
+                                    <span>
+                                        {test.verified
+                                            ? "Access verified."
+                                            : test.observed
+                                              ? "Partial access."
+                                              : "Could not verify access."}{" "}
+                                        {test.total
+                                            ? `Read ${test.observed} of ${test.total} resources.`
+                                            : test.verified
+                                              ? "Scans read every bucket in the account."
+                                              : "The provider did not accept Kodus's identity yet. Check the deployment finished, then test again."}
+                                    </span>
                                 </p>
+                            )}
+                            {test?.modules && (
+                                <ul
+                                    aria-label="Modules"
+                                    className="space-y-1 rounded-lg border p-3">
+                                    {(
+                                        Object.entries(test.modules) as [
+                                            string,
+                                            boolean,
+                                        ][]
+                                    ).map(([module, active]) => (
+                                        <li
+                                            key={module}
+                                            className="flex items-center gap-2 capitalize">
+                                            {active ? (
+                                                <CircleCheck className="text-success size-4" />
+                                            ) : (
+                                                <CircleAlert className="text-warning size-4" />
+                                            )}
+                                            {module}
+                                            <span className="text-text-secondary text-xs normal-case">
+                                                {active
+                                                    ? "active"
+                                                    : "not granted yet: check the stack shows UPDATE_COMPLETE, then test again"}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                            {connected &&
+                                connection &&
+                                !editing &&
+                                !waiting.length && (
+                                    <div className="border-t pt-5">
+                                        <AccountCheckPanel
+                                            variant="summary"
+                                            teamId={teamId}
+                                            connection={connection}
+                                        />
+                                    </div>
+                                )}
+                            {connection && (
+                                <section className="space-y-3 border-t pt-5">
+                                    {editing ? (
+                                        <form
+                                            id="cloud-edit"
+                                            className="space-y-4"
+                                            onSubmit={(event) => {
+                                                event.preventDefault();
+                                                const config = sourceConfig(
+                                                    new FormData(
+                                                        event.currentTarget,
+                                                    ),
+                                                );
+                                                perform(async () => {
+                                                    const result =
+                                                        await cloudRequest<Setup>(
+                                                            teamId,
+                                                            {
+                                                                operation:
+                                                                    "update",
+                                                                id,
+                                                                config,
+                                                            },
+                                                        );
+                                                    const change =
+                                                        result.change;
+                                                    setSetup(
+                                                        change?.deploy
+                                                            ? result
+                                                            : null,
+                                                    );
+                                                    setWaiting(
+                                                        connected
+                                                            ? (change?.waiting ??
+                                                                  [])
+                                                            : [],
+                                                    );
+                                                    setNotice(
+                                                        !change?.deploy
+                                                            ? "Saved. The grants did not change, so there is nothing to deploy."
+                                                            : !connected
+                                                              ? "Saved. Deploy the updated template below."
+                                                              : change.waiting
+                                                                      .length
+                                                                ? ""
+                                                                : "Saved. Kodus stopped reading " +
+                                                                  label(
+                                                                      change.removed,
+                                                                  ) +
+                                                                  ". Update the stack below to remove the grant from the role too.",
+                                                    );
+                                                    setTest(undefined);
+                                                    setEditing(false);
+                                                    await refresh();
+                                                });
+                                            }}>
+                                            <fieldset
+                                                disabled={busy}
+                                                className="flex flex-col gap-4">
+                                                <ModuleFields
+                                                    provider={provider}
+                                                    initial={[
+                                                        ...(connection.modules ??
+                                                            []),
+                                                        ...(waiting as NonNullable<
+                                                            typeof connection.modules
+                                                        >),
+                                                    ]}
+                                                />
+                                                <IacFields
+                                                    teamId={teamId}
+                                                    initial={connection.iac}
+                                                />
+                                            </fieldset>
+                                            <div className="flex gap-4">
+                                                <button
+                                                    type="button"
+                                                    disabled={busy}
+                                                    onClick={() =>
+                                                        setEditing(false)
+                                                    }>
+                                                    Cancel
+                                                </button>
+                                                <Button
+                                                    type="submit"
+                                                    variant="helper"
+                                                    size="sm"
+                                                    loading={busy}>
+                                                    Save changes
+                                                </Button>
+                                            </div>
+                                        </form>
+                                    ) : (
+                                        <button
+                                            className="text-primary-light font-medium"
+                                            disabled={busy}
+                                            onClick={() => {
+                                                setNotice("");
+                                                setEditing(true);
+                                            }}>
+                                            Change what Kodus reads
+                                        </button>
+                                    )}
+                                    {notice && (
+                                        <p
+                                            role="status"
+                                            className="text-text-secondary text-xs leading-5">
+                                            {notice}
+                                        </p>
+                                    )}
+                                </section>
                             )}
                             {connection && (
                                 <section className="space-y-3 border-t pt-5">
@@ -400,16 +707,13 @@ export function SetupSheet({
                                                         perform(async () => {
                                                             await cloudRequest(
                                                                 teamId,
-                                                                repositoryId,
                                                                 {
                                                                     operation:
                                                                         "disconnect",
                                                                     id,
                                                                 },
                                                             );
-                                                            await refresh(
-                                                                repositoryId,
-                                                            );
+                                                            await refresh();
                                                             close();
                                                         })
                                                     }>
@@ -457,7 +761,7 @@ export function SetupSheet({
                             type="submit"
                             variant="primary"
                             size="md"
-                            disabled={!repositoryId || busy}
+                            disabled={busy}
                             rightIcon={<ArrowRight />}>
                             Continue
                         </Button>

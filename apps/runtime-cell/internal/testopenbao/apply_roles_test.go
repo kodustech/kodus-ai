@@ -53,6 +53,7 @@ func TestApplyRolesMatchesInitialize(t *testing.T) {
 		"token-role-claim": "auth/token/roles/runtime-claim",
 		"role-api":         "auth/approle/role/kodus-runtime-api",
 		"role-hub":         "auth/approle/role/kodus-runtime-hub",
+		"role-deep-scan":   "auth/approle/role/kodus-deep-scan",
 	} {
 		var body string
 		for _, l := range strings.Split(string(script), "\n") {

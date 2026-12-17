@@ -241,6 +241,25 @@ export function inventory(
     return source;
 }
 
+/**
+ * The storage names a connection without a list reads: what the repository
+ * declares with literal, valid names, versioned declarations first, up to 20.
+ */
+export function declaredStorage(
+    sources: Source[],
+    kinds: readonly string[],
+    valid: RegExp,
+    limit = 20,
+) {
+    const versioned = new Set<string>();
+    const other = new Set<string>();
+    for (const source of sources)
+        for (const r of source.resources)
+            if (kinds.includes(r.kind) && valid.test(r.name))
+                (r.versioning ? versioned : other).add(r.name);
+    return [...new Set([...versioned, ...other])].slice(0, limit);
+}
+
 export function compareBuckets(
     sources: Source[],
     observations: Map<string, string>,

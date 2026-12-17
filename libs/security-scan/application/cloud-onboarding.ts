@@ -1,6 +1,10 @@
 import { googleStorageTemplate, googleZip } from './google-storage-template';
 import { z } from 'zod';
-import { cloudConfig, type CloudConfig } from '../domain/cloud-connection';
+import {
+    cloudConfig,
+    modulesOf,
+    type CloudConfig,
+} from '../domain/cloud-connection';
 import { audience } from './cloud-identity';
 
 export function guidedConfig(input: unknown, id: string) {
@@ -56,6 +60,8 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
         return {
             id,
             provider: p.provider,
+            region: p.region,
+            account: p.roleArn.split(':')[4],
             consoleUrl:
                 'https://' +
                 p.region +
@@ -64,7 +70,9 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                 '#/stacks/create/template',
             template: {
                 AWSTemplateFormatVersion: '2010-09-09',
-                Description: 'Kodus Deep Scan storage versioning',
+                Description:
+                    'Kodus Deep Scan read-only access: ' +
+                    modulesOf(p).join(', '),
                 Resources: {
                     Provider: {
                         Type: 'AWS::IAM::OIDCProvider',
@@ -92,23 +100,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                                     },
                                 ],
                             },
-                            Policies: [
-                                {
-                                    PolicyName: 'Versioning',
-                                    PolicyDocument: {
-                                        Version: '2012-10-17',
-                                        Statement: [
-                                            {
-                                                Effect: 'Allow',
-                                                Action: 's3:GetBucketVersioning',
-                                                Resource: p.buckets.map(
-                                                    (b) => 'arn:aws:s3:::' + b,
-                                                ),
-                                            },
-                                        ],
-                                    },
-                                },
-                            ],
+                            Policies: awsPolicies(p),
                         },
                     },
                 },
@@ -193,12 +185,15 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                         assignableScopes: ['[resourceGroup().id]'],
                     },
                 },
-                ...p.buckets.map((b) => ({
+                ...(p.buckets.length ? p.buckets : ['']).map((b) => ({
                     type: 'Microsoft.Authorization/roleAssignments',
                     apiVersion: '2022-04-01',
                     name:
                         "[guid(resourceGroup().id,'" + name + "','" + b + "')]",
-                    scope: 'Microsoft.Storage/storageAccounts/' + b,
+                    // No account listed: the resource group the deployment targets.
+                    ...(b
+                        ? { scope: 'Microsoft.Storage/storageAccounts/' + b }
+                        : {}),
                     dependsOn: ['[' + identity + ']', roleId],
                     properties: {
                         principalType: 'ServicePrincipal',
@@ -216,4 +211,97 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
             },
         },
     };
+}
+
+type AwsConfig = Extract<CloudConfig, { provider: 'aws' }>;
+/** Storage settings a posture read needs: configuration only, never objects. */
+export const awsPostureActions = [
+    's3:GetBucketVersioning',
+    's3:GetBucketPublicAccessBlock',
+    's3:GetBucketPolicyStatus',
+    's3:GetEncryptionConfiguration',
+    's3:GetBucketLogging',
+];
+/** Never granted, and denied outright so a later broad grant cannot add them. */
+export const awsDeniedActions = [
+    's3:GetObject*',
+    's3:PutObject*',
+    's3:DeleteObject*',
+    's3:ListBucket',
+    's3:ListBucketVersions',
+    's3:ListMultipartUploadParts',
+    's3:PutBucket*',
+    's3:DeleteBucket*',
+];
+/**
+ * One inline policy per enabled module. Listed buckets keep the grant to
+ * exactly those resources, with no listing; without a list, posture lists the
+ * account's buckets and reads their settings.
+ */
+export function awsPolicies(p: AwsConfig) {
+    const modules = modulesOf(p);
+    const doc = (Statement: object[]) => ({
+        Version: '2012-10-17',
+        Statement,
+    });
+    const policies = [
+        {
+            PolicyName: 'Posture',
+            PolicyDocument: doc([
+                {
+                    Effect: 'Allow',
+                    Action: awsPostureActions,
+                    Resource: p.buckets.length
+                        ? p.buckets.map((b) => 'arn:aws:s3:::' + b)
+                        : 'arn:aws:s3:::*',
+                },
+                ...(p.buckets.length
+                    ? []
+                    : [
+                          {
+                              Effect: 'Allow',
+                              Action: [
+                                  's3:ListAllMyBuckets',
+                                  's3:GetAccountPublicAccessBlock',
+                              ],
+                              Resource: '*',
+                          },
+                      ]),
+            ]),
+        },
+        {
+            PolicyName: 'NoData',
+            PolicyDocument: doc([
+                { Effect: 'Deny', Action: awsDeniedActions, Resource: '*' },
+            ]),
+        },
+    ];
+    if (modules.includes('threats'))
+        policies.push({
+            PolicyName: 'Threats',
+            PolicyDocument: doc([
+                {
+                    Effect: 'Allow',
+                    Action: [
+                        'securityhub:GetFindings',
+                        'guardduty:ListDetectors',
+                        'guardduty:ListFindings',
+                        'guardduty:GetFindings',
+                    ],
+                    Resource: '*',
+                },
+            ]),
+        });
+    if (modules.includes('cost'))
+        policies.push({
+            PolicyName: 'Cost',
+            PolicyDocument: doc([
+                {
+                    Effect: 'Allow',
+                    Action: ['ce:GetAnomalies', 'ce:GetCostAndUsage'],
+                    Resource: '*',
+                },
+            ]),
+        });
+    return policies;
 }

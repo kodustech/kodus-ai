@@ -5,7 +5,9 @@
 #   policies kodus-runtime-claim-org and kodus-runtime-claim-environment (from
 #   docker/openbao/policies), the token role runtime-claim (those two policies
 #   alone, its old allowed_policies_glob emptied), the API's and the hub's
-#   AppRole parameters and, with <ids-dir>, their role ids and secret ids. It
+#   AppRole parameters and, with <ids-dir>, their role ids and secret ids; and
+#   Deep Scan's transit mount deep-scan-transit, policy and AppRole
+#   kodus-deep-scan (its ids too, with <ids-dir>). It
 #   also removes what stores from before the static claim policies hold: the
 #   per-org (runtime-org-*) and per-binding (runtime-binding-*) policies the hub
 #   wrote, and the shared injector AppRole and policy (they read every org's
@@ -27,7 +29,8 @@
 # Kept in step with initialize.hcl by TestApplyRolesMatchesInitialize
 #   (apps/runtime-cell/internal/testopenbao).
 # Usage: BAO_OPS_ADMIN_DIR=<dir> scripts/runtime/openbao-apply-roles.sh <https://addr:8200> <ca.pem> [ids-dir] [policies-dir]
-#   ids-dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id (as
+#   ids-dir holds api-role-id, api-secret-id, hub-role-id, hub-secret-id,
+#   deep-scan-role-id, deep-scan-secret-id (as
 #   the installer, or scripts/runtime/dev-openbao.sh, writes them).
 set -euo pipefail
 ADDR="${1:?OpenBao address (https://host:8200)}"
@@ -43,8 +46,9 @@ ok() { [[ "$1" == 200 || "$1" == 204 ]] || { echo "failed: $2 answered $1" >&2; 
 enabled() { [[ "$1" == 200 || "$1" == 204 || "$1" == 400 ]] || { echo "failed: $2 answered $1" >&2; exit 1; }; }
 
 enabled "$(bao_call POST sys/mounts/runtime-kv '{"type":"kv","description":"Kody Runtime org secrets","options":{"version":"2"}}')" "kv mount"
+enabled "$(bao_call POST sys/mounts/deep-scan-transit '{"type":"transit","description":"Deep Scan cloud connection signing keys"}')" "transit mount"
 enabled "$(bao_call POST sys/auth/approle '{"type":"approle"}')" "approle auth"
-for p in kodus-runtime-api kodus-runtime-hub kodus-runtime-claim-org kodus-runtime-claim-environment; do
+for p in kodus-runtime-api kodus-runtime-hub kodus-runtime-claim-org kodus-runtime-claim-environment kodus-deep-scan; do
   ok "$(bao_call PUT "sys/policies/acl/$p" "{\"policy\": $(json_string <"$POLICIES/$p.hcl")}")" "policy $p"
 done
 # A token role update keeps the fields it is not given: the per-org model's
@@ -54,10 +58,16 @@ ok "$(bao_call POST auth/token/roles/runtime-claim '{"allowed_policies_glob":[]}
 ok "$(bao_call POST auth/token/roles/runtime-claim '{"orphan":true,"renewable":false,"allowed_policies":["kodus-runtime-claim-org","kodus-runtime-claim-environment"],"allowed_entity_aliases":["runtime-claim-*"],"token_no_default_policy":true,"token_type":"service","token_num_uses":0,"token_explicit_max_ttl":"6h"}')" "token role runtime-claim"
 ok "$(bao_call POST auth/approle/role/kodus-runtime-api '{"token_policies":["kodus-runtime-api"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"4h","secret_id_ttl":"0"}')" "role kodus-runtime-api"
 ok "$(bao_call POST auth/approle/role/kodus-runtime-hub '{"token_policies":["kodus-runtime-hub"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"4h","secret_id_ttl":"0"}')" "role kodus-runtime-hub"
+ok "$(bao_call POST auth/approle/role/kodus-deep-scan '{"token_policies":["kodus-deep-scan"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"4h","secret_id_ttl":"0"}')" "role kodus-deep-scan"
 
 if [[ -n "$IDS" ]]; then
-  for who in api hub; do
+  for who in api hub deep-scan; do
     role="kodus-runtime-$who"
+    if [[ "$who" == deep-scan ]]; then
+      role="kodus-deep-scan"
+      # A store from before Deep Scan's AppRole: its ids are generated with the installer's next run.
+      [[ -f "$IDS/$who-role-id" && -f "$IDS/$who-secret-id" ]] || { echo "skipped: $IDS has no $who ids" >&2; continue; }
+    fi
     role_id="$(tr -d '\n' <"$IDS/$who-role-id")"
     secret_id="$(tr -d '\n' <"$IDS/$who-secret-id")"
     ok "$(bao_call POST "auth/approle/role/$role/role-id" "{\"role_id\":\"$role_id\"}")" "$role role id"

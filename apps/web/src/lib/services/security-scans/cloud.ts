@@ -16,30 +16,96 @@ export type Connection = {
     provider: Provider;
     count: number;
     verified?: boolean;
+    /** The account, project or resource group it reads. */
+    target?: string;
+    /** When an unverified connection is removed. */
+    expiresAt?: string;
+    verifiedAt?: string;
+    /** Enabled modules, and what the last test proved of them. */
+    modules?: ("posture" | "threats" | "cost")[];
+    active?: Partial<Record<"posture" | "threats" | "cost", boolean>>;
+    /** Modules requested on a connected account, waiting for the cloud to grant them. */
+    waiting?: ("posture" | "threats" | "cost")[];
+    iac?:
+        | { kind: "none" }
+        | { kind: "terraform"; repositories: { id: string; path?: string }[] };
 };
+/** Connections belong to the team; a scan passes its repositoryId only to list them. */
 export async function cloudRequest<T>(
     teamId: string,
-    repositoryId: string,
     payload: Record<string, unknown>,
 ) {
     const res = await axiosAuthorized.post<{ data: T }>(
         securityScansPath() + "/cloud-connections",
-        { teamId, repositoryId, ...payload },
+        { teamId, ...payload },
     );
     return res.data;
 }
 export function useCloudConnections(
     teamId: string | undefined,
-    repositoryId: string | undefined,
+    repositoryId?: string,
 ) {
     const { organizationId } = useAuth();
     return useQuery({
         queryKey: ["cloud-connections", organizationId, teamId, repositoryId],
-        enabled: !!(organizationId && teamId && repositoryId),
+        enabled: !!(organizationId && teamId),
         retry: false,
         queryFn: () =>
-            cloudRequest<Connection[]>(teamId!, repositoryId!, {
+            cloudRequest<Connection[]>(teamId!, {
                 operation: "list",
+                ...(repositoryId ? { repositoryId } : {}),
             }),
     });
 }
+/** One account check (cloud-account.ts on the API). Threat titles are the provider's text: render as plain text. */
+export type AccountFinding = {
+    module: "posture" | "threats" | "cost";
+    severity: "critical" | "high" | "medium" | "low";
+    title: string;
+    resource: string;
+    source: string;
+    detail?: string;
+    observedAt?: string;
+    kind?:
+        | "threat"
+        | "exposure"
+        | "account"
+        | "vulnerability"
+        | "hygiene"
+        | "cost";
+    /** Provider text and links: render as plain text, open links in a new tab. */
+    fix?: { text?: string; url?: string; command?: string };
+    package?: string;
+    fixedIn?: string;
+    impact?: number;
+};
+export type AccountReport = {
+    checkedAt: string;
+    modules: Partial<
+        Record<"posture" | "threats" | "cost", "read" | "denied" | "off">
+    >;
+    findings: AccountFinding[];
+    posture?: { buckets: number; checked: number; truncated: boolean };
+    threats?: { source: "Security Hub" | "GuardDuty" | "none" };
+    cost?: {
+        start: string;
+        end: string;
+        unit: string;
+        total: number;
+        credits?: number;
+        billed?: number;
+        services: { name: string; amount: number }[];
+        anomalies: number;
+    };
+    costReadAt?: string;
+    signIn?: { error: string };
+};
+export type AccountCheck =
+    | { status: "none" }
+    | {
+          status: "running" | "done" | "failed";
+          startedAt: string;
+          finishedAt?: string;
+          report?: AccountReport;
+          ignored?: { key: string; reason: string; by?: string; at: string }[];
+      };

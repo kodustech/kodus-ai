@@ -223,9 +223,29 @@ export class SaveSecurityScanScheduleDto {
 
 export class CloudPluginDto {
     @IsString() teamId: string;
-    @IsString() repositoryId: string;
-    @IsIn(['list', 'test', 'disconnect', 'setup', 'prepare'])
-    operation: 'list' | 'test' | 'disconnect' | 'setup' | 'prepare';
+    /** Only when a scan lists the connections it can use; Plugins manages them per team. */
+    @IsOptional() @IsString() repositoryId?: string;
+    @IsIn([
+        'list',
+        'test',
+        'disconnect',
+        'setup',
+        'prepare',
+        'update',
+        'check',
+        'report',
+        'ignore',
+    ])
+    operation:
+        | 'list'
+        | 'test'
+        | 'disconnect'
+        | 'setup'
+        | 'prepare'
+        | 'update'
+        | 'check'
+        | 'report'
+        | 'ignore';
     @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
     @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
@@ -316,47 +336,82 @@ export class SecurityScansController {
         });
     }
 
+    /** Terraform repositories must be the team's own: each resolves through its integration. */
+    private async ensureTerraformSource(
+        scope: { organizationId: string; teamId: string },
+        config: unknown,
+    ) {
+        const iac = (config as { iac?: { repositories?: unknown } })?.iac;
+        if (!Array.isArray(iac?.repositories)) return;
+        for (const repository of iac.repositories.slice(0, 5)) {
+            const id = (repository as { id?: unknown })?.id;
+            if (typeof id !== 'string')
+                throw new BadRequestException(
+                    'Choose repositories for the Terraform source.',
+                );
+            await this.startSecurityScan.repositoryKeyOf(scope, id);
+        }
+    }
+
     @Post('cloud-connections')
     @UseGuards(PolicyGuard)
-    @CheckPolicies(canStartScan)
+    @CheckPolicies(canReadScans)
     async cloudPlugins(@Body() body: CloudPluginDto) {
         const scope = {
             organizationId: await this.organizationId(),
             teamId: body.teamId,
         };
-        await this.authorizationService.ensure({
-            user: this.request.user,
-            action: Action.Create,
-            resource: ResourceType.SecurityScan,
-            repoIds: [body.repositoryId],
-        });
-        if (body.operation !== 'list')
+        // A connection is the team's cloud account. Changing one manages plugin
+        // settings; listing is open to who manages them, or to who can start a
+        // scan on the repository that will use it.
+        if (body.repositoryId)
             await this.authorizationService.ensure({
                 user: this.request.user,
-                action: Action.Manage,
+                action: Action.Create,
+                resource: ResourceType.SecurityScan,
+                repoIds: [body.repositoryId],
+            });
+        if (body.operation !== 'list' || !body.repositoryId)
+            await this.authorizationService.ensure({
+                user: this.request.user,
+                action: body.operation === 'list' ? Action.Read : Action.Manage,
                 resource: ResourceType.PluginSettings,
             });
-        const repo = await this.startSecurityScan.repositoryKeyOf(
-            scope,
-            body.repositoryId,
-        );
-        if (body.operation === 'list')
-            return this.cloudConnections.list(scope, repo);
-        if (body.operation === 'prepare')
-            return this.cloudConnections.prepare(scope, repo, body.config);
+        if (body.repositoryId)
+            await this.startSecurityScan.repositoryKeyOf(
+                scope,
+                body.repositoryId,
+            );
+        if (body.operation === 'list') return this.cloudConnections.list(scope);
+        if (body.operation === 'prepare') {
+            await this.ensureTerraformSource(scope, body.config);
+            return this.cloudConnections.prepare(scope, body.config);
+        }
         if (!body.id)
             throw new BadRequestException('Choose a cloud connection.');
+        if (body.operation === 'update') {
+            if (body.config?.discard === true)
+                return this.cloudConnections.discard(scope, body.id);
+            await this.ensureTerraformSource(scope, body.config);
+            return this.cloudConnections.update(scope, body.id, body.config);
+        }
         if (body.operation === 'setup')
-            return this.cloudConnections.setup(scope, repo, body.id);
+            return this.cloudConnections.setup(scope, body.id);
         if (body.operation === 'test')
-            return this.cloudConnections.test(
-                scope,
-                repo,
-                body.id,
-                body.clientId,
-            );
+            return this.cloudConnections.test(scope, body.id, body.clientId);
         if (body.operation === 'disconnect')
-            return this.cloudConnections.disconnect(scope, repo, body.id);
+            return this.cloudConnections.disconnect(scope, body.id);
+        if (body.operation === 'check')
+            return this.cloudConnections.check(scope, body.id);
+        if (body.operation === 'report')
+            return this.cloudConnections.report(scope, body.id);
+        if (body.operation === 'ignore')
+            return this.cloudConnections.ignore(
+                scope,
+                body.id,
+                body.config,
+                this.request.user?.email,
+            );
         throw new BadRequestException();
     }
 

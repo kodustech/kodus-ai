@@ -52,6 +52,9 @@ jest.mock(
     "../issues/_components/security-scan/run-security-scan-dialog",
     () => ({ RunSecurityScanButton: () => null }),
 );
+jest.mock("./_components/cloud-accounts", () => ({
+    CloudAccounts: () => null,
+}));
 jest.mock("./_components/schedules-dialog", () => ({
     SchedulesButton: () => null,
 }));

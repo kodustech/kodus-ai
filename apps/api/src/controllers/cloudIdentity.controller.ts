@@ -21,7 +21,8 @@ export class CloudIdentityController {
     }
     @Get(':id/keys')
     async keys(@Param('id') id: string, @Res() response: Response) {
-        const { jwk } = await this.connections.publicIdentity(id);
-        response.json({ keys: [jwk] });
+        // Every key version still allowed to verify, read from OpenBao.
+        const { keys } = await this.connections.publicIdentity(id);
+        response.json({ keys });
     }
 }

@@ -626,9 +626,12 @@ type ReportView = "overview" | Exclude<Analysis, "code">;
 export function ApplicationResults({
     scans,
     view = "overview",
+    hideEmpty = false,
 }: {
     scans: SecurityScan[];
     view?: ReportView;
+    /** Render nothing, not the empty state, when there are no reports. */
+    hideEmpty?: boolean;
 }) {
     const reports = scans.filter(
         (s) =>
@@ -639,7 +642,7 @@ export function ApplicationResults({
             ["completed", "stopped_by_budget", "failed"].includes(s.status),
     );
     if (!reports.length)
-        return view === "overview" ? null : (
+        return view === "overview" || hideEmpty ? null : (
             <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-sm">
                 <FileSearch className="size-6" aria-hidden />
                 No {analysisNames[view]} reports yet.

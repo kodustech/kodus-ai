@@ -1,20 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { Button, buttonVariants } from "@components/ui/button";
-import { Link } from "@components/ui/link";
-import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
+import { Badge } from "@components/ui/badge";
+import { Button } from "@components/ui/button";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
     providers,
     useCloudConnections,
+    type Connection,
     type Provider,
 } from "@services/security-scans/cloud";
-import { ArrowRight, ChevronRight, FolderGit2, Plus } from "lucide-react";
+import { Check, ChevronRight, Clock, Plus } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
-import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { CloudMark } from "./cloud-mark";
 import { SetupSheet, type Panel } from "./cloud-setup-sheet";
 
@@ -24,118 +23,38 @@ const hints = {
     azure: "Blob Storage · Azure Resource Manager",
 };
 const requirements: Record<Provider, string> = {
-    aws: "Enter your AWS account ID, region and bucket names. Deploy the generated role through CloudFormation.",
-    gcp: "Enter your Google Cloud project ID, project number and bucket names. Deploy the generated Terraform ZIP with Infrastructure Manager.",
-    azure: "Enter your tenant, subscription, resource group and storage accounts. Deploy the generated template in Azure and paste the client ID from Outputs.",
+    aws: "Enter your AWS account ID and region. Deploy the generated role through CloudFormation.",
+    gcp: "Enter your Google Cloud project ID and project number. Deploy the generated Terraform ZIP with Infrastructure Manager.",
+    azure: "Enter your tenant, subscription and resource group. Deploy the generated template in Azure and paste the client ID from Outputs.",
 };
 export function CloudPlugins() {
     const { teamId } = useSelectedTeamId();
-    const {
-        data: repos,
-        isLoading,
-        isError,
-        refetch,
-    } = useGetSelectedRepositories(teamId, !!teamId);
-    const [picked, setPicked] = useState("");
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
-    const options = (repos ?? []).map((r) => ({
-        id: String(r.id),
-        fullName: r.organizationName + "/" + r.name,
-    }));
-    const repo =
-        options.find((o) => o.id === picked) ??
-        (options.length === 1 ? options[0] : undefined);
     return (
         <section className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                    <h2 className="text-base font-semibold">
-                        Cloud connections
-                    </h2>
-                    <p className="text-text-secondary mt-1 text-sm">
-                        Check storage versioning across your cloud environments
-                        with Deep Scan.
-                    </p>
-                </div>
-                {options.length > 0 && (
-                    <RepositoryCombobox
-                        icon={<FolderGit2 />}
-                        options={options}
-                        value={repo?.id ?? ""}
-                        onChange={setPicked}
-                        placeholder="Choose repository"
-                        loading={isLoading}
-                        className="w-full sm:w-60"
-                    />
-                )}
+            <div>
+                <h2 className="text-base font-semibold">Cloud connections</h2>
+                <p className="text-text-secondary mt-1 text-sm">
+                    Connect each cloud account once. Every Deep Scan in this
+                    team checks versioning on the storage its repository
+                    declares.
+                </p>
             </div>
-            {isError ? (
-                <div
-                    role="alert"
-                    className="flex items-center justify-between gap-3 text-sm">
-                    Could not load repositories.
-                    <Button
-                        variant="helper"
-                        size="sm"
-                        onClick={() => refetch()}>
-                        Retry
-                    </Button>
-                </div>
-            ) : isLoading || !teamId ? (
-                <p role="status">Loading repositories…</p>
-            ) : !options.length ? (
-                <div className="bg-card-lv1 flex flex-wrap items-center gap-4 rounded-xl border p-4 sm:p-5">
-                    <div className="min-w-0 flex-1 basis-60">
-                        <h3 className="text-sm font-medium">
-                            Add a repository to get started
-                        </h3>
-                        <p className="text-text-secondary mt-1 text-sm">
-                            Choose a repository in Git settings, then return
-                            here to connect its cloud environments.
-                        </p>
-                    </div>
-                    <Link
-                        href="/settings/git"
-                        noHoverUnderline
-                        className={buttonVariants({
-                            variant: "primary",
-                            size: "md",
-                        })}>
-                        Open Git settings <ArrowRight aria-hidden />
-                    </Link>
-                </div>
-            ) : null}
-            <Connections
-                key={teamId + repo?.id}
-                teamId={teamId}
-                repo={repo}
-                manage={manage && !isError && !!teamId}
-                options={options}
-                onPick={setPicked}
-            />
+            {teamId ? (
+                <Connections key={teamId} teamId={teamId} manage={manage} />
+            ) : (
+                <p role="status">Loading…</p>
+            )}
         </section>
     );
 }
-type Repo = { id: string; fullName: string };
-function Connections({
-    teamId,
-    repo,
-    manage,
-    options,
-    onPick,
-}: {
-    teamId: string;
-    repo?: Repo;
-    manage: boolean;
-    options: Repo[];
-    onPick: (id: string) => void;
-}) {
+function Connections({ teamId, manage }: { teamId: string; manage: boolean }) {
     const {
         data = [],
         isError,
         isLoading,
         refetch,
-    } = useCloudConnections(teamId, repo?.id);
+    } = useCloudConnections(teamId);
     const [expanded, setExpanded] = useState<Provider>();
     const [panel, setPanel] = useState<Panel>();
     return (
@@ -155,7 +74,7 @@ function Connections({
                                         {hints[provider]}
                                     </p>
                                 </div>
-                                {!options.length ? (
+                                {!manage ? (
                                     <button
                                         type="button"
                                         className="text-text-secondary hover:text-text-primary flex shrink-0 items-center gap-1 py-2 text-xs font-medium sm:text-sm"
@@ -210,7 +129,7 @@ function Connections({
                                     )
                                 )}
                             </div>
-                            {!options.length && (
+                            {!manage && (
                                 <p
                                     id={"setup-" + provider}
                                     hidden={expanded !== provider}
@@ -222,24 +141,72 @@ function Connections({
                                 <div className="bg-background/50 mt-3 divide-y rounded-lg px-3 sm:ml-14">
                                     {items.map((c) => (
                                         <div
-                                            className="flex items-center justify-between gap-2 py-2 text-sm"
+                                            className="flex items-center gap-3 py-3 text-sm"
                                             key={c.id}>
-                                            <span className="truncate">
-                                                {c.name}
-                                            </span>
-                                            <span className="text-text-secondary ml-auto shrink-0 text-xs">
-                                                {c.verified === false
-                                                    ? "Pending"
-                                                    : c.verified
-                                                      ? "Verified"
-                                                      : null}
-                                                {c.verified !== undefined &&
-                                                    " · "}
-                                                {c.count}{" "}
-                                                {c.count === 1
-                                                    ? "resource"
-                                                    : "resources"}
-                                            </span>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="truncate font-medium">
+                                                        {c.name}
+                                                    </span>
+                                                    <ConnectionStatus
+                                                        connection={c}
+                                                    />
+                                                </div>
+                                                <p className="text-text-secondary mt-0.5 truncate text-xs">
+                                                    {[
+                                                        c.target,
+                                                        c.modules?.length
+                                                            ? c.modules
+                                                                  .map(
+                                                                      (m) =>
+                                                                          m[0].toUpperCase() +
+                                                                          m.slice(
+                                                                              1,
+                                                                          ) +
+                                                                          (c
+                                                                              .active?.[
+                                                                              m
+                                                                          ] ===
+                                                                          false
+                                                                              ? " (not granted)"
+                                                                              : ""),
+                                                                  )
+                                                                  .join(", ")
+                                                            : undefined,
+                                                        c.waiting?.length
+                                                            ? c.waiting
+                                                                  .map(
+                                                                      (m) =>
+                                                                          m[0].toUpperCase() +
+                                                                          m.slice(
+                                                                              1,
+                                                                          ),
+                                                                  )
+                                                                  .join(", ") +
+                                                              " waiting for the stack update"
+                                                            : undefined,
+                                                        c.iac?.kind ===
+                                                        "terraform"
+                                                            ? "Terraform in " +
+                                                              c.iac.repositories
+                                                                  .length +
+                                                              (c.iac
+                                                                  .repositories
+                                                                  .length === 1
+                                                                  ? " repository"
+                                                                  : " repositories")
+                                                            : undefined,
+                                                        c.count
+                                                            ? c.count +
+                                                              (c.count === 1
+                                                                  ? " listed resource"
+                                                                  : " listed resources")
+                                                            : "Reads every bucket in the account",
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(" · ")}
+                                                </p>
+                                            </div>
                                             {manage && (
                                                 <Button
                                                     className="text-text-secondary px-1"
@@ -265,23 +232,59 @@ function Connections({
             </div>
             {isError && (
                 <p role="alert">
-                    Could not load connections. Check your repository access and
-                    Deep Scan availability.
+                    Could not load connections. Check your access and Deep Scan
+                    availability.
                 </p>
             )}
             {panel && (
                 <SetupSheet
                     {...panel}
+                    // The latest saved state, so a second edit starts from it.
+                    connection={
+                        panel.connection &&
+                        (data.find((c) => c.id === panel.connection?.id) ??
+                            panel.connection)
+                    }
                     teamId={teamId}
-                    repo={repo}
-                    options={options}
                     close={() => setPanel(undefined)}
-                    refresh={async (id) => {
-                        if (id !== repo?.id) onPick(id);
-                        else await refetch();
+                    refresh={async () => {
+                        await refetch();
                     }}
                 />
             )}
         </>
+    );
+}
+
+/** Whether Deep Scan can use the connection, and what is left to do if not. */
+function ConnectionStatus({ connection: c }: { connection: Connection }) {
+    // Read once: the badge counts hours, and the list refetches on every change.
+    const [now] = useState(Date.now);
+    if (c.verified === undefined) return null;
+    if (c.verified)
+        return (
+            <Badge
+                variant="tertiary"
+                leftIcon={<Check />}
+                title={
+                    c.verifiedAt
+                        ? "Verified " + new Date(c.verifiedAt).toLocaleString()
+                        : undefined
+                }
+                className="bg-success/15! text-success! pointer-events-none">
+                Connected
+            </Badge>
+        );
+    const hours = c.expiresAt
+        ? Math.max(1, Math.ceil((Date.parse(c.expiresAt) - now) / 3_600_000))
+        : undefined;
+    return (
+        <Badge
+            variant="tertiary"
+            leftIcon={<Clock />}
+            className="bg-warning/10! text-warning! pointer-events-none">
+            {"Waiting for deployment" +
+                (hours ? " · expires in " + hours + "h" : "")}
+        </Badge>
     );
 }

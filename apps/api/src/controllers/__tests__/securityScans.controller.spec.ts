@@ -272,6 +272,35 @@ it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
     },
 );
 
+it.each([
+    ['list', Action.Read],
+    ['prepare', Action.Manage],
+] as const)(
+    'manages team connections from Plugins without a repository: %s needs plugin settings %s',
+    async (operation, action) => {
+        const ensure = jest.fn().mockRejectedValue(new ForbiddenException());
+        const controller = new SecurityScansController(
+            { user: { organization: { uuid: 'org' } } } as never,
+            {} as never,
+            {} as never,
+            {} as never,
+            { ensure } as never,
+            { isEnabledFor: async () => true } as never,
+            {} as never,
+        );
+        await expect(
+            controller.cloudPlugins({ operation, teamId: 'team' }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(ensure).toHaveBeenCalledTimes(1);
+        expect(ensure).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+    },
+);
+
 it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
     'validates free text for %p',
     (Dto) => {
@@ -285,3 +314,93 @@ it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
         expect(errors(['a'])).toHaveLength(1);
     },
 );
+
+it('accepts only the team’s own repositories as a Terraform source, before saving', async () => {
+    const repositoryKeyOf = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'mine' })
+        .mockRejectedValueOnce(new ForbiddenException());
+    const prepare = jest.fn();
+    const controller = new SecurityScansController(
+        { user: { organization: { uuid: 'org' } } } as never,
+        { repositoryKeyOf } as never,
+        {} as never,
+        {} as never,
+        { ensure: jest.fn() } as never,
+        { isEnabledFor: async () => true } as never,
+        {} as never,
+        { prepare } as never,
+    );
+    const config = {
+        provider: 'aws',
+        iac: {
+            kind: 'terraform',
+            repositories: [{ id: 'mine' }, { id: 'other-team' }],
+        },
+    };
+    await expect(
+        controller.cloudPlugins({
+            operation: 'prepare',
+            teamId: 'team',
+            config,
+        } as never),
+    ).rejects.toThrow(ForbiddenException);
+    expect(repositoryKeyOf.mock.calls).toEqual([
+        [{ organizationId: 'org', teamId: 'team' }, 'mine'],
+        [{ organizationId: 'org', teamId: 'team' }, 'other-team'],
+    ]);
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(
+        controller.cloudPlugins({
+            operation: 'prepare',
+            teamId: 'team',
+            config: { provider: 'aws', iac: { repositories: [{}] } },
+        } as never),
+    ).rejects.toThrow(/Terraform source/);
+    expect(prepare).not.toHaveBeenCalled();
+});
+
+it('checks the Terraform repositories and plugin permission before editing a connection', async () => {
+    const repositoryKeyOf = jest
+        .fn()
+        .mockRejectedValueOnce(new ForbiddenException());
+    const update = jest.fn().mockResolvedValue({ id: 'c_x' });
+    const ensure = jest.fn();
+    const controller = new SecurityScansController(
+        { user: { organization: { uuid: 'org' } } } as never,
+        { repositoryKeyOf } as never,
+        {} as never,
+        {} as never,
+        { ensure } as never,
+        { isEnabledFor: async () => true } as never,
+        {} as never,
+        { update } as never,
+    );
+    const id = 'c_' + 'a'.repeat(32);
+    await expect(
+        controller.cloudPlugins({
+            operation: 'update',
+            teamId: 'team',
+            id,
+            config: {
+                iac: { kind: 'terraform', repositories: [{ id: 'other' }] },
+            },
+        } as never),
+    ).rejects.toThrow(ForbiddenException);
+    expect(update).not.toHaveBeenCalled();
+    expect(ensure).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'manage' }),
+    );
+    const config = { modules: { posture: true, cost: true } };
+    await controller.cloudPlugins({
+        operation: 'update',
+        teamId: 'team',
+        id,
+        config,
+    } as never);
+    expect(update).toHaveBeenCalledWith(
+        { organizationId: 'org', teamId: 'team' },
+        id,
+        config,
+    );
+});

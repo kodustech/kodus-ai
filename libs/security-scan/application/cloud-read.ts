@@ -4,7 +4,6 @@ import {
     AssumeRoleWithWebIdentityCommand,
 } from '@aws-sdk/client-sts';
 import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
-import { readFile } from 'node:fs/promises';
 import type { CloudConnection } from '../domain/cloud-connection';
 export async function readStorage(
     profile: CloudConnection,
@@ -16,36 +15,18 @@ export async function readStorage(
     const observations = new Map<string, string>(
         profile.buckets.map((b) => [b, 'unknown']),
     );
+    if (!profile.buckets.length) return observations;
     if (profile.provider === 'aws') {
-        const { region, roleArn, externalId, buckets } = profile;
+        const { region, roleArn, buckets } = profile;
 
         const sts = new STSClient({ region, maxAttempts: 2 });
         let s3: S3Client | undefined;
         try {
-            const params = {
-                RoleArn: roleArn,
-                RoleSessionName: 'deep-scan',
-                DurationSeconds: 900,
-            };
-            const { Credentials: c } = profile.issueAssertion
-                ? await sts.send(
-                      new AssumeRoleWithWebIdentityCommand({
-                          ...params,
-                          WebIdentityToken: profile.issueAssertion(),
-                      }),
-                      { abortSignal },
-                  )
-                : await sts.send(
-                      new AssumeRoleCommand({
-                          ...params,
-                          ExternalId: externalId,
-                      }),
-                      { abortSignal },
-                  );
-            if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken)
-                throw Error();
+            const c = await awsCredentials(profile, sts, abortSignal);
             s3 = new S3Client({
                 region,
+                // A bucket outside the connection's region answers 301 with its own region: retry there.
+                followRegionRedirects: true,
                 maxAttempts: 2,
                 credentials: {
                     accessKeyId: c.AccessKeyId,
@@ -95,18 +76,65 @@ export async function readStorage(
     return observations;
 }
 
+export type Aws = Extract<CloudConnection, { provider: 'aws' }>;
+export async function awsCredentials(
+    profile: Aws,
+    sts: STSClient,
+    abortSignal: AbortSignal,
+) {
+    const params = {
+        RoleArn: profile.roleArn,
+        RoleSessionName: 'deep-scan',
+        DurationSeconds: 900,
+    };
+    const { Credentials: c } = profile.issueAssertion
+        ? await sts.send(
+              new AssumeRoleWithWebIdentityCommand({
+                  ...params,
+                  WebIdentityToken: await profile.issueAssertion(),
+              }),
+              { abortSignal },
+          )
+        : profile.externalId
+          ? await sts.send(
+                new AssumeRoleCommand({
+                    ...params,
+                    ExternalId: profile.externalId,
+                }),
+                { abortSignal },
+            )
+          : { Credentials: undefined };
+    if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken) throw Error();
+    return c;
+}
+
+/** Whether the provider accepts this connection's identity: the deployment exists and trusts Kodus. */
+export async function authenticate(profile: CloudConnection) {
+    const abortSignal = AbortSignal.timeout(20000);
+    try {
+        if (profile.provider === 'aws') {
+            const sts = new STSClient({
+                region: profile.region,
+                maxAttempts: 2,
+            });
+            try {
+                await awsCredentials(profile, sts, abortSignal);
+            } finally {
+                sts.destroy();
+            }
+        } else await federate(profile, abortSignal);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 type Federated = Exclude<CloudConnection, { provider: 'aws' }>;
 async function federate(p: Federated, signal: AbortSignal) {
-    // Each connection has a dedicated rotating assertion. Never accept paths or tokens from clients.
-    if (!/^c_[0-9a-f]{32}$/.test(p.id)) throw Error();
-    const assertion =
-        p.issueAssertion?.() ??
-        (
-            await readFile('/var/run/kodus/cloud/' + p.id + '.jwt', {
-                encoding: 'utf8',
-                signal,
-            })
-        ).trim();
+    // Each connection signs its own short assertion in OpenBao. Never accept tokens from clients.
+    if (!/^c_[0-9a-f]{32}$/.test(p.id) || !p.issueAssertion) throw Error();
+    const assertion = await p.issueAssertion();
+    signal.throwIfAborted();
     if (!assertion) throw Error();
     const google = p.provider === 'gcp';
     const response = await fetch(

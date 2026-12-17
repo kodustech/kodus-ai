@@ -1,13 +1,13 @@
-jest.mock('node:fs/promises', () => ({
-    ...jest.requireActual('node:fs/promises'),
-    readFile: jest.fn(),
-}));
-import * as fs from 'node:fs/promises';
 import { CloudConnections, resolveCloud } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import { inventory, compareBuckets } from '../domain/application-report';
 import type { CloudConnection } from '../domain/cloud-connection';
-import { ForbiddenException } from '@nestjs/common';
+import {
+    ForbiddenException,
+    ServiceUnavailableException,
+} from '@nestjs/common';
+import { UnconfiguredCloudSigner } from '../infrastructure/cloud-signer';
+import { fakeCloudSigner } from '../test-support/fake-cloud-signer';
 
 const org = { organizationId: 'tenant', teamId: 'team' };
 const repo = {
@@ -21,8 +21,8 @@ const uuid = '11223344-1234-4321-8923-112233445566';
 const shared = {
     name: 'production',
     id: 'c_' + 'a'.repeat(32),
-    externalId: 'private',
     buckets: ['example'],
+    issueAssertion: async () => 'assertion',
 };
 const google: CloudConnection = {
     ...shared,
@@ -42,21 +42,16 @@ const azure: CloudConnection = {
 afterEach(() => {
     jest.restoreAllMocks();
 });
-it('binds lookup to the full repository and refuses disconnected profiles', async () => {
+it('binds lookup to the team, not to one repository, and refuses disconnected profiles', async () => {
     const findOne = jest.fn().mockResolvedValue(null);
-    const store = new CloudConnections({
-        collection: () => ({ findOne }),
-    } as never);
+    const store = new CloudConnections(
+        { collection: () => ({ findOne }) } as never,
+        fakeCloudSigner(),
+    );
     await expect(
         resolveCloud(shared.id, org, repo, 'owner', store),
     ).rejects.toThrow(ForbiddenException);
-    expect(findOne).toHaveBeenCalledWith({
-        ...org,
-        platform: 'GITHUB',
-        host: 'github.com',
-        repositoryId: 'repo',
-        id: shared.id,
-    });
+    expect(findOne).toHaveBeenCalledWith({ ...org, id: shared.id });
     await expect(
         resolveCloud(shared.id, org, repo, undefined, store),
     ).rejects.toThrow();
@@ -65,18 +60,51 @@ it('binds lookup to the full repository and refuses disconnected profiles', asyn
     ).rejects.toThrow();
     expect(findOne).toHaveBeenCalledTimes(1);
 });
-it('rejects credentials in connection inputs', async () => {
-    const store = new CloudConnections({} as never);
+it('refuses new connections when no secret store signs them', async () => {
+    const insertOne = jest.fn();
+    const store = new CloudConnections(
+        { collection: () => ({ insertOne }) } as never,
+        new UnconfiguredCloudSigner(),
+    );
+    expect(store.available).toBe(false);
     await expect(
-        store.connect(org, repo, {
+        store.prepare(org, {
             provider: 'aws',
             name: 'demo',
-            roleArn: 'arn:aws:iam::123456789012:role/demo',
+            accountId: '123456789012',
+            region: 'us-east-1',
+            buckets: ['example'],
+        }),
+    ).rejects.toThrow(ServiceUnavailableException);
+    expect(insertOne).not.toHaveBeenCalled();
+});
+it('rejects credentials in connection inputs', async () => {
+    const insertOne = jest.fn();
+    const signer = fakeCloudSigner();
+    const store = new CloudConnections(
+        { collection: () => ({ insertOne }) } as never,
+        signer,
+    );
+    await expect(
+        store.prepare(org, {
+            provider: 'aws',
+            name: 'demo',
+            accountId: '123456789012',
             region: 'us-east-1',
             buckets: ['example'],
             secret: 'private',
         }),
     ).rejects.toThrow();
+    expect(insertOne).not.toHaveBeenCalled();
+    expect(signer.ids()).toEqual([]);
+});
+it('refuses to read federated storage without a signed assertion', async () => {
+    const request = jest.spyOn(global, 'fetch');
+    const { issueAssertion: _, ...unsigned } = google;
+    expect(await readStorage(unsigned as CloudConnection)).toEqual(
+        new Map([['example', 'unknown']]),
+    );
+    expect(request).not.toHaveBeenCalled();
 });
 it.each([
     [
@@ -101,7 +129,6 @@ it.each([
 ] as const)(
     'reads only explicit storage metadata %#',
     async (profile, response, state, host) => {
-        jest.mocked(fs.readFile).mockResolvedValue('assertion');
         const request = jest
             .spyOn(global, 'fetch')
             .mockResolvedValueOnce(Response.json({ access_token: 'temporary' }))

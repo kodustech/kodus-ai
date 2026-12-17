@@ -2,6 +2,7 @@ import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/service
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
     compareBuckets,
+    declaredStorage,
     inventory,
     type ApplicationReport,
     type Catalog,
@@ -10,7 +11,11 @@ import {
 import type { ContractRepository } from '../domain/rabbit-contract';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
-import { storageKinds } from '../domain/cloud-connection';
+import {
+    declaredKinds,
+    storageKinds,
+    storageName,
+} from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 
 // Local exact-version index. No network calls for advisory lookup.
@@ -274,7 +279,19 @@ export async function buildReport(
     const compare = !scan.analyses || scan.analyses.includes('infrastructure');
     const groups = await Promise.all(
         profiles.map(async (profile) => {
-            const observations = await readStorage(profile, signal);
+            const observations = await readStorage(
+                profile.buckets.length
+                    ? profile
+                    : {
+                          ...profile,
+                          buckets: declaredStorage(
+                              sources,
+                              declaredKinds[profile.provider],
+                              storageName[profile.provider],
+                          ),
+                      },
+                signal,
+            );
             const kind = storageKinds[profile.provider];
             const items = compareBuckets(sources, observations, kind);
             for (const item of items) {
