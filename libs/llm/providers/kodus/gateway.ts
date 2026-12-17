@@ -1,3 +1,4 @@
+import { LLM_CALL_TIMEOUT_MS } from '../../llm-call';
 import {
     kodusAttempt,
     KodusRouteCooling,
@@ -78,10 +79,31 @@ function connectionRefused(error: unknown): boolean {
     ].includes(e?.cause?.code ?? e?.code ?? '');
 }
 
-function recordTransportFailure(route: Route, signal?: AbortSignal) {
-    // A caller's deadline may cover many concurrent requests. Only
-    // provider failures and the gateway's own idle timer affect the route.
-    signal?.throwIfAborted();
+// A shared deadline may cancel multiple lenses at once. Only prolonged
+// silence before headers is a health signal, once per deadline and route.
+const observedDeadlines = new WeakMap<object, Set<Route>>();
+function recordTransportFailure(
+    route: Route,
+    signal?: AbortSignal,
+    started?: number,
+) {
+    if (signal?.aborted) {
+        const reason = signal.reason;
+        if (
+            started !== undefined &&
+            typeof reason === 'object' &&
+            reason?.name === 'TimeoutError' &&
+            Date.now() - started >= UPSTREAM_IDLE_MS
+        ) {
+            const seen = observedDeadlines.get(reason) ?? new Set<Route>();
+            if (!seen.has(route)) {
+                seen.add(route);
+                observedDeadlines.set(reason, seen);
+                failed(route, 'transport');
+            }
+        }
+        signal.throwIfAborted();
+    }
     failed(route, 'transport');
 }
 
@@ -314,7 +336,7 @@ export function gatewayFetch(
                     signal = signal
                         ? AbortSignal.any([signal, controller.signal])
                         : controller.signal;
-                    const progress = () => {
+                    const progress = (timeoutMs = UPSTREAM_IDLE_MS) => {
                         if (!current() || signal?.aborted) return;
                         if (probe)
                             probe.expires = Date.now() + UPSTREAM_IDLE_MS;
@@ -334,9 +356,16 @@ export function gatewayFetch(
                                         : 'Kodus completion stalled',
                                 ),
                             );
-                        }, UPSTREAM_IDLE_MS);
+                        }, timeoutMs);
                     };
-                    progress();
+                    // Non-streaming providers may generate the entire answer
+                    // before sending headers. Keep ordinary calls on the
+                    // standard round-trip deadline, not the recovery lease.
+                    progress(
+                        !probe && !body.stream
+                            ? LLM_CALL_TIMEOUT_MS
+                            : UPSTREAM_IDLE_MS,
+                    );
                     const started = Date.now();
                     let reply: Response;
                     try {
@@ -355,7 +384,8 @@ export function gatewayFetch(
                         );
                         reply = await waitForShared(pending, signal);
                     } catch (err) {
-                        if (current()) recordTransportFailure(route, signal);
+                        if (current())
+                            recordTransportFailure(route, signal, started);
                         else signal?.throwIfAborted();
                         if (connectionRefused(err)) return null;
                         // Do not leak raw provider errors into SDK retry classification.
