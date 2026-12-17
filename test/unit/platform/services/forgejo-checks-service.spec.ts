@@ -229,14 +229,37 @@ describe('ForgejoChecksService', () => {
             },
         );
 
-        it('reads a commit with no Kodus status as closed, once the pages run out', async () => {
+        // A page past the end is an empty combined status: `statuses` is null
+        // on Forgejo 17 and an empty list on later versions.
+        it.each([
+            ['null', { statuses: null, total_count: 0 }],
+            ['an empty list', { statuses: [], total_count: 0 }],
+        ])(
+            'reads a commit with no Kodus status as closed, once a page has %s statuses',
+            async (_shape, endOfPages) => {
+                mockRepoGetCombinedStatusByRef
+                    .mockResolvedValueOnce(otherContexts(1))
+                    .mockResolvedValueOnce(statuses(['ci/build', 'pending']))
+                    .mockResolvedValueOnce({ data: endOfPages });
+
+                await expect(service.isCheckRunOpen(params)).resolves.toBe(
+                    false,
+                );
+                expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(3);
+            },
+        );
+
+        it.each([
+            ['no statuses field', {}],
+            ['a body that is not a combined status', '<html>proxy</html>'],
+            ['no body', undefined],
+        ])('cannot tell from a page with %s', async (_shape, unreadable) => {
             mockRepoGetCombinedStatusByRef
                 .mockResolvedValueOnce(otherContexts(1))
-                .mockResolvedValueOnce(statuses(['ci/build', 'pending']))
-                .mockResolvedValueOnce({ data: {} });
+                .mockResolvedValueOnce({ data: unreadable });
 
-            await expect(service.isCheckRunOpen(params)).resolves.toBe(false);
-            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(3);
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(2);
         });
 
         it('cannot tell after 20 full pages without the Kodus status', async () => {

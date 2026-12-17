@@ -14,6 +14,7 @@ import {
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { Injectable } from '@nestjs/common';
 import {
+    type CommitStatus,
     repoCreateStatus,
     repoGetCombinedStatusByRef,
 } from '@llamaduck/forgejo-ts';
@@ -203,7 +204,21 @@ export class ForgejoChecksService implements IChecksAdapter {
                     query: { page, limit: STATUS_READ_PAGE_SIZE },
                 });
 
-                const statuses = data?.statuses ?? [];
+                const statuses = this.pageStatuses(data);
+
+                if (statuses === undefined) {
+                    this.logger.warn({
+                        message: 'Unreadable Forgejo combined status page',
+                        context: ForgejoChecksService.name,
+                        metadata: {
+                            checkRunId,
+                            repository: repository.name,
+                            page,
+                        },
+                    });
+                    return null;
+                }
+
                 const status = statuses.find(
                     (entry) => entry.context === target.context,
                 );
@@ -396,6 +411,24 @@ export class ForgejoChecksService implements IChecksAdapter {
         }
 
         return 'Code Review In Progress';
+    }
+
+    /**
+     * The statuses on one combined status page, or undefined when the body is
+     * not a combined status. A page past the end is an empty combined status:
+     * `statuses` is null on Forgejo 17 and an empty list on later versions.
+     */
+    private pageStatuses(data: unknown): CommitStatus[] | undefined {
+        if (typeof data !== 'object' || data === null) {
+            return undefined;
+        }
+        const { statuses } = data as { statuses?: unknown };
+        if (statuses === null) {
+            return [];
+        }
+        return Array.isArray(statuses)
+            ? (statuses as CommitStatus[])
+            : undefined;
     }
 
     /**
