@@ -73,7 +73,7 @@ jobs:
 
                   post_status() {
                       if [ "$IS_FORK" = "true" ]; then
-                          echo "::notice::Fork PR: not posting release-freeze-eligible (read-only token); verdict = $1 ($2)"
+                          echo "::notice::Fork PR: skipped posting release-freeze-eligible (read-only token); verdict = $1 ($2)"
                           [ "$1" = "success" ]
                           return
                       fi
@@ -83,6 +83,7 @@ jobs:
                           -f description="$2" \
                           -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
                           >/dev/null
+                      echo "::notice::Posted release-freeze-eligible = $1 ($2)"
                   }
 
                   # Off-freeze (the common case) post success and stay quiet:
@@ -93,7 +94,6 @@ jobs:
                   # flips the variable on, so enforcement is not weakened.
                   if [ "${FREEZE_ACTIVE:-false}" != "true" ]; then
                       post_status success "release-freeze not active — advisory only"
-                      echo "::notice::release-freeze not active → posted success (no noise)"
                       exit 0
                   fi
 
@@ -127,5 +127,3 @@ jobs:
                   echo "type=$TYPE  state=$STATE"
 
                   post_status "$STATE" "$DESC"
-
-                  echo "::notice::Posted release-freeze-eligible = $STATE (type=$TYPE)"
