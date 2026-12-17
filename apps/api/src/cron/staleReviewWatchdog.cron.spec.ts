@@ -766,7 +766,7 @@ describe('StaleReviewWatchdogCronProvider', () => {
             );
         });
 
-        it('posts nothing, and counts no attempt, when it cannot tell who owns the check', async () => {
+        it('counts an attempt, and posts nothing, when it cannot tell who owns the check', async () => {
             automationExecutionService.findUnconcludedChecks.mockResolvedValue([
                 finished({ checkRun: { sweepAttempts: 4 } }),
             ]);
@@ -777,9 +777,11 @@ describe('StaleReviewWatchdogCronProvider', () => {
             await provider.handleCron();
 
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            // An attempt, so a row that keeps failing ages out instead of
+            // holding a place among the oldest rows picked every tick.
             expect(
                 automationExecutionService.mergeCheckRun,
-            ).not.toHaveBeenCalled();
+            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 5 });
         });
 
         it('posts nothing through an adapter that cannot read a check', async () => {

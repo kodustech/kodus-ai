@@ -64,8 +64,8 @@ interface CheckOutcome {
 
 // What became of one attempt to conclude a stored check. `closed`: the
 // platform already shows a conclusion, whatever posted it, so nothing is
-// posted over it. `unknown`: the platform could not say. `superseded`: a
-// newer run owns the check, or it cannot be told whether one does.
+// posted over it. `unknown`: the platform, or who owns the check, could not
+// be told. `superseded`: a newer run owns the check.
 type PostResult =
     'posted' | 'refused' | 'closed' | 'unknown' | 'superseded' | 'no_check';
 
@@ -320,8 +320,8 @@ export class StaleReviewWatchdogCronProvider {
         return result === 'closed' ? 'closed_on_platform' : result;
     }
 
-    // Null when it cannot be told, which every post treats as superseded:
-    // posting over a live review is worse than leaving it to the sweep.
+    // Null when it cannot be told, and then nothing is posted: posting over
+    // a live review is worse than trying again on the next pass.
     private async isCheckRunSuperseded(
         execution: AutomationExecutionEntity,
     ): Promise<boolean | null> {
@@ -565,7 +565,11 @@ export class StaleReviewWatchdogCronProvider {
                 return 'closed';
             }
 
-            if ((await this.isCheckRunSuperseded(execution)) !== false) {
+            const superseded = await this.isCheckRunSuperseded(execution);
+            if (superseded === null) {
+                return 'unknown';
+            }
+            if (superseded) {
                 return 'superseded';
             }
 
