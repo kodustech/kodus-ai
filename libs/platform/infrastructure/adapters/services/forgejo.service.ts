@@ -1,3 +1,4 @@
+import { codeHostCredentialRefusal } from './code-host-credential-refusal';
 import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -3017,6 +3018,7 @@ export class ForgejoService implements Omit<
                         },
                         query: { page, limit },
                     });
+                    throwIfForgejoFailed(result);
                     return result.data ?? [];
                 },
             );
@@ -3033,7 +3035,21 @@ export class ForgejoService implements Omit<
                 message: 'Error getting commits for PR',
                 context: ForgejoService.name,
                 error,
+                metadata: {
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    repository: params.repository?.name,
+                    prNumber: params.prNumber,
+                },
             });
+            // Couldn't read the commits is not "the PR has no commits":
+            // callers would skip the review as if nothing changed.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
+                throw error;
+            }
             return null;
         }
     }

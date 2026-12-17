@@ -64,6 +64,14 @@ export const PipelineReasons = {
             action: 'Re-run the review once the provider rate-limit window refills',
         } as PipelineReason,
     },
+    CODE_HOST: {
+        CREDENTIAL_REJECTED: {
+            message: 'Git Provider Rejected the Credential',
+            description:
+                "The Git provider refused Kodus's credential; the review was not run",
+            action: 'Reconnect the integration in Settings → Git',
+        } as PipelineReason,
+    },
     PREREQUISITES: {
         CLOSED: {
             message: 'PR is Closed',

@@ -6,6 +6,7 @@ import type {
     RepositoryArchiveAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -19,7 +20,10 @@ import {
     isFileMatchingGlobCaseInsensitive,
 } from '@libs/common/utils/glob-utils';
 import { createLogger } from '@libs/core/log/logger';
-import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
+import {
+    is429Error,
+    isTransientFetchError,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
 import {
     BadRequestException,
     ConflictException,
@@ -2833,7 +2837,21 @@ export class BitbucketDataCenterService implements Omit<
                 message: `Error getting commits for PR #${params.prNumber} in Data Center`,
                 context: BitbucketDataCenterService.name,
                 error,
+                metadata: {
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    repositoryId: params.repository?.id,
+                    prNumber: params.prNumber,
+                },
             });
+            // Couldn't read the commits is not "the PR has no commits":
+            // callers would skip the review as if nothing changed.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
+                throw error;
+            }
             return null;
         }
     }
