@@ -175,7 +175,13 @@ export const kodusModule: ProviderModule = {
     ): LanguageModel {
         const up = upstreamFor(cfg.model);
         if (!up) {
-            if (offerings.some(({ id }) => id === cfg.model))
+            // Retired preview selections may still be saved. Allow the
+            // organization's fallback without substituting another revision.
+            if (
+                cfg.model === 'deepseek-v4.1-flash-1017' ||
+                cfg.model === 'deepseek-v4.1-flash-1017-abliterated' ||
+                offerings.some(({ id }) => id === cfg.model)
+            )
                 throw new KodusRouteUnavailable(
                     'Kodus offering unavailable: ' + cfg.model,
                 );

@@ -154,6 +154,25 @@ it.each([false, true])(
     },
 );
 
+it.each([
+    'deepseek-v4.1-flash-1017',
+    'deepseek-v4.1-flash-1017-abliterated',
+])('allows org fallback without redirecting retired %s', (model) => {
+    const fetch = jest.fn();
+    global.fetch = fetch;
+    let failure: unknown;
+    try {
+        kodusModule.build({ provider: 'kodus', model } as ProviderBuildConfig);
+    } catch (error) {
+        failure = error;
+    }
+    expect(classifyLLMError(failure).category).toBe(
+        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    );
+    expect(shouldFailoverToNextModel(failure)).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+});
+
 it('allows an organization fallback when no platform key is configured', () => {
     delete process.env.API_KODUS_PROVIDER_SILK_API_KEY;
     delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
