@@ -47,6 +47,7 @@ const DEAD_INDEXES = [
     'tu_cover_sys_v2',
     'tu_cover_byok_v3',
     'tu_cover_byok_v4',
+    'tu_cover_byok_v5',
     'tu_cover_sys_v3',
 ];
 
@@ -73,9 +74,11 @@ export async function ensureTokenUsageIndexes(
                 'attributes.tu.route': 1,
                 'correlationId': 1,
                 ...SUM_KEYS,
+                // Stringified as spanId for the legacy charge lookup.
+                '_id': 1,
             },
             options: {
-                name: 'tu_cover_byok_v5',
+                name: 'tu_cover_byok_v6',
                 partialFilterExpression: { 'attributes.tu.isByok': true },
             },
         },
@@ -118,7 +121,7 @@ export async function ensureTokenUsageIndexes(
         },
     ]);
     if (
-        !['tu_cover_byok_v5', 'tu_cover_sys_v4'].every((name) =>
+        !['tu_cover_byok_v6', 'tu_cover_sys_v4'].every((name) =>
             ensured.includes(COLLECTION + '.' + name),
         )
     )
@@ -141,7 +144,7 @@ export async function dropTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
     for (const name of [
-        'tu_cover_byok_v5',
+        'tu_cover_byok_v6',
         'tu_cover_sys_v4',
         'tu_cred_byok_v1',
     ]) {

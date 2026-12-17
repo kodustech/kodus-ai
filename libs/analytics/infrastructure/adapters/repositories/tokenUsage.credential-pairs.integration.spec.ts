@@ -77,6 +77,9 @@ let available = false;
                 ),
             ] as any[]);
             await ensureTokenUsageIndexes(connection.db as any);
+            await connection
+                .collection('kodus_credit_charges')
+                .createIndex({ spanId: 1 }, { unique: true });
             repository = new TokenUsageRepository(model as any, {} as any);
         }, 30_000);
 
@@ -113,6 +116,46 @@ let available = false;
             expect(stats.totalDocsExamined).toBe(0);
             expect(JSON.stringify(explained)).toContain('tu_cred_byok_v1');
         });
+
+        it.each(['getUsageOverview', 'getUsageByReview'] as const)(
+            'keeps %s covered before the journal join',
+            async (method) => {
+                const org = 'coverage-' + method;
+                const doc = span({
+                    isByok: true,
+                    model: 'gpt-5',
+                    credentialId: 'own',
+                });
+                await model.collection.insertOne({
+                    ...doc,
+                    attributes: {
+                        ...doc.attributes,
+                        organizationId: org,
+                        prNumber: 42,
+                    },
+                } as any);
+                const repo = new TokenUsageRepository(model, {
+                    tieredInputThresholds: async () => new Map(),
+                } as any);
+                const aggregate = jest.spyOn(model, 'aggregate');
+                await repo[method]({
+                    ...query,
+                    organizationId: org,
+                    splitCredentials: method === 'getUsageOverview',
+                    gatewayIds: [],
+                });
+                const pipeline = aggregate.mock.calls[0][0] as any[];
+                aggregate.mockRestore();
+                const explained: any = await model.collection
+                    .aggregate(pipeline)
+                    .explain('executionStats');
+                const stats =
+                    explained.executionStats ??
+                    explained.stages?.[0]?.$cursor?.executionStats;
+                expect(stats.totalDocsExamined).toBe(0);
+                expect(stats.totalKeysExamined).toBeGreaterThan(0);
+            },
+        );
 
         it('keeps same-day spend on each stamped key, even after rotation', async () => {
             const id = 'fireworks/accounts/fireworks/models/glm-5p3';
@@ -296,13 +339,12 @@ let available = false;
                 docs as any[],
             );
             const journal = connection!.collection('kodus_credit_charges');
-            await journal.createIndex({ spanId: 1 }, { unique: true });
             await journal.insertMany(
                 docs.map((_, i) => ({
                     spanId: String(insertedIds[i]),
                     organizationId: i === 2 ? 'unrelated' : org,
                     amountUsd: [0.31, 0, 90, 100, 1.32][i],
-                    status: i === 1 ? 'unpriced' : 'charged',
+                    status: i === 1 ? 'unpriced' : 'debited',
                     pricingAsOf: i === 4 ? '2026-09-09' : '2026-11-03',
                 })),
             );

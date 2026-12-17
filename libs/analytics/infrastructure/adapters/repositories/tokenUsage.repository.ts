@@ -1237,7 +1237,7 @@ function journalStages(query: TokenUsageQueryContract) {
         !query.models.split(',').some((id) => id.startsWith(fireworksPrefix))
     )
         return [];
-    const hasReceipt = { $ifNull: ['$attributes.kodusReceipt', false] };
+    const hasReceipt = { $ifNull: ['$attributes.kodusReceipt.pricing', false] };
     const isFireworks = {
         $eq: [{ $indexOfBytes: ['$attributes.tu.model', fireworksPrefix] }, 0],
     };
@@ -1249,6 +1249,28 @@ function journalStages(query: TokenUsageQueryContract) {
         ],
     };
     return [
+        // Keep the cursor covered before the lookup. A $set alone can make
+        // Mongo fetch the entire telemetry document for every BYOK call.
+        {
+            $project: {
+                '_id': 1,
+                'timestamp': 1,
+                'correlationId': 1,
+                'attributes.prNumber': 1,
+                'attributes.tu.model': 1,
+                'attributes.tu.credentialId': 1,
+                'attributes.tu.area': 1,
+                'attributes.tu.route': 1,
+                'attributes.tu.input': 1,
+                'attributes.tu.output': 1,
+                'attributes.tu.total': 1,
+                'attributes.tu.reasoning': 1,
+                'attributes.tu.cacheRead': 1,
+                'attributes.tu.cacheWrite': 1,
+                'attributes.kodusReceipt.pricing': 1,
+                'attributes.kodusAmountUsd': 1,
+            },
+        },
         { $set: { legacySpanId } },
         {
             $lookup: {

@@ -103,6 +103,7 @@ function PricingTooltip({
     info: ModelPricingInfo | undefined;
     threshold: number | undefined;
 }) {
+    if (recorded?.length === 0) return null;
     if (recorded?.length)
         return (
             <Tooltip>
