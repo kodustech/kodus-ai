@@ -2,6 +2,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type {
     CreateCheckRunParams,
     FindCheckRunParams,
+    GetCheckRunParams,
     IChecksAdapter,
     UpdateCheckRunParams,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
@@ -12,7 +13,10 @@ import {
     UnknownCheckConclusionError,
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { Injectable } from '@nestjs/common';
-import { repoCreateStatus } from '@llamaduck/forgejo-ts';
+import {
+    repoCreateStatus,
+    repoGetCombinedStatusByRef,
+} from '@llamaduck/forgejo-ts';
 import { ForgejoService } from '../forgejo.service';
 
 /**
@@ -153,6 +157,52 @@ export class ForgejoChecksService implements IChecksAdapter {
                 context: ForgejoChecksService.name,
                 error,
                 metadata: { repository: repository.name, headSha },
+            });
+            return null;
+        }
+    }
+
+    // The latest status under the check's context, from every PR on the
+    // commit.
+    async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
+        const { organizationAndTeamData, repository, checkRunId } = params;
+
+        const target = this.resolveTarget(params);
+        if (!target) {
+            return null;
+        }
+
+        try {
+            const authDetail = await this.forgejoService.getAuthDetails(
+                organizationAndTeamData,
+            );
+            if (!authDetail) {
+                return null;
+            }
+
+            const client = this.forgejoService.createForgejoClient(authDetail);
+
+            const { data } = await repoGetCombinedStatusByRef({
+                client,
+                throwOnError: true,
+                path: {
+                    owner: repository.owner,
+                    repo: repository.name,
+                    ref: target.sha,
+                },
+            });
+
+            const status = data?.statuses?.find(
+                (entry) => entry.context === target.context,
+            );
+
+            return status?.status === statusStateMap[CheckStatus.IN_PROGRESS];
+        } catch (error) {
+            this.logger.warn({
+                message: 'Failed to read the Forgejo commit status',
+                context: ForgejoChecksService.name,
+                error,
+                metadata: { checkRunId, repository: repository.name },
             });
             return null;
         }
@@ -320,7 +370,7 @@ export class ForgejoChecksService implements IChecksAdapter {
      * the update wins over the one encoded in the id.
      */
     private resolveTarget(
-        params: UpdateCheckRunParams,
+        params: Pick<UpdateCheckRunParams, 'checkRunId' | 'name'>,
     ): { sha: string; context: string } | null {
         const { checkRunId } = params;
         if (

@@ -117,6 +117,16 @@ describe('ReferenceDetectorService — reference detection & marker extraction',
                 expect(arg.user).toContain('Rule text to analyze');
             });
 
+            it('names the rule-mode run after Kody Rules, so its usage counts as Rule Generation', async () => {
+                const spy = mockRun('[]');
+                await svc.detectReferences(
+                    baseParams({ detectionMode: 'rule' }) as any,
+                );
+                expect((spy.mock.calls[0][0] as any).runName).toBe(
+                    'kody-rules.reference-detection',
+                );
+            });
+
             it('threads the trial default override when subscriptionStatus is "trial"', async () => {
                 const spy = mockRun('[]');
                 await svc.detectReferences(

@@ -33,10 +33,12 @@ import { DiffViewer } from "./diff-viewer";
 import {
     effectiveReviewStatus,
     emptyFindingsLabel,
+    MAX_RUN_PAGES,
     shouldLoadMoreRuns,
     type ReviewRunStatus,
 } from "./review-run-status";
 import { ReviewStateProvider, useReviewStore } from "./review-store";
+import { LatestRunNotice, PrRunsTab } from "./runs-tab";
 import { usePrRuntime } from "./runtime-card";
 import { PrRuntimeTab } from "./runtime-tab";
 import { adaptForTryDiffViewer, buildHeaderPrInfo } from "./try-port/adapt";
@@ -46,9 +48,9 @@ import { PrHeader, type PrTab } from "./try-port/PrHeader";
 import { RightSidebar } from "./try-port/RightSidebar";
 import type { ReviewIssue } from "./try-port/types";
 
-// Web only carries data for these two tabs (Kody doesn't store the PR body
-// or comment threads), so we render a narrower tab bar than try's four.
-const WEB_TABS: PrTab[] = ["review", "commits"];
+// Web only carries data for these tabs (Kody doesn't store the PR body or
+// comment threads), so we render a narrower tab bar than try's four.
+const WEB_TABS: PrTab[] = ["review", "commits", "runs"];
 const FILE_TREE_MODE_KEY = "kodus:pr-file-tree-mode";
 
 function PanelError({ error }: FallbackProps) {
@@ -186,7 +188,10 @@ export function ReviewPageClient({
         data: runPages,
         hasNextPage,
         fetchNextPage,
+        refetch: refetchRuns,
         isFetching,
+        isFetchingNextPage,
+        isFetchNextPageError,
         isError: lastFetchFailed,
     } = useInfinitePullRequestExecutions(
         {
@@ -324,6 +329,23 @@ export function ReviewPageClient({
             patchFilenames={patchFilenames}>
             <ReviewLayout
                 execution={prExecution}
+                runs={prRuns}
+                runsLoading={!runPages && !lastFetchFailed}
+                runsHasMore={hasNextPage}
+                // Every loaded page is polled, so the tab loads no more pages
+                // than the page does on its own (see shouldLoadMoreRuns).
+                runsCanLoadMore={pagesLoaded < MAX_RUN_PAGES}
+                runsLoadingMore={
+                    isFetchingNextPage || (!runPages && isFetching)
+                }
+                // A failed poll keeps the runs on screen; only a failed first
+                // load or older page is the tab's to report.
+                runsLoadFailed={
+                    runPages ? isFetchNextPageError : lastFetchFailed
+                }
+                onLoadMoreRuns={() =>
+                    runPages ? fetchNextPage() : refetchRuns()
+                }
                 reviewStatus={reviewStatus}
                 fileSuggestions={fileSuggestions}
                 prLevelSuggestions={prLevelSuggestions}
@@ -378,6 +400,13 @@ export function ReviewPageSkeleton() {
 
 function ReviewLayout({
     execution,
+    runs,
+    runsLoading,
+    runsHasMore,
+    runsCanLoadMore,
+    runsLoadingMore,
+    runsLoadFailed,
+    onLoadMoreRuns,
     reviewStatus,
     fileSuggestions,
     prLevelSuggestions,
@@ -392,6 +421,14 @@ function ReviewLayout({
     repositoryName,
 }: {
     execution?: PullRequestExecution;
+    /** The PR's review runs loaded so far, newest first. */
+    runs: PullRequestExecution[];
+    runsLoading: boolean;
+    runsHasMore: boolean;
+    runsCanLoadMore: boolean;
+    runsLoadingMore: boolean;
+    runsLoadFailed: boolean;
+    onLoadMoreRuns: () => void;
     reviewStatus?: ReviewRunStatus;
     fileSuggestions: any[];
     prLevelSuggestions: any[];
@@ -416,7 +453,7 @@ function ReviewLayout({
     );
     const canReadRuntime = runtimeReleased && canReadRuntimePermission;
     const tabs: PrTab[] = canReadRuntime
-        ? ["review", "runtime", "commits"]
+        ? ["review", "runtime", "commits", "runs"]
         : WEB_TABS;
     // The latest Run, its environment and its regressions: read by the Proof tab badge.
     const queryClient = useQueryClient();
@@ -435,6 +472,7 @@ function ReviewLayout({
             "review",
             "commits",
             "runtime",
+            "runs",
         ] as const).withDefault("review"),
     );
     const activeTab =
@@ -709,7 +747,8 @@ function ReviewLayout({
                                     if (
                                         tab === "review" ||
                                         tab === "commits" ||
-                                        tab === "runtime"
+                                        tab === "runtime" ||
+                                        tab === "runs"
                                     )
                                         void setActiveTab(tab);
                                 }}
@@ -718,6 +757,9 @@ function ReviewLayout({
                                     prRuntime
                                         ? mainRunOf(prRuntime)?.regressions
                                         : undefined
+                                }
+                                runsCount={
+                                    runsHasMore ? undefined : runs.length
                                 }
                             />
 
@@ -732,7 +774,18 @@ function ReviewLayout({
                                 repositoryName={repositoryName
                                     ?.split("/")
                                     .pop()}
+                                deliveryFailure={
+                                    execution?.approvalReasonDeliveryFailure
+                                }
                             />
+
+                            {activeTab === "review" && (
+                                <LatestRunNotice
+                                    run={execution}
+                                    hasFindings={findingsTotal > 0}
+                                    onSeeRuns={() => setActiveTab("runs")}
+                                />
+                            )}
 
                             {activeTab === "review" && (
                                 <ReviewProgressBar
@@ -772,6 +825,22 @@ function ReviewLayout({
                                 ) : (
                                     <CommitsList commits={commits} />
                                 ))}
+
+                            {activeTab === "runs" && (
+                                <ErrorBoundary FallbackComponent={PanelError}>
+                                    <PrRunsTab
+                                        runs={runs}
+                                        repositoryId={repositoryId}
+                                        prNumber={prNumber}
+                                        loading={runsLoading}
+                                        hasMore={runsHasMore}
+                                        canLoadMore={runsCanLoadMore}
+                                        loadingMore={runsLoadingMore}
+                                        loadFailed={runsLoadFailed}
+                                        onLoadMore={onLoadMoreRuns}
+                                    />
+                                </ErrorBoundary>
+                            )}
 
                             {activeTab === "runtime" && (
                                 <ErrorBoundary FallbackComponent={PanelError}>

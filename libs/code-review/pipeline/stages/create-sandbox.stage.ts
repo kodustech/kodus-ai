@@ -8,6 +8,7 @@ import {
 } from '@libs/organization/domain/organization/contracts/organization.service.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { findFixedEgressIpUnavailable } from '@libs/sandbox/domain/egress-plan';
+import { isRepositoryAccessFailure } from '@libs/sandbox/domain/repository-access-failure';
 import {
     CustomAgentCliProvisioning,
     planRuntimeCliInstalls,
@@ -43,6 +44,10 @@ import { ULTRA_RUN_LEASE_TTL_MS } from '@libs/ee/ultra-review/ultra-review.execu
  * concurrent slot; this window is spent running, not paused.)
  */
 const REVIEW_IDLE_TIMEOUT_MS = 30_000;
+
+/** Why there is no sandbox when the Git host refused the integration. */
+const REPOSITORY_ACCESS_DETAIL =
+    "The Git host refused Kodus's credentials for this repository: check that the Git integration is still connected and can read this repository.";
 
 /**
  * Creates and stores a sandbox instance in the pipeline context.
@@ -360,8 +365,12 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 });
                 return this.updateContext(context, (draft) => {
                     draft.sandboxUnavailableDetail = egressBlocked.message;
+                    draft.sandboxUnavailableCause = 'git_host_blocked';
                 });
             }
+            // The host refused the integration's credentials, or will not show
+            // the repository to them: theirs to fix, so the review says so.
+            const accessRefused = isRepositoryAccessFailure(err);
             this.logger.error({
                 message: `Failed to acquire sandbox lease for ${label} (all retries exhausted), continuing without it`,
                 context: this.stageName,
@@ -369,8 +378,15 @@ export class CreateSandboxStage extends BasePipelineStage<CodeReviewPipelineCont
                 metadata: {
                     organizationAndTeamData: context?.organizationAndTeamData,
                     prNumber: context?.pullRequest?.number,
+                    cause: accessRefused ? 'repository_access' : undefined,
                 },
             });
+            if (accessRefused) {
+                return this.updateContext(context, (draft) => {
+                    draft.sandboxUnavailableCause = 'repository_access';
+                    draft.sandboxUnavailableDetail = REPOSITORY_ACCESS_DETAIL;
+                });
+            }
             return context;
         }
     }

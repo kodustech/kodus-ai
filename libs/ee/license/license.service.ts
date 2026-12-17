@@ -50,6 +50,19 @@ const connectionParams = (organizationAndTeamData: OrganizationAndTeamData) =>
         ? { connectionId: organizationAndTeamData.integrationId }
         : {};
 
+/** Billing's answer to `assign-license`: refused seats come back in a 201. */
+type SeatAssignmentResult = {
+    successful?: Array<{ git_id: string }>;
+    failed?: Array<{ user?: { gitId?: string }; error?: string }>;
+};
+
+/** Why billing refused each seat, for the logs. */
+const seatRefusals = (result: SeatAssignmentResult | undefined) =>
+    (result?.failed ?? []).map((entry) => ({
+        gitId: entry?.user?.gitId,
+        reason: entry?.error,
+    }));
+
 /**
  * LicenseService handles organization and user license validation via billing service endpoints.
  */
@@ -271,24 +284,39 @@ export class LicenseService implements ILicenseService {
         provider: string,
     ): Promise<boolean> {
         try {
-            const result = await this.licenseRequest.post('assign-license', {
-                organizationId: organizationAndTeamData.organizationId,
-                teamId: organizationAndTeamData.teamId,
-                ...connectionParams(organizationAndTeamData),
-                users: [
-                    {
-                        gitId: userGitId,
-                        gitTool: provider.toLowerCase(),
-                        licenseStatus: 'active',
+            const gitTool = provider.toLowerCase();
+            const result = await this.licenseRequest.post<SeatAssignmentResult>(
+                'assign-license',
+                {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: organizationAndTeamData.teamId,
+                    ...connectionParams(organizationAndTeamData),
+                    users: [
+                        {
+                            gitId: userGitId,
+                            gitTool,
+                            licenseStatus: 'active',
+                        },
+                    ],
+                    editedBy: {
+                        email: 'system@kodus.ai', // Or some system identifier
                     },
-                ],
-                editedBy: {
-                    email: 'system@kodus.ai', // Or some system identifier
+                    userName: 'System Auto-Assign',
                 },
-                userName: 'System Auto-Assign',
-            });
+            );
 
             if (result?.failed?.length > 0) {
+                this.logger.warn({
+                    message: 'Billing refused the seat',
+                    context: LicenseService.name,
+                    serviceName: 'LicenseService assignLicense',
+                    metadata: {
+                        ...organizationAndTeamData,
+                        userGitId,
+                        gitTool,
+                        refusals: seatRefusals(result),
+                    },
+                });
                 return false;
             }
 
@@ -325,32 +353,48 @@ export class LicenseService implements ILicenseService {
         }
 
         try {
-            const result = await this.licenseRequest.post('assign-license', {
-                organizationId: organizationAndTeamData.organizationId,
-                teamId: organizationAndTeamData.teamId,
-                ...connectionParams(organizationAndTeamData),
-                users: userGitIds.map((gitId) => ({
-                    gitId,
-                    // The billing service rejects the whole request with a 400
-                    // when a user entry is missing gitTool.
-                    gitTool: provider?.toLowerCase(),
-                    licenseStatus: 'inactive',
-                })),
-                editedBy: {
-                    email: 'system@kodus.ai',
+            // The billing service rejects the whole request with a 400 when a
+            // user entry is missing gitTool.
+            const gitTool = provider?.toLowerCase();
+            const result = await this.licenseRequest.post<SeatAssignmentResult>(
+                'assign-license',
+                {
+                    organizationId: organizationAndTeamData.organizationId,
+                    teamId: organizationAndTeamData.teamId,
+                    ...connectionParams(organizationAndTeamData),
+                    users: userGitIds.map((gitId) => ({
+                        gitId,
+                        gitTool,
+                        licenseStatus: 'inactive',
+                    })),
+                    editedBy: {
+                        email: 'system@kodus.ai',
+                    },
+                    userName: 'System Seat Reclaim',
                 },
-                userName: 'System Seat Reclaim',
-            });
+            );
 
-            const revoked = (result?.successful ?? []).map(
-                (license: { git_id: string }) => String(license.git_id),
+            const revoked = (result?.successful ?? []).map((license) =>
+                String(license.git_id),
             );
             const revokedSet = new Set(revoked);
+            const failed = userGitIds.filter((gitId) => !revokedSet.has(gitId));
 
-            return {
-                revoked,
-                failed: userGitIds.filter((gitId) => !revokedSet.has(gitId)),
-            };
+            if (failed.length > 0) {
+                this.logger.warn({
+                    message: 'Billing refused to release the seats',
+                    context: LicenseService.name,
+                    serviceName: 'LicenseService unassignLicenses',
+                    metadata: {
+                        ...organizationAndTeamData,
+                        gitTool,
+                        failedGitIds: failed,
+                        refusals: seatRefusals(result),
+                    },
+                });
+            }
+
+            return { revoked, failed };
         } catch (error) {
             this.logger.error({
                 message: 'UnassignLicenses not working',

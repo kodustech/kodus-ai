@@ -53,7 +53,7 @@ describe('SamlStrategy SAML options', () => {
         process.env.API_URL = 'https://api.example.com';
 
         ssoConfigService = {
-            findOne: jest.fn().mockResolvedValue({ providerConfig }),
+            findOne: jest.fn().mockResolvedValue({ active: true, providerConfig }),
         };
         ssoTestSessionService = {
             getSession: jest.fn().mockResolvedValue({

@@ -66,7 +66,7 @@ import ReviewSkippedNoLicenseEmail, {
     reviewSkippedNoLicenseEmailMeta,
 } from '@libs/common/email/templates/review-skipped-no-license';
 
-import { rulesPageLink } from '../../../domain/catalog/app-links';
+import { autoPauseHistoryLink, rulesPageLink } from '../../../domain/catalog/app-links';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -537,8 +537,10 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
                     reason: describeAutoPauseReason(rule),
                     url: `${webUrl}${autoPausedRuleLink(rule)}`,
                     resumed: rule.resumed === true,
+                    state: rule.state,
                 })),
                 settingsUrl: `${webUrl}${rulesPageLink()}`,
+                historyUrl: `${webUrl}${autoPauseHistoryLink()}`,
             }),
         };
     },

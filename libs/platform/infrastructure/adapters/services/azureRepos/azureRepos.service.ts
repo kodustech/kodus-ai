@@ -180,6 +180,17 @@ let azureWebhookPassSeq = 0;
 const azureWebhookPassInFlight = new Set<string>();
 const azureWebhookPassRerunRequested = new Set<string>();
 
+/**
+ * Azure thread states a person uses to close a finding: fixed, closed, won't
+ * fix and by design. Only active and pending threads are still open.
+ */
+const RESOLVED_THREAD_STATUSES = new Set<unknown>([
+    'fixed',
+    'closed',
+    'wontFix',
+    'byDesign',
+]);
+
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
     ICodeManagementService,
@@ -1458,9 +1469,9 @@ export class AzureReposService implements Omit<
                         body: note.content,
                         createdAt: note.publishedDate,
                         originalCommit: commitId,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: note.author?.id,
                             username: note.author?.uniqueName,
@@ -1562,9 +1573,9 @@ export class AzureReposService implements Omit<
                         commentType: note?.commentType,
                         body: note.content,
                         createdAt: note.publishedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         originalCommit: commitId,
                         author: {
                             id: note.author?.id,
@@ -2725,9 +2736,9 @@ export class AzureReposService implements Omit<
                         body: comment.content ?? '',
                         createdAt: comment.publishedDate,
                         updatedAt: comment.lastUpdatedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: comment.author?.id,
                             username: comment.author?.displayName,
@@ -3799,6 +3810,7 @@ export class AzureReposService implements Omit<
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
         filters?: {
             startDate: string;
@@ -3822,10 +3834,28 @@ export class AzureReposService implements Omit<
                 }created_on <= "${filters.endDate}"`;
             }
 
-            const projectId = await this.getProjectIdFromRepository(
-                organizationAndTeamData,
-                repository.id,
-            );
+            // The repository may come from the host listing rather than the
+            // saved selection (the past-reviewers list reads every repository),
+            // so the project it was listed under is used before the config read.
+            const projectId =
+                repository.project?.id ??
+                (await this.getProjectIdFromRepository(
+                    organizationAndTeamData,
+                    repository.id,
+                ));
+
+            if (!projectId) {
+                this.logger.error({
+                    message: 'No project to read pull requests from',
+                    context: this.getPullRequestsByRepository.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        reason: 'missing_project',
+                    },
+                });
+                return null;
+            }
 
             const pullRequests =
                 await this.azureReposRequestHelper.getPullRequestsByRepo({
@@ -5033,7 +5063,7 @@ export class AzureReposService implements Omit<
 
         const repo = repositories.find((repo) => repo.id === repositoryId);
 
-        return repo.project.id || null;
+        return repo?.project?.id || null;
     }
 
     private async getRepoById(

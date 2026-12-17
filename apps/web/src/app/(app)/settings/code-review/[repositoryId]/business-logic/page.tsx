@@ -24,6 +24,7 @@ import { CentralizedConfigReadOnlyAlert } from "../../_components/centralized-co
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import { type CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { HowItWorks } from "./_components/how-it-works";
 import { PrOptions } from "./_components/pr-options";
@@ -99,6 +100,7 @@ function BusinessLogicContent() {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });

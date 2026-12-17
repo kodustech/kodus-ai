@@ -781,9 +781,28 @@ describe('ValidateConfigStage — v2 routing', () => {
                 mockCodeManagementService.createIssueComment,
             ).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    body: expect.stringMatching(/credit/i),
+                    body: `${KODUS_CREDITS_EXHAUSTED_COMMENT}\n\n<!-- kody-codereview -->`,
                 }),
             );
+            gate.mockResolvedValue(null);
+        });
+
+        it('with every Ultra model out of credits, opens the credits comment with the chip on Bitbucket', async () => {
+            const gate = (stage as any).permissionValidationService
+                .gateKodusCreditsForSlot as jest.Mock;
+            gate.mockResolvedValue({ allowed: false });
+            mockOrganizationParametersService.findByKey.mockResolvedValue({
+                configValue: trioConfig(),
+            });
+
+            await stage.execute(
+                ultraContext('ultra', { platformType: PlatformType.BITBUCKET }),
+            );
+
+            const body = mockCodeManagementService.createIssueComment.mock
+                .calls[0][0].body as string;
+            expect(body.startsWith('`kody|code-review`\n\n## ')).toBe(true);
+            expect(body).not.toContain('<!--');
             gate.mockResolvedValue(null);
         });
 
@@ -1728,10 +1747,11 @@ describe('ValidateConfigStage — Kodus credits on the routed model', () => {
     const buildContext = (
         reviewMode: 'balanced' | 'heavy',
         showStatusFeedback = true,
+        platformType: PlatformType | string = 'github',
     ): CodeReviewPipelineContext =>
         ({
             origin: 'command',
-            platformType: 'github',
+            platformType,
             teamAutomationId: 'team-automation-id',
             organizationAndTeamData: {
                 organizationId: 'org-1',
@@ -1823,9 +1843,24 @@ describe('ValidateConfigStage — Kodus credits on the routed model', () => {
         expect(createIssueComment).toHaveBeenCalledWith(
             expect.objectContaining({
                 prNumber: 3,
-                body: KODUS_CREDITS_EXHAUSTED_COMMENT,
+                body: `${KODUS_CREDITS_EXHAUSTED_COMMENT}\n\n<!-- kody-codereview -->`,
             }),
         );
+    });
+
+    it('on Bitbucket opens the credits comment with the chip and carries no HTML comment', async () => {
+        await setup({
+            defaultModelId: 'm-A',
+            taskOverrides: { codeReviewHeavy: 'm-K' },
+        });
+
+        await stage.execute(
+            buildContext('heavy', true, PlatformType.BITBUCKET),
+        );
+
+        const body = createIssueComment.mock.calls[0][0].body as string;
+        expect(body.startsWith('`kody|code-review`\n\n## ')).toBe(true);
+        expect(body).not.toContain('<!--');
     });
 
     it('posts no comment when status feedback is off', async () => {
