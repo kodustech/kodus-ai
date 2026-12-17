@@ -7,6 +7,7 @@ import {
     BulkApplyResult,
     FileBulkOp,
     IPullRequestsRepository,
+    OpenPullRequestToReconcile,
     PULL_REQUESTS_REPOSITORY_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
@@ -206,6 +207,48 @@ export class PullRequestsService implements IPullRequestsService {
             repositoryId,
             prNumber,
             requestedAt,
+        );
+    }
+
+    findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]> {
+        return this.pullRequestsRepository.findOpenPullRequestsToReconcile(
+            organizationId,
+            repositoryIds,
+            checkedBefore,
+            limit,
+        );
+    }
+
+    closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: { merged: boolean; closedAt: string; checkedAt: Date },
+    ): Promise<boolean> {
+        return this.pullRequestsRepository.closeReconciledPullRequest(
+            organizationId,
+            repositoryId,
+            prNumber,
+            state,
+        );
+    }
+
+    markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void> {
+        return this.pullRequestsRepository.markPullRequestStateChecked(
+            organizationId,
+            repositoryId,
+            prNumbers,
+            checkedAt,
         );
     }
 
@@ -1024,11 +1067,14 @@ export class PullRequestsService implements IPullRequestsService {
         // stored meanwhile must not be overwritten with `open`.
         const lifecycle = options?.keepStoredState
             ? {}
-            : {
-                  status: await this.identifyPullRequestStatus(pullRequest),
-                  merged: this.extractMergedStatus(pullRequest),
-                  closedAt: this.extractClosedAt(pullRequest),
-              };
+            : await this.lifecycleToWrite(
+                  pullRequest,
+                  existingPR,
+                  repository,
+                  platformType,
+                  organizationAndTeamData,
+                  options,
+              );
         const updatedPr = await this.update(existingPR, {
             ...lifecycle,
             // Reflect how the last review ran; only overwrite when the caller
@@ -1218,6 +1264,88 @@ export class PullRequestsService implements IPullRequestsService {
         }
     }
 
+    /**
+     * The state an event writes over a stored PR.
+     *
+     * Webhook jobs run in parallel, so an event sent before a close can be
+     * saved after it: a push then a quick merge sends `synchronize` and
+     * `closed` seconds apart, and the synchronize, which fetches files first,
+     * wrote its `open` last. So only an event that changes the state writes
+     * it: a close or merge always; `open` only on a reopen, or over a stored
+     * close the provider says no longer holds (Azure and Bitbucket send no
+     * reopen of their own, and a reopen event can be lost too).
+     */
+    private async lifecycleToWrite(
+        pullRequest: any,
+        existingPR: { status?: string; merged?: boolean },
+        repository: any,
+        platformType: PlatformType,
+        organizationAndTeamData: OrganizationAndTeamData,
+        options?: SaveDataStructureOptions,
+    ): Promise<Partial<IPullRequests>> {
+        const incoming = {
+            status: await this.identifyPullRequestStatus(pullRequest),
+            merged: this.extractMergedStatus(pullRequest),
+            closedAt: this.extractClosedAt(pullRequest),
+        };
+        if (incoming.status !== PullRequestState.OPENED || options?.reopened) {
+            return incoming;
+        }
+
+        const storedClosed =
+            existingPR?.status === PullRequestState.CLOSED ||
+            existingPR?.merged === true;
+        // Already open: writing `open` again could only undo a close stored
+        // since the PR was read.
+        if (!storedClosed) {
+            return {};
+        }
+
+        return (await this.isOpenOnProvider(
+            pullRequest?.number,
+            repository,
+            platformType,
+            organizationAndTeamData,
+        ))
+            ? incoming
+            : {};
+    }
+
+    /** Whether the provider says the PR is open; false when it cannot tell. */
+    private async isOpenOnProvider(
+        prNumber: number,
+        repository: any,
+        platformType: PlatformType,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean> {
+        try {
+            const remote = await this.codeManagement.getPullRequest(
+                {
+                    organizationAndTeamData,
+                    repository: {
+                        id: repository?.id?.toString(),
+                        name: repository?.name,
+                        fullName: repository?.fullName,
+                    },
+                    prNumber,
+                },
+                platformType,
+            );
+            return remote?.state === PullRequestState.OPENED;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not confirm PR#${prNumber} reopened on the provider; keeping its stored close`,
+                context: PullRequestsService.name,
+                error,
+                metadata: {
+                    repositoryId: repository?.id,
+                    organizationAndTeamData,
+                },
+            });
+            return false;
+        }
+    }
+
     private async identifyPullRequestStatus(pullRequest: any): Promise<string> {
         if (
             pullRequest.state === 'open' ||
@@ -1230,6 +1358,7 @@ export class PullRequestsService implements IPullRequestsService {
             pullRequest.state === 'close' ||
             pullRequest.state === 'closed' ||
             pullRequest.state === 'DECLINED' ||
+            pullRequest.state === 'SUPERSEDED' ||
             pullRequest.state === 'merge' ||
             pullRequest.state === 'merged' ||
             pullRequest.state === 'MERGED' ||

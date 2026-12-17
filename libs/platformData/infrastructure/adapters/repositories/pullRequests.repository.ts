@@ -28,6 +28,7 @@ import {
     BulkApplyResult,
     FileBulkOp,
     IPullRequestsRepository,
+    OpenPullRequestToReconcile,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IApprovalReasonDeliveryFailure,
@@ -382,6 +383,96 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             { $unset: { kodyChangeRequest: '' } },
         );
         return result.modifiedCount > 0;
+    }
+
+    async findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]> {
+        if (!repositoryIds.length || limit <= 0) {
+            return [];
+        }
+
+        // The open-PR index reaches the organization's open slice; the rest
+        // filters and sorts that slice, which is small.
+        const rows = await this.withIndexHint(OPEN_PULL_REQUESTS_INDEX, () =>
+            this.pullRequestsModel
+                .find(
+                    {
+                        organizationId,
+                        ...OPEN_PULL_REQUEST_MATCH,
+                        'repository.id': { $in: repositoryIds },
+                        '$or': [
+                            { stateCheckedAt: { $exists: false } },
+                            { stateCheckedAt: null },
+                            { stateCheckedAt: { $lt: checkedBefore } },
+                        ],
+                    },
+                    { '_id': 0, 'number': 1, 'repository.id': 1 },
+                )
+                .sort({ stateCheckedAt: 1 })
+                .limit(limit)
+                .lean(),
+        );
+
+        return rows
+            .filter((row: any) => row?.number != null && row?.repository?.id)
+            .map((row: any) => ({
+                number: row.number as number,
+                repositoryId: String(row.repository.id),
+            }));
+    }
+
+    async closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: { merged: boolean; closedAt: string; checkedAt: Date },
+    ): Promise<boolean> {
+        // Matching open only: a close or merge a webhook stored meanwhile
+        // stays as it is. `updatedAt` moves, so readers that follow it (the
+        // analytics ingestion) see the close.
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                ...OPEN_PULL_REQUEST_MATCH,
+            },
+            {
+                $set: {
+                    status: PullRequestState.CLOSED,
+                    merged: state.merged,
+                    closedAt: state.closedAt,
+                    stateCheckedAt: state.checkedAt,
+                },
+            },
+        );
+        return result.modifiedCount > 0;
+    }
+
+    async markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void> {
+        if (!prNumbers.length) {
+            return;
+        }
+        // Nothing about the PR changed: `updatedAt` stays, or every check
+        // would send the PR through the analytics ingestion again.
+        await this.pullRequestsModel.updateMany(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': { $in: prNumbers },
+            },
+            { $set: { stateCheckedAt: checkedAt } },
+            { timestamps: false },
+        );
     }
 
     async hasOpenKodyChangeRequest(

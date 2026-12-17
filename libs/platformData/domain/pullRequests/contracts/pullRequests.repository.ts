@@ -27,6 +27,12 @@ import type {
     CustomAgentSuggestionRow,
     UnfollowedCitationRow,
 } from '@libs/platformData/domain/pullRequests/interfaces/custom-agent-findings.interface';
+/** An open PR the state reconciliation asks the provider about. */
+export interface OpenPullRequestToReconcile {
+    number: number;
+    repositoryId: string;
+}
+
 export const PULL_REQUESTS_REPOSITORY_TOKEN = Symbol.for(
     'PullRequestsRepository',
 );
@@ -336,6 +342,33 @@ export interface IPullRequestsRepository {
         prNumber: number,
         requestedAt: string,
     ): Promise<boolean>;
+    /**
+     * Open PRs of these repositories whose state was not checked against the
+     * provider since `checkedBefore`, never checked first.
+     */
+    findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]>;
+    /**
+     * Stores the close the provider reported for a PR still stored open.
+     * Matches open only, so it never reopens nor downgrades a merge.
+     */
+    closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: { merged: boolean; closedAt: string; checkedAt: Date },
+    ): Promise<boolean>;
+    /** Records that these PRs were checked, without touching `updatedAt`. */
+    markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void>;
     /** Whether the PR is open and still carries the request read at `requestedAt`. */
     hasOpenKodyChangeRequest(
         organizationId: string,
