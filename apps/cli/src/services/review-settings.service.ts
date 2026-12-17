@@ -187,18 +187,27 @@ function requireByok(status: LLMConfigStatus): string {
     return status.byok.providerId;
 }
 
+/** Filters Kodus's rules ship without: a non-empty one is an edit. */
+const RISK_RULE_FILTERS = [
+    'includedFiles',
+    'excludedFiles',
+    'authors',
+    'authorTeams',
+    'excludedAuthors',
+    'excludedAuthorTeams',
+] as const;
+
 /**
  * Whether an entry for a Kodus rule changes it, as the settings page decides:
- * a name or instructions that differ from Kodus's, or file filters (Kodus's
- * rules have none). A copy of Kodus's wording is not an edit.
+ * a name or instructions that differ from Kodus's, or file or author filters
+ * (Kodus's rules have none). A copy of Kodus's wording is not an edit.
  */
 function changesKodusRule(base: RiskRule, entry: Partial<RiskRule>): boolean {
     return (
         (entry.name !== undefined && entry.name !== base.name) ||
         (entry.instructions !== undefined &&
             entry.instructions !== base.instructions) ||
-        !!entry.includedFiles?.length ||
-        !!entry.excludedFiles?.length
+        RISK_RULE_FILTERS.some((key) => !!entry[key]?.length)
     );
 }
 
@@ -227,7 +236,7 @@ function storedRiskCriteria(value: unknown[], defaults: RiskRule[]) {
                 }
                 if (
                     base &&
-                    (key === 'includedFiles' || key === 'excludedFiles')
+                    (RISK_RULE_FILTERS as readonly string[]).includes(key)
                 ) {
                     return !Array.isArray(field) || field.length > 0;
                 }
