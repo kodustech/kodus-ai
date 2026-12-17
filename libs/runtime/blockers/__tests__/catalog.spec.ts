@@ -1,5 +1,6 @@
 import type { FailureBundle } from '@libs/runtime/protocol';
 
+import { BUILD_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
 import { isolationUnavailable } from '@libs/runtime/environment/isolation-blocker';
 
 import { classifyBlocker, matchedBlockerLine, notReadyWaited } from '../catalog';
@@ -617,5 +618,44 @@ describe('matchedBlockerLine', () => {
 
     it('is undefined when no rule reads any line', () => {
         expect(matchedBlockerLine({ message: 'compose up: exit 1\n#9 ERROR: exit code: 1' })).toBeUndefined();
+    });
+});
+
+describe('a build that failed in the project, not on Kodus', () => {
+    const KODUS_SIDE = /Kodus side|usually gets past/;
+    const advice = (r: ReturnType<typeof classifyBlocker>) => r.fixes.map((f) => f.detail).join(' ');
+
+    it('never tells a failed build that the failure was on the Kodus side', () => {
+        const r = classifyBlocker(composeUp(logs('boot output', '#12 [build 5/6] RUN npm run build', 'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2')));
+
+        expect(r.title).toBe('The project failed to build or start');
+        expect(r.fixes.map((f) => f.id)).toEqual(['read_build_error', 'retry_setup']);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+        expect(r.evidence.lines[0]).toContain('did not complete successfully');
+    });
+
+    it('reads a build step the system Killed as most often memory, with a larger machine first', () => {
+        const r = classifyBlocker(composeUp(logs('boot output', '#9 [build 4/6] RUN go build ./...', '#9 41.2 Killed', 'ERROR: failed to solve: exit code: 1')));
+
+        expect(r.kind).toBe('resources');
+        expect(r.title).toMatch(/most often for running out of memory/);
+        expect(r.fixes.map((f) => f.id)).toEqual(['bump_machine', 'fix_recipe', 'retry_setup']);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+        expect(r.evidence.lines).toEqual(['#9 41.2 Killed']);
+    });
+
+    it('names the memory one build had when the builder ran out of it', () => {
+        const r = classifyBlocker({ kind: 'resources', signature: BUILD_OOM_SIGNATURE, message: 'build api passed 3g, the memory each build got (Medium)' });
+
+        expect(r.signature).toBe('build_out_of_memory');
+        expect(r.title).toBe('The build ran out of memory (3072 MB per build)');
+        expect(r.fixes[0].detail).toMatch(/^The build ran out of memory \(3072 MB per build\)\. Use a larger machine size or build fewer images in parallel\./);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+    });
+
+    it('keeps the retry for a failure the cell named as Kodus own', () => {
+        const r = classifyBlocker({ kind: 'platform', signature: 'claim_lost', message: 'the host stopped answering' });
+
+        expect(r.fixes.map((f) => f.detail)).toEqual([expect.stringMatching(KODUS_SIDE)]);
     });
 });

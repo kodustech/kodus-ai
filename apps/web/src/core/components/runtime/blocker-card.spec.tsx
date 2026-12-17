@@ -145,6 +145,25 @@ describe("BlockerCard", () => {
         ).toBeDisabled();
     });
 
+    it("never starts a second setup while one is requested or running", () => {
+        render(
+            <BlockerCard
+                environmentId="env-1"
+                group={GROUP}
+                canApply
+                setupInFlight
+            />,
+        );
+        const button = screen.getByRole("button", { name: "Setting up…" });
+        expect(button).toBeDisabled();
+        fireEvent.click(button);
+        expect(mutate).not.toHaveBeenCalled();
+        // Only the retry waits: a fix that opens a setup file PR is still offered.
+        expect(
+            screen.queryByRole("button", { name: "Run the setup again" }),
+        ).not.toBeInTheDocument();
+    });
+
     it("links a fix made in Kodus to its setting instead of calling it a repository change", () => {
         render(
             <BlockerCard

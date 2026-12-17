@@ -222,6 +222,7 @@ async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachine
         blockers: new ListEnvironmentBlockersUseCase(get),
         create,
         setupEnv: new RequestEnvironmentSetupUseCase(environments, authorization, requester),
+        setupEnvOnce: new RequestEnvironmentSetupUseCase(environments, authorization, requester, undefined, reader, clock),
         readSettings,
         updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings),
         updateRepo: new UpdateRuntimeRepositorySettingsUseCase(settings, orgRepos, authorization, create),
@@ -537,6 +538,18 @@ describe('Runtime environments', () => {
         expect(s.outbox.events).toHaveLength(2);
         await expect(s.setupEnv.execute({ user: outsider, environmentId: env.environmentId })).rejects.toBeInstanceOf(NotFoundException);
         await expect(s.setupEnv.execute({ user: contributor, environmentId: env.environmentId })).rejects.toBeInstanceOf(ForbiddenException);
+    });
+});
+
+describe('A second setup request while one is on its way', () => {
+    it('answers with the setup already requested and writes no second command', async () => {
+        const s = await setup();
+        // Creating the environment requested its first setup; the worker has not answered it.
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        expect(s.outbox.events).toHaveLength(1);
+        const out = await s.setupEnvOnce.execute({ user: owner, environmentId: env.environmentId });
+        expect(out).toMatchObject({ environmentId: env.environmentId, state: 'setup_requested' });
+        expect(s.outbox.events).toHaveLength(1);
     });
 });
 

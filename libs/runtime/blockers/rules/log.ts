@@ -1,5 +1,5 @@
 import type { BlockerInput, ClassifiedBlocker } from '../catalog';
-import { type BlockerRule, ENV_NAME, evidenceOf, fixRecipe, largerMachine, type Line, retry } from './rule';
+import { type BlockerRule, ENV_NAME, evidenceOf, fixRecipe, largerMachine, type Line, retry, retryAfterResize } from './rule';
 
 // The rules that read the cause from one log line: the reason first, then the
 // bundle's lines newest first. Each is a LineRule; LOG_RULES keeps their order,
@@ -121,7 +121,7 @@ const oom: LineRule = ({ text, service }) =>
                   fixRecipe(
                       `The cell gives each service the memory it declares (mem_limit, or deploy.resources.limits.memory) and shares the rest of the machine by role: a database or cache gets a small default, the app the rest. Declare mem_limit for ${service ? `the ${service} service` : 'the service'} in the compose file the recipe names, sized to what it needs, or lower what it uses.`,
                   ),
-                  retry,
+                  retryAfterResize,
               ],
           }
         : null;

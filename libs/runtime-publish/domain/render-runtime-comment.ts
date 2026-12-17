@@ -396,13 +396,18 @@ export function recipeChangedLine(report: Pick<RuntimeRunReport, 'recipeChangedI
 // Screen 6: the comment while the Run works
 // ---------------------------------------------------------------------------
 
+/** What a queued Run waits for, in words that hold whichever limit holds it. */
+export const QUEUED_WAIT = "Queued behind this organization's other Runs or waiting for capacity";
+
 /** The phases a running Run lists; a queued one lists its wait for a slot above them (renderQueuedComment). */
 const PHASE_ORDER: Exclude<CommentPhase, 'queued'>[] = ['booting', 'applying', 'testing', 'reporting'];
 
 /** Each phase in words: while it runs (and before), and once it is done. */
 const PHASE_WORDING: Record<CommentPhase, { running: string; done: string }> = {
-    // Enqueued, waiting for a slot of the Runtime's queue (the org's own limit, then everyone's, oldest first).
-    queued: { running: 'Waiting for a free machine slot', done: 'Left the queue' },
+    // Enqueued, waiting for a slot of the Runtime's queue: the org's own Run limit, then everyone's, then host capacity.
+    // The comment is posted at enqueue (worker open-publications.ts), before admission says which one holds it, so it
+    // names all of them and never only machines.
+    queued: { running: QUEUED_WAIT, done: 'Left the queue' },
     // Both sides boot at once; the phase ends when main is up.
     booting: { running: 'Starting main and this pull request in isolated machines', done: 'Started main' },
     // Main is up; this pull request is still building and starting.
@@ -1758,7 +1763,7 @@ export function renderBareCheckOutput(
         check.status === 'completed' && check.conclusion === 'action_required'
             ? FORK_WAITING_LINE
             : check.status === 'queued'
-              ? 'Kody starts testing this pull request when a machine slot is free.'
+              ? `Kody starts testing this pull request once this organization's other Runs finish or capacity frees up.`
               : 'Kody is testing this pull request.';
     const view = link('View run', links.run);
     return {

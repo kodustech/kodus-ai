@@ -2,7 +2,7 @@ import type { BlockerKind } from '@libs/runtime/contracts/enums';
 import type { FailureBundle } from '@libs/runtime/protocol';
 import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 
-import { authoredFilesRule, bootTimeoutRule, composeRefusedRule, imageTooLargeRule, outOfMemoryRule, repoRefusedRule } from './rules/build';
+import { authoredFilesRule, bootTimeoutRule, buildOomRule, composeRefusedRule, composeUpOomRule, imageTooLargeRule, outOfMemoryRule, repoRefusedRule } from './rules/build';
 import {
     authoredFilesUnsupportedRule,
     backendUnavailableRule,
@@ -189,6 +189,8 @@ export const BLOCKER_RULES: readonly BlockerRule[] = [
     noCapacityRule,
     bootTimeoutRule,
     outOfMemoryRule,
+    buildOomRule,
+    composeUpOomRule,
     builderFailedRule,
     imageLoadRule,
     imageTooLargeRule,

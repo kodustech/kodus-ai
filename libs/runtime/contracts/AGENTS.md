@@ -38,7 +38,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 
 ## Module map
 
-Files (40, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `suite-ci-events.ts`, `suite-pr-selection.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
+Files (41, tests apart): `authored-files.ts`, `blocker-signatures.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `suite-ci-events.ts`, `suite-pr-selection.ts`, `testing.ts`, `trace-context.ts`, … and 1 more
 
 Imports these Runtime modules:
 
@@ -88,6 +88,7 @@ Imported by:
 - [`libs/runtime/api/infrastructure`](../api/infrastructure/AGENTS.md)
 - [`libs/runtime/api/infrastructure/a2a`](../api/infrastructure/a2a/AGENTS.md)
 - [`libs/runtime/blockers`](../blockers/AGENTS.md)
+- [`libs/runtime/blockers/rules`](../blockers/rules/AGENTS.md)
 - [`libs/runtime/contracts/views`](views/AGENTS.md)
 - [`libs/runtime/entry-points`](../entry-points/AGENTS.md)
 - [`libs/runtime/environment`](../environment/AGENTS.md)

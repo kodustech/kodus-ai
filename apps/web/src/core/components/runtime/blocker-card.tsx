@@ -195,12 +195,14 @@ const FixRow = ({
     fix,
     recommended,
     canApply,
+    setupInFlight = false,
 }: {
     environmentId: string;
     signature: string;
     fix: BlockerFix;
     recommended: boolean;
     canApply: boolean;
+    setupInFlight?: boolean;
 }) => {
     const apply = useApplyBlockerFix();
     const [pr, setPr] = useState<{ number: number; url: string }>();
@@ -208,6 +210,8 @@ const FixRow = ({
     const [fullAccess, setFullAccess] = useState(false);
     const button = fixButtonLabel(fix);
     const setting = settingsFixLink(fix, environmentId);
+    // A setup already on its way: another click would only start another machine for the same code.
+    const waitsForSetup = setupInFlight && fix.action === "retry_setup";
 
     const run = (mode?: "passthrough") =>
         apply.mutate(
@@ -284,9 +288,9 @@ const FixRow = ({
                                 )
                             }
                             loading={apply.isPending}
-                            disabled={!canApply}
+                            disabled={!canApply || waitsForSetup}
                             onClick={() => run()}>
-                            {button}
+                            {waitsForSetup ? SETUP_IN_FLIGHT_LABEL : button}
                         </Button>
                         {fix.action === "approve_host" && !fix.id.startsWith("approve_full:") && (
                             <ApproveHostSecondStep
@@ -303,6 +307,9 @@ const FixRow = ({
         </li>
     );
 };
+
+/** The retry button while a setup is requested or running. */
+export const SETUP_IN_FLIGHT_LABEL = "Setting up…";
 
 /** What one click allows, and full access behind a second step with the risk said plainly. */
 export const APPROVE_READS_ONLY_NOTE =
@@ -384,12 +391,15 @@ export const BlockerCard = ({
     environmentId,
     group,
     canApply,
+    setupInFlight = false,
     detailsHref,
 }: {
     environmentId: string;
     group: BlockerGroup;
     /** The viewer can manage the environment; otherwise the fixes are shown, not applied. */
     canApply: boolean;
+    /** A setup is requested or running: "Run the setup again" waits for it instead of starting another. */
+    setupInFlight?: boolean;
     detailsHref?: string;
 }) => {
     const fixes = group.fixes ?? [];
@@ -495,6 +505,7 @@ export const BlockerCard = ({
                                 fix={fix}
                                 recommended={i === 0}
                                 canApply={canApply}
+                                setupInFlight={setupInFlight}
                             />
                         );
                     })}

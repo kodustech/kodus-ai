@@ -170,12 +170,15 @@ const BlockersSummary = ({
     healthHref,
     canApply,
     blocked,
+    setupInFlight = false,
 }: {
     environmentId: string;
     healthHref: string;
     canApply: boolean;
     /** The environment is blocked: the section stays, even empty, since the next step points here. */
     blocked: boolean;
+    /** A setup is requested or running: a fix that asks for another one waits for it. */
+    setupInFlight?: boolean;
 }) => {
     const blockers = useEnvironmentBlockers(environmentId);
     const groups = useMemo(
@@ -240,6 +243,7 @@ const BlockersSummary = ({
                                             environmentId={environmentId}
                                             group={g}
                                             canApply={canApply}
+                                            setupInFlight={setupInFlight}
                                             detailsHref={`${healthHref}#${blockerAnchorId(g.signature)}`}
                                         />
                                     ))}
@@ -497,6 +501,7 @@ export const EnvironmentDetailPage = ({
                             healthHref={healthHref}
                             canApply={canManageRuntime && !runOnly}
                             blocked={env.state === "blocked"}
+                            setupInFlight={isEnvironmentBusy(env)}
                         />
                         <LinkTabs
                             aria-label="Environment settings"

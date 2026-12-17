@@ -2,7 +2,8 @@ import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 
 import type { BlockerFixView, BlockerKindView } from '../catalog';
 import { belowErrorLevel } from './log';
-import { type BlockerRule, evidenceOf, fixRecipe, retry, SERVICE } from './rule';
+import { KILLED_LINE, killedBuildFixes } from './build';
+import { type BlockerRule, evidenceOf, fixRecipe, readBuildError, retry, retryIfTemporary, SERVICE } from './rule';
 
 // The rules read after the logs: a setup's ready check, a setup step, a recipe
 // step that failed after up, and the fallback that keeps what the cell said.
@@ -196,17 +197,38 @@ export const serviceExitedRule: BlockerRule = {
 
 const KNOWN_KINDS = ['missing_env', 'external_service', 'toolchain', 'native_dep', 'resources', 'seed_data', 'other_repo', 'platform'] as const;
 
-/** No rule read the logs: keep what the cell said, and show the last log line. Always reads; it is the last rule. */
+/** The line of a build or boot output that says it failed, as the Run's boot failure reads it (run/boot-failure.ts). */
+const FAILED_LINE = /\bERROR\b|error:/i;
+
+/**
+ * No rule read the logs: keep what the cell said, and show the line that failed (else the last log line). A cause the
+ * cell named as Kodus's (platform) keeps the retry. Anything else is not known to be Kodus's: the project's own build
+ * or start (compose_up) is the dev's to read, and a retry is offered only for a temporary failure, since each setup
+ * starts a machine and the same code usually fails the same way. A build step the system `Killed` with no limit named
+ * is read as most often memory.
+ */
 export const fallbackRule: BlockerRule = {
     id: 'fallback',
     classify: ({ input, lines }) => {
         const known = (KNOWN_KINDS as readonly string[]).includes(input.kind) ? (input.kind as BlockerKindView) : 'unknown';
+        const isProjectBoot = input.signature === 'compose_up';
+        const killed = isProjectBoot ? lines.find((l) => KILLED_LINE.test(l.text)) : undefined;
+        if (killed) {
+            return {
+                kind: 'resources',
+                signature: input.signature,
+                title: 'The build was stopped by the system, most often for running out of memory',
+                evidence: evidenceOf(killed),
+                fixes: killedBuildFixes,
+            };
+        }
+        const failed = isProjectBoot ? [...lines].reverse().find((l) => FAILED_LINE.test(l.text)) : undefined;
         return {
             kind: known,
             signature: input.signature,
-            title: input.signature === 'compose_up' ? 'The project failed to build or start' : input.message.slice(0, 200) || 'The environment could not boot',
-            evidence: evidenceOf(lines.filter((l) => l.service).at(-1) ?? lines.at(-1)),
-            fixes: [retry],
+            title: isProjectBoot ? 'The project failed to build or start' : input.message.slice(0, 200) || 'The environment could not boot',
+            evidence: evidenceOf(failed ?? lines.filter((l) => l.service).at(-1) ?? lines.at(-1)),
+            fixes: known === 'platform' ? [retry] : isProjectBoot ? [readBuildError, retryIfTemporary] : [retryIfTemporary],
         };
     },
 };

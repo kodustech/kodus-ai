@@ -1,4 +1,6 @@
-import { bySignature, evidenceOf, fixRecipe, largerMachine, retry, SELF_HOSTED_MEMORY } from './rule';
+import { BUILD_OOM_SIGNATURE, COMPOSE_UP_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
+
+import { bySignature, evidenceOf, fixRecipe, largerMachine, retryAfterResize, SELF_HOSTED_MEMORY } from './rule';
 
 // Rules for signatures the cell sets when the repository's build or checkout
 // could not become the environment: too slow, too large, refused by the
@@ -46,13 +48,67 @@ export const outOfMemoryRule = bySignature('out_of_memory', ({ input }) => {
             fixRecipe(
                 'Build less at once: a development build instead of the production one, fewer parallel jobs (GOFLAGS=-p=2, NODE_OPTIONS=--max-old-space-size), and the compile caches in RUN --mount=type=cache instead of the image.',
             ),
-            {
-                ...retry,
-                detail: 'Once a larger machine size is saved, run the setup again: it boots at the new size.',
-            },
+            retryAfterResize,
         ],
     };
 });
+
+/** The memory one build had, in MB, when the cell's message names it ("passed 3072m", "passed 3g", "1536 MB"). */
+export const buildMemoryMbOf = (message: string): number | undefined => {
+    const named = /\b(?:limit|passed)\s+(\d+)([mg])\b/i.exec(message) ?? /(\d+)\s*(MB|MiB|GB|GiB)\b/i.exec(message);
+    if (!named) return undefined;
+    const n = Number(named[1]);
+    return /^g/i.test(named[2]) ? n * 1_024 : n;
+};
+
+const FEWER_PARALLEL_BUILDS =
+    'Build fewer images at once: one service per image where you can, fewer parallel jobs (GOFLAGS=-p=2, NODE_OPTIONS=--max-old-space-size), a development build instead of the production one.';
+
+/**
+ * The image builder killed a build step for its memory (contracts BUILD_OOM_SIGNATURE): the repository's build needs
+ * more than one build gets. A new setup at the same size fails the same way, so the retry waits for a larger size.
+ */
+export const buildOomRule = bySignature(BUILD_OOM_SIGNATURE, ({ input }) => {
+    const mb = buildMemoryMbOf(input.message);
+    const ran = `The build ran out of memory${mb ? ` (${mb} MB per build)` : ''}`;
+    return {
+        kind: 'resources',
+        signature: BUILD_OOM_SIGNATURE,
+        title: ran,
+        evidence: evidenceOf({ text: input.message.split('\n').filter((l) => l.trim()).at(-1) ?? input.message }),
+        fixes: [
+            largerMachine(`${ran}. Use a larger machine size or build fewer images in parallel. ${SELF_HOSTED_MEMORY}`),
+            fixRecipe(FEWER_PARALLEL_BUILDS),
+            retryAfterResize,
+        ],
+    };
+});
+
+/** A service was killed for its memory while the project came up (contracts COMPOSE_UP_OOM_SIGNATURE). */
+export const composeUpOomRule = bySignature(COMPOSE_UP_OOM_SIGNATURE, ({ input }) => ({
+    kind: 'resources',
+    signature: COMPOSE_UP_OOM_SIGNATURE,
+    title: 'A service ran out of memory while the project started',
+    evidence: evidenceOf({ text: input.message.split('\n').filter((l) => l.trim()).at(-1) ?? input.message }),
+    fixes: [
+        largerMachine(`In the environment's Machine size, choose a larger size and run the setup again. ${SELF_HOSTED_MEMORY}`),
+        fixRecipe(
+            'Declare mem_limit for the service in the compose file the recipe names, sized to what it needs, or lower what it uses (NODE_OPTIONS=--max-old-space-size, fewer workers).',
+        ),
+        retryAfterResize,
+    ],
+}));
+
+/**
+ * A build step whose process was killed with no limit named (the shell's bare `Killed` line): the system stopped it,
+ * most often for its memory. Read by the fallback card of a failed build (setup.ts).
+ */
+export const KILLED_LINE = /^\s*(?:#\d+\s+[\d.]+\s+)?Killed\s*$/;
+export const killedBuildFixes = [
+    largerMachine(`Use a larger machine size or build fewer images in parallel, then run the setup again. ${SELF_HOSTED_MEMORY}`),
+    fixRecipe(FEWER_PARALLEL_BUILDS),
+    retryAfterResize,
+];
 
 /** The image is larger than a cell keeps for one environment. */
 export const imageTooLargeRule = bySignature('image_too_large', ({ input }) => ({

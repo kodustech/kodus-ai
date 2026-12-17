@@ -206,8 +206,9 @@ describe('renderProgressComment (screen 6)', () => {
         expect(body).toContain('- ◐ Writing the report');
     });
 
-    // A Run waits in the line before it boots: the PR says so at once instead of nothing.
-    it('a queued Run says it waits for a slot, with every step still to come', () => {
+    // A Run waits in the line before it boots: the PR says so at once instead of nothing. The comment is posted before
+    // admission, so it names the org's own Run limit and capacity, never machines alone (the org limit held it in prod).
+    it("a queued Run says it waits behind the organization's Runs or for capacity, with every step still to come", () => {
         const body = renderProgressComment({ phase: 'queued', requestedAt: at.requestedAt, startedAt: at.requestedAt, trigger: 'pull_request' }, links);
         expect(body).toBe(
             [
@@ -215,7 +216,7 @@ describe('renderProgressComment (screen 6)', () => {
                 '',
                 'Queued at 14:00 UTC because this pull request was opened or updated.',
                 '',
-                '- ◐ Waiting for a free machine slot',
+                "- ◐ Queued behind this organization's other Runs or waiting for capacity",
                 '- ○ Starting main and this pull request in isolated machines',
                 '- ○ Building and starting this pull request',
                 '- ○ Running checks',
@@ -229,7 +230,7 @@ describe('renderProgressComment (screen 6)', () => {
     it('once the Run left the queue, the comment is the running one, without a queued line', () => {
         const body = renderProgressComment({ phase: 'booting', ...at }, links);
         expect(body).toContain('### ⏳ Kody Proof · running');
-        expect(body).not.toContain('Waiting for a free machine slot');
+        expect(body).not.toContain('Queued behind this organization');
     });
 
     it('formats the start as UTC and estimates in whole minutes', () => {
@@ -1212,7 +1213,7 @@ describe('renderBareCheckOutput (a check without a report)', () => {
         });
         expect(renderBareCheckOutput({ status: 'queued' }, links)).toEqual({
             title: 'Queued',
-            summary: `Kody starts testing this pull request when a machine slot is free. · [View run](${links.run})`,
+            summary: `Kody starts testing this pull request once this organization's other Runs finish or capacity frees up. · [View run](${links.run})`,
         });
         expect(renderBareCheckOutput({ status: 'completed', conclusion: 'action_required' }, {}).title).toBe('Waiting for a maintainer');
         expect(renderBareCheckOutput({ status: 'completed', conclusion: 'action_required' }, {}).summary).not.toContain('@kody');

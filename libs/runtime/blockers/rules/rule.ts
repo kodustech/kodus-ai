@@ -55,6 +55,30 @@ export const retry: BlockerFixView = {
     detail: 'The failure was on the Kodus side, not in your repository. A new setup usually gets past it.',
 };
 
+/**
+ * A retry when the failure is not known to be Kodus's: a new setup with the same code and recipe usually fails the
+ * same way, and each one starts a machine, so the card never promises it gets past.
+ */
+export const retryIfTemporary: BlockerFixView = {
+    ...retry,
+    detail: 'Only if the failure looks temporary, like a download that timed out. The same code and recipe usually fail the same way, and each setup starts a machine.',
+};
+
+/** A retry after the Machine size setting changed: the next setup boots at the new size. */
+export const retryAfterResize: BlockerFixView = {
+    ...retry,
+    detail: 'Once a larger machine size is saved, run the setup again: it boots at the new size.',
+};
+
+/** The project's own build or start failed and no rule named why: the output the card quotes is the cause. */
+export const readBuildError: BlockerFixView = {
+    id: 'read_build_error',
+    action: 'fix_recipe',
+    who: 'dev',
+    label: 'Fix what the build stopped on',
+    detail: "Your project's build or start failed, and the lines shown are its own output. Fix that error in the repository or the recipe, then run the setup again.",
+};
+
 export const useOwnCell: BlockerFixView = {
     id: 'use_own_cell',
     action: 'use_own_cell',
