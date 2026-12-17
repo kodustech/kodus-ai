@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
 import type { PoolClient } from 'pg';
 
@@ -15,13 +15,13 @@ export const READER_GRANTS_FILE = 'scripts/runtime/runtime-reader-grants.sql';
 export type ReaderGrantsOutcome = 'applied' | 'no_role' | 'no_script' | 'failed';
 type Log = (level: 'info' | 'warn', msg: string, extra?: Record<string, unknown>) => void;
 
-/** The script as the image carries it (docker/Dockerfile copies it beside dist), null when it is not there. */
+/**
+ * The script as the image carries it (docker/Dockerfile copies it beside dist), null when it is not there. A file that
+ * is there but cannot be read throws, and applyReaderGrants reports it as `failed`.
+ */
 export function readGrantsScript(root = process.cwd()): string | null {
-    try {
-        return readFileSync(join(root, READER_GRANTS_FILE), 'utf8');
-    } catch {
-        return null;
-    }
+    const file = join(root, READER_GRANTS_FILE);
+    return existsSync(file) ? readFileSync(file, 'utf8') : null;
 }
 
 const logLine: Log = (level, msg, extra = {}) => process.stdout.write(`${JSON.stringify({ level, msg, ...extra })}\n`);
