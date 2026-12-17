@@ -1,3 +1,4 @@
+import { runWithBYOKLimiter } from '../../byok-limiter';
 import { kodusAttempt } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
@@ -616,8 +617,11 @@ it('uses an idle alternate when the caller queue budget expires', async () => {
     );
     const first = await request('', { body: JSON.stringify({ stream: true }) });
     try {
-        const pending = kodusAttempt.run(
-            { dispatched: false, localThrottle: false, queueTimeoutMs: 20 },
+        const pending = runWithBYOKLimiter(
+            {
+                slot: { provider: 'kodus', model: offer.id } as NormalizedModel,
+                queueTimeoutMs: 20,
+            },
             () => request('', payload),
         );
         await jest.advanceTimersByTimeAsync(19);

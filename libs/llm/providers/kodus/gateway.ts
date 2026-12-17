@@ -15,6 +15,7 @@ import {
 } from './health';
 import {
     BYOKQueueTimeout,
+    kodusQueueTimeout,
     runWithKodusPlatformLimiter,
 } from '../../byok-limiter';
 import { kodusCall, type Receipt } from './receipt';
@@ -267,7 +268,7 @@ export function gatewayFetch(
         )
             candidates.reverse();
         const attempt = kodusAttempt.getStore();
-        let queueBudget = attempt?.queueTimeoutMs;
+        let queueBudget = kodusQueueTimeout.getStore();
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;

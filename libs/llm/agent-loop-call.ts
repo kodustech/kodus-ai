@@ -393,7 +393,7 @@ export async function runAgentLoopCall(
                     throw params.abortSignal.reason;
                 }
                 let result;
-                const attempt = { dispatched: false, localThrottle: false, queueTimeoutMs: params.queueTimeoutMs };
+                const attempt = { dispatched: false, localThrottle: false };
                 try { result = await kodusAttempt.run(attempt, () => doGenerate()); }
                 catch (e) {
                     // Cooling is rejected before dispatch. Ambiguous failures

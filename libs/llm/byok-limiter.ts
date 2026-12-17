@@ -1,4 +1,4 @@
-import { AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 /**
  * BYOK concurrency / rate / token-reservoir limiter (Wave 2 extraction).
  *
@@ -35,6 +35,10 @@ type QueuedTask<T> = {
 const DEFAULT_LIMITER_QUEUE_TIMEOUT_MS = 0;
 
 export class BYOKQueueTimeout extends Error {}
+
+// Logical selections have no upstream until the gateway picks a route.
+// Carry the caller's timeout through the SDK even without a runtime lease.
+export const kodusQueueTimeout = new AsyncLocalStorage<number | undefined>();
 
 /** Signals whose call was aborted while it still waited for a slot: no request
  *  left for that call, so a span must not report one in flight (#2389). */
@@ -623,7 +627,7 @@ export function runWithKodusPlatformLimiter<T>(
     label: string,
 ): Promise<T> {
     const ref = params.upstream ? {upstream:params.upstream} : splitKodusModelId(params.slot?.model);
-    if (!ref) return fn();
+    if (!ref) return kodusQueueTimeout.run(params.queueTimeoutMs, fn);
 
     const concurrency = kodusPlatformCap('concurrency', ref.upstream);
     const rpm = kodusPlatformCap('rpm', ref.upstream);

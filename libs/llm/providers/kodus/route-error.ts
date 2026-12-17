@@ -5,7 +5,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 export const kodusAttempt = new AsyncLocalStorage<{
     dispatched: boolean;
     localThrottle: boolean;
-    queueTimeoutMs?: number;
 }>();
 
 /** The slot may be replaced, but repeating the same completion is unsafe. */
