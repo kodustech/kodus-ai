@@ -93,17 +93,18 @@ const described = (description: string) => ({
         it('reaches the logs older than the first page', async () => {
             await seed(Array.from({ length: 250 }, (_, minute) => log(minute)));
 
-            const last = await find({ page: 3 });
-            expect(last.total).toBe(250);
-            expect(last.minutes).toHaveLength(50);
-            expect(last.minutes[0]).toBe(49);
+            expect(await find({ page: 3 })).toEqual({
+                total: 250,
+                minutes: Array.from({ length: 50 }, (_, i) => 49 - i),
+            });
 
             expect(await find({ startDate: at(3), endDate: at(5) })).toEqual({
                 total: 3,
                 minutes: [5, 4, 3],
             });
-            expect(await find({ search: 'CHANGE 7' })).toMatchObject({
-                total: 11, // 7 and 70 to 79
+            expect(await find({ search: 'CHANGE 7' })).toEqual({
+                total: 11,
+                minutes: [79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 7],
             });
             expect(
                 await find({
@@ -156,7 +157,10 @@ const described = (description: string) => ({
                 log(4, described('public a')),
             ]);
 
-            expect((await find({ search: 'secret' })).total).toBe(3);
+            expect(await find({ search: 'secret' })).toEqual({
+                total: 3,
+                minutes: [3, 2, 1],
+            });
 
             scope = ['repo-a'];
             expect(await find({})).toEqual({ total: 2, minutes: [4, 1] });
@@ -164,8 +168,9 @@ const described = (description: string) => ({
                 total: 1,
                 minutes: [1],
             });
-            expect(await find({ repositoryId: 'repo-a' })).toMatchObject({
+            expect(await find({ repositoryId: 'repo-a' })).toEqual({
                 total: 2,
+                minutes: [4, 1],
             });
             for (const filters of [
                 { repositoryId: 'repo-b' },
