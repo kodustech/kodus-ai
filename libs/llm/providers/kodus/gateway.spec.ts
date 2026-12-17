@@ -1088,6 +1088,22 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
     },
 );
 
+it('includes directory retry waits in the explicit gateway timeout', async () => {
+    const fetch = jest.fn(async () => new Response('down', { status: 503 }));
+    global.fetch = fetch;
+    const result = LLM.run({
+        byokConfig: { provider: 'kodus', model: offer.id } as NormalizedModel,
+        user: 'ping',
+        runName: 'gateway-deadline',
+        timeoutMs: 5000,
+    }).catch((error) => error);
+    await jest.advanceTimersByTimeAsync(5001);
+    expect(
+        await Promise.race([result, Promise.resolve('pending')]),
+    ).toMatchObject({ name: 'TimeoutError' });
+    expect(fetch).toHaveBeenCalled();
+});
+
 it('retries a shared directory outage before dispatching exactly once per agent', async () => {
     delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
     const calls = mockProvider(200);

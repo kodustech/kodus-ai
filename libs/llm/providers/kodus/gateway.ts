@@ -409,8 +409,8 @@ export function gatewayFetch(
                     const extended =
                         !!probe &&
                         !body.stream &&
-                        extendedRecovery.delete(route) &&
-                        !alternateReady();
+                        !alternateReady() &&
+                        extendedRecovery.delete(route);
                     const progress = (timeoutMs = UPSTREAM_IDLE_MS) => {
                         if (!current() || signal?.aborted) return;
                         if (probe) probe.expires = Date.now() + timeoutMs;

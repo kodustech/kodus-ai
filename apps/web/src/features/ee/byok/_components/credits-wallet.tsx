@@ -799,7 +799,7 @@ export const CreditsLedgerDrawer = ({
             const p = c.pricing;
             const rates = p
                 ? [
-                      `${served} · $${c.amountUsd} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${c.tokens.output} × ${p.outputPerMillion}`,
+                      `${served} · $${c.amountUsd.toFixed(6)} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${c.tokens.output} × ${p.outputPerMillion}`,
                   ]
                 : [];
             const tokens = c.tokens.input + c.tokens.output;

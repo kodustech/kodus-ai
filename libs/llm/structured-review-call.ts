@@ -448,12 +448,28 @@ function runReviewCall<T>(
     params: BaseReviewCallParams,
     mode: ReviewCallMode<T>,
 ): Promise<T> {
-    return reportRateLimitOnlyIfFinal(() => runReviewCallOnce(params, mode));
+    const { timeoutMs, byokConfig } = params;
+    // Explicit gateway deadlines include directory retries and cooldown waits.
+    const deadline =
+        timeoutMs != null && byokConfig?.provider === 'kodus'
+            ? timeoutSignal(timeoutMs)
+            : undefined;
+    return reportRateLimitOnlyIfFinal(async () => {
+        try {
+            return await runReviewCallOnce(params, mode, deadline);
+        } catch (error) {
+            // Abortable sleeps replace the timeout reason with AbortError.
+            if (deadline?.aborted && !params.signal?.aborted)
+                throw deadline.reason;
+            throw error;
+        }
+    });
 }
 
 async function runReviewCallOnce<T>(
     params: BaseReviewCallParams,
     mode: ReviewCallMode<T>,
+    deadline?: AbortSignal,
 ): Promise<T> {
     const {
         byokConfig,
@@ -471,8 +487,12 @@ async function runReviewCallOnce<T>(
         providerOptions: providerOptionsOverride,
         suppressReasoning: callerSuppressReasoning,
         promptCache,
-        signal: callSignal,
     } = params;
+
+    const callSignal =
+        deadline && params.signal
+            ? AbortSignal.any([deadline, params.signal])
+            : (deadline ?? params.signal);
 
     const mainSlot = byokConfig;
 
@@ -614,7 +634,9 @@ async function runReviewCallOnce<T>(
         // Cap hung provider calls at `timeoutMs` (default 10min) instead of the
         // 30min agent-level fallback; also feeds the BYOK limiter cancellation.
         // Kept here so a span can tell an abort from any other failure (#2389).
-        const ownTimeout = timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
+        const ownTimeout = deadline
+            ? undefined
+            : timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
         const signal =
             callSignal && ownTimeout
                 ? AbortSignal.any([ownTimeout, callSignal])
@@ -741,7 +763,7 @@ async function runReviewCallOnce<T>(
         ?.fallback;
     const windowBudget = newWindowBudget(
         rateLimitKey(mainSlot, organizationId),
-        callSignal && !hasFallback ? undefined : RATE_LIMIT_WINDOW_BUDGET_MS,
+        params.signal && !hasFallback ? undefined : RATE_LIMIT_WINDOW_BUDGET_MS,
     );
     const slotInCooldown = () =>
         !!getLimiterForSlot({
