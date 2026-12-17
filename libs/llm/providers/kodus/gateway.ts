@@ -49,10 +49,17 @@ const catalogs = new Map<
 
 // Silence is a routing hint for new spans only. Never cancel or replay
 // slow generations, and don't penalize a route still serving other calls.
-const inflight = new WeakMap<Route, { count: number; lastActivity: number }>();
+const inflight = new WeakMap<
+    Route,
+    { count: number; blocked: number; lastActivity: number }
+>();
 function preferAlternate(route: Route) {
     const active = inflight.get(route);
-    if (active && Date.now() - active.lastActivity >= MIN_TIMEOUT_SILENCE_MS)
+    if (
+        active &&
+        active.count > active.blocked &&
+        Date.now() - active.lastActivity >= MIN_TIMEOUT_SILENCE_MS
+    )
         return true;
     // After a failed recovery probe, reduce exposure to a prolonged outage.
     // Pinned calls and callers without a usable alternate retain normal recovery.
@@ -346,7 +353,9 @@ export function gatewayFetch(
             // saturated permits when another supplier can take the call.
             const maxQueueWait =
                 queueBudget || (canSwitch ? PROBE_RECHECK_MS : undefined);
-            let activity: { count: number; lastActivity: number } | undefined;
+            let activity:
+                | { count: number; blocked: number; lastActivity: number }
+                | undefined;
             const heartbeat = () => {
                 if (activity) activity.lastActivity = Date.now();
             };
@@ -411,12 +420,17 @@ export function gatewayFetch(
                         !body.stream &&
                         !alternateReady() &&
                         extendedRecovery.delete(route);
+                    let waitingForReader = false;
                     const progress = (timeoutMs = UPSTREAM_IDLE_MS) => {
                         if (!current() || signal?.aborted) return;
                         if (probe) probe.expires = Date.now() + timeoutMs;
                         if (deadline) clearTimeout(deadline);
                         deadline = setTimeout(() => {
-                            if (current() && !signal?.aborted) {
+                            if (
+                                !waitingForReader &&
+                                current() &&
+                                !signal?.aborted
+                            ) {
                                 if (probe) {
                                     // Yield to a ready alternate. A sole route can retry immediately.
                                     const ready = alternateReady();
@@ -452,6 +466,7 @@ export function gatewayFetch(
                     const started = Date.now();
                     activity = inflight.get(route) ?? {
                         count: 0,
+                        blocked: 0,
                         lastActivity: started,
                     };
                     activity.count++;
@@ -591,6 +606,25 @@ export function gatewayFetch(
                         // cancellation or failure.
                         let readerCancelled = false;
                         let bridgeController!: TransformStreamDefaultController<Uint8Array>;
+                        const active = activity;
+                        // A chunk waiting for downstream demand proves upstream
+                        // progress. Bound the permit without penalizing the route.
+                        const observed = reply.body.pipeThrough(
+                            new TransformStream<Uint8Array, Uint8Array>({
+                                transform(chunk, controller) {
+                                    heartbeat();
+                                    waitingForReader = true;
+                                    active.blocked++;
+                                    progress(
+                                        probe
+                                            ? UPSTREAM_IDLE_MS
+                                            : LLM_CALL_TIMEOUT_MS,
+                                    );
+                                    controller.enqueue(chunk);
+                                },
+                            }),
+                            { signal },
+                        );
                         // Node 24 supports transformer cancellation even
                         // though the DOM declaration omits this hook.
                         const transformer: Transformer<
@@ -600,6 +634,8 @@ export function gatewayFetch(
                             cancel(): void;
                         } = {
                             transform(chunk, controller) {
+                                waitingForReader = false;
+                                active.blocked--;
                                 heartbeat();
                                 progress();
                                 controller.enqueue(chunk);
@@ -627,7 +663,7 @@ export function gatewayFetch(
                         try {
                             // Keep provider errors out of the bridge's cancel
                             // hook so it only observes downstream cancellation.
-                            const copying = reply.body.pipeTo(bridge.writable, {
+                            const copying = observed.pipeTo(bridge.writable, {
                                 signal,
                                 preventAbort: true,
                             });
@@ -639,6 +675,7 @@ export function gatewayFetch(
                             }
                             return reply;
                         } finally {
+                            if (waitingForReader) active.blocked--;
                             signal?.removeEventListener('abort', stop);
                         }
                     }

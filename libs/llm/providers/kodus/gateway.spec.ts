@@ -420,6 +420,40 @@ it('lets a second probe take over after 180s idle and ignores a stale completion
     expect(calls()).toHaveLength(5);
 });
 
+it('keeps a healthy stream and primary route when the consumer pauses', async () => {
+    const request = gatewayFetch(
+        { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+        () => 'k',
+    );
+    mockProvider(200);
+    const provider = global.fetch;
+    const urls: string[] = [];
+    global.fetch = async (url, init) => {
+        if (String(url).endsWith('/models')) return provider(url, init);
+        urls.push(String(url));
+        return new Response(
+            new ReadableStream({
+                start(controller) {
+                    controller.enqueue(Uint8Array.of(1));
+                    controller.enqueue(Uint8Array.of(2));
+                    controller.close();
+                },
+            }),
+        );
+    };
+    for (let n = 0; n < 6; n++) {
+        const response = await request('', {
+            body: JSON.stringify({ stream: true }),
+        });
+        const reader = response.body!.getReader();
+        expect((await reader.read()).value).toEqual(Uint8Array.of(1));
+        await jest.advanceTimersByTimeAsync(181000);
+        expect((await reader.read()).value).toEqual(Uint8Array.of(2));
+        expect((await reader.read()).done).toBe(true);
+    }
+    expect(urls).toEqual(Array(6).fill(expect.stringContaining('silkcompute')));
+});
+
 it('releases the sole probe permit even if the stream reader never pulls', async () => {
     process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
     const request = gatewayFetch(

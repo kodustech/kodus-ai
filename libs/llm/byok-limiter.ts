@@ -1,4 +1,4 @@
-import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 /**
  * BYOK concurrency / rate / token-reservoir limiter (Wave 2 extraction).
  *
@@ -45,9 +45,7 @@ export const kodusQueueTimeout = new AsyncLocalStorage<number | undefined>();
 const abortedBeforeSlot = new WeakSet<AbortSignal>();
 
 /** True when `signal` aborted a call this limiter had not started yet. */
-export function wasAbortedBeforeSlot(
-    signal: AbortSignal | undefined,
-): boolean {
+export function wasAbortedBeforeSlot(signal: AbortSignal | undefined): boolean {
     return !!signal && abortedBeforeSlot.has(signal);
 }
 
@@ -222,7 +220,9 @@ export class BYOKConcurrencyLimiter {
      */
     private setTpm(tpm?: number): void {
         const capacity =
-            typeof tpm === 'number' && Number.isFinite(tpm) && tpm > 0 ? tpm : 0;
+            typeof tpm === 'number' && Number.isFinite(tpm) && tpm > 0
+                ? tpm
+                : 0;
         if (capacity === 0) {
             this.tpmCapacity = 0;
             return;
@@ -626,7 +626,9 @@ export function runWithKodusPlatformLimiter<T>(
     fn: () => Promise<T>,
     label: string,
 ): Promise<T> {
-    const ref = params.upstream ? {upstream:params.upstream} : splitKodusModelId(params.slot?.model);
+    const ref = params.upstream
+        ? { upstream: params.upstream }
+        : splitKodusModelId(params.slot?.model);
     if (!ref) return kodusQueueTimeout.run(params.queueTimeoutMs, fn);
 
     const concurrency = kodusPlatformCap('concurrency', ref.upstream);
@@ -686,8 +688,15 @@ export function runWithBYOKLimiter<T>(
         const budget = params.queueTimeoutMs;
         const deadline = budget && budget > 0 ? Date.now() + budget : undefined;
         fn = () => {
-            const remaining = deadline === undefined ? budget : Math.max(1, deadline - Date.now());
-            return runWithKodusPlatformLimiter({ ...params, queueTimeoutMs: remaining }, inner, label);
+            const remaining =
+                deadline === undefined
+                    ? budget
+                    : Math.max(1, deadline - Date.now());
+            return runWithKodusPlatformLimiter(
+                { ...params, queueTimeoutMs: remaining },
+                inner,
+                label,
+            );
         };
     }
 
