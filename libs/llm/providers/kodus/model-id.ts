@@ -41,7 +41,7 @@ export interface KodusModelRef {
  * run). Resolving it here keeps those configs reviewing, billed at the
  * replacement's price.
  */
-const RETIRED_KODUS_MODELS: ReadonlyMap<string, string> = new Map([
+export const RETIRED_KODUS_MODELS: ReadonlyMap<string, string> = new Map([
     // Fireworks: 404 "Model not found … not deployed" since 2026-09-27.
     [
         'fireworks/accounts/fireworks/models/deepseek-v4-flash-0731',
@@ -90,7 +90,9 @@ export function canonicalUpstreamModelId(id: string): string {
 
 /** Split `<upstream>/<model>` into its parts, or null when the prefix is not
  *  one Kodus routes to (or the id has no slash). Pure, never throws. */
-export function splitKodusModelId(rawId: string | undefined): KodusModelRef | null {
+export function splitKodusModelId(
+    rawId: string | undefined,
+): KodusModelRef | null {
     if (!rawId) return null;
     const id = canonicalKodusModelId(rawId);
     const slash = id.indexOf('/');

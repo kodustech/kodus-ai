@@ -70,6 +70,7 @@ export class BuildUsageSummaryUseCase {
             this.tokenUsageService.getSummaryByModel({
                 ...query,
                 splitCredentials: query.byok,
+                gatewayIds: routes?.gatewayIds,
             }),
         ]);
 
@@ -128,7 +129,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview:receipt-credentials',
+            'usage:overview:legacy-facets',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -150,6 +151,7 @@ export class BuildUsageSummaryUseCase {
         const overview = await this.tokenUsageService.getUsageOverview({
             ...query,
             splitCredentials: query.byok,
+            gatewayIds: routes?.gatewayIds,
         });
 
         const enrichedRows = await this.priceRows(

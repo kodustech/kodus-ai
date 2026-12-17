@@ -20,6 +20,8 @@ export type TokenUsageQueryContract = {
     byok: boolean;
     /** Internal pricing dimension, removed before returning the report. */
     splitCredentials?: boolean;
+    /** Internal: verified gateway credentials for pre-receipt usage. */
+    gatewayIds?: string[];
 };
 
 /** Token counts for a single tier bucket of calls. */

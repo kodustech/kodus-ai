@@ -1,3 +1,8 @@
+import { RETIRED_KODUS_MODELS } from '@libs/llm/providers/kodus/model-id';
+import {
+    KODUS_CATALOG,
+    kodusModelPricing,
+} from '@libs/llm/providers/kodus/catalog';
 import { ROUTING_TASKS } from '@libs/core/log/token-usage-tu';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -34,6 +39,7 @@ type RawAggRow = {
         cacheWritePerMillion?: number;
     };
     billed?: number;
+    legacyMicros?: number;
     credentialId?: string;
     model: string;
     /** Bracket index: 0 = default band, k = above the k-th input threshold. */
@@ -404,6 +410,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         ...groupById,
                     },
                     billed: { $sum: '$attributes.kodusAmountUsd' },
+                    ...(query.byok &&
+                        query.splitCredentials && {
+                            legacyMicros: { $sum: legacyMicrosExpr() },
+                        }),
                     input: { $sum: '$attributes.tu.input' },
                     output: { $sum: '$attributes.tu.output' },
                     total: { $sum: '$attributes.tu.total' },
@@ -419,6 +429,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     _id: 0,
                     model: '$_id.model',
                     quote: '$_id.quote',
+                    legacyMicros: 1,
                     billed: { $cond: ['$_id.priced', '$billed', '$$REMOVE'] },
                     tier: '$_id.tier',
                     input: 1,
@@ -480,6 +491,9 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             // Token usage screens and spend: seconds behind is fine.
             .read(ANALYTICS_READ_PREFERENCE)
             .exec();
+        if (query.byok && query.splitCredentials) {
+            applyLegacyQuotes(rows, gatewayCredentials(rows, query));
+        }
         return this._withTiers(rows, thresholds, distinct);
     }
 
@@ -875,6 +889,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 ...(split && { credentialId: '$attributes.tu.credentialId' }),
                 quote: '$attributes.kodusReceipt.pricing',
                 billed: '$attributes.kodusAmountUsd',
+                ...(split && { legacyMicros: legacyMicrosExpr() }),
                 pr: '$attributes.prNumber',
                 area: { $ifNull: ['$attributes.tu.area', AREA_FALLBACK] },
                 task: taskExpr({
@@ -924,18 +939,22 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                                 '$input',
                             ],
                         },
+                        ...(split && { credentialId: '$credentialId' }),
                         ...groupById,
                     },
                     billed: { $sum: '$billed' },
+                    ...(split && { legacyMicros: { $sum: '$legacyMicros' } }),
                     ...acc,
                 },
             },
             {
                 $project: {
+                    ...(split && { credentialId: '$_id.credentialId' }),
                     ...projectExtras,
                     _id: 0,
                     model: '$_id.model',
                     quote: '$_id.quote',
+                    legacyMicros: 1,
                     billed: { $cond: ['$_id.priced', '$billed', '$$REMOVE'] },
                     tier: '$_id.tier',
                     input: 1,
@@ -956,10 +975,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             projectTu,
             {
                 $facet: {
-                    byModel: groupProject(
-                        split ? { credentialId: '$credentialId' } : {},
-                        split ? { credentialId: '$_id.credentialId' } : {},
-                    ),
+                    byModel: groupProject({}, {}),
                     daily: groupProject(
                         { date: '$date' },
                         { date: '$_id.date' },
@@ -1027,6 +1043,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         };
         // `thresholds` fetched above drives both the tier derivation and the
         // byTier merge — same source, no drift. Brackets → per-model tiers.
+        const gateway = gatewayCredentials(rows.byModel, query);
         for (const facetRows of [
             rows.byModel,
             rows.daily,
@@ -1034,6 +1051,12 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             rows.byArea ?? [],
             rows.byTaskArea ?? [],
         ]) {
+            if (split) {
+                applyLegacyQuotes(facetRows, gateway);
+                // Only the model summary needs credential IDs downstream.
+                if (facetRows !== rows.byModel)
+                    for (const row of facetRows) delete row.credentialId;
+            }
             this._withTiers(facetRows, thresholds, distinct);
         }
 
@@ -1172,4 +1195,85 @@ function servingCost(row: RawAggRow): CostBreakdown | undefined {
         cacheWrite,
         total: row.billed ?? input + output + cacheRead + cacheWrite,
     };
+}
+
+// Compute a candidate debit before grouping. Only a matching credential
+// (possibly proven by a later receipt in the same window) may use it.
+function legacyMicrosExpr() {
+    const input = { $ifNull: ['$attributes.tu.input', 0] };
+    const read = { $ifNull: ['$attributes.tu.cacheRead', 0] };
+    const write = { $ifNull: ['$attributes.tu.cacheWrite', 0] };
+    const output = { $ifNull: ['$attributes.tu.output', 0] };
+    const uncached = {
+        $max: [0, { $subtract: [input, { $add: [read, write] }] }],
+    };
+    return {
+        $switch: {
+            branches: KODUS_CATALOG.map(({ id, pricing }) => {
+                const p = pricing!;
+                // Preserve the summation order in kodusUsageCostUsd at half ties.
+                const micros = {
+                    $add: [
+                        { $multiply: [uncached, p.inputPerMillion] },
+                        {
+                            $multiply: [
+                                read,
+                                p.cacheReadPerMillion ?? p.inputPerMillion,
+                            ],
+                        },
+                        {
+                            $multiply: [
+                                write,
+                                p.cacheWritePerMillion ?? p.inputPerMillion,
+                            ],
+                        },
+                        { $multiply: [output, p.outputPerMillion] },
+                    ],
+                };
+                // Match kodusUsageCostUsd's conversion through USD before
+                // half-up rounding. Direct micros differ at binary half ties.
+                const walletMicros = {
+                    $multiply: [{ $divide: [micros, 1e6] }, 1e6],
+                };
+                return {
+                    case: {
+                        $in: [
+                            '$attributes.tu.model',
+                            [
+                                id,
+                                ...Array.from(RETIRED_KODUS_MODELS)
+                                    .filter(([, current]) => current === id)
+                                    .map(([old]) => old),
+                            ],
+                        ],
+                    },
+                    then: { $floor: { $add: [walletMicros, 0.5] } },
+                };
+            }),
+            default: 0,
+        },
+    };
+}
+
+function gatewayCredentials(rows: RawAggRow[], query: TokenUsageQueryContract) {
+    const ids = new Set(query.gatewayIds);
+    for (const row of rows)
+        if (row.quote && row.credentialId) ids.add(row.credentialId);
+    return ids;
+}
+
+function applyLegacyQuotes(rows: RawAggRow[], gateway: Set<string>) {
+    for (const row of rows) {
+        if (
+            row.quote ||
+            !row.credentialId ||
+            !gateway.has(row.credentialId) ||
+            !row.model.startsWith('fireworks/accounts/fireworks/models/')
+        )
+            continue;
+        const pricing = kodusModelPricing(row.model);
+        if (!pricing) continue;
+        row.quote = pricing;
+        if (row.legacyMicros !== undefined) row.billed = row.legacyMicros / 1e6;
+    }
 }

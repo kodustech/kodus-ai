@@ -55,15 +55,17 @@ export class MonthlySpendUseCase {
     ): Promise<MonthlySpendResult> {
         const { start, end, periodKey, monthMs } = this.getMonthRange(now);
 
+        const configured = legacyRoutes(byokConfig);
         const rows = await this.tokenUsageService.getDailyUsage({
             organizationId,
             start,
             end,
             byok: true,
             splitCredentials: true,
+            gatewayIds: configured.gatewayIds,
         });
 
-        const routes = withReceiptEvidence(legacyRoutes(byokConfig), rows);
+        const routes = withReceiptEvidence(configured, rows);
         // Never infer the owner of old calls from a later receipt. Preserve even
         // retired credential IDs until both totals have been computed.
         const groups = new Map<string, typeof rows>();

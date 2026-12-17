@@ -173,6 +173,129 @@ let available = false;
             }
         });
 
+        it('prices each legacy gateway call before merging cache buckets across overview facets', async () => {
+            const id = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+            const docs = ['gateway', 'gateway', 'gateway', 'own'].map(
+                (credentialId, i) => {
+                    const doc = span({
+                        model: id,
+                        credentialId,
+                        isByok: true,
+                        input: i === 0 ? 0 : 10,
+                        output: 0,
+                        total: i === 0 ? 0 : 10,
+                        cacheRead: i === 0 ? 100 : 0,
+                        cacheWrite: 0,
+                        reasoning: 0,
+                    });
+                    return {
+                        ...doc,
+                        attributes: { ...doc.attributes, prNumber: 42 },
+                    };
+                },
+            );
+            await model.collection.insertMany(docs as any[]);
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const query = {
+                organizationId: ORG,
+                start,
+                end,
+                byok: true,
+                models: id,
+                splitCredentials: true,
+                gatewayIds: ['gateway'],
+            };
+            const overview = await repo.getUsageOverview(query);
+            // 100 cache reads cost 3 microdollars. Each 10-token call
+            // rounds from 1.5 to 2 independently. The own key stays separate.
+            for (const rows of [
+                overview.daily,
+                overview.byPr,
+                overview.byArea,
+                overview.byTaskArea,
+                overview.byModel,
+                await repo.getSummaryByModel(query),
+                await repo.getDailyUsage(query),
+            ]) {
+                expect(rows).toHaveLength(2);
+                expect(rows.find((r) => r.kodusCost)?.kodusCost).toMatchObject({
+                    input: 0.000003,
+                    cacheRead: 0.000003,
+                    total: 0.000007,
+                });
+                expect(rows.find((r) => !r.kodusCost)?.input).toBe(10);
+            }
+            for (const rows of [
+                overview.daily,
+                overview.byPr,
+                overview.byArea,
+                overview.byTaskArea,
+            ]) {
+                for (const row of rows)
+                    expect(row).not.toHaveProperty('credentialId');
+            }
+        });
+
+        it.each([
+            ['glm-5p2', 1000000, 0, 0, 1.4],
+            ['glm-5p3-flash', 830, 0, 0, 0.000124],
+            ['glm-5p3', 129, 105, 9, 0.000101],
+        ] as const)(
+            'uses wallet rounding for %s on a retired key identified by a receipt',
+            async (suffix, input, cacheRead, output, expected) => {
+                const id = 'fireworks/accounts/fireworks/models/' + suffix;
+                const doc = span(
+                    {
+                        model: id,
+                        credentialId: 'retired',
+                        isByok: true,
+                        input,
+                        output,
+                        total: input + output,
+                        cacheRead,
+                        cacheWrite: 0,
+                        reasoning: 0,
+                    },
+                    '2026-11-11T12:00:00Z',
+                );
+                const receipt = {
+                    ...doc,
+                    timestamp: new Date('2026-11-12T12:00:00Z'),
+                    attributes: {
+                        ...doc.attributes,
+                        kodusReceipt: {
+                            pricing: {
+                                inputPerMillion: 7,
+                                outputPerMillion: 8,
+                            },
+                        },
+                        kodusAmountUsd: 7,
+                    },
+                };
+                await model.collection.insertMany([doc, receipt] as any[]);
+                const repo = new TokenUsageRepository(model, {
+                    tieredInputThresholds: async () => new Map(),
+                } as any);
+                const query = {
+                    organizationId: ORG,
+                    start: doc.timestamp,
+                    end,
+                    byok: true,
+                    models: id,
+                    splitCredentials: true,
+                    gatewayIds: ['new'],
+                };
+                const overview = await repo.getUsageOverview(query);
+                expect(overview.daily.map((r) => r.kodusCost?.total)).toEqual([
+                    expected,
+                    7,
+                ]);
+                expect(overview.byModel[0].kodusCost?.total).toBe(7 + expected);
+            },
+        );
+
         it('groups the serving rate before merging daily costs and the overview', async () => {
             const id = 'kimi-k3.1-pro';
             const docs = [0.5, 0.25].map((rate) => {
