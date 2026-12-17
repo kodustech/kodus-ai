@@ -106,7 +106,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('a billing span reaches observability_telemetry exactly once', () => {
     // KNOWN DEFECT (cost-audit): a flush whose insertMany committed but whose answer was lost (no result, no writeErrors) re-buffers the batch with `_id` stripped, so the retry stores every span a second time.
-    it.failing('L8: a flush that committed but lost its acknowledgement does not store the span again on retry', async () => {
+    it('L8: a flush that committed but lost its acknowledgement does not store the span again on retry', async () => {
         const collection = telemetryCollection();
         const e = exporter(collection);
         e.exportTelemetry(billingSpan('call-1'));
@@ -119,12 +119,12 @@ describe('a billing span reaches observability_telemetry exactly once', () => {
         expect(copiesOf(collection, 'call-1')).toBe(1);
     });
 
-    // KNOWN DEFECT (cost-audit): after a partly failed flush the whole in-flight WAL (committed spans too) is merged back; a restart before the next good flush replays and re-inserts the committed ones.
-    it.failing('L9: a restart after a partly failed flush does not store the committed span again', async () => {
+    it('L9: a restart after a partly failed flush does not store the committed span again', async () => {
         const collection = telemetryCollection();
         const before = exporter(collection);
         before.exportTelemetry(billingSpan('call-1'));
         before.exportTelemetry(billingSpan('call-2'));
+        const createdAt = before.criticalTelemetryBuffer[1].createdAt;
         await untilWalHas(2);
         collection.failNextWith(() => Object.assign(new Error('write conflict'), { name: 'MongoBulkWriteError', refuse: [1] }));
         await before.flushTelemetry(); // call-1 committed, call-2 refused
@@ -133,6 +133,7 @@ describe('a billing span reaches observability_telemetry exactly once', () => {
         await after.recoverFromWal();
         await after.flushTelemetry();
 
+        expect(collection.docs[1]).toMatchObject({ timestamp: new Date(billingSpan('call-2').startTime), createdAt });
         expect({ call1: copiesOf(collection, 'call-1'), call2: copiesOf(collection, 'call-2') }).toEqual({ call1: 1, call2: 1 });
     });
 

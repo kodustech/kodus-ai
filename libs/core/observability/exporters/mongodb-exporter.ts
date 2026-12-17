@@ -75,7 +75,10 @@ type InsertFailure = {
 
 // A replay may meet its own already committed _id. Other unique indexes
 // and other spans must still go through normal failure handling.
-function committedKodusRetries(error: unknown, batch: MongoDBTelemetryItem[]) {
+function committedBillingRetries(
+    error: unknown,
+    batch: MongoDBTelemetryItem[],
+) {
     const failure = error as InsertFailure;
     const committed = new Set<number>();
     if (!Array.isArray(failure?.writeErrors)) return committed;
@@ -84,8 +87,7 @@ function committedKodusRetries(error: unknown, batch: MongoDBTelemetryItem[]) {
         if (
             code === 11000 &&
             errmsg?.includes('index: _id_ dup key') &&
-            item?._id instanceof ObjectId &&
-            isKodusUsage(item.attributes)
+            item?._id instanceof ObjectId
         )
             committed.add(index);
     }
@@ -327,18 +329,14 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                 if (!trimmed) continue;
                 try {
                     const item = JSON.parse(trimmed) as MongoDBTelemetryItem;
-                    if (isKodusUsage(item.attributes)) {
-                        item.timestamp = walDate(item.timestamp);
-                        if (item.createdAt != null)
-                            item.createdAt = walDate(item.createdAt);
-                        // BSON ObjectIds become hex strings in the JSONL file.
-                        item._id =
-                            item._id == null
-                                ? new ObjectId()
-                                : ObjectId.createFromHexString(
-                                      String(item._id),
-                                  );
-                    }
+                    item.timestamp = walDate(item.timestamp);
+                    if (item.createdAt != null)
+                        item.createdAt = walDate(item.createdAt);
+                    // BSON ObjectIds become hex strings in the JSONL file.
+                    item._id =
+                        item._id == null
+                            ? new ObjectId()
+                            : ObjectId.createFromHexString(String(item._id));
                     this.criticalTelemetryBuffer.push(item);
                     recovered++;
                 } catch (parseError) {
@@ -1258,8 +1256,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         if (isCritical) {
             // Span crítico (LLM = billing): NUNCA descarta + WAL
             // Allocate before WAL serialization, once per actual call.
-            if (isKodusUsage(telemetryItem.attributes))
-                telemetryItem._id = new ObjectId();
+            telemetryItem._id = new ObjectId();
             this.criticalTelemetryBuffer.push(telemetryItem);
 
             // WAL: Persiste localmente (async, não bloqueia)
@@ -1899,7 +1896,7 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                                 { ordered: false },
                             );
                         } catch (error) {
-                            const duplicates = committedKodusRetries(
+                            const duplicates = committedBillingRetries(
                                 error,
                                 criticalToFlush,
                             );
@@ -1959,13 +1956,13 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
                         );
 
                         // Re-buffer ONLY items the server didn't commit.
-                        // Keep Kodus IDs on ambiguous writes. A later _id
+                        // Keep billing IDs on ambiguous writes. A later _id
                         // conflict proves the original write already landed.
                         const toRetry = this.extractRebufferable(
                             error,
                             criticalToFlush,
-                            (item) => isKodusUsage(item.attributes),
-                            committedKodusRetries(error, criticalToFlush),
+                            (item) => item._id instanceof ObjectId,
+                            committedBillingRetries(error, criticalToFlush),
                         );
                         if (toRetry.length > 0) {
                             this.criticalTelemetryBuffer.unshift(...toRetry);

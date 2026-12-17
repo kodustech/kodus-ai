@@ -14,12 +14,13 @@ describe('KodusCreditsSweepCronProvider', () => {
         jest.restoreAllMocks();
     });
 
-    it('alerts once when a missing charge index blocks multiple organizations', async () => {
+    it('alerts once for rejected sweeps and partial journal failures', async () => {
         const report = jest.mocked(sentry.reportMessageToSentry).mockClear();
         const cron = new KodusCreditsSweepCronProvider(
             {
                 listOrganizationsWithKodusCredential: async () => ['a', 'b'],
-                sweepOrganization: async () => {
+                sweepOrganization: async (org: string) => {
+                    if (org === 'b') return { failed: 3 };
                     throw new Error(
                         'Kodus credits require a unique spanId index',
                     );

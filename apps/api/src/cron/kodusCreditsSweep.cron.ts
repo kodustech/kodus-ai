@@ -106,7 +106,9 @@ export class KodusCreditsSweepCronProvider {
                 ),
             );
 
-            const failed = results.filter((r) => r.status === 'rejected');
+            const failed = results.filter(
+                (r) => r.status === 'rejected' || (r.value?.failed ?? 0) > 0,
+            );
             const summaries = results
                 .filter((r) => r.status === 'fulfilled')
                 .map((r) => (r as PromiseFulfilledResult<any>).value)
