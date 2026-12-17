@@ -489,7 +489,9 @@ it('keeps a healthy stream and primary route when the consumer pauses', async ()
         expect((await reader.read()).value).toEqual(Uint8Array.of(2));
         expect((await reader.read()).done).toBe(true);
     }
-    expect(urls).toEqual(Array(6).fill(expect.stringContaining('silkcompute')));
+    expect(urls).toEqual(
+        Array(6).fill('https://api.silkcompute.com/chat/completions'),
+    );
 });
 
 it('releases the sole probe permit even if the stream reader never pulls', async () => {
@@ -1157,6 +1159,48 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
         await settled;
         expect(calls()).toHaveLength(concurrent ? 2 : 1);
         expect(params.signal.aborted).toBe(false);
+    },
+);
+
+it.each([false, true])(
+    'preserves the Fireworks per-attempt timeout and caller signal (cancel: %s)',
+    async (cancel) => {
+        const caller = new AbortController();
+        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+        process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+        const urls: string[] = [];
+        global.fetch = async (url, init) => {
+            urls.push(String(url));
+            const first = urls.length === 1;
+            await new Promise<void>((resolve, reject) => {
+                const timer = setTimeout(resolve, first ? 85000 : 10000);
+                init?.signal?.addEventListener('abort', () => {
+                    clearTimeout(timer);
+                    reject(init.signal?.reason);
+                });
+            });
+            return first ? new Response('down', { status: 503 }) : success();
+        };
+        const result = LLM.run({
+            byokConfig: {
+                provider: 'kodus',
+                model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+            } as NormalizedModel,
+            user: 'ping',
+            runName: 'legacy-timeout',
+            timeoutMs: 90000,
+            signal: caller.signal,
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(89999);
+        expect(urls).toHaveLength(2);
+        await jest.advanceTimersByTimeAsync(1);
+        if (cancel) caller.abort();
+        await jest.advanceTimersByTimeAsync(10000);
+        if (cancel) expect((await result).name).toBe('AbortError');
+        else expect(await result).toBe('OK');
+        expect(urls).toEqual(
+            Array(2).fill('https://fireworks.invalid/v1/chat/completions'),
+        );
     },
 );
 

@@ -13,6 +13,7 @@
  * on a transient (5xx/network) blip; it never touches a 2nd model.
  * (Reliability caveat accepted 2026-07-29; resilience is re-addressed in Phase 5.)
  */
+import { enabledOffering } from './providers/kodus/routes';
 import {
     KodusRouteCooling,
     KodusWaitBudget,
@@ -449,9 +450,12 @@ function runReviewCall<T>(
     mode: ReviewCallMode<T>,
 ): Promise<T> {
     const { timeoutMs, byokConfig } = params;
-    // Explicit gateway deadlines include directory retries and cooldown waits.
+    // Only gateway routes share a deadline across directory retries and
+    // cooldowns. Saved direct upstreams keep their per-attempt timeout.
     const deadline =
-        timeoutMs != null && byokConfig?.provider === 'kodus'
+        timeoutMs != null &&
+        byokConfig?.provider === 'kodus' &&
+        enabledOffering(byokConfig.model)
             ? timeoutSignal(timeoutMs)
             : undefined;
     return reportRateLimitOnlyIfFinal(async () => {

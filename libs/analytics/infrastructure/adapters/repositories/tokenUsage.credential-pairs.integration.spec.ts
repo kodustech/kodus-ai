@@ -318,11 +318,11 @@ let available = false;
             expect(
                 explain.stages[0].$cursor.executionStats.totalDocsExamined,
             ).toBe(0);
-            expect(
-                JSON.stringify(
-                    explain.stages[0].$cursor.queryPlanner.winningPlan,
-                ),
-            ).toContain('tu_cover_sys_v5');
+            const plan = explain.stages[0].$cursor.queryPlanner.winningPlan;
+            // The slot-based engine nests the logical plan under queryPlan.
+            let scan = plan.queryPlan ?? plan;
+            while (scan.inputStage) scan = scan.inputStage;
+            expect(scan.indexName).toBe('tu_cover_sys_v5');
             expect(
                 report.byModel.find((r) => r.credentialId === 'kodus')
                     ?.kodusCost?.total,
