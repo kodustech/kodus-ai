@@ -4,10 +4,7 @@ import { NO_RATIONALE_FROM_MODEL } from '@libs/code-review/domain/approval/asses
 import { usesNamedApprovalPolicies } from '@libs/code-review/domain/approval/migrate-review-settings';
 import { REVIEW_SETTINGS_HOLD_REASON } from '@libs/code-review/domain/approval/unavailable-review-settings';
 import { createLogger } from '@libs/core/log/logger';
-import {
-    cronRunGate,
-    GatedCron,
-} from '@libs/core/infrastructure/services/cron-run-gate';
+import { cronRunGate } from '@libs/core/infrastructure/services/cron-run-gate';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
     ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
@@ -125,9 +122,6 @@ import {
     IPullRequestWithKodyChangeRequest,
 } from '@libs/platformData/domain/pullRequests/interfaces/pullRequests.interface';
 
-const API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED =
-    process.env.API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED;
-
 // The pool budget these two numbers spend against is 25, not 50 —
 // api.module.ts passes `poolSize: 25` to SharedPostgresModule.forRoot,
 // which overrides the factory's env-based default.
@@ -240,13 +234,13 @@ function withRationalePresence<T>(value: T): T {
 }
 
 @Injectable()
-export class CheckIfPRCanBeApprovedCronProvider {
+export class PullRequestApprovalCheckService {
     private readonly directoryFilesByReviewedHead = new Map<
         string,
         { files: Array<Pick<FileChange, 'filename'>>; fetchedAt: number }
     >();
     private readonly logger = createLogger(
-        CheckIfPRCanBeApprovedCronProvider.name,
+        PullRequestApprovalCheckService.name,
     );
     private pullRequestMessagesCache = new Map<
         string,
@@ -337,7 +331,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'Could not verify shared risk configuration for approval',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
@@ -489,7 +483,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             data.riskRetry = riskRetry;
             this.logger.log({
                 message: `Reassessed risk for PR#${input.prNumber} after its text or risk settings changed: ${result.status === 'assessed' ? (result.riskIdentified ? 'risk' : 'no risk') : 'unavailable'}`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
                     repositoryId: input.repository.id,
@@ -504,7 +498,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not reassess risk after the PR text changed',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
@@ -516,16 +510,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
     }
 
-    @GatedCron(API_CRON_CHECK_IF_PR_SHOULD_BE_APPROVED, {
-        name: 'CHECK IF PR SHOULD BE APPROVED',
-        timeZone: 'America/Sao_Paulo',
-        waitForCompletion: true,
-    })
-    async handleCron() {
-        await this.runCron();
-    }
-
-    private async runCron() {
+    /** One pass over every eligible open PR of every team (the API cron). */
+    async runAll() {
         const lockKey = 'CRON:CHECK_IF_PR_SHOULD_BE_APPROVED';
 
         let lock: DistributedLock;
@@ -537,7 +523,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!lock) {
                 this.logger.log({
                     message: 'Cron execution skipped - Lock already acquired',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { lockKey },
                 });
                 return;
@@ -545,7 +531,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error acquiring distributed lock for cron execution',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: { lockKey },
                 error,
             });
@@ -561,7 +547,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         try {
             this.logger.log({
                 message: 'Check if PR can be approved cron started',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     timestamp: new Date().toISOString(),
                 },
@@ -576,7 +562,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!teams || teams.length === 0) {
                 this.logger.log({
                     message: 'No teams found',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         timestamp: new Date().toISOString(),
                     },
@@ -593,7 +579,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!codeReviewAutomation?.[0]) {
                 this.logger.error({
                     message: 'Code review automation not found',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                 });
                 return;
             }
@@ -625,8 +611,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         .catch((error) => {
                             this.logger.error({
                                 message: 'Error fetching parameter for team',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 metadata: { teamId: team.uuid },
                                 error,
                             });
@@ -655,8 +640,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         .catch((error) => {
                             this.logger.error({
                                 message: 'Error fetching team automation',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 metadata: { teamId: team.uuid },
                                 error,
                             });
@@ -779,7 +763,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                         this.logger.log({
                             message: 'Open pull requests found',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             metadata: {
                                 openPullRequests: openPullRequests?.length,
                                 organizationAndTeamData: {
@@ -927,7 +911,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     message:
                                                         'Could not load PR for directory approval policy',
                                                     context:
-                                                        CheckIfPRCanBeApprovedCronProvider.name,
+                                                        PullRequestApprovalCheckService.name,
                                                     error,
                                                     metadata: {
                                                         ...organizationAndTeamData,
@@ -1018,7 +1002,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                                     message:
                                                         'Could not load PR files for directory approval policy',
                                                     context:
-                                                        CheckIfPRCanBeApprovedCronProvider.name,
+                                                        PullRequestApprovalCheckService.name,
                                                     error,
                                                     metadata: {
                                                         ...organizationAndTeamData,
@@ -1202,7 +1186,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error checking if PR can be approved generator cron',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     timestamp: new Date().toISOString(),
@@ -1215,7 +1199,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.error({
                     message:
                         'Error releasing distributed lock after cron execution',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { lockKey },
                     error,
                 });
@@ -1244,7 +1228,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'No single Git connection lists the repository; checking its PRs with the workspace scope',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationId: workspace.organizationId,
                     teamId: workspace.teamId,
@@ -1314,7 +1298,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.error({
                             message:
                                 "Could not list the PRs carrying Kody's change request",
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: { organizationId },
                         });
@@ -1406,7 +1390,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             });
             this.logger.warn({
                 message: `Could not withdraw Kody's change request on PR#${pullRequest.number} (attempt ${count}); next attempt in ${Math.round(wait / 60_000)} minutes`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -1499,7 +1483,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not retry a confirmed approval reason',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 organizationAndTeamData,
@@ -1739,7 +1723,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 approveThrew = true;
                 this.logger.warn({
                     message: 'The provider refused the automatic approval',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     error,
                     metadata: {
                         organizationAndTeamData,
@@ -1783,7 +1767,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Approval policy verification failed',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -1945,7 +1929,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (currentHeadSha && currentHeadSha !== lastAnalyzedCommitSha) {
                 this.logger.log({
                     message: `Skipping approval for PR#${prNumber} due to new commit since last reviewed commit`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         organizationAndTeamData,
                         repository: {
@@ -2013,8 +1997,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             this.logger.warn({
                                 message:
                                     'Could not verify approval for partial review reconciliation',
-                                context:
-                                    CheckIfPRCanBeApprovedCronProvider.name,
+                                context: PullRequestApprovalCheckService.name,
                                 error,
                                 metadata: {
                                     organizationAndTeamData,
@@ -2070,7 +2053,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not load PR files for sensitive-path approval policy',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 ...organizationAndTeamData,
@@ -2126,7 +2109,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         this.logger.warn({
                             message:
                                 'Could not read whether the reviewed head is still approved',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             error,
                             metadata: {
                                 organizationAndTeamData,
@@ -2237,7 +2220,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     }
                     this.logger.log({
                         message: `Holding cron approval for PR#${prNumber}: ${decision.reason}`,
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                     });
                     return false;
                 }
@@ -2273,7 +2256,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
             this.logger.log({
                 message: `Review comments found for PR#${prNumber}`,
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     reviewComments: reviewComments?.length,
                     organizationAndTeamData,
@@ -2335,7 +2318,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                 this.logger.log({
                     message: `Filtered review comments by delivered suggestions for PR#${prNumber}`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         totalDeliveredSuggestions: pr?.suggestions?.length,
                         implementedFindings:
@@ -2363,7 +2346,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 if (unlistedFindings.length > 0) {
                     this.logger.log({
                         message: `Open findings missing from the host's review comments for PR#${prNumber}; not approving`,
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                         metadata: {
                             unlistedFindings: unlistedFindings.length,
                             openFindings: deliveredCommentIds.size,
@@ -2443,7 +2426,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     this.logger.log({
                         message:
                             'Skipping approval due to in-progress review execution in final check',
-                        context: CheckIfPRCanBeApprovedCronProvider.name,
+                        context: PullRequestApprovalCheckService.name,
                         metadata: {
                             organizationAndTeamData,
                             prNumber,
@@ -2459,7 +2442,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
                 this.logger.log({
                     message: `Is every review comment resolved for PR#${prNumber}`,
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         isEveryReviewCommentResolved,
                         organizationAndTeamData,
@@ -2482,7 +2465,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     if (before == null) {
                         this.logger.warn({
                             message: 'Approval provider status unavailable',
-                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            context: PullRequestApprovalCheckService.name,
                             metadata: {
                                 organizationAndTeamData,
                                 repositoryId: repository?.id,
@@ -2677,7 +2660,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.error({
                 message: 'Error in shouldApprovePR',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     organizationAndTeamData,
                     platformType,
@@ -2748,7 +2731,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not record the approval re-check',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
             });
         }
@@ -2856,7 +2839,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not post conditional approval reason',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: request.organizationAndTeamData,
@@ -2946,7 +2929,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } catch (error) {
             this.logger.warn({
                 message: 'Could not record the approval note on the run',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     repositoryId: request.repository.id,
@@ -2984,7 +2967,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.warn({
                     message:
                         'Approval reason delivery status was not changed: PR missing or notice superseded',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: {
                         organizationAndTeamData,
                         repositoryId,
@@ -2996,7 +2979,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.error({
                 message:
                     'Could not persist conditional approval delivery status',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: {
                     organizationAndTeamData,
@@ -3071,7 +3054,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             this.logger.warn({
                 message:
                     'Missing required data for pull request messages config',
-                context: CheckIfPRCanBeApprovedCronProvider.name,
+                context: PullRequestApprovalCheckService.name,
                 metadata: {
                     hasRepositoryId: !!repository?.id,
                     hasOrganizationId:
@@ -3102,7 +3085,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 this.logger.warn({
                     message:
                         'Directory configLevel missing directoryId, skipping DIRECTORY lookup',
-                    context: CheckIfPRCanBeApprovedCronProvider.name,
+                    context: PullRequestApprovalCheckService.name,
                     metadata: { repositoryId, organizationId },
                 });
             } else {

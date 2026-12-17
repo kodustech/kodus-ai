@@ -25,7 +25,8 @@ import { KodusCreditsModule } from '@libs/analytics/modules/kodus-credits.module
 import { ForgejoChecksService } from '@libs/platform/infrastructure/adapters/services/forgejo/forgejo-checks.service';
 import { GithubChecksService } from '@libs/platform/infrastructure/adapters/services/github/github-checks.service';
 
-import { CheckIfPRCanBeApprovedCronProvider } from './CheckIfPRCanBeApproved.cron';
+import { CheckIfPRCanBeApprovedCronProvider } from './approval-check.cron';
+import { PullRequestApprovalCheckService } from '@libs/code-review/infrastructure/approval/pull-request-approval-check.service';
 import { ClassifyOrphanedSessionsCronProvider } from './classifyOrphanedSessions.cron';
 import { CodeReviewFeedbackCronProvider } from './codeReviewFeedback.cron';
 import { KodyLearningCronProvider } from './kodyLearning.cron';
@@ -79,6 +80,7 @@ import { OrganizationParametersModule } from '@libs/organization/modules/organiz
             provide: CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN,
             useClass: ConditionalApprovalAccessService,
         },
+        PullRequestApprovalCheckService,
         CheckIfPRCanBeApprovedCronProvider,
         ClassifyOrphanedSessionsCronProvider,
         DeepScanSchedulesCronProvider,
