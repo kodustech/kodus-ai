@@ -66,6 +66,7 @@ describe(PreviewPrApprovalUseCase.name, () => {
             getPullRequest: jest.fn().mockResolvedValue(pullRequest),
             getFilesByPullRequestId: jest.fn().mockResolvedValue(files),
             getPullRequestReviewThreads: jest.fn(),
+            getApprovalTeamMembership: jest.fn().mockResolvedValue('member'),
         };
         const evaluate = jest.fn().mockResolvedValue({
             decision: {
@@ -89,7 +90,14 @@ describe(PreviewPrApprovalUseCase.name, () => {
             { evaluate } as never,
             pullRequests as never,
         );
-        return { useCase, evaluate, executions, codeManagement, pullRequests };
+        return {
+            useCase,
+            evaluate,
+            executions,
+            configs,
+            codeManagement,
+            pullRequests,
+        };
     }
 
     it("resolves the platform of the repository's own connection", async () => {
@@ -210,6 +218,54 @@ describe(PreviewPrApprovalUseCase.name, () => {
             );
         },
     );
+
+    it('previews the hold a finding resolved by someone not listed makes', async () => {
+        const { useCase, evaluate, configs, codeManagement, pullRequests } =
+            setup();
+        configs.getMergedCodeReviewConfigs.mockResolvedValue({
+            approvalPolicies: [policy],
+            approvalPolicySource: 'canonical',
+            pullRequestApprovalActive: true,
+            riskAssessmentActive: false,
+            findingDismissal: { users: ['42'], teams: ['acme/leads'] },
+        });
+        pullRequests.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [
+                {
+                    repository: { id: 'repo' },
+                    provider: 'github',
+                    url: prURL,
+                    suggestions: [{ comment: { id: 'finding-1' } }],
+                },
+            ],
+        );
+        codeManagement.getApprovalTeamMembership.mockResolvedValue(
+            'not-member',
+        );
+        codeManagement.getPullRequestReviewThreads.mockResolvedValue([
+            {
+                id: 'finding-1',
+                isResolved: true,
+                resolvedBy: { id: 7, handle: 'sam' },
+            },
+        ]);
+
+        expect((await useCase.execute(input)).decision).toEqual({
+            kind: 'hold',
+            reason: "A review finding was resolved by someone who can't dismiss Kody's findings.",
+        });
+        expect(evaluate).not.toHaveBeenCalled();
+        expect(codeManagement.getApprovalTeamMembership).toHaveBeenCalledWith(
+            expect.objectContaining({
+                repository: { id: 'repo', name: 'example' },
+                team: 'acme/leads',
+                author: 'sam',
+            }),
+        );
+
+        codeManagement.getApprovalTeamMembership.mockResolvedValue('member');
+        expect((await useCase.execute(input)).decision.kind).toBe('approve');
+    });
 
     it.each([
         { stored: undefined, live: prURL },

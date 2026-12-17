@@ -1,5 +1,6 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
+import { dismissalJudgeFor } from '@libs/code-review/domain/dismissal/finding-dismissal';
 
 import {
     OWN_CHANGE_REQUEST_WITHDRAWN_REASON,
@@ -294,6 +295,70 @@ describe('OwnChangeRequestService', () => {
             expect(
                 built.pullRequests.clearKodyChangeRequest,
             ).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('withdrawIfResolved, with a list of who can dismiss findings', () => {
+        const judge = () =>
+            dismissalJudgeFor({ findingDismissal: { users: ['42'] } }, () =>
+                Promise.resolve('not-member' as const),
+            );
+        const runWith = (
+            built: ReturnType<typeof build>,
+            dismissal: () => Promise<unknown>,
+        ) =>
+            built.service.withdrawIfResolved({
+                organizationAndTeamData,
+                pullRequest: marked() as any,
+                isReviewRunning: built.isReviewRunning,
+                dismissal: dismissal as any,
+            });
+
+        it('keeps the request when someone not listed resolved a finding', async () => {
+            const built = build();
+            built.codeManagement.getPullRequestReviewThreads.mockResolvedValue([
+                { fullDatabaseId: 11, isResolved: true, resolvedBy: { id: 7 } },
+            ]);
+
+            await expect(runWith(built, async () => judge())).resolves.toBe(
+                false,
+            );
+            expectKept(built);
+        });
+
+        it('withdraws when a listed person resolved them', async () => {
+            const built = build();
+            built.codeManagement.getPullRequestReviewThreads.mockResolvedValue([
+                {
+                    fullDatabaseId: 11,
+                    isResolved: true,
+                    resolvedBy: { id: 42 },
+                },
+            ]);
+
+            await expect(runWith(built, async () => judge())).resolves.toBe(
+                true,
+            );
+        });
+
+        it('reads no list while a finding is open', async () => {
+            const built = build();
+            built.codeManagement.getPullRequestReviewThreads.mockResolvedValue([
+                { fullDatabaseId: 11, isResolved: false },
+            ]);
+            const dismissal = jest.fn().mockResolvedValue(judge());
+
+            await expect(runWith(built, dismissal)).resolves.toBe(false);
+            expect(dismissal).not.toHaveBeenCalled();
+        });
+
+        it('keeps the request when the list cannot be read', async () => {
+            const built = build();
+
+            await expect(
+                runWith(built, () => Promise.reject(new Error('mongo down'))),
+            ).rejects.toThrow('mongo down');
+            expectKept(built);
         });
     });
 

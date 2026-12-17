@@ -1,4 +1,5 @@
 import type { FindingDismissalConfig } from '@libs/core/infrastructure/config/types/general/finding-dismissal';
+import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 /** Someone in a review thread, as the code host names them. */
 export interface ThreadPerson {
@@ -122,4 +123,43 @@ export function createDismissalJudge(
                 : 'not-allowed';
         },
     };
+}
+
+/**
+ * The judge for a repository's resolved config, or undefined when it lists
+ * nobody. `membership` asks the host whether a handle is in a team.
+ */
+export function dismissalJudgeFor(
+    config: { findingDismissal?: FindingDismissalConfig } | undefined,
+    membership: (team: string, handle: string) => Promise<TeamMembershipAnswer>,
+): DismissalJudge | undefined {
+    const list = findingDismissalListOf(config);
+    return list ? createDismissalJudge(list, membership) : undefined;
+}
+
+/** The host call a judge asks team membership through. */
+export interface TeamMembershipHost {
+    getApprovalTeamMembership(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string };
+        team: string;
+        author: string;
+    }): Promise<TeamMembershipAnswer>;
+}
+
+/** The judge for one repository, asking its host about teams. */
+export function repositoryDismissalJudge(
+    config: { findingDismissal?: FindingDismissalConfig } | undefined,
+    host: TeamMembershipHost,
+    organizationAndTeamData: OrganizationAndTeamData,
+    repository: { id: string; name: string },
+): DismissalJudge | undefined {
+    return dismissalJudgeFor(config, (team, handle) =>
+        host.getApprovalTeamMembership({
+            organizationAndTeamData,
+            repository: { id: repository.id, name: repository.name },
+            team,
+            author: handle,
+        }),
+    );
 }
