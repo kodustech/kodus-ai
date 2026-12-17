@@ -261,8 +261,8 @@
 | `WEB_NEXTAUTH_SECRET` | ✅ | secret | ⚙️ Both | Generate with: openssl rand -base64 32. Must equal NEXTAUTH_SECRET — the installer's generate-secrets.sh mirrors them automatically. |
 | `NEXTAUTH_URL` | – | url | ⚙️ Both |  |
 | `WEB_GITHUB_INSTALL_URL` | – | url | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud |  |
-| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
+| `WEB_OAUTH_GITHUB_CLIENT_ID` | – | string | ☁️ Cloud | GitHub OAuth app behind "Sign in with GitHub". Read by the web and by the API: set the same value on both. |
+| `WEB_OAUTH_GITHUB_CLIENT_SECRET` | – | secret | ☁️ Cloud | Secret of the same GitHub OAuth app. Read by the web and by the API. |
 
 ## Support links (cosmetic)
 
@@ -321,7 +321,7 @@
 | `API_GOOGLE_CLIENT_ID` | – | string | ☁️ Cloud | Google OAuth (social login). Self-hosted user fills in if they want it. |
 | `API_GOOGLE_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `API_GITLAB_TOKEN_URL` | – | url | ☁️ Cloud | GitLab OAuth token URL override. |
-| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud |  |
+| `WEB_OAUTH_GITLAB_CLIENT_ID` | – | string | ☁️ Cloud | GitLab application behind "Sign in with GitLab". Read by the web and by the API: set the same value on both. |
 | `WEB_OAUTH_GITLAB_CLIENT_SECRET` | – | secret | ☁️ Cloud |  |
 | `WEB_GITLAB_OAUTH_URL` | – | url | ☁️ Cloud |  |
 | `WEB_GITLAB_SCOPES` | – | string | ☁️ Cloud |  |
