@@ -1215,6 +1215,224 @@ describe('explicit gateway deadlines', () => {
         jest.replaceProperty(offer, 'routes', structuredClone(offer.routes));
     });
 
+    function generate(signal?: AbortSignal) {
+        return LLM.run({
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: offer.id,
+                apiKey: '',
+            },
+            user: 'ping',
+            runName: 'gateway-pressure',
+            timeoutMs: 300000,
+            signal,
+        }).catch((error) => error.message);
+    }
+
+    function holdSilk(status: number | 'missing price') {
+        mockProvider(200);
+        const transport = global.fetch;
+        const sent: string[] = [];
+        const release = Promise.withResolvers<void>();
+        global.fetch = async (url, init) => {
+            const silk = String(url).includes('silkcompute');
+            if (String(url).endsWith('/models'))
+                return !silk && status === 'missing price'
+                    ? Response.json({ data: [] })
+                    : transport(url, init);
+            sent.push(silk ? 'S' : 'R');
+            if (!silk) {
+                if (status === 'missing price')
+                    throw new Error('Unexpected unpriced dispatch');
+                return status === 200
+                    ? success()
+                    : new Response(null, { status });
+            }
+            if (sent.length === 1) await release.promise;
+            return success();
+        };
+        return { sent, release };
+    }
+
+    it.each([90000, 150000, 179999, 180000, 180001])(
+        'selects the route for a new generation after %i ms without headers',
+        async (elapsed) => {
+            const { sent, release } = holdSilk(elapsed < 180000 ? 503 : 200);
+            const first = generate();
+            await jest.advanceTimersByTimeAsync(elapsed);
+            const second = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            release.resolve();
+            expect(await Promise.all([first, second])).toEqual(['OK', 'OK']);
+            expect(sent).toEqual(['S', elapsed < 180000 ? 'S' : 'R']);
+        },
+    );
+
+    it('waits for the pinned supplier after a tool without replay or failover', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        mockProvider(200);
+        const transport = global.fetch;
+        const sent: string[] = [];
+        const release = Promise.withResolvers<void>();
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return transport(url, init);
+            sent.push(new URL(String(url)).hostname);
+            if (sent.length === 1) {
+                const json = await success().json();
+                json.choices[0] = {
+                    index: 0,
+                    message: {
+                        role: 'assistant',
+                        content: null,
+                        tool_calls: [
+                            {
+                                id: 't1',
+                                type: 'function',
+                                function: { name: 'lookup', arguments: '{}' },
+                            },
+                        ],
+                    },
+                    finish_reason: 'tool_calls',
+                };
+                return Response.json(json);
+            }
+            if (sent.length === 2) await release.promise;
+            return success();
+        };
+        let blocker: Promise<string> | undefined;
+        const execute = jest.fn(async () => {
+            blocker = kodusCall.exit(() => generate());
+            return 'found';
+        });
+        const result = kodusCall.run({ requests: 0, durationMs: 0 }, () =>
+            LLM.run({
+                byokConfig: {
+                    provider: BYOKProvider.KODUS,
+                    model: offer.id,
+                    apiKey: '',
+                    fallback: {
+                        provider: BYOKProvider.KODUS,
+                        model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        apiKey: '',
+                    },
+                },
+                messages: [{ role: 'user', content: 'ping' }],
+                runName: 'pinned-tool',
+                loop: {
+                    tools: { lookup: { inputSchema: z.object({}), execute } },
+                    maxSteps: 2,
+                },
+            }),
+        );
+        await jest.advanceTimersByTimeAsync(20001);
+        expect(sent).toEqual(Array(2).fill('api.silkcompute.com'));
+        release.resolve();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(await blocker).toBe('OK');
+        expect(await result).toMatchObject({ text: 'OK' });
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(sent).toEqual(Array(3).fill('api.silkcompute.com'));
+    });
+
+    it('keeps the organization fallback available when the alternate refuses', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+        process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+        const { sent, release } = holdSilk(402);
+        const gateway = global.fetch;
+        global.fetch = async (url, init) => {
+            if (!String(url).startsWith('https://fireworks.invalid/'))
+                return gateway(url, init);
+            sent.push('F');
+            return success();
+        };
+        const first = generate();
+        await jest.advanceTimersByTimeAsync(1);
+        const second = LLM.run({
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: offer.id,
+                apiKey: '',
+                fallback: {
+                    provider: BYOKProvider.KODUS,
+                    model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                    apiKey: '',
+                },
+            },
+            user: 'ping',
+            runName: 'queued-fallback',
+            timeoutMs: 90000,
+        }).catch((error) => error.name);
+        await jest.advanceTimersByTimeAsync(90001);
+        release.resolve();
+        expect(await first).toBe('OK');
+        expect(await second).toBe('OK');
+        expect(sent).toEqual(['S', 'R', 'F']);
+    });
+
+    it('does not requeue after an explicit queue deadline and a refusal', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        const { sent, release } = holdSilk(402);
+        const first = generate();
+        await jest.advanceTimersByTimeAsync(1);
+        const second = runWithBYOKLimiter(
+            {
+                slot: { provider: 'kodus', model: offer.id } as NormalizedModel,
+                queueTimeoutMs: 500,
+            },
+            () => gatewayFetch(offer, () => 'k')('', payload),
+        ).catch((error) => error.message);
+        await jest.advanceTimersByTimeAsync(499);
+        expect(sent).toEqual(['S']);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(sent).toEqual(['S', 'R']);
+        release.resolve();
+        expect(await first).toBe('OK');
+        expect(await second).toContain('No available Kodus route');
+        expect(sent).toEqual(['S', 'R']);
+    });
+
+    it.each([402, 404, 429, 'missing price', 503, 200, 'cancel'] as const)(
+        'handles alternate %s after the implicit queue wait',
+        async (status) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            const { sent, release } = holdSilk(
+                status === 'cancel' ? 402 : status,
+            );
+            const caller = new AbortController();
+            const first = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            const second = generate(caller.signal);
+            await jest.advanceTimersByTimeAsync(19999);
+            expect(sent).toEqual(['S']);
+            await jest.advanceTimersByTimeAsync(1);
+            const attempts = status === 'missing price' ? ['S'] : ['S', 'R'];
+            expect(sent).toEqual(attempts);
+            await jest.advanceTimersByTimeAsync(1);
+            if (status === 'cancel')
+                caller.abort(new Error('caller cancelled'));
+            await jest.advanceTimersByTimeAsync(40000);
+            release.resolve();
+            expect(await first).toBe('OK');
+            await jest.advanceTimersByTimeAsync(1);
+            const result = await Promise.race([
+                second,
+                Promise.resolve('pending'),
+            ]);
+            if (status === 503)
+                expect(result).toBe('Unconfirmed Kodus completion HTTP 503');
+            else
+                expect(result).toBe(
+                    status === 'cancel' ? 'caller cancelled' : 'OK',
+                );
+            if (status !== 'cancel' && status !== 503 && status !== 200)
+                attempts.push('S');
+            expect(sent).toEqual(attempts);
+            expect(await generate()).toBe('OK');
+            expect(sent).toEqual([...attempts, 'S']);
+        },
+    );
+
     it.each([
         [2, 20000, 'OK'],
         [3, 70000, 'TimeoutError'],
@@ -1602,7 +1820,7 @@ it.each([1, 32])(
         };
         const request = isolatedRequest();
         const first = request('', payload);
-        await jest.advanceTimersByTimeAsync(cap === 1 ? 1000 : 60000);
+        await jest.advanceTimersByTimeAsync(cap === 1 ? 1000 : 180000);
         const second = request('', payload);
         await jest.advanceTimersByTimeAsync(20000);
         expect(calls().map(([url]) => url)).toEqual([

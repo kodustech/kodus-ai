@@ -58,7 +58,7 @@ function preferAlternate(route: Route) {
     if (
         active &&
         active.count > active.blocked &&
-        Date.now() - active.lastActivity >= MIN_TIMEOUT_SILENCE_MS
+        Date.now() - active.lastActivity >= UPSTREAM_IDLE_MS
     )
         return true;
     // After a failed recovery probe, reduce exposure to a prolonged outage.
@@ -268,6 +268,7 @@ const selecting = new WeakMap<object, Promise<void>>();
 export function gatewayFetch(
     offering: Offering,
     keyFor: (vendor: Vendor) => string,
+    hasFallback = false,
 ): typeof fetch {
     const dispatch: typeof fetch = async (_url, init) => {
         if (typeof init?.body !== 'string')
@@ -300,7 +301,7 @@ export function gatewayFetch(
         let resumeAt = Infinity;
         let probeAt = Infinity;
         let activeProbe: Probe | undefined;
-        for (const route of candidates) {
+        for (const [index, route] of candidates.entries()) {
             const { upstream, model } = route;
             if (
                 pinned &&
@@ -343,7 +344,7 @@ export function gatewayFetch(
             const next = candidates[1];
             const canSwitch =
                 !pinned &&
-                route === candidates[0] &&
+                index === 0 &&
                 next &&
                 withinCap(offering.routes[0], next) &&
                 keyFor(next.upstream) &&
@@ -692,6 +693,11 @@ export function gatewayFetch(
                     // A saturated route never dispatched. Let an idle alternate
                     // start immediately without spending a second queue budget.
                     if (queueBudget) queueBudget = 1;
+                    // Only the first, implicit wait can expire speculatively.
+                    // Rejoin once if the alternate declines or cannot start.
+                    // Ambiguous completions throw before reaching this entry.
+                    // Preserve the remaining deadline for a configured fallback.
+                    else if (canSwitch && !hasFallback) candidates.push(route);
                     return null;
                 })
                 .finally(() => {

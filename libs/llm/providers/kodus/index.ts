@@ -203,7 +203,11 @@ export const kodusModule: ProviderModule = {
                 { ...asUpstream(cfg, up.ref), apiKey: 'internal-routing' },
                 {
                     structuredOutputs: opts?.structuredOutputs,
-                    fetch: gatewayFetch(offering, kodusUpstreamKey),
+                    fetch: gatewayFetch(
+                        offering,
+                        kodusUpstreamKey,
+                        !!cfg.fallback,
+                    ),
                 },
             );
         }
