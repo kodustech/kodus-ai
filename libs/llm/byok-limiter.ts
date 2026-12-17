@@ -683,7 +683,12 @@ export function runWithBYOKLimiter<T>(
     // the org limiter below composes over it.
     if (isPlatformFundedProvider(params.slot?.provider)) {
         const inner = fn;
-        fn = () => runWithKodusPlatformLimiter(params, inner, label);
+        const budget = params.queueTimeoutMs;
+        const deadline = budget && budget > 0 ? Date.now() + budget : undefined;
+        fn = () => {
+            const remaining = deadline === undefined ? budget : Math.max(1, deadline - Date.now());
+            return runWithKodusPlatformLimiter({ ...params, queueTimeoutMs: remaining }, inner, label);
+        };
     }
 
     const maxConcurrent = params.slot?.maxConcurrentRequests;

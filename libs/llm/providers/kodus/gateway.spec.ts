@@ -608,33 +608,49 @@ it('skips a route that opened while requests were queued', async () => {
     expect(calls()).toHaveLength(9);
 });
 
-it('uses an idle alternate when the caller queue budget expires', async () => {
-    process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
-    const calls = mockProvider(200);
-    const request = gatewayFetch(
-        { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
-        () => 'k',
-    );
-    const first = await request('', { body: JSON.stringify({ stream: true }) });
-    try {
-        const pending = runWithBYOKLimiter(
-            {
-                slot: { provider: 'kodus', model: offer.id } as NormalizedModel,
-                queueTimeoutMs: 20,
-            },
-            () => request('', payload),
+it.each([0, 15])(
+    'uses an idle alternate at the shared deadline after %i ms in the organization queue',
+    async (wait) => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        const calls = mockProvider(200);
+        const request = gatewayFetch(
+            { ...offer, routes: offer.routes.map((r) => ({ ...r })) },
+            () => 'k',
         );
-        await jest.advanceTimersByTimeAsync(19);
-        expect(calls()).toHaveLength(1);
-        await jest.advanceTimersByTimeAsync(1);
-        const result = await pending;
-        expect(result.status).toBe(200);
-        expect(calls()).toHaveLength(2);
-        expect(calls()[1][0]).not.toContain('silkcompute');
-    } finally {
-        await first.body?.cancel();
-    }
-});
+        const first = await request('', {
+            body: JSON.stringify({ stream: true }),
+        });
+        try {
+            const params = {
+                organizationId: 'queue-' + wait,
+                slot: {
+                    provider: 'kodus',
+                    model: offer.id,
+                    maxConcurrentRequests: 1,
+                } as NormalizedModel,
+                queueTimeoutMs: 20,
+            };
+            const gate = Promise.withResolvers<void>();
+            const blocker = runWithBYOKLimiter(params, () => gate.promise);
+            const pending = runWithBYOKLimiter(params, () =>
+                request('', payload),
+            );
+            await jest.advanceTimersByTimeAsync(wait);
+            gate.resolve();
+            await blocker;
+            await jest.advanceTimersByTimeAsync(19 - wait);
+            expect(calls()).toHaveLength(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(calls()).toHaveLength(2);
+            const result = await pending;
+            expect(result.status).toBe(200);
+            expect(calls()).toHaveLength(2);
+            expect(calls()[1][0]).not.toContain('silkcompute');
+        } finally {
+            await first.body?.cancel();
+        }
+    },
+);
 
 it('holds the permit until stream cancellation', async () => {
     process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';

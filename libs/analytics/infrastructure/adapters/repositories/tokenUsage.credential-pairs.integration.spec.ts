@@ -617,9 +617,12 @@ let available = false;
             }
             expect(overview.byModel).toHaveLength(3);
             expect(
-                overview.byModel.find((r) => r.credentialId === 'journal-only')
-                    ?.kodusCost?.total,
-            ).toBeCloseTo(1.63, 6);
+                Math.round(
+                    (overview.byModel.find(
+                        (r) => r.credentialId === 'journal-only',
+                    )?.kodusCost?.total ?? NaN) * 1e6,
+                ),
+            ).toBe(1_630_000);
             for (const rows of [
                 overview.byPr,
                 overview.byArea,
@@ -632,8 +635,11 @@ let available = false;
                     0.5,
                 );
                 expect(
-                    rows.find((r) => r.kodusCost)?.kodusCost?.total,
-                ).toBeCloseTo(11.45, 6);
+                    Math.round(
+                        (rows.find((r) => r.kodusCost)?.kodusCost?.total ??
+                            NaN) * 1e6,
+                    ),
+                ).toBe(11_450_000);
                 expect(rows.find((r) => !r.kodusCost)?.input).toBe(1000000);
             }
         });
