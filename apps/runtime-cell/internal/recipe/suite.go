@@ -242,7 +242,7 @@ func checkPrSelection(n *yaml.Node) error {
 		}
 	}
 	if v := f["areas"]; v != nil {
-		af, err := fields(v, "file", "tag", "when")
+		af, err := fields(v, "file", "tag", "when", "root")
 		if err != nil {
 			return fmt.Errorf("suite.pr_selection.areas: %w", err)
 		}
@@ -252,6 +252,14 @@ func checkPrSelection(n *yaml.Node) error {
 		}
 		if err := insideRepo("suite.pr_selection.areas.file", file.Value); err != nil {
 			return err
+		}
+		if root := af["root"]; root != nil {
+			if root.Kind != yaml.ScalarNode || root.Tag != "!!str" || root.Value == "" || len(root.Value) > 512 {
+				return errors.New("suite.pr_selection.areas.root: a path of at most 512 characters")
+			}
+			if err := insideRepo("suite.pr_selection.areas.root", root.Value); err != nil {
+				return err
+			}
 		}
 		if err := scalarMatching("suite.pr_selection.areas.tag", af["tag"], suiteTag); err != nil {
 			return err

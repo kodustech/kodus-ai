@@ -109,7 +109,7 @@ suite:
   pr_selection:                   # optional: a PR runs only these specs (section 6.3)
     header_lines: 12              # default 12
     always: { tag: tier, value: critical }
-    areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }
+    areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }   # root: the map's globs' directory (default: repo root)
 ```
 
 `suite.shards` is the customer's cost ceiling for a committed recipe or one explicitly submitted to Kodus.
@@ -437,7 +437,11 @@ unit-tested; not proven live.
 - **Areas.** `areas.file` is JSON at the PR head, relative to the repository root: `{ "<area>": ["<glob>", ...] }`. An area is
   touched when a changed file of the PR matches one of its globs. Use `"*": ["app/router/**", "app/start.*"]` for shared
   paths. A match reaches every spec with an area tag, even an area absent from the map. The `areas.when` filter still applies.
-  The selection records `*` among the matched keys. Glob dialect: `**` as a whole segment is one or more
+  The selection records `*` among the matched keys. The PR's changed files are paths from the repository root; with
+  `areas.root: legacy/app` (an app in a subdirectory, whose map's globs are relative to the app) only the changed files inside
+  that directory are matched, with the prefix taken off, and a file outside it touches no area. Absent (or `.`), the globs are
+  matched against paths from the repository root. When the map was read and no area was touched, the product logs `Runtime
+  suite PR selection touched no area` with `reason` `no_changed_file_under_root` or `no_glob_matched`. Glob dialect: `**` as a whole segment is one or more
   characters across `/`, `*` is any run without `/`, `?` stays a regex `?`, everything else is literal.
 - **Selected.** A spec whose first `always.tag` value is `always.value`, or (when its first `areas.when.tag` value is
   `areas.when.value`, if `when` is set) one of whose area tags is a touched area.

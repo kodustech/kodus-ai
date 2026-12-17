@@ -139,6 +139,10 @@ export class RuntimeSuiteInputs {
             }
             const map = rule.areas ? files.get(rule.areas.file) : undefined;
             const picked = selectPrSpecs({ rule, specs: sources, changed: changedFiles, ...(typeof map === 'string' ? { areaMap: map } : {}) });
+            // The map was read and no area matched: say why, since only the specs that always run are left (or none at all).
+            if (picked.noArea) {
+                this.logger.log({ message: 'Runtime suite PR selection touched no area', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, reason: picked.noArea.reason, changed: picked.noArea.changed, underRoot: picked.noArea.underRoot, root: rule.areas?.root ?? '' } });
+            }
             if ('error' in picked) return skip(picked.error);
             this.logger.log({ message: 'Runtime suite PR selection applied', context: RuntimeSuiteInputs.name, metadata: { organizationId: repo.organizationId, repositoryId: repo.repositoryId, selected: picked.specs.length, total: picked.total, areas: picked.areas.length } });
             return { prSelection: { specs: picked.specs, total: picked.total, ...(picked.always ? { always: picked.always } : {}), areas: picked.areas.slice(0, 500) } };
