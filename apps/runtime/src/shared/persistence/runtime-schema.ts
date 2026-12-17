@@ -1,5 +1,6 @@
 import { inTransaction, lockKey, lockStatement } from '@libs/runtime/run/adapters/advisory-lock';
 import type { Pool, PoolClient } from 'pg';
+import { applyReaderGrants } from './reader-grants';
 
 import { KEPT_CHECK_RESULTS_RETENTION_DAYS } from '@libs/runtime/contracts/kept-check';
 import { STABILITY_RETENTION_DAYS } from '@libs/runtime/gate/stability';
@@ -1719,6 +1720,8 @@ export async function ensureRuntimeSchema(pool: Pool, migrations: ReadonlyArray<
                 throw new Error(`runtime migration ${m.version} (${m.name}) failed: ${(e as Error).message}`, { cause: e });
             }
         }
+        // Under the migration lock: concurrent GRANTs on one table fail ("tuple concurrently updated").
+        await applyReaderGrants(client);
         return applied;
     } finally {
         const unlock = lockStatement('pg_advisory_unlock', MIGRATION_LOCK);

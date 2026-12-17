@@ -1,8 +1,9 @@
 -- What the product API's read-only role (kodus_runtime_reader, API_RUNTIME_DATABASE_READ_URL)
 -- may read in the Runtime database (ADR-025): SELECT on these tables and views only, and
 -- only scope/org/cleared_at of runtime_stops (fail-closed external admission). No write
--- grant of any kind. Idempotent; run against the Runtime database after the Runtime's first
--- boot of each release (the Runtime creates the tables). Applied by dev-runtime-users.sh and,
+-- grant of any kind. Idempotent. The Runtime's schema runner applies it after the migrations on
+-- every boot when the role exists (apps/runtime/src/shared/persistence/reader-grants.ts; the
+-- control plane image carries this file). Also applied by dev-runtime-users.sh and,
 -- in the integration suite, by runtime-reader-grants.integration.spec.ts.
 DO $$
 DECLARE t text;
