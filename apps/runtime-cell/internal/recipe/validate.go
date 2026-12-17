@@ -99,6 +99,7 @@ func isControlEnv(name string) bool {
 func (r *Recipe) validate() error {
 	for _, check := range []func(*Recipe) error{
 		checkVersion,
+		checkSubmodules,
 		refuseCopiedFiles,
 		checkComposeFiles,
 		checkProfiles,

@@ -242,6 +242,9 @@ func (p *preparation) code() error {
 		if err := p.fetchWorkspace(dir, url); err != nil {
 			return err
 		}
+		if err := p.fetchSubmodules(dir); err != nil {
+			return err
+		}
 		return p.checkout()
 	}
 	p.repo = filepath.Join(dir, "repo")
@@ -273,6 +276,9 @@ func (p *preparation) code() error {
 		return blockerErr(protocol.BlockerKindPlatform, "repo_fetch", err)
 	}
 	p.logSkippedLinks(st, "")
+	if err := p.fetchSubmodules(dir); err != nil {
+		return err
+	}
 	return p.checkout()
 }
 

@@ -282,7 +282,8 @@ export class RuntimeSetupRequester {
         // The token last: it lives 1 h and starts counting now. It travels sealed to this setup.
         let repoToken: string;
         try {
-            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo });
+            // With the submodules the recipe lists, at this commit (submodule-tokens.ts): a path the App cannot reach blocks here.
+            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [head.sha], submodules: parsed?.ok ? (parsed.recipe.submodules ?? []) : [] } });
         } catch (e) {
             return blocked('token_unavailable', safeMessage(e, 'The repository download token could not be issued.'), { ...base, ref, recipe });
         }

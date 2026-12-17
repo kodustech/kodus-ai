@@ -500,6 +500,17 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<{ mergeBase: string; behindBy: number } | null>;
 
     /**
+     * The commit a submodule's gitlink pins at `path` in an exact commit, or
+     * null when that path is not a submodule there.
+     */
+    getSubmoduleAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string; fullName?: string };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null>;
+
+    /**
      * One file's text at an exact commit (no branch fallback), or null when the
      * file is not there. Larger than maxBytes is an error, never a truncation.
      */

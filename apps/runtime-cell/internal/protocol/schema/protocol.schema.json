@@ -884,6 +884,70 @@
             "additionalProperties": false
           }
         },
+        "submodules": {
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[^/\\\\\\x00]+(\\/[^/\\\\\\x00]+)*$"
+              },
+              "repo": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "github",
+                      "gitlab",
+                      "bitbucket",
+                      "azure_repos",
+                      "forgejo"
+                    ]
+                  },
+                  "fullName": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 512,
+                    "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+)(\\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+))+$"
+                  },
+                  "apiBase": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^(https:\\/\\/(?:[A-Za-z0-9-]+\\.)*[A-Za-z][A-Za-z0-9-]*|http:\\/\\/(localhost|127\\.0\\.0\\.1|[A-Za-z0-9-]+))(:[0-9]{1,5})?(\\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\\.\\.[A-Za-z0-9_.-]+))*\\/?$"
+                  }
+                },
+                "required": [
+                  "provider",
+                  "fullName",
+                  "apiBase"
+                ],
+                "additionalProperties": false
+              },
+              "sha": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "repoToken": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8192
+              }
+            },
+            "required": [
+              "path",
+              "repo",
+              "sha",
+              "repoToken"
+            ],
+            "additionalProperties": false
+          }
+        },
         "environmentBindings": {
           "minItems": 1,
           "maxItems": 128,
