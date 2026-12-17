@@ -48,6 +48,7 @@ import { TelemetryService } from '@libs/telemetry/application/services/telemetry
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { isSkipReason } from '@libs/code-review/pipeline/constants/skip-reason';
 import { SkipNoticeService } from './skip-notice/skip-notice.service';
+import { skipNoticeContext } from './skip-notice/skip-notices';
 
 /** The notice a skipped run posted on the PR, stored on its execution. */
 type PostedSkipNotice = { reason: string; postedAt: string };
@@ -549,15 +550,18 @@ export class CodeReviewHandlerService {
 
             const reasonKey = result.statusInfo?.reasonKey;
             const notice = isSkipReason(reasonKey)
-                ? await this.skipNoticeService.notify(result, reasonKey)
+                ? await this.skipNoticeService.notify(
+                      skipNoticeContext(result),
+                      reasonKey,
+                  )
                 : undefined;
 
             await this.removeCurrentReaction(context);
 
             // The repository turns skip feedback off in settings this run
             // could only read once it had skipped (kodus-config.yml, a
-            // directory, automated review off).
-            if (notice?.status === 'silenced') {
+            // directory, automated review off), or they could not be read.
+            if (notice?.status === 'silenced' || notice?.status === 'held') {
                 return;
             }
 

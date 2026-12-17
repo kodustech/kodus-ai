@@ -77,6 +77,30 @@ async function run(
     return { result, codeManagement, skipNotice, eyesReactions, eyesComments };
 }
 
+// What the handler hands the notice for the run above: the allowlisted
+// fields, nothing else.
+const noticeContext = (
+    platformType: PlatformType,
+    over: Record<string, unknown> = {},
+) => ({
+    organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+    repository: { id: 'repo', name: 'repo' },
+    platformType,
+    origin: 'automation',
+    teamAutomationId: 'automation',
+    triggerCommentId: undefined,
+    pullRequest: {
+        number: 1,
+        title: undefined,
+        base: { ref: undefined, sha: undefined },
+        head: { sha: undefined },
+    },
+    codeReviewConfig: undefined,
+    lastExecution: undefined,
+    pipelineMetadata: { forceFullRerun: undefined },
+    ...over,
+});
+
 const REACTION_PROVIDERS = [
     PlatformType.GITHUB,
     PlatformType.GITLAB,
@@ -93,11 +117,7 @@ describe('CodeReviewHandlerService — the skip notice (#2089)', () => {
             );
 
             expect(skipNotice.notify).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    statusInfo: expect.objectContaining({
-                        reasonKey: SkipReason.ONLY_MERGE_COMMITS,
-                    }),
-                }),
+                noticeContext(platform),
                 SkipReason.ONLY_MERGE_COMMITS,
             );
             expect(eyesReactions).toHaveLength(1);
@@ -116,15 +136,27 @@ describe('CodeReviewHandlerService — the skip notice (#2089)', () => {
             expect(result.skipNotice).toBeUndefined();
         });
 
-        it('removes the 👀 when the repository silences skip feedback', async () => {
-            const { result, codeManagement, eyesReactions } = await run(
-                platform,
-                skipped(),
-                { status: 'silenced' },
-            );
+        it.each(['silenced', 'held'])(
+            'removes the 👀 when the notice was %s by the settings',
+            async (status) => {
+                const { result, codeManagement, eyesReactions } = await run(
+                    platform,
+                    skipped(),
+                    { status },
+                );
 
-            expect(codeManagement.removeReactionsFromPR).toHaveBeenCalled();
-            expect(eyesReactions).toHaveLength(0);
+                expect(codeManagement.removeReactionsFromPR).toHaveBeenCalled();
+                expect(eyesReactions).toHaveLength(0);
+                expect(result.skipNotice).toBeUndefined();
+            },
+        );
+
+        it('keeps the 👀 reaction when the platform did not take the notice', async () => {
+            const { result, eyesReactions } = await run(platform, skipped(), {
+                status: 'failed',
+            });
+
+            expect(eyesReactions).toHaveLength(1);
             expect(result.skipNotice).toBeUndefined();
         });
     });
@@ -154,27 +186,30 @@ describe('CodeReviewHandlerService — the skip notice (#2089)', () => {
             ).not.toHaveBeenCalled();
         });
 
-        it.each(['held', 'failed'])(
-            'falls back to the 👀 comment when the notice was %s',
-            async (status) => {
-                const { result, eyesComments } = await run(
-                    platform,
-                    skipped(),
-                    { status },
-                );
-
-                expect(eyesComments).toHaveLength(1);
-                expect(result.skipNotice).toBeUndefined();
-            },
-        );
-
-        it('posts nothing when the repository silences skip feedback', async () => {
-            const { codeManagement } = await run(platform, skipped(), {
-                status: 'silenced',
+        it('falls back to the 👀 comment when the platform did not take the notice', async () => {
+            const { result, eyesComments } = await run(platform, skipped(), {
+                status: 'failed',
             });
 
-            expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
+            expect(eyesComments).toHaveLength(1);
+            expect(result.skipNotice).toBeUndefined();
         });
+
+        it.each(['silenced', 'held'])(
+            'posts nothing when the notice was %s by the settings',
+            async (status) => {
+                const { codeManagement } = await run(platform, skipped(), {
+                    status,
+                });
+
+                expect(
+                    codeManagement.createIssueComment,
+                ).not.toHaveBeenCalled();
+                expect(
+                    codeManagement.createResponseToComment,
+                ).not.toHaveBeenCalled();
+            },
+        );
     });
 
     describe.each([...REACTION_PROVIDERS, ...COMMENT_PROVIDERS])(
@@ -233,13 +268,52 @@ describe('CodeReviewHandlerService — the skip notice (#2089)', () => {
     );
 
     it('answers a command on Bitbucket with the notice, not the 👀 reply', async () => {
-        const { codeManagement } = await run(
+        const { codeManagement, skipNotice } = await run(
             PlatformType.BITBUCKET,
             skipped({ triggerCommentId: 99 }),
             undefined,
             'command',
         );
 
+        expect(skipNotice.notify).toHaveBeenCalledWith(
+            noticeContext(PlatformType.BITBUCKET, {
+                origin: 'command',
+                triggerCommentId: 99,
+            }),
+            SkipReason.ONLY_MERGE_COMMITS,
+        );
         expect(codeManagement.createResponseToComment).not.toHaveBeenCalled();
+    });
+
+    it('never hands the notice the run’s free-form content', async () => {
+        const CANARY = 'canary-9d2f60';
+        const { skipNotice } = await run(
+            PlatformType.GITHUB,
+            skipped({
+                reviewDirective: CANARY,
+                pullRequest: { number: 1, title: 'Hive dates', body: CANARY },
+                codeReviewConfig: {
+                    ignoredTitleKeywords: ['wip'],
+                    v2PromptOverrides: { generation: { main: CANARY } },
+                },
+                externalPromptContext: { notes: CANARY },
+            }),
+        );
+
+        expect(skipNotice.notify).toHaveBeenCalledWith(
+            noticeContext(PlatformType.GITHUB, {
+                pullRequest: {
+                    number: 1,
+                    title: 'Hive dates',
+                    base: { ref: undefined, sha: undefined },
+                    head: { sha: undefined },
+                },
+                codeReviewConfig: { ignoredTitleKeywords: ['wip'] },
+            }),
+            SkipReason.ONLY_MERGE_COMMITS,
+        );
+        expect(
+            JSON.stringify(skipNotice.notify.mock.calls[0][0]),
+        ).not.toContain(CANARY);
     });
 });

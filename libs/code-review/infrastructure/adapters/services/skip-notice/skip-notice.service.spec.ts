@@ -69,6 +69,20 @@ function build() {
 const loggedMessages = (level: keyof typeof mockLogger) =>
     mockLogger[level].mock.calls.map(([entry]) => entry);
 
+const logMetadata = (
+    reason: SkipReason,
+    over: Record<string, unknown> = {},
+) => ({
+    organizationId: 'org-1',
+    teamId: 'team-1',
+    repositoryId: 'repo-1',
+    prNumber: 7,
+    platformType: PlatformType.GITHUB,
+    reason,
+    origin: 'automation',
+    ...over,
+});
+
 describe('SkipNoticeService', () => {
     beforeEach(() => jest.clearAllMocks());
 
@@ -91,20 +105,11 @@ describe('SkipNoticeService', () => {
             reason: SkipReason.ONLY_MERGE_COMMITS,
             postedAt: expect.any(String),
         });
-        expect(loggedMessages('log')).toContainEqual(
-            expect.objectContaining({
-                message: 'Skip notice posted on the PR',
-                metadata: expect.objectContaining({
-                    organizationId: 'org-1',
-                    teamId: 'team-1',
-                    repositoryId: 'repo-1',
-                    prNumber: 7,
-                    platformType: PlatformType.GITHUB,
-                    reason: SkipReason.ONLY_MERGE_COMMITS,
-                    origin: 'automation',
-                }),
-            }),
-        );
+        expect(loggedMessages('log')).toContainEqual({
+            message: 'Skip notice posted on the PR',
+            context: 'SkipNoticeService',
+            metadata: logMetadata(SkipReason.ONLY_MERGE_COMMITS),
+        });
     });
 
     it('stays quiet when an earlier run of the PR already explained the same reason', async () => {
@@ -127,42 +132,73 @@ describe('SkipNoticeService', () => {
         });
         expect(outcome).toEqual({ status: 'already_posted' });
         expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
-        // Nothing to post, so the settings are not read either.
-        expect(codeBaseConfig.getSkipFeedbackSettings).not.toHaveBeenCalled();
+        // The handler's 👀 depends on the settings, so they are read first.
+        expect(codeBaseConfig.getSkipFeedbackSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it('is silenced by the settings even for a reason explained earlier', async () => {
+        const { service, codeManagement, executions, codeBaseConfig } = build();
+        executions.hasPullRequestExecutionWithDataValue.mockResolvedValue(true);
+        codeBaseConfig.getSkipFeedbackSettings.mockResolvedValue({
+            showStatusFeedback: false,
+            automatedReviewActive: true,
+        });
+
+        const outcome = await service.notify(
+            context(),
+            SkipReason.ONLY_MERGE_COMMITS,
+        );
+
+        expect(outcome).toEqual({ status: 'silenced' });
+        expect(
+            executions.hasPullRequestExecutionWithDataValue,
+        ).not.toHaveBeenCalled();
+        expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
     });
 
     it('posts when the earlier-notice lookup fails: a duplicate is better than none', async () => {
         const { service, codeManagement, executions } = build();
+        const error = new Error('db down');
         executions.hasPullRequestExecutionWithDataValue.mockRejectedValue(
-            new Error('db down'),
+            error,
         );
 
         const outcome = await service.notify(context(), SkipReason.DRAFT);
 
         expect(outcome.status).toBe('posted');
-        expect(codeManagement.createIssueComment).toHaveBeenCalled();
-        expect(loggedMessages('warn')).toContainEqual(
-            expect.objectContaining({
-                message:
-                    'Could not check for an earlier skip notice on the PR, posting it',
-            }),
-        );
+        expect(codeManagement.createIssueComment).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            repository: REPO,
+            prNumber: 7,
+            body: skipNoticeBody(SkipReason.DRAFT, context()),
+        });
+        expect(loggedMessages('warn')).toContainEqual({
+            message:
+                'Could not check for an earlier skip notice on the PR, posting it',
+            context: 'SkipNoticeService',
+            error,
+            metadata: logMetadata(SkipReason.DRAFT),
+        });
     });
 
     it('answers a review command every time, without looking for an earlier notice', async () => {
         const { service, codeManagement, executions } = build();
         executions.hasPullRequestExecutionWithDataValue.mockResolvedValue(true);
 
-        const outcome = await service.notify(
-            context({ origin: 'command', triggerCommentId: 99 }),
-            SkipReason.TOO_MANY_FILES,
-        );
+        const ctx = context({ origin: 'command', triggerCommentId: 99 });
+
+        const outcome = await service.notify(ctx, SkipReason.TOO_MANY_FILES);
 
         expect(outcome.status).toBe('posted');
         expect(
             executions.hasPullRequestExecutionWithDataValue,
         ).not.toHaveBeenCalled();
-        expect(codeManagement.createIssueComment).toHaveBeenCalled();
+        expect(codeManagement.createIssueComment).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            repository: REPO,
+            prNumber: 7,
+            body: skipNoticeBody(SkipReason.TOO_MANY_FILES, ctx),
+        });
     });
 
     it('threads the answer to a command under it on Bitbucket', async () => {
@@ -188,12 +224,16 @@ describe('SkipNoticeService', () => {
     it('posts a top-level comment for an automatic skip on Bitbucket', async () => {
         const { service, codeManagement } = build();
 
-        await service.notify(
-            context({ platformType: PlatformType.BITBUCKET }),
-            SkipReason.ONLY_MERGE_COMMITS,
-        );
+        const ctx = context({ platformType: PlatformType.BITBUCKET });
 
-        expect(codeManagement.createIssueComment).toHaveBeenCalled();
+        await service.notify(ctx, SkipReason.ONLY_MERGE_COMMITS);
+
+        expect(codeManagement.createIssueComment).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            repository: REPO,
+            prNumber: 7,
+            body: skipNoticeBody(SkipReason.ONLY_MERGE_COMMITS, ctx),
+        });
         expect(codeManagement.createResponseToComment).not.toHaveBeenCalled();
     });
 
@@ -236,19 +276,18 @@ describe('SkipNoticeService', () => {
 
             expect(outcome).toEqual({ status: 'silenced' });
             expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
-            expect(loggedMessages('log')).toContainEqual(
-                expect.objectContaining({
-                    message:
-                        'Skip notice not posted: the repository silences skip feedback',
-                }),
-            );
+            expect(loggedMessages('log')).toContainEqual({
+                message:
+                    'Skip notice not posted: the repository silences skip feedback',
+                context: 'SkipNoticeService',
+                metadata: logMetadata(SkipReason.ONLY_MERGE_COMMITS, settings),
+            });
         });
 
-        it('holds the notice when kodus-config.yml cannot be read', async () => {
+        it('holds the feedback when kodus-config.yml cannot be read', async () => {
             const { service, codeManagement, codeBaseConfig } = build();
-            codeBaseConfig.getSkipFeedbackSettings.mockRejectedValue(
-                new KodusConfigFileReadError(new Error('HTTP 502')),
-            );
+            const error = new KodusConfigFileReadError(new Error('HTTP 502'));
+            codeBaseConfig.getSkipFeedbackSettings.mockRejectedValue(error);
 
             const outcome = await service.notify(
                 context(),
@@ -257,12 +296,13 @@ describe('SkipNoticeService', () => {
 
             expect(outcome).toEqual({ status: 'held' });
             expect(codeManagement.createIssueComment).not.toHaveBeenCalled();
-            expect(loggedMessages('warn')).toContainEqual(
-                expect.objectContaining({
-                    message:
-                        'Skip notice held until the next run: the repository settings could not be read',
-                }),
-            );
+            expect(loggedMessages('warn')).toContainEqual({
+                message:
+                    'Skip feedback held until the next run: the repository settings could not be read',
+                context: 'SkipNoticeService',
+                error,
+                metadata: logMetadata(SkipReason.REBASE_NO_CHANGES),
+            });
         });
 
         it('holds the notice when the PR files cannot be read', async () => {
@@ -301,26 +341,26 @@ describe('SkipNoticeService', () => {
         const outcome = await service.notify(context(), SkipReason.DRAFT);
 
         expect(outcome).toEqual({ status: 'failed' });
-        expect(loggedMessages('warn')).toContainEqual(
-            expect.objectContaining({
-                message: 'The platform did not take the skip notice',
-            }),
-        );
+        expect(loggedMessages('warn')).toContainEqual({
+            message: 'The platform did not take the skip notice',
+            context: 'SkipNoticeService',
+            metadata: logMetadata(SkipReason.DRAFT),
+        });
     });
 
     it('reports a post that threw, so no flag is set', async () => {
         const { service, codeManagement } = build();
-        codeManagement.createIssueComment.mockRejectedValue(
-            new Error('HTTP 500'),
-        );
+        const error = new Error('HTTP 500');
+        codeManagement.createIssueComment.mockRejectedValue(error);
 
         const outcome = await service.notify(context(), SkipReason.DRAFT);
 
         expect(outcome).toEqual({ status: 'failed' });
-        expect(loggedMessages('error')).toContainEqual(
-            expect.objectContaining({
-                message: 'Error posting the skip notice on the PR',
-            }),
-        );
+        expect(loggedMessages('error')).toContainEqual({
+            message: 'Error posting the skip notice on the PR',
+            context: 'SkipNoticeService',
+            error,
+            metadata: logMetadata(SkipReason.DRAFT),
+        });
     });
 });

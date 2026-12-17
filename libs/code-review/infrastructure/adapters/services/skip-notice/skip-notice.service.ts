@@ -12,13 +12,12 @@ import {
     IPullRequestManagerService,
     PULL_REQUEST_MANAGER_SERVICE_TOKEN,
 } from '@libs/code-review/domain/contracts/PullRequestManagerService.contract';
-import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
 import { SkipReason } from '@libs/code-review/pipeline/constants/skip-reason';
 import { PlatformType } from '@libs/core/domain/enums';
 import { createLogger } from '@libs/core/log/logger';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 
-import { skipNoticeBody } from './skip-notices';
+import { SkipNoticeContext, skipNoticeBody } from './skip-notices';
 
 /** The `dataExecution` key an execution that posted a notice stores its reason under. */
 export const SKIP_NOTICE_REASON_KEY = 'skipNoticeReason';
@@ -29,7 +28,7 @@ export type SkipNoticeOutcome =
     | { status: 'already_posted' }
     /** The repository's settings turn skip feedback off. */
     | { status: 'silenced' }
-    /** The settings could not be read; the next run tries again. */
+    /** The settings could not be read: nothing is posted, the next run tries again. */
     | { status: 'held' }
     | { status: 'failed' };
 
@@ -54,21 +53,14 @@ export class SkipNoticeService {
     ) {}
 
     async notify(
-        context: CodeReviewPipelineContext,
+        context: SkipNoticeContext,
         reason: SkipReason,
     ): Promise<SkipNoticeOutcome> {
         const metadata = this.logMetadata(context, reason);
         const isCommand = Boolean(context.origin?.startsWith('command'));
 
-        if (!isCommand && (await this.alreadyPosted(context, reason))) {
-            this.logger.log({
-                message: 'Skip notice already on the PR for this reason',
-                context: SkipNoticeService.name,
-                metadata,
-            });
-            return { status: 'already_posted' };
-        }
-
+        // Read before the earlier-notice check: settings changed since that
+        // notice still silence the 👀 the handler would add.
         if (!context.codeReviewConfig) {
             let settings: Awaited<
                 ReturnType<ICodeBaseConfigService['getSkipFeedbackSettings']>
@@ -92,7 +84,7 @@ export class SkipNoticeService {
             } catch (error) {
                 this.logger.warn({
                     message:
-                        'Skip notice held until the next run: the repository settings could not be read',
+                        'Skip feedback held until the next run: the repository settings could not be read',
                     context: SkipNoticeService.name,
                     error,
                     metadata,
@@ -116,6 +108,15 @@ export class SkipNoticeService {
                 });
                 return { status: 'silenced' };
             }
+        }
+
+        if (!isCommand && (await this.alreadyPosted(context, reason))) {
+            this.logger.log({
+                message: 'Skip notice already on the PR for this reason',
+                context: SkipNoticeService.name,
+                metadata,
+            });
+            return { status: 'already_posted' };
         }
 
         try {
@@ -147,7 +148,7 @@ export class SkipNoticeService {
     }
 
     private async alreadyPosted(
-        context: CodeReviewPipelineContext,
+        context: SkipNoticeContext,
         reason: SkipReason,
     ): Promise<boolean> {
         const { teamAutomationId, repository, pullRequest } = context;
@@ -178,7 +179,7 @@ export class SkipNoticeService {
     }
 
     private async post(
-        context: CodeReviewPipelineContext,
+        context: SkipNoticeContext,
         reason: SkipReason,
     ): Promise<unknown> {
         const {
@@ -209,10 +210,7 @@ export class SkipNoticeService {
         return this.codeManagementService.createIssueComment(target);
     }
 
-    private logMetadata(
-        context: CodeReviewPipelineContext,
-        reason: SkipReason,
-    ) {
+    private logMetadata(context: SkipNoticeContext, reason: SkipReason) {
         return {
             organizationId: context.organizationAndTeamData?.organizationId,
             teamId: context.organizationAndTeamData?.teamId,

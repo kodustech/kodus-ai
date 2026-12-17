@@ -105,8 +105,9 @@ describe('CodeBaseConfigService.getSkipFeedbackSettings', () => {
             ]),
         });
 
-        await expect(settings(svc)).resolves.toMatchObject({
+        await expect(settings(svc)).resolves.toEqual({
             showStatusFeedback: false,
+            automatedReviewActive: true,
         });
     });
 
