@@ -1,4 +1,5 @@
-import { readFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 
 import { applyReaderGrants, READER_GRANTS_FILE, readGrantsScript } from './reader-grants';
@@ -51,5 +52,17 @@ describe('the reader grants after the migrations', () => {
         const dockerfile = readFileSync(join(ROOT, 'docker/Dockerfile'), 'utf8');
         const controlPlane = dockerfile.slice(dockerfile.indexOf('AS runtime-control-plane'), dockerfile.indexOf('AS runtime-hub'));
         expect(controlPlane).toContain(`COPY --chown=1000:1000 --from=build /usr/src/app/${READER_GRANTS_FILE} ./${READER_GRANTS_FILE}`);
+    });
+
+    it('a script that is there but cannot be read is a failed grant, not a missing one', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'reader-grants-'));
+        try {
+            mkdirSync(join(root, READER_GRANTS_FILE), { recursive: true });
+            const log = jest.fn();
+            await expect(applyReaderGrants(client(true) as never, () => readGrantsScript(root), log)).resolves.toBe('failed');
+            expect(log).toHaveBeenCalledWith('warn', 'runtime.reader_grants.failed', expect.objectContaining({ alarm: true }));
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 });
