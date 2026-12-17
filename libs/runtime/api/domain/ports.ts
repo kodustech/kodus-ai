@@ -12,7 +12,7 @@ import { MAX_WORKSPACE_REPOSITORIES } from '@libs/runtime/contracts/workspace';
 import type { S3EvidenceConfig } from '@libs/runtime/contracts/evidence-s3';
 import type { RuntimeLlmBudgetLimits } from './budget';
 import type { CellTopology } from '@libs/runtime/contracts/cell-token';
-import type { RuntimeMachineSizePlan } from './machine-size-plan';
+import type { MachineShapePool, RuntimeMachineSizePlan } from './machine-size-plan';
 import type { CellHostPrice, RunClaimUsage } from './run-cost';
 import type { RuntimeLlmSpendRow } from './llm-spend';
 import type { MachineUnitPrices, UsageClaimRecord, UsageReportFilters, UsageRunRecord, UsageSandboxOperations } from './usage-report';
@@ -192,15 +192,12 @@ export interface SandboxCellFactsReader {
 }
 
 /**
- * What the hosts of an org's pools can give one claim, from the Runtime database (read-only): every live cell the org
- * may be placed on (its own, or a Kodus cell of a pool that admits the org) with the largest claim its hello grants, and
- * every pool the org may use with its host class.
+ * The VM shapes the installation serves an org, from the Runtime database (read-only): every perRun pool the org may use (its
+ * own, or a Kodus pool whose admission does not leave it out), not cordoned, with the preset its class's shape is and the
+ * hosts its account holds awake at once.
  */
 export interface RuntimeMachineGrantFacts {
-    /** Live cells: the largest claim each grants, and its pool (null for a cell outside any pool). */
-    cells: { poolId: string | null; memoryMb: number; cpus: number }[];
-    /** Pools the org may use whose controller wrote a host class (memory before the cell's reserve). */
-    pools: { poolId: string; hostMemoryMb: number }[];
+    pools: MachineShapePool[];
     /** The org registered cells of its own (not revoked): its environments run on its hosts. */
     ownCells: boolean;
 }

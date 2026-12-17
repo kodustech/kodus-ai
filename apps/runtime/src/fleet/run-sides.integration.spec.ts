@@ -51,7 +51,7 @@ const POOL = parseHostPool({
         const row = (await pool.query(`SELECT * FROM runtime.runtime_host_pools WHERE pool_id='fake-perrun'`)).rows[0];
         const view = poolViewOf(row);
         expect(view.hostClass).toEqual({ memoryMb: 16_384, cpus: 8 });
-        const ask = { organizationId: 'org-a', consumer: 'runtime', runId: 'run-1', sideSize: { memoryMb: 8192, cpus: 4 } };
+        const ask = { organizationId: 'org-a', consumer: 'runtime', runId: 'run-1', size: { memoryMb: 8192, cpus: 4 } };
         expect(candidatePools([view], { ...ask, side: 'base' })?.boundKey).toBe('run:org-a/run-1/base');
         expect(candidatePools([view], { ...ask, side: 'pr' })?.boundKey).toBe('run:org-a/run-1/pr');
     });

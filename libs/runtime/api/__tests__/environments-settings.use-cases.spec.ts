@@ -629,57 +629,61 @@ describe('Machine size', () => {
         expect(setupPayload()).not.toHaveProperty('repoToken');
     });
 
-    // The Kodus fleet's hosts: 4 vCPU / 32 GB VMs whose cells grant 29729 MB / 8 CPUs to one claim.
+    // The installation's perRun pools: a VM shape each (S and M here, plus an L pool whose account cannot hold a Run's two VMs).
     const fleet = (over: Partial<RuntimeMachineGrantFacts> = {}) =>
-        new RuntimeMachineCapacity({ factsFor: async () => ({ cells: [{ poolId: 'agent37', memoryMb: 29_729, cpus: 8 }], pools: [{ poolId: 'agent37', hostMemoryMb: 32_768 }], ownCells: false, ...over }) });
+        new RuntimeMachineCapacity({ factsFor: async () => ({ pools: [{ poolId: 'a37-s', serves: 'small' }, { poolId: 'a37-m', serves: 'medium' }, { poolId: 'a37-l', serves: 'large', maxHosts: 1 }], ownCells: false, ...over }) });
 
-    it('refuses a preset no host of the org grants, with the largest that fits, and keeps the saved size', async () => {
+    // Behavior (product rule 2026-12-16): the size is a VM shape; a preset is offered when a pool serves that shape, never
+    // refused for what a cell grants (the claim gets the whole VM).
+    it('refuses a preset no pool serves, says it is not available on this installation, and keeps the saved size', async () => {
         const s = await setup(config(), fleet());
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
         const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet());
-        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(
-            new BadRequestException("L (32768 MB / 4 CPUs) does not fit this organization's hosts: the most one machine gets is 29729 MB / 8 CPUs. Choose M or smaller."),
-        );
-        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'xlarge' } })).rejects.toBeInstanceOf(BadRequestException);
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(new BadRequestException('L is not available on this installation.'));
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
-        // Clearing the choice is never refused for the hosts.
+        // Clearing the choice is never refused for the installation.
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: null } })).toMatchObject({ machineSize: null });
     });
 
-    it('a pool with no live host bounds the size by its host class less the cell reserve', async () => {
-        const s = await setup(config(), fleet({ cells: [] }));
+    it('accepts a preset whose pool serves it, whatever its cells grant', async () => {
+        const capacity = fleet({ pools: [{ poolId: 'a37-s', serves: 'small' }, { poolId: 'a37-l', serves: 'large', maxHosts: 2 }] });
+        const s = await setup(config(), capacity);
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
-        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet({ cells: [] }));
-        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(/the most one machine gets is 31744 MB\./);
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, capacity);
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
+        await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
+        const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).rejects.toThrow('M is not available on this installation.');
     });
 
-    it('blocks a saved size the hosts cannot grant before any machine starts', async () => {
+    it('blocks a saved size no pool serves before any machine starts', async () => {
         const s = await setup(config(), fleet());
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
         const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
-        // Saved before the hosts were known: left as it is, but it starts nothing.
+        // Saved before the pools changed: left as it is, but it starts nothing.
         await s.environments.updateSettings(ORG, env.environmentId, { machineSize: 'large' });
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
-        expect(setupPayload()).toMatchObject({ blocker: { kind: 'resources', message: expect.stringContaining("does not fit this organization's hosts") } });
+        expect(setupPayload()).toMatchObject({ blocker: { kind: 'resources', message: expect.stringContaining('is not available on this installation') } });
         expect(setupPayload()).not.toHaveProperty('repoToken');
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
     });
 
-    it('with no size chosen, the setup asks S on the Kodus fleet and the view says S is the default', async () => {
+    it('with no size chosen, the setup asks S and the view says S is the default and why the others are not offered', async () => {
         const s = await setup(config(), fleet());
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
         const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
         expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 8_192, cpus: 4 } });
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({
             machineSize: null,
-            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'hosts', message: expect.stringContaining('does not fit') }, xlarge: { reason: 'plan' } } },
+            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'unserved', message: 'L is not available on this installation.' }, xlarge: { reason: 'plan' } } },
         });
         const offer = (await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer!;
         expect(Object.keys(offer.unavailable).sort()).toEqual(['large', 'xlarge']);
     });
 
-    it("an org on its own cells, or with nothing known of its hosts, keeps the host's default", async () => {
-        for (const capacity of [fleet({ ownCells: true }), fleet({ cells: [], pools: [] })]) {
+    it("an org on its own cells, or with nothing known of its pools, keeps the host's default", async () => {
+        for (const capacity of [fleet({ ownCells: true }), fleet({ pools: [] })]) {
             const s = await setup(config(), capacity);
             await s.create.execute({ user: owner, repositoryId: REPO });
             const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;

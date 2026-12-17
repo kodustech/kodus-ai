@@ -65,9 +65,9 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
             runId: req.kind === 'run' ? req.key : undefined,
             ...(req.kind === 'setup' && req.setupKey ? { setupKey: req.setupKey } : {}),
             ...(req.isolation ? { isolation: req.isolation } : {}),
-            // A pair that does not fit one host of the first perRun pool gets one host per side (candidatePools).
+            // Each side of a Run on a perRun pool has a host of its own, of the environment's shape (candidatePools).
             ...(side ? { side } : {}),
-            ...(req.kind === 'run' && req.size ? { sideSize: { memoryMb: req.size.memoryMb, cpus: req.size.cpus } } : {}),
+            ...(req.size ? { size: { memoryMb: req.size.memoryMb, cpus: req.size.cpus } } : {}),
         });
     }
 
@@ -85,6 +85,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
         // The same placement as the legacy path (docs/runtime/host-providers.md §4.4): a Run's pair on its
         // first pool; on a perRun pool only the Run's (or the environment setup's) bound cell, with the demand that makes the fleet start it.
         const placement = await this.placementOf(req);
+        // No perRun pool of the claim's shape: refused as a size no host grants, never placed on another shape.
+        if (placement?.sizeUnserved) return { status: 'refused', reason: 'size_unavailable', retryable: false };
         // A side is reserved alone only on its own host, and a pair only on one: a request that no longer matches what
         // placement says now (the pool's host class changed) is asked again whole, never placed on the wrong host.
         if (req.kind === 'run' && (placement ? !!placement.splitSides === (req.members.length === 2) : req.members.length === 1)) return { status: 'refused', reason: 'unavailable', retryable: true };
@@ -98,6 +100,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
         const key = templateKey ?? (perRun ? placement!.boundKey! : null);
         const exactBound = templateKey ? 'bound_key=$9::text' : '(bound_key IS NULL OR bound_key=$9::text)';
         const exactBound5 = templateKey ? 'bound_key=$5::text' : '(bound_key IS NULL OR bound_key=$5::text)';
+        // On a host bound to the claim the host is the size (placement chose its shape; the hub grants the whole VM).
+        const size = key ? undefined : req.size;
         return this.opts.inTransaction(async (db) => {
             await db.query("SET LOCAL lock_timeout = '5s'");
             await db.query("SET LOCAL statement_timeout = '5s'");
@@ -176,8 +180,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
                     ids.length,
                     open,
                     cap,
-                    req.size?.memoryMb ?? null,
-                    req.size?.cpus ?? null,
+                    size?.memoryMb ?? null,
+                    size?.cpus ?? null,
                     req.generation,
                     key,
                     pools,
@@ -193,13 +197,13 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
                             count(*) FILTER (WHERE ($7::text[] IS NULL OR isolation = ANY($7::text[])) AND NOT(cell_id=ANY($4::text[]))) AS untried
                        FROM runtime.runtime_cell_sessions WHERE disconnected_at IS NULL AND last_heartbeat_at>now()-interval '30 seconds' AND (owner='kodus' OR org_id=$1) AND session_epoch IS NOT NULL
                        AND cordoned_at IS NULL AND ${exactBound5} AND ($6::text[] IS NULL OR pool_id=ANY($6::text[]))`,
-                    [req.organizationId, req.size?.memoryMb ?? null, req.size?.cpus ?? null, excludeCells, key, pools, isolations],
+                    [req.organizationId, size?.memoryMb ?? null, size?.cpus ?? null, excludeCells, key, pools, isolations],
                 );
                 // The Run's host is on its way (the demand above): a wait, like a full cell.
                 if (perRun && Number(eligible.rows[0]?.n) === 0) return { status: 'refused', reason: 'no_capacity', retryable: true };
                 // Cells are there, and none runs claims under the isolation asked or above: never a lower one.
                 if (Number(eligible.rows[0]?.n) > 0 && Number(eligible.rows[0]?.isolated) === 0) return { status: 'refused', reason: 'isolation_unavailable', retryable: false, allCellsTried: false };
-                const sizeUnavailable = !!req.size && Number(eligible.rows[0]?.granting) === 0;
+                const sizeUnavailable = !!size && Number(eligible.rows[0]?.granting) === 0;
                 return {
                     status: 'refused',
                     reason:

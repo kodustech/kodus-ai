@@ -210,10 +210,10 @@ export class EnvironmentViewBuilder {
     private async machineSizeOfferOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['machineSizeOffer']> {
         const plan = this.config?.machineSize;
         if (!plan) return undefined;
-        const { grant, defaultPreset } = this.capacity ? await this.capacity.of(env.organizationId) : { grant: null, defaultPreset: null };
+        const { served, defaultPreset } = this.capacity ? await this.capacity.of(env.organizationId) : { served: null, defaultPreset: null };
         const unavailable: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['unavailable'] = {};
         for (const preset of MACHINE_SIZE_PRESETS) {
-            const why = machineSizeUnavailable(plan, preset, grant);
+            const why = machineSizeUnavailable(plan, preset, served);
             if (why) unavailable[preset] = why;
         }
         return { defaultPreset, unavailable };

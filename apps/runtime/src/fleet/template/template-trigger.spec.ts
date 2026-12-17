@@ -854,3 +854,36 @@ describe('a setup host that ends without being adopted, and the pools of one set
         await expect(trigger.setupHostEnded(ended)).resolves.toBeUndefined();
     });
 });
+
+// The environment's size IS the VM: a template lives on one pool, so only the pool of the environment's shape builds one.
+describe('a setup that finished, with pools of several shapes', () => {
+    const shaped = (name: string, size: '4x8' | '4x16' | '4x32' | '8x64') =>
+        ({ poolId: name, pool: parseHostPool({ kind: 'HostPool', name, scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: `c-${size}`, provider: 'agent37', agent37: { size, base: 'kodus-cell-dev-gvisor' } } }) });
+    const pools = [shaped('a37-s', '4x8'), shaped('a37-m', '4x16'), shaped('a37-l', '4x32'), shaped('a37-xl', '8x64')];
+    const builtOn = async (rec: EnvironmentSetupRecord) => {
+        const built: string[] = [];
+        const trigger = new TemplateBuildTrigger({
+            store: new InMemoryTemplateStore(),
+            environmentSetups: { get: async () => rec },
+            poolOf: async (poolId) => pools.find((p) => p.poolId === poolId) ?? null,
+            imagePoolsOf: async () => pools,
+            build: async (req) => {
+                built.push(req.poolId);
+                req.begun?.();
+                return { ok: true, name: 'n', reused: false };
+            },
+        });
+        await trigger.onSetupFinished(rec);
+        await new Promise((r) => setImmediate(r));
+        return built;
+    };
+
+    it("builds the template only on the pool whose VM is the environment's size", async () => {
+        expect(await builtOn(record({ machineSize: { memoryMb: 32_768, cpus: 4 } }))).toEqual(['a37-l']);
+        expect(await builtOn(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }))).toEqual(['a37-s']);
+    });
+
+    it('a setup that names no size builds on every pool, as before', async () => {
+        expect((await builtOn(record())).sort()).toEqual(['a37-l', 'a37-m', 'a37-s', 'a37-xl']);
+    });
+});

@@ -9,7 +9,7 @@ import type { RunState } from './run-state';
 // report, the `run.diagnosis` log line and the Run page. Plain words: a user or an operator reads these as they are.
 
 /** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES; its spec keeps this list whole). */
-export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop'] as const;
+export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop', 'account_too_small'] as const;
 export type DiagnosisHostFailure = (typeof DIAGNOSIS_HOST_FAILURES)[number];
 
 const SETUP_FAILED = "the environment's setup failed";
@@ -102,6 +102,7 @@ const HOST_TEXT: Record<DiagnosisHostFailure, { cause: string; fix: string }> = 
     host_lost: { cause: 'the host disappeared while the Run was using it', fix: 'Run it again; a new Run gets a new host.' },
     template_failed: { cause: "the environment's setup ended failed, so there was no image to start the host from", fix: "Fix the setup (the environment's page shows why), run it again, then run this pull request again." },
     cell_crashloop: { cause: 'the host enrolled, then its cell exited at start on every restart', fix: "Operator: read the cell's journal on the host (journalctl -u kodus-cell); a bad cell build or host image is the usual cause." },
+    account_too_small: { cause: "the machine provider account cannot hold, awake at once, the machines of this size the work needs (a Run needs two: base and PR)", fix: 'Choose a smaller machine size for the environment, or the operator raises the provider account memory limit.' },
 };
 
 const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>): DiagnosisHostFailure | undefined => {

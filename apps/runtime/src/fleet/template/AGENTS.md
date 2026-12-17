@@ -63,6 +63,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/shared`](../../shared/AGENTS.md)
 - [`apps/runtime/src/shared/observability`](../../shared/observability/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../shared/persistence/AGENTS.md)
+- [`libs/runtime/contracts`](../../../../../libs/runtime/contracts/AGENTS.md)
 - [`libs/runtime/environment`](../../../../../libs/runtime/environment/AGENTS.md)
 - [`libs/runtime/fleet`](../../../../../libs/runtime/fleet/AGENTS.md)
 - [`libs/runtime/placement`](../../../../../libs/runtime/placement/AGENTS.md)

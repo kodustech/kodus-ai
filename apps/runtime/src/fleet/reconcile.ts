@@ -129,7 +129,31 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             }
             wants.push({ demand, replaces });
         }
+        // A Run's two sides are one VM each and start together (gang): a side whose other side also waits for a host starts only
+        // when the room holds both, so two Runs never each hold one VM while their other sides wait for room only they could free.
+        const wanted = new Set(wants.map((w) => w.demand.boundKey));
+        const pairDecided = new Map<string, boolean>();
         for (const { demand, replaces } of await fairOrder(p, open, wants, room, d)) {
+            const other = otherSideOf(demand.boundKey);
+            // The account can never hold what this demand needs awake at once (a Run's two VMs, or one): failed now, said, never
+            // left to wait out its room window while the other side holds a VM.
+            const needs = other ? 2 : 1;
+            if (status.maxHosts !== undefined && status.maxHosts !== null && status.maxHosts < needs) {
+                await d.store.failDemand(p.poolId, demand.boundKey, 'account_too_small');
+                d.log('fleet.demand.account_too_small', { poolId: p.poolId, boundKey: demand.boundKey, maxHosts: status.maxHosts, needs });
+                continue;
+            }
+            if (other && wanted.has(other)) {
+                let go = pairDecided.get(demand.boundKey);
+                if (go === undefined) {
+                    go = left >= 2;
+                    pairDecided.set(other, go);
+                }
+                if (!go) {
+                    waiting++;
+                    continue;
+                }
+            }
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
             // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
             if (left <= 0 || (demand.boundKey.startsWith('suite:') && left - reserved <= 0)) {
@@ -168,6 +192,12 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
     if (opts.orphans && d.spares) await sweepSpares(pools, d.providerFor, d.spares).catch((e) => d.log('fleet.spare.sweep_failed', { error: (e as Error).name }));
     if (opts.orphans) out.destroyed = await destroyOrphans(pools, d);
     return out;
+}
+
+/** The other side's key of a Run side's demand (`run:<org>/<run>/base` and `/pr`); null for any other key (a cold base is alone). */
+export function otherSideOf(boundKey: string): string | null {
+    const m = /^(run:.+)\/(base|pr)$/.exec(boundKey);
+    return m ? `${m[1]}/${m[2] === 'base' ? 'pr' : 'base'}` : null;
 }
 
 /** The class of a demand: a Run's side (0), an environment setup's host or any other non-suite key (1), a suite's shard (2). */

@@ -46,6 +46,7 @@ Imports these Runtime modules:
 - [`libs/runtime/contracts`](../../contracts/AGENTS.md)
 - [`libs/runtime/contracts/views`](../../contracts/views/AGENTS.md)
 - [`libs/runtime/environment`](../../environment/AGENTS.md)
+- [`libs/runtime/fleet`](../../fleet/AGENTS.md)
 - [`libs/runtime/health`](../../health/AGENTS.md)
 - [`libs/runtime/placement`](../../placement/AGENTS.md)
 - [`libs/runtime/protocol`](../../protocol/AGENTS.md)

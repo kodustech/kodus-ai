@@ -12,7 +12,7 @@ import {
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 
 import { describeMachineSize, machineSizeOf, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
-import { grantFits } from '../domain/machine-size-plan';
+import { sizeServed } from '../domain/machine-size-plan';
 import { RuntimeMachineCapacity } from './runtime-machine-capacity.service';
 
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
@@ -274,9 +274,9 @@ export class RuntimeSetupRequester {
                 ref,
                 recipe,
             });
-        // A size no host of the org's pools grants would start a host only for the cell to refuse it: blocked here.
-        if (resources.size && capacity?.grant && !grantFits(resources.size, capacity.grant))
-            return blocked('resources', `The machine size ${describeMachineSize(resources.size)} does not fit this organization's hosts: the most one machine gets is ${capacity.grant.memoryMb} MB${capacity.grant.cpus !== undefined ? ` / ${capacity.grant.cpus} CPUs` : ''}. Choose a smaller machine size; no machine was started.`, { ...base, ref, recipe });
+        // The size is a VM shape: one no pool of the installation serves would wait for a machine nothing makes. Blocked here.
+        if (resources.size && !sizeServed(resources.size, capacity?.served))
+            return blocked('resources', `The machine size ${describeMachineSize(resources.size)} is not available on this installation: no machine of that size is offered. Choose another machine size; no machine was started.`, { ...base, ref, recipe });
         const sized = resources.size ? { machineSize: resources.size } : {};
 
         // The token last: it lives 1 h and starts counting now. It travels sealed to this setup.

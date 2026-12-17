@@ -1,3 +1,4 @@
+import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { CellUnavailableError, MemberCleanupPendingError } from '../../shared/errors';
 import type { CellWant } from '../../shared/persistence/cell-directory';
 import { claimIdFor } from '../../shared/claim-id';
@@ -500,10 +501,25 @@ describe('acquire on a host of its own', () => {
         expect((await run(shard, { boundKey: 'suite:org-a/sr-1/1', maxClaimSize: max })).size).toEqual(medium);
     });
 
-    it('never asks less than the environment asked, and keeps it when the host names no grant', async () => {
-        const large = { memoryMb: 16_384, cpus: 8 };
-        expect((await run({ ...shard, size: large }, { boundKey: 'suite:org-a/sr-1/2', maxClaimSize: max })).size).toEqual({ memoryMb: 16_384, cpus: 8 });
+    // Behavior (dev 2026-12-16): a large claim asked 32768 MB on its own 32 GB VM whose cell grants 29729 MB and was refused.
+    // The size IS the VM: on its own host the claim asks exactly the grant, even below the preset's nominal number.
+    it("asks the VM's grant, not the preset's nominal size, and keeps the asked size when the host names no grant", async () => {
+        const large = { memoryMb: 32_768, cpus: 4 };
+        const vm = { memoryMb: 29_729, cpus: 4 };
+        expect((await run({ ...prSide, size: large }, { boundKey: 'run:org-a/run-1/pr', maxClaimSize: vm })).size).toEqual(vm);
+        expect((await run({ ...shard, size: large }, { boundKey: 'suite:org-a/sr-1/2', maxClaimSize: vm })).size).toEqual(vm);
         expect((await run(shard, { boundKey: 'suite:org-a/sr-1/2', maxClaimSize: null })).size).toEqual(medium);
+    });
+
+    it("an environment's own setup and a template build's setup, on the host bound to them, ask the VM's grant", async () => {
+        const large = { memoryMb: 32_768, cpus: 4 };
+        const vm = { memoryMb: 29_729, cpus: 4 };
+        const setup = { consumer: 'setup', setupKey: 'setup-key-1', idempotencyKey: 'setup:setup-key-1', ref: { side: 'setup', sha: 'a'.repeat(40) }, size: large };
+        expect((await run(setup, { boundKey: boundKeyOfSetup('org-a', 'setup-key-1'), maxClaimSize: vm })).size).toEqual(vm);
+        const template = { ...setup, setupKey: undefined, boundKey: 'template:org-a/env-1' };
+        expect((await run(template, { boundKey: 'template:org-a/env-1', maxClaimSize: vm })).size).toEqual(vm);
+        // Another setup's host: the asked size.
+        expect((await run(setup, { boundKey: boundKeyOfSetup('org-a', 'other'), maxClaimSize: vm })).size).toEqual(large);
     });
 });
 

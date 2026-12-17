@@ -46,14 +46,14 @@ export const MachineSizeSetting = ({
     selfHosted?: boolean;
     /**
      * What the API offers: the preset a setup with none chosen boots at (null: the host's default), and why each
-     * preset that cannot be chosen is not offered (above the plan, or above what the org's hosts grant).
+     * preset that cannot be chosen is not offered (above the plan, or no machine of that size on this installation).
      */
     offer?: {
         defaultPreset: MachineSizePreset | null;
         unavailable: Partial<
             Record<
                 MachineSizePreset,
-                { reason: "plan" | "hosts"; message: string }
+                { reason: "plan" | "unserved"; message: string }
             >
         >;
     };
@@ -190,7 +190,7 @@ export const MachineSizeSetting = ({
                                             className="text-text-tertiary text-xs font-normal">
                                             {reason.reason === "plan"
                                                 ? "Not included in your plan"
-                                                : "Larger than your machines allow"}
+                                                : "Not available on this installation"}
                                         </span>
                                     )}
                                 </span>

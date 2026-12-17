@@ -16,7 +16,7 @@ import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, boundKeyOfSetup, boundKeyOfSuite, templateSetupKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
 import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
@@ -413,8 +413,10 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
 }
 
 /** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake'>): string | undefined {
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
+    // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
+    if (req.consumer === 'setup') return templateSetupKey(req.organizationId, req.boundKey) ?? (req.setupKey && !req.boundKey ? boundKeyOfSetup(req.organizationId, req.setupKey) : undefined);
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
@@ -428,16 +430,16 @@ export function runSideOf(req: Pick<AcquireRequest, 'consumer' | 'runId' | 'ref'
 }
 
 /**
- * The size the claim asks. On a host bound to this claim alone the host is paid whole and nothing else runs there, so the
- * claim asks everything the cell grants (never less than it asked): a suite shard at the environment's size left the
- * app 4.6 GB of a 16 GB host, and the functions emulator of a large repository died of OOM halfway through the suite.
- * Anywhere else (a shared cell, both sides on one Run host) the asked size is kept.
+ * The size the claim asks. On a host bound to this claim alone (a Run's side, a suite shard, a setup, a template build) the
+ * environment's size IS that VM: placement chose the pool of its shape, the host is paid whole and nothing else runs there,
+ * so the claim asks exactly what the cell grants, never the preset's nominal number (a large claim asked 32768 MB of a 32 GB
+ * VM whose cell grants 29729 MB and was refused). Anywhere else (a shared cell) the asked size is kept.
  */
 export function sizeOnOwnHost(req: AcquireRequest, cell: Pick<CellLocation, 'boundKey' | 'maxClaimSize'>): MachineSize | undefined {
     const max = cell.maxClaimSize;
     const own = ownHostKey(req);
     if (!max || !own || cell.boundKey !== own) return req.size;
-    return { memoryMb: Math.max(req.size?.memoryMb ?? 0, max.memoryMb), cpus: Math.max(req.size?.cpus ?? 0, max.cpus) };
+    return { memoryMb: max.memoryMb, cpus: max.cpus };
 }
 
 /** A repository of the workspace has no download token for the side: nothing is sent, and the blocker names it. */

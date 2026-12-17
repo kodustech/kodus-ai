@@ -3,9 +3,9 @@
 Which pools may take a claim, and in which order (docs/runtime/host-providers.md §6.2). A pure domain library: the worker's cell directory and its physical-admission path read the pool rows and call `candidatePools` inside the reservation.
 
 ## Owns
-- `candidate-pools.ts` `candidatePools`: the pools an org may use (its own, and Kodus pools whose admission list names it), minus cordoned and not-scalable ones, minus perRun pools for anything but a Run, a suite shard or an environment's own setup, minus pools whose isolation label does not satisfy the claim; own first, then weight, then id.
+- `candidate-pools.ts` `candidatePools`: the pools an org may use (its own, and Kodus pools whose admission list names it), minus cordoned and not-scalable ones, minus perRun pools for anything but a Run, a suite shard or an environment's own setup, minus pools whose isolation label does not satisfy the claim, minus perRun pools of another VM shape than a sized claim's; own first, then weight, then id.
 - `boundKeyOfRun`: the key a perRun host's cell is bound to (`run:<org>/<runId>`). `boundKeyOfSuite` and `suiteKeyOf`: the same for one shard of an e2e suite run (`suite:<org>/<suiteRunId>/<shard>`, docs/runtime/e2e-suites.md section 5); a claim of consumer `suite` that names its suite run and shard goes to a perRun pool like a Run does, and its host serves that shard alone. `boundKeyOfSetup`: an environment's own setup (consumer `setup` with its `setupKey`, `setup:<org>/<hash of the setup key>`) also gets a perRun host, so an install whose only pools are agent37 still has a machine for the setup. The key is per setup, never per environment: the fleet derives the host id and its workflow from the key, so a key the next setup reused would find the old host's demand row and never start a host. Kody's repair boots share the setup's key, so they reuse its host and build cache. A template build's setup is not placed this way: it carries `template:<org>/<env>` and goes to the cell bound to it.
-- `pairFitsHost`: whether a Run's two sides share one host. Memory is the hard limit (both sides' memory under the host's memory less the cell's 1024 MB reserve); CPU is soft and never splits a pair, because the cell runs a claim that asks more CPUs than the host has on the host's CPUs (`apps/runtime-cell/internal/drivers/dockergvisor/size.go` `grantedCPUs`), as Kubernetes throttles CPU and OOM-kills on memory. Unknown host class: fits.
+- The machine size IS a VM shape: a sized claim (`PlacementAsk.size`) goes only to a perRun pool whose `serves` is its preset (`presetOfSize`, the smallest preset that holds it); a pool of unknown shape takes any size. No pool of that shape, while pools of other shapes are admitted: `sizeUnserved`, which the directories refuse `size_unavailable`, never placed on another shape. A Run on a perRun pool always has one host per side (`splitSides`, `run:<org>/<run>/<side>`); `perRun.ownHostPerSide` no longer changes anything.
 - `PoolView`, `PlacementAsk`, `Placement`.
 
 ## Does not own
@@ -45,7 +45,6 @@ Imported by:
 - [`apps/runtime/src/worker/setup`](../../../apps/runtime/src/worker/setup/AGENTS.md)
 - [`apps/runtime/src/worker/suite`](../../../apps/runtime/src/worker/suite/AGENTS.md)
 - [`libs/runtime/api/application`](../api/application/AGENTS.md)
-- [`libs/runtime/api/domain`](../api/domain/AGENTS.md)
 - [`libs/runtime/api/infrastructure`](../api/infrastructure/AGENTS.md)
 
 <!-- module-map:end -->

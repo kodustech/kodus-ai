@@ -160,6 +160,10 @@ const PERRUN = 'agent37-eu-perrun';
             expect(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-3', side: 'pr', size, sameBackendAs: [base] })).toEqual({ refused: 'no_capacity', pool: PERRUN, hostStarting: true });
             const prHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-3/pr`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
             expect(cellOf(await cells.reserveCell(org, { claimId: pr, consumer: 'runtime', runId: 'r-3', side: 'pr', size, sameBackendAs: [base] }))).toBe(prHost);
+            // 2026-12-16: the size is the VM. A side whose preset is above its own host's grant still takes that host (the claim asks the grant).
+            const large = { memoryMb: 32_768, cpus: 4 };
+            const coldHost = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/r-3/cold`, maxClaimSize: { memoryMb: 12288, cpus: 6 } });
+            expect(cellOf(await cells.reserveCell(org, { claimId: claimIdFor(org, 'r-3:base:cold'), consumer: 'runtime', runId: 'r-3', side: 'cold', size: large }))).toBe(coldHost);
         }));
 
     it("the other side follows the first side's pool, even when placement would now start elsewhere", () =>

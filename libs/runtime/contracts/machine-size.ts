@@ -63,6 +63,14 @@ export function machineSizeOf(preset: MachineSizePreset | null | undefined): Mac
     return preset ? { ...MACHINE_SIZES[preset] } : undefined;
 }
 
+/**
+ * The preset a size is served by: the smallest whose VM holds it (memory and CPUs not above the preset's). A preset's own
+ * size is that preset; a recipe's size between two is the larger. null: above the largest preset.
+ */
+export function presetOfSize(size: MachineSize): MachineSizePreset | null {
+    return MACHINE_SIZE_PRESETS.find((p) => size.memoryMb <= MACHINE_SIZES[p].memoryMb && size.cpus <= MACHINE_SIZES[p].cpus) ?? null;
+}
+
 /** A size fits a maximum when neither its memory nor its CPUs are above it. */
 export const fitsWithin = (size: MachineSize, max: MachineSize): boolean => size.memoryMb <= max.memoryMb && size.cpus <= max.cpus;
 

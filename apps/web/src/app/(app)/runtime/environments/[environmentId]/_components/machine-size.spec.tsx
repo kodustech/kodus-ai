@@ -51,7 +51,7 @@ describe("MachineSizeSetting", () => {
         expect(screen.queryByText(/Set it up again/)).not.toBeInTheDocument();
     });
 
-    it("disables the sizes the org's machines or plan cannot run, with a short reason, and never saves them", () => {
+    it("disables the sizes no machine of the installation serves or the plan leaves out, with a short reason, and never saves them", () => {
         render(
             <MachineSizeSetting
                 environmentId="env-1"
@@ -61,7 +61,7 @@ describe("MachineSizeSetting", () => {
                 offer={{
                     defaultPreset: "small",
                     unavailable: {
-                        large: { reason: "hosts", message: "L does not fit this organization's hosts" },
+                        large: { reason: "unserved", message: "L is not available on this installation." },
                         xlarge: { reason: "plan", message: "XL is above this plan's largest size (L)." },
                     },
                 }}
@@ -71,7 +71,7 @@ describe("MachineSizeSetting", () => {
         expect(screen.getByRole("radio", { name: /^M\b/ })).toBeEnabled();
         const large = screen.getByRole("radio", { name: /^L\b/ });
         expect(large).toBeDisabled();
-        expect(large).toHaveAccessibleDescription("Larger than your machines allow");
+        expect(large).toHaveAccessibleDescription("Not available on this installation");
         expect(screen.getByRole("radio", { name: /^XL\b/ })).toHaveAccessibleDescription("Not included in your plan");
         fireEvent.click(large);
         expect(mutate).not.toHaveBeenCalled();

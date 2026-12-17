@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 
-import { cellBaseOf, IMAGE_PROVIDERS, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, IMAGE_PROVIDERS, presetOfPoolClass, type HostPool } from '@libs/runtime/fleet/pool';
+import { presetOfSize } from '@libs/runtime/contracts/machine-size';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
@@ -162,9 +163,24 @@ export class TemplateBuildTrigger {
         }
     }
 
-    /** A build for the setup's environment on every admitted image pool (each start is its own guard: held key, ready template, failure backoff). */
+    /** A build for the setup's environment on every admitted image pool of its shape (each start is its own guard: held key, ready template, failure backoff). */
     private async startAll(rec: EnvironmentSetupRecord, refresh?: string, except?: string): Promise<void> {
-        for (const p of await this.d.imagePoolsOf(rec.organizationId)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
+        for (const p of await this.shapedPoolsOf(rec)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
+    }
+
+    /**
+     * The admitted image pools whose hosts are the environment's size (the size IS the VM): a template lives on one pool, so a
+     * pool of another shape would pay a setup host for a template no Run of the environment boots from. A pool of unknown shape,
+     * or a setup that names no size, keeps every pool, as before.
+     */
+    private async shapedPoolsOf(rec: EnvironmentSetupRecord): Promise<Array<{ poolId: string; pool: HostPool }>> {
+        const pools = await this.d.imagePoolsOf(rec.organizationId);
+        if (!rec.machineSize) return pools;
+        const preset = presetOfSize(rec.machineSize);
+        return pools.filter((p) => {
+            const serves = presetOfPoolClass(p.pool.hostClass);
+            return serves === undefined || serves === preset;
+        });
     }
 
     /**
@@ -281,7 +297,7 @@ export class TemplateBuildTrigger {
         try {
             const inputKey = bakeFingerprintOf(rec);
             if (!inputKey || !rec.sha || !this.d.baselines || !wantsBaseline(rec)) return;
-            for (const p of await this.d.imagePoolsOf(rec.organizationId)) {
+            for (const p of await this.shapedPoolsOf(rec)) {
                 if (!(await this.d.store.readyName(rec.organizationId, rec.environmentId, p.poolId, cellBaseOf(p.pool.hostClass) ?? ''))) continue;
                 await this.requestBaseline({ organizationId: rec.organizationId, environmentId: rec.environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
                 return;

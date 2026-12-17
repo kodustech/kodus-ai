@@ -63,7 +63,7 @@ export class UpdateEnvironmentSettingsUseCase {
         @Optional() @Inject(RuntimeSuiteSelection)
         private readonly suiteSelection?: RuntimeSuiteSelection,
         @Inject(RUNTIME_ORG_REPOSITORIES) private readonly repositories?: RuntimeOrgRepositories,
-        // What the org's hosts grant one machine; without it (the older tests) only the plan bounds the size.
+        // The VM shapes the installation serves the org; without it (the older tests) only the plan bounds the size.
         @Optional() private readonly capacity?: RuntimeMachineCapacity,
     ) {}
 
@@ -117,9 +117,9 @@ export class UpdateEnvironmentSettingsUseCase {
         if ('machineSize' in body!) {
             try {
                 const asked = (body!.machineSize ?? null) as MachineSizePreset | null;
-                // Read only for a size: clearing the choice is never refused for the hosts.
-                const grant = asked !== null && this.capacity ? (await this.capacity.of(organizationId)).grant : null;
-                machineSize = parseMachineSizeSetting(this.config.machineSize, asked, grant);
+                // Read only for a size: clearing the choice is never refused for the installation.
+                const served = asked !== null && this.capacity ? (await this.capacity.of(organizationId)).served : null;
+                machineSize = parseMachineSizeSetting(this.config.machineSize, asked, served);
             } catch (e) {
                 // A 400 like the pool's ceiling: the web shows the API's sentence (a 403 it replaces with its own).
                 if (e instanceof MachineSizeAbovePlanError || e instanceof MachineSizeUnavailableError) throw new BadRequestException(e.message);
