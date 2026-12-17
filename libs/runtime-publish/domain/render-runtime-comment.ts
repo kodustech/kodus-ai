@@ -285,7 +285,7 @@ const BLOCKER_LABEL: Record<
     recipe_outdated: 'the recipe is outdated',
     unknown: 'the cause is not known yet',
     security_violation: 'the code under test tried to send a credential out of the machine',
-    capacity: 'no cell gives the isolation it needs',
+    capacity: 'no machine could be started for it',
 };
 
 /**
@@ -1263,19 +1263,28 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             if (report.bootFailure?.needsSetup) {
                 return `The cell that ran this has no prepared image of the environment, so nothing was tested. ${link('Set it up again', links.settings)} and run this again. This is not a bug in the pull request. The review is not affected.`;
             }
+            // No machine was started, so nothing ran on main either: never "fails on main too". The diagnosis line says whose
+            // move it is and the one action (run/host-failure-words.ts), so this line only says what happened.
+            const cause = report.diagnosis?.cause;
+            if (cause === 'setup_failed') {
+                return `The environment's setup failed, so this Run had nothing to start from and nothing was tested. Fix the setup (${link("the environment's page", links.settings)} shows why), then run this again. This is not a bug in the pull request. The review is not affected.`;
+            }
+            if (cause?.startsWith('host_')) {
+                return 'Kody could not start a machine for this Run, so nothing was tested. This is not a bug in the pull request. The review is not affected.';
+            }
             const kind = report.bootFailure?.kind;
             // In a multi-repository environment, the repository that did not boot.
             const alias = report.bootFailure?.alias;
             const where = alias && REPOSITORY_ALIAS_PATTERN.test(alias) ? ` in ${alias}` : '';
-            const cause = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
+            const label = kind ? `: ${BLOCKER_LABEL[kind]}${where}` : '';
             // Kodus's own steps failed (staging the source, its ticket expired while the Run waited for a machine, the cell's
             // agent): main "failing too" is no fact about main, and read as a bug there. Said as Kodus's, with Run again.
             if (kind === 'platform') {
                 return `Kody could not boot the environment because of a problem on Kodus's side${where}, so nothing was tested. This is not a bug in the pull request. The review is not affected. ${link('Run again', links.run && `${links.run}#run-again`)}`;
             }
             return report.bootFailure?.failsOnBase === false
-                ? `The environment did not boot${cause}. This is not a bug in the pull request. The review is not affected.`
-                : `Fails on main too${cause}. This is not a bug in the pull request. The review is not affected.`;
+                ? `The environment did not boot${label}. This is not a bug in the pull request. The review is not affected.`
+                : `Fails on main too${label}. This is not a bug in the pull request. The review is not affected.`;
         }
         case 'skipped': {
             const reason = report.skipReason

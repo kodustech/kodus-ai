@@ -1,4 +1,5 @@
 import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
+import { hostFailureMessage } from './host-failure-words';
 import { ReportDiagnosisSchema } from './run-report';
 
 const base = (over: Partial<RunDiagnosisInput>): RunDiagnosisInput => ({ state: 'no_regressions', requestedAt: '2026-01-01T00:00:00.000Z', ...over });
@@ -72,6 +73,22 @@ describe('diagnoseRun', () => {
         const d = diagnoseRun(host(reason));
         expect(d.cause).toBe(`host_${reason}`);
         expect(d.fix.length).toBeGreaterThan(10);
+    });
+
+    // Dev stack 2026-12-17: a provider account refusal (402) read as the operator's to check and named nobody's side.
+    it("says a provider refusal is Kodus's side, with nothing to change and when running it again helps", () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 't', errorLine: hostFailureMessage('provider_refused') } }));
+        expect(d.cause).toBe('host_provider_refused');
+        expect(d.causeText).toContain("Kodus's side");
+        expect(d.fix).toMatch(/^Nothing to change on your side/);
+        expect(d.fix).toContain('later');
+        expect(`${d.verdict} ${d.causeText} ${d.fix}`).not.toMatch(/operator|provider_refused|pool/);
+    });
+
+    it.each(DIAGNOSIS_HOST_FAILURES)('reads the host failure %s back from the message the worker writes', (reason) => {
+        expect(diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 't', errorLine: hostFailureMessage(reason) } })).cause).toBe(
+            reason === 'template_failed' ? 'setup_failed' : `host_${reason}`,
+        );
     });
 
     it('treats an unknown host reason as a generic host failure', () => {

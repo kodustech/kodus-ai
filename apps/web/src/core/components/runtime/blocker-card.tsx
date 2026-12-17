@@ -45,6 +45,7 @@ const WHO_LABEL: Record<BlockerFix["who"], string> = {
     dev: "In your repository",
     kody: "Kody",
     settings: "In Kodus",
+    kodus: "Kodus's side",
 };
 /** The chip of a fix made in Kodus's settings (settingsFixLink). */
 const IN_KODUS_LABEL = "In Kodus";

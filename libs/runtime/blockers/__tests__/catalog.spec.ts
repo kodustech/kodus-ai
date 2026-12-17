@@ -1,3 +1,4 @@
+import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import type { FailureBundle } from '@libs/runtime/protocol';
 
 import { BUILD_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
@@ -349,9 +350,42 @@ describe("a Run whose host never started because the environment's setup failed"
         expect(r.fixes.map((f) => f.action)).toEqual(['retry_setup']);
         expect(r.fixes[0].detail).toMatch(/setup ended failed/);
     });
-    it('keeps the host card for a host that did not start', () => {
-        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p for this Run could not be started (registration_timeout); run it again' });
-        expect(r.title).toBe('The host for this Run could not be started');
+    it('keeps the host card for a host that did not start, with a retry, and shows no pool even for an old message', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p-perrun for this Run could not be started (registration_timeout); run it again' });
+        expect(r.title).toBe('The machine for this did not start in time');
+        expect(r.fixes.map((f) => [f.action, f.who])).toEqual([['retry_setup', 'one_click']]);
+        expect(r.evidence.lines.join(' ')).not.toMatch(/p-perrun|registration_timeout/);
+    });
+});
+
+// Dev stack 2026-12-17: agent37 answered 402 insufficient_balance; the card said "could not be started (provider_refused); run
+// it again", named an internal pool, blamed nobody and offered a retry that fails the same way until the account is fixed.
+describe("a machine Kodus's provider account refused to start", () => {
+    const refused = (reason: string) => classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: hostFailureMessage(reason) });
+
+    it.each(['provider_refused', 'token_refused', 'pool_gone', 'cell_crashloop'])("says %s is Kodus's side, that nothing is to change, and offers no retry", (reason) => {
+        const r = refused(reason);
+        expect(r.title).toContain("Kodus's side");
+        expect(r.fixes).toHaveLength(1);
+        expect(r.fixes[0]).toMatchObject({ action: 'wait_for_kodus', who: 'kodus', label: 'Nothing to change on your side' });
+        expect(r.fixes[0].detail).toMatch(/later/);
+        expect(r.fixes.some((f) => f.who === 'one_click')).toBe(false);
+        expect(JSON.stringify(r)).not.toContain(reason);
+    });
+
+    it('reads the message older Runs stored, with the pool and the code, the same way', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p-perrun for this Run could not be started (provider_refused); run it again' });
+        expect(r.fixes.map((f) => f.action)).toEqual(['wait_for_kodus']);
+        expect(r.evidence.lines.join(' ')).not.toMatch(/p-perrun|provider_refused/);
+    });
+
+    it.each(['provider_unavailable', 'registration_timeout', 'host_lost', 'something_new'])('offers a retry for %s, which is temporary', (reason) => {
+        expect(refused(reason).fixes.map((f) => f.action)).toEqual(['retry_setup']);
+    });
+
+    it('sends a size the account cannot hold awake to the machine size, never to a retry', () => {
+        const r = refused('account_too_small');
+        expect(r.fixes.map((f) => [f.action, f.label])).toEqual([['bump_machine', 'Choose a smaller machine size']]);
     });
 });
 

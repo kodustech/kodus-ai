@@ -1,3 +1,4 @@
+import { signalAccountRefusal } from '../provider-account-signal';
 import type { BootstrapPayload, HostProvider } from '@libs/runtime/fleet/host-provider';
 import { isProviderError, ProviderError } from '@libs/runtime/fleet/provider-error';
 import { hasProviderNetwork, type HostPool } from '@libs/runtime/fleet/pool';
@@ -129,6 +130,7 @@ export class SetupHost implements SetupHostPort {
                     ...(egressHosts ? { egressHosts } : {}),
                 });
             } catch (error) {
+                signalAccountRefusal(d.log, error, { hostId: req.hostId, poolId: req.poolId, purpose: 'template' });
                 if (isProviderError(error) && error.retryable && d.provider.findByHost) {
                     // A lookup that fails is counted (template_host_adopt) and the create's own error is what the caller sees.
                     const existing = await settledCleanup(d.provider.findByHost(tags), 'template_host_adopt', undefined, null);

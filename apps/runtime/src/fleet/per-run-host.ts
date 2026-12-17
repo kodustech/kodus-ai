@@ -1,3 +1,4 @@
+import { signalAccountRefusal } from './provider-account-signal';
 import { openSecret, sealSecret } from '@libs/runtime/run/sealed-secret';
 import type { BootstrapPayload, HostProvider, ProviderHost } from '@libs/runtime/fleet/host-provider';
 import { bootTimeoutSeconds, cellBaseOf, ENROLLMENT_TOKEN_MAX_SECONDS, roomWaitSeconds, hasProviderNetwork, hostTtlSecondsOf, IMAGE_PROVIDERS, repairAfterSeconds, type HostPool } from '@libs/runtime/fleet/pool';
@@ -470,6 +471,8 @@ async function create(input: PerRunHostInput, pool: HostPool, provider: HostProv
             } catch (e) {
                 // The provider's own answer, once per refused create: a host that ends provider_unavailable says why.
                 if (isProviderError(e)) d.log?.('fleet.host.create_refused', { hostId, attempt, kind: e.kind, code: e.code, status: e.detail.status ?? null });
+                // Kodus's own provider account refused (no balance, suspended, credentials): its own line, for ops.
+                signalAccountRefusal(d.log, e, { hostId, poolId, purpose: 'run' });
                 // A lost answer may hide a host the provider did make: adopt it now, not after a wait the registration window may not have.
                 if (isProviderError(e) && e.retryable && provider.findByHost) {
                     const found = await provider.findByHost({ installation: d.installation, host: hostId }).catch((err: unknown) => {

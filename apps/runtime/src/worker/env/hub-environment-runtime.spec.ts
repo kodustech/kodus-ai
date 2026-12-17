@@ -559,7 +559,7 @@ describe('acquire when no cell may take the claim', () => {
     it('a wait for room carries how many hosts are full and when the first frees at the latest, or the cap and when the org frees one', async () => {
         const full = await blockedBy({ refused: 'no_capacity', hosts: 2, nextFreeAt: '2026-11-17T12:04:00.000Z' }).env.acquire(acquireReq);
         expect(full).toMatchObject({ status: 'blocked', blockers: [{ signature: 'no_capacity' }], capacity: { hosts: 2, nextFreeAt: '2026-11-17T12:04:00.000Z' } });
-        expect((full as any).blockers[0].message).toContain('2 hosts');
+        expect((full as any).blockers[0].message).toContain('2 machines');
         const capped = await blockedBy({ refused: 'org_capacity', cap: 8, open: 8, nextFreeAt: '2026-11-17T12:10:00.000Z' }).env.acquire(acquireReq);
         expect(capped).toMatchObject({ capacity: { cap: 8, nextFreeAt: '2026-11-17T12:10:00.000Z' } });
         // No numbers known (an older directory): the blocker as before, no capacity.
@@ -638,10 +638,11 @@ describe('acquire when no cell may take the claim', () => {
         expect(side.wanted[0]).toMatchObject({ consumer: 'runtime', runId: 'run-1', environmentId: acquireReq.environmentId });
     });
 
-    it("a host still starting for the Run is a capacity wait naming the pool; a host that could not start is host_unavailable, sent to no cell", async () => {
+    it("a host still starting for the Run is a capacity wait; a host that could not start is host_unavailable, sent to no cell; neither names the pool", async () => {
         const starting = (await blockedBy({ refused: 'no_capacity', pool: 'agent37-eu-perrun', hostStarting: true }).env.acquire(acquireReq)) as any;
         expect(starting).toMatchObject({ status: 'blocked', blockers: [{ kind: 'resources', signature: 'no_capacity' }] });
-        expect(starting.blockers[0].message).toContain('pool agent37-eu-perrun is starting');
+        expect(starting.blockers[0].message).toContain('a machine is starting for this');
+        expect(starting.blockers[0].message).not.toContain('agent37-eu-perrun');
         // The same refusal answers a setup's acquire: its words never say "Run".
         expect(starting.blockers[0].message).not.toMatch(/\bRun\b/);
         // The fleet holds the host back while the environment's template builds: the Run says what it waits for.
@@ -655,8 +656,21 @@ describe('acquire when no cell may take the claim', () => {
         const failed = blockedBy({ refused: 'host_unavailable', pool: 'agent37-eu-perrun', reason: 'registration_timeout' });
         const r = (await failed.env.acquire(acquireReq)) as any;
         expect(r).toMatchObject({ status: 'blocked', blockers: [{ kind: 'capacity', signature: 'host_unavailable' }] });
-        expect(r.blockers[0].message).toContain('registration_timeout');
+        expect(r.blockers[0].message).toContain('did not connect to Kodus in time');
+        expect(r.blockers[0].message).not.toMatch(/agent37-eu-perrun|registration_timeout/);
         expect(failed.posted).toEqual([]);
+    });
+
+    // Dev stack 2026-12-17: the provider answered 402 insufficient_balance and the setup said "the host of pool <pool> for
+    // this Run could not be started (provider_refused); run it again": an internal pool, nobody's fault, a retry that fails the same way.
+    it("a host the provider refused says it is Kodus's side and that nothing is to change, without the pool or the reason code", async () => {
+        const r = (await blockedBy({ refused: 'host_unavailable', pool: 'agent37-eu-perrun', reason: 'provider_refused' }).env.acquire(acquireReq)) as any;
+        expect(r).toMatchObject({ status: 'blocked', blockers: [{ kind: 'capacity', signature: 'host_unavailable' }] });
+        const message: string = r.blockers[0].message;
+        expect(message).toContain("Kodus's machine provider refused to start a machine");
+        expect(message).toContain("on Kodus's side");
+        expect(message).toContain('nothing to change');
+        expect(message).not.toMatch(/agent37-eu-perrun|provider_refused|run it again/);
     });
 });
 

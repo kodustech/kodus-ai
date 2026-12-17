@@ -1,3 +1,4 @@
+import { HOST_FAILURE_WORDS } from '@libs/runtime/run/host-failure-words';
 import { type ReportPath, type RuntimeRunReport, RuntimeRunReportSchema } from '@libs/runtime/run';
 
 import {
@@ -1706,6 +1707,41 @@ describe('what Kody understood and why it did not fully test', () => {
         expect(renderReportComment(timedOut, links)).toContain(
             '**Diagnosis:** the Run exceeded its time limit. Open the phase bar to see which phase took the time.',
         );
+    });
+
+    // Dev stack 2026-12-17: a Run whose machine the provider refused (402) read "Fails on main too: no cell gives the isolation it needs".
+    it("a Run whose machine could not be started never says main fails too, and the diagnosis says it is Kodus's side", () => {
+        const words = HOST_FAILURE_WORDS.provider_refused;
+        const noHost = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootFailure: { failsOnBase: true, kind: 'capacity' },
+            diagnosis: { verdict: 'Could not test: the machine did not start', cause: 'host_provider_refused', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
+        });
+        expect(RuntimeRunReportSchema.safeParse(noHost).success).toBe(true);
+        const body = renderReportComment(noHost, links);
+        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('isolation');
+        expect(body).toContain('Kody could not start a machine for this Run');
+        expect(body).toContain("Kodus's side");
+        expect(body).toContain('Nothing to change on your side');
+    });
+
+    it('a Run whose environment setup failed sends the reader to the setup, never "fails on main too"', () => {
+        const words = HOST_FAILURE_WORDS.template_failed;
+        const setupFailed = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootFailure: { failsOnBase: true, kind: 'capacity' },
+            diagnosis: { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
+        });
+        const body = renderReportComment(setupFailed, links);
+        expect(body).not.toContain('Fails on main too');
+        expect(body).toContain("The environment's setup failed, so this Run had nothing to start from");
     });
 
     it('a fully tested Run carries no diagnosis line', () => {

@@ -1,6 +1,7 @@
 import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
 
 import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
+import { DIAGNOSIS_HOST_FAILURES, HOST_FAILURE_WORDS, hostFailureOfText, UNKNOWN_HOST_FAILURE_WORDS } from './host-failure-words';
 import type { RunBuildCache } from './run-projection';
 import type { RunState } from './run-state';
 
@@ -8,9 +9,7 @@ import type { RunState } from './run-state';
 // derived from what the projection already records (no new measurement). One writer (the publish step), read by the
 // report, the `run.diagnosis` log line and the Run page. Plain words: a user or an operator reads these as they are.
 
-/** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES; its spec keeps this list whole). */
-export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop', 'account_too_small'] as const;
-export type DiagnosisHostFailure = (typeof DIAGNOSIS_HOST_FAILURES)[number];
+export { DIAGNOSIS_HOST_FAILURES, type DiagnosisHostFailure } from './host-failure-words';
 
 const SETUP_FAILED = "the environment's setup failed";
 
@@ -92,23 +91,7 @@ const minutes = (ms: number) => {
     return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${m} ${m === 1 ? 'minute' : 'minutes'}`;
 };
 
-const HOST_TEXT: Record<DiagnosisHostFailure, { cause: string; fix: string }> = {
-    pool_gone: { cause: 'the machine pool this Run was assigned to no longer exists', fix: 'Operator: restore or re-apply the pool, then run it again.' },
-    template_missing: { cause: 'the environment has no prepared machine image, so no host could start from it', fix: "Run the environment's setup again, then run this pull request again." },
-    token_refused: { cause: 'the new host could not enroll: the hub refused its enrollment token', fix: 'Operator: check the fleet and hub enrollment secrets match, then run it again.' },
-    provider_refused: { cause: 'the machine provider refused to create the host (account, quota, credit or credentials)', fix: "Operator: check the provider account's quota, credit and credentials, then run it again." },
-    provider_unavailable: { cause: 'the machine provider was unavailable when the host was requested', fix: 'Run it again; if it repeats, the operator should check the provider status.' },
-    registration_timeout: { cause: 'the host was created but never connected to the hub in time', fix: "Run it again; if it repeats, the operator should read the host's boot log and check the hub is reachable from the pool's network." },
-    host_lost: { cause: 'the host disappeared while the Run was using it', fix: 'Run it again; a new Run gets a new host.' },
-    template_failed: { cause: "the environment's setup ended failed, so there was no image to start the host from", fix: "Fix the setup (the environment's page shows why), run it again, then run this pull request again." },
-    cell_crashloop: { cause: 'the host enrolled, then its cell exited at start on every restart', fix: "Operator: read the cell's journal on the host (journalctl -u kodus-cell); a bad cell build or host image is the usual cause." },
-    account_too_small: { cause: "the machine provider account cannot hold, awake at once, the machines of this size the work needs (a Run needs two: base and PR)", fix: 'Choose a smaller machine size for the environment, or the operator raises the provider account memory limit.' },
-};
-
-const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>): DiagnosisHostFailure | undefined => {
-    const text = `${b.errorLine ?? ''} ${b.title}`;
-    return DIAGNOSIS_HOST_FAILURES.find((r) => new RegExp(`\\b${r}\\b`).test(text));
-};
+const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>) => hostFailureOfText(`${b.errorLine ?? ''} ${b.title}`);
 
 const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     const out: RunDiagnosisPhases = {};
@@ -148,6 +131,8 @@ const notesOf = (i: RunDiagnosisInput): RunDiagnosis['notes'] => {
     return notes;
 };
 
+const HOST_VERDICT = 'Could not test: the machine did not start';
+
 type Core = Pick<RunDiagnosis, 'verdict' | 'cause' | 'causeText' | 'fix'>;
 
 const coreOf = (i: RunDiagnosisInput): Core => {
@@ -177,11 +162,11 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             return { verdict: 'Nothing to test', cause: 'nothing_to_test', causeText: 'the pull request changes nothing that runs', fix: 'Nothing to fix.' };
         case 'could_not_boot': {
             const b = i.bootFailure;
-            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED)) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_TEXT.template_failed.cause, fix: HOST_TEXT.template_failed.fix };
+            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED)) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_FAILURE_WORDS.template_failed.cause, fix: HOST_FAILURE_WORDS.template_failed.fix };
             if (b?.signature === 'host_unavailable') {
                 const r = hostReasonOf(b);
-                if (r) return { verdict: 'Could not test: the host did not start', cause: `host_${r}`, causeText: HOST_TEXT[r].cause, fix: HOST_TEXT[r].fix };
-                return { verdict: 'Could not test: the host did not start', cause: 'host_unavailable', causeText: 'the host this Run asked for did not start or did not connect in time', fix: 'Run it again: a new Run asks for a new host.' };
+                if (r) return { verdict: HOST_VERDICT, cause: `host_${r}`, causeText: HOST_FAILURE_WORDS[r].cause, fix: HOST_FAILURE_WORDS[r].fix };
+                return { verdict: HOST_VERDICT, cause: 'host_unavailable', causeText: UNKNOWN_HOST_FAILURE_WORDS.cause, fix: UNKNOWN_HOST_FAILURE_WORDS.fix };
             }
             if (b?.signature === 'environment_not_prepared') return { verdict: 'Could not test: the environment is not prepared', cause: 'needs_setup', causeText: 'the cell holds no prepared image of the environment', fix: "Run the environment's setup, then run again." };
             return { verdict: 'Could not test: the app did not boot', cause: 'boot_failed', causeText: b ? `${b.title}${b.errorLine ? `: ${b.errorLine}` : ''}` : 'the app did not boot', fix: "Fix the boot failure the Run's blocker card names (it shows the line and the fix), then run again." };

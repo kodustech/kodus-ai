@@ -19,7 +19,7 @@ import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/m
 import { boundKeyOfRunSide, boundKeyOfSetup, boundKeyOfSuite, templateSetupKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
-import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
+import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
@@ -337,24 +337,23 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 return {
                     kind: 'resources',
                     signature: 'no_capacity',
-                    message: `a host of pool ${r.pool} is starting for this claim; the claim was not started yet`,
+                    message: 'a machine is starting for this; the claim was not started yet',
                 };
             }
             return {
                 kind: 'resources',
                 signature: 'no_capacity',
-                message: `every cell that may serve this organization is full${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'host' : 'hosts'})` : ''}${r.pool ? ` in pool ${r.pool}` : ''}; the claim was not started`,
+                message: `every machine that may serve this organization is busy${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'machine' : 'machines'})` : ''}; the claim was not started`,
             };
         case 'host_unavailable':
             return {
                 kind: 'capacity',
                 signature: 'host_unavailable',
+                // Plain words for the user, never the pool or the reason code (run/host-failure-words.ts); the card and the diagnosis read the reason back from them.
                 message:
                     r.reason === 'template_host_replaced'
                         ? 'a later template build holds this environment\'s setup host; this build\'s setup ends without a host'
-                        : r.reason === 'template_failed'
-                          ? `${SETUP_FAILED_PREFIX}: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again`
-                          : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
+                        : hostFailureMessage(r.reason),
             };
         case 'isolation_unavailable':
             return isolationUnavailable(r.isolation).blockers[0];

@@ -64,6 +64,18 @@ export const retryIfTemporary: BlockerFixView = {
     detail: 'Only if the failure looks temporary, like a download that timed out. The same code and recipe usually fail the same way, and each setup starts a machine.',
 };
 
+/**
+ * The failure is Kodus's and running it again fails the same way until Kodus fixes it: the card says so and offers
+ * no button, so nobody starts machines that cannot get past it.
+ */
+export const waitForKodus = (detail: string): BlockerFixView => ({
+    id: 'wait_for_kodus',
+    action: 'wait_for_kodus',
+    who: 'kodus',
+    label: 'Nothing to change on your side',
+    detail,
+});
+
 /** A retry after the Machine size setting changed: the next setup boots at the new size. */
 export const retryAfterResize: BlockerFixView = {
     ...retry,

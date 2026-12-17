@@ -71,6 +71,32 @@ const GROUP: BlockerGroup = {
 };
 
 describe("BlockerCard", () => {
+    // Dev stack 2026-12-17: a provider account refusal offered "Run the setup again", which fails the same way until Kodus fixes it.
+    it("says a Kodus-side failure is Kodus's move and offers no button", () => {
+        const group: BlockerGroup = {
+            signature: "host_unavailable",
+            kind: "capacity",
+            title: "Kodus could not start a machine: the problem is on Kodus's side",
+            count: 1,
+            lastAt: "2026-11-03T12:00:00.000Z",
+            evidence: { lines: ["Kodus's machine provider refused to start a machine for this."] },
+            fixes: [
+                {
+                    id: "wait_for_kodus",
+                    action: "wait_for_kodus",
+                    who: "kodus",
+                    label: "Nothing to change on your side",
+                    detail: "Running it again fails the same way until Kodus fixes its provider account: run it again later.",
+                },
+            ],
+        };
+        render(<BlockerCard environmentId="env-1" group={group} canApply />);
+        const fix = screen.getByRole("listitem", { name: "Nothing to change on your side" });
+        expect(within(fix).getByText("Kodus's side")).toBeInTheDocument();
+        expect(within(fix).queryByRole("button")).not.toBeInTheDocument();
+        expect(fixButtonLabel(group.fixes![0])).toBeNull();
+    });
+
     it("shows the evidence and the fixes in order, the first recommended", () => {
         render(<BlockerCard environmentId="env-1" group={GROUP} canApply />);
         expect(screen.getByText("From the api logs")).toBeInTheDocument();
