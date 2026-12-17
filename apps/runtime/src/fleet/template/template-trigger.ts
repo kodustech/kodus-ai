@@ -34,7 +34,8 @@ export interface SuiteBaselineRequester {
 }
 
 export interface TemplateTriggerDeps {
-    store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'>;
+    // lastFailure: said on template.held, so a held build names why it failed. Optional: a store without it logs the hold alone.
+    store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'> & Partial<Pick<TemplateStore, 'lastFailure'>>;
     /** The environment's own latest setup, by environment id (runtime_environment_setups); never a template build's setup record. */
     environmentSetups: { get(environmentId: string): Promise<EnvironmentSetupRecord | null> };
     /** The pool a Run's demand is on. */
@@ -328,7 +329,8 @@ export class TemplateBuildTrigger {
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
                 if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter)) {
-                    this.d.log?.('template.held', { environmentId, poolId });
+                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch(() => null);
+                    this.d.log?.('template.held', { environmentId, poolId, ...(failure ? { failure } : {}) });
                     return;
                 }
             }

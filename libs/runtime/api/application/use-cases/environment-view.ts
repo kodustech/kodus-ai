@@ -207,12 +207,15 @@ export class EnvironmentViewBuilder {
         return (await this.templates.readyFor(env.organizationId, env.environmentId).catch(() => null)) ?? undefined;
     }
 
-    /** The environment's template that stopped retrying. A read that fails says nothing. */
+    /** The environment's template that stopped retrying, or whose last build failed with none ready. A read that fails says nothing. */
     private async templateRetryOf(env: EnvironmentSource): Promise<RuntimeEnvironmentView['templateRetry']> {
         if (!this.templates) return undefined;
         try {
             const stopped = await this.templates.stoppedFor(env.organizationId, env.environmentId);
-            return stopped ? { state: 'stopped', ...stopped } : undefined;
+            if (stopped) return { state: 'stopped', ...stopped };
+            // A failed build with no ready template: the setup is green, yet every Run boots cold until a template is built.
+            const failed = await this.templates.failedFor?.(env.organizationId, env.environmentId);
+            return failed ? { state: 'failed', ...failed } : undefined;
         } catch (e) {
             // The screen loses the hint, never the environment; the failed read is logged, not lost.
             this.logger.warn({

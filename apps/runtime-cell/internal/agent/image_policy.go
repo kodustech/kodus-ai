@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
@@ -12,6 +13,7 @@ import (
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/provenance"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/protocol"
+	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/redact"
 )
 
 // bakeTimeout bounds one image bake.
@@ -143,33 +145,57 @@ func bakeFailureReason(err error) protocol.ImageBakeFailedBodyReason {
 	return protocol.ImageBakeFailedBodyReasonError
 }
 
+// bakeFailure is a bake that ended with no image: its reason word and its
+// error text, redacted and clipped (bakeFailureDetail).
+type bakeFailure struct {
+	reason string
+	detail string
+}
+
+// bakeFailureDetail is the bake's error text as it may leave the cell: the
+// exact values the setup claim knows (spec.Secrets) and the token patterns
+// redacted, one line, clipped to MaxBakeFailureDetail. Empty for no text.
+func bakeFailureDetail(err error, secrets []string) string {
+	known := make([]redact.Known, 0, len(secrets))
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		known = append(known, redact.Known{Label: "bake-secret", Value: s})
+	}
+	text, _ := redact.New(known...).String(err.Error())
+	text = strings.Join(strings.Fields(text), " ")
+	text, _ = redact.Clip(text, protocol.MaxBakeFailureDetail)
+	return text
+}
+
 // bakeFailed records a bake the hub accepted and that ended with no image: the
-// seal refuses from now on (host_seal.go), and the hub is told (image.bake_failed,
-// only a hub whose hello ack accepts bakeOutcome: an older one's strict decoder
-// refuses the message). Delivered until acked, like image.shared.
-func (a *Agent) bakeFailed(spec driver.BakeSpec, reason protocol.ImageBakeFailedBodyReason, log *slog.Logger) {
-	why := string(reason)
-	a.bakeFailedWhy.Store(&why)
+// seal refuses from now on (host_seal.go) and names the detail, and the hub is
+// told (image.bake_failed, only a hub whose hello ack accepts bakeOutcome: an
+// older one's strict decoder refuses the message; the detail only to one that
+// accepts bakeFailureDetail). Delivered until acked, like image.shared.
+func (a *Agent) bakeFailed(spec driver.BakeSpec, reason protocol.ImageBakeFailedBodyReason, detail string, log *slog.Logger) {
+	a.bakeFailedWhy.Store(&bakeFailure{reason: string(reason), detail: detail})
 	if !a.hubAccepts(protocol.FeatureBakeOutcome) {
-		log.Info("image.bake_failed.skipped", "why", "the hub does not accept bakeOutcome", "reason", why)
+		log.Info("image.bake_failed.skipped", "why", "the hub does not accept bakeOutcome", "reason", string(reason))
 		return
 	}
 	body := &protocol.ImageBakeFailedBody{OrgID: spec.OrgID, EnvironmentID: spec.EnvironmentID, Sha: spec.SHA, RecipeSha: spec.RecipeSHA, Reason: reason}
 	if spec.RefsDigest != "" {
 		body.RefsDigest = &spec.RefsDigest
 	}
+	if detail != "" && a.hubAccepts(protocol.FeatureBakeFailureDetail) {
+		body.Detail = &detail
+	}
 	a.goTracked(func(ctx context.Context) {
 		_ = a.outbox.Deliver(ctx, outbox.Frame{Kind: "image.bake_failed", Body: body, Log: log})
 	})
 }
 
-// bakeFailure is the reason of the last bake that ended with no image, empty
-// when none did (or a later bake made one).
-func (a *Agent) bakeFailure() string {
-	if p := a.bakeFailedWhy.Load(); p != nil {
-		return *p
-	}
-	return ""
+// lastBakeFailure is the last bake that ended with no image, nil when none
+// did (or a later bake made one).
+func (a *Agent) lastBakeFailure() *bakeFailure {
+	return a.bakeFailedWhy.Load()
 }
 
 // bakeSource checks who asks for the bake (S-52): the cell must take work and
@@ -242,7 +268,7 @@ func (a *Agent) runBake(ctx context.Context, spec driver.BakeSpec, log *slog.Log
 		}
 		a.m.bakes.Inc("failed")
 		log.Error("bake.failed", "err", err)
-		a.bakeFailed(spec, bakeFailureReason(err), log)
+		a.bakeFailed(spec, bakeFailureReason(err), bakeFailureDetail(err, spec.Secrets), log)
 		return
 	}
 	a.bakeFailedWhy.Store(nil)

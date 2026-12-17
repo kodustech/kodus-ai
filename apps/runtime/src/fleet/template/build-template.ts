@@ -280,10 +280,12 @@ export async function buildEnvironmentTemplate(req: BuildTemplateRequest, d: Bui
             counts = await hosts.seal(hostId);
         } catch (e) {
             // The cell's bake ended with no image (cell.seal nack bake_failed_<reason>): nothing is saved or promoted, and the row says why.
+            // The cell's error text (relayed by the hub, redacted) goes into the cause: the host is deleted next, and its log with it.
             const why = e instanceof Error ? /^bake_failed_([a-z_]{1,40})$/.exec(e.message)?.[1] : undefined;
             if (why) {
-                d.log?.('template.bake_failed', { environmentId: req.environmentId, poolId: req.poolId, reason: why });
-                return await fail('bake_failed', why);
+                const detail = typeof (e as { detail?: unknown }).detail === 'string' ? (e as { detail: string }).detail : undefined;
+                d.log?.('template.bake_failed', { environmentId: req.environmentId, poolId: req.poolId, reason: why, ...(detail ? { detail } : {}) });
+                return await fail('bake_failed', detail ? `${why}: ${detail}` : why);
             }
             throw e;
         }

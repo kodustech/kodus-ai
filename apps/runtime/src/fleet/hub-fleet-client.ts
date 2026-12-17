@@ -2,6 +2,7 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'https';
 import { request as httpRequest } from 'http';
 
 import type { HubFleetPort } from './per-run-host';
+import { MAX_BAKE_FAILURE_DETAIL } from '@libs/runtime/protocol';
 
 // runtime-fleet → hub internal fleet routes (hub/http/fleet.controller.ts),
 // over mTLS with the fleet's own client certificate (OU=worker, a CN in the
@@ -39,6 +40,26 @@ function sealCountsOf(text: string): SealCounts {
 }
 
 /** The cell's own nack code the hub put in its 409 (`{ code: 'refused', cellCode }`), when there is one. */
+/** A failed bake's error text the hub relays from the cell's seal nack (`cellDetail`), already redacted and on one line there. */
+function cellDetailOf(text: string): string | undefined {
+    try {
+        const b = JSON.parse(text) as { cellDetail?: unknown };
+        return typeof b.cellDetail === 'string' && b.cellDetail.length > 0 ? b.cellDetail.slice(0, MAX_BAKE_FAILURE_DETAIL) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** The seal refused for a bake that ended with no image: the message is `bake_failed_<reason>`, `detail` the cell's error text when the hub relayed it. */
+export class BakeFailedError extends Error {
+    constructor(
+        code: string,
+        readonly detail?: string,
+    ) {
+        super(code);
+    }
+}
+
 function cellCodeOf(text: string): string | undefined {
     try {
         const b = JSON.parse(text) as { cellCode?: unknown };
@@ -131,7 +152,7 @@ export class HubFleetClient implements HubFleetPort {
         if (res.status === 200) return sealCountsOf(res.text);
         const cellCode = cellCodeOf(res.text);
         // A bake the cell accepted ended with no image (cell.seal nack bake_failed_<reason>): the build fails on it, named.
-        if (res.status === 409 && cellCode && BAKE_FAILED_CODE.test(cellCode)) throw new Error(cellCode);
+        if (res.status === 409 && cellCode && BAKE_FAILED_CODE.test(cellCode)) throw new BakeFailedError(cellCode, cellDetailOf(res.text));
         throw new Error(res.status === 409 && cellCode && SEAL_BUSY.has(cellCode) ? `seal_busy_${cellCode}` : `seal_refused_${res.status}`);
     }
 

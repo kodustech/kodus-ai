@@ -63,3 +63,23 @@ describe("TemplateRetryNotice", () => {
         expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     });
 });
+
+// prod 2026-12-16: the setup page showed every step done while the template bake had failed and every Run booted cold.
+describe("TemplateRetryNotice for a failed template build", () => {
+    const failed = {
+        ...stopped,
+        templateRetry: {
+            state: "failed",
+            reason: "bake_failed:error: RUN npm ci: exit status 1",
+            failedAt: "2026-12-16T10:00:00.000Z",
+        },
+    } as unknown as RuntimeEnvironment;
+
+    it("says the template failed, why, and that Runs boot cold, with no retry button", () => {
+        render(<TemplateRetryNotice env={failed} />);
+        const notice = screen.getByTestId("template-failed-notice");
+        expect(notice).toHaveTextContent("failed to build (bake_failed:error: RUN npm ci: exit status 1)");
+        expect(notice).toHaveTextContent("Runs boot cold");
+        expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    });
+});

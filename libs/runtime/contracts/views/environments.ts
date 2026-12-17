@@ -117,9 +117,11 @@ export interface RuntimeEnvironmentView {
     template?: { mainSha?: string; builtAt: string; commitsBehind: number };
     /**
      * The environment's template stopped rebuilding by itself after `failures` failures in a row on the same cell base; `reason` is
-     * the last failure's own. An org admin tries again with POST /runtime/environments/:id/template/retry. Absent: not stopped.
+     * the last failure's own. An org admin tries again with POST /runtime/environments/:id/template/retry. `failed`: its last
+     * build failed (`reason`, the cause the fleet recorded) and it has no ready template, so every Run boots from the cell base
+     * while the fleet tries again on its own. Absent: neither.
      */
-    templateRetry?: { state: 'stopped'; failures: number; reason: string; stoppedAt: string };
+    templateRetry?: { state: 'stopped'; failures: number; reason: string; stoppedAt: string } | TemplateFailedView;
     metrics: {
         bootRate7d?: number;
         readyP50Ms?: number;
@@ -206,3 +208,10 @@ export interface RuntimeBlockerGroupView {
     fixes: RuntimeBlockerFixView[];
 }
 
+
+/** The environment's last template build failed and it has no ready template: Runs boot from the cell base (templateRetry). */
+export interface TemplateFailedView {
+    state: 'failed';
+    reason: string;
+    failedAt: string;
+}

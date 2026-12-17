@@ -532,20 +532,28 @@ describe("a Run's demand for an environment whose template build failed lately",
         await store.fail(key, failure);
         const builds: unknown[] = [];
         const logs: string[] = [];
+        const fields: Array<[string, Record<string, unknown> | undefined]> = [];
         const trigger = new TemplateBuildTrigger({
             store,
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
             imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
-            log: (m) => void logs.push(m),
+            log: (m, f) => void (logs.push(m), fields.push([m, f])),
         });
         const demandNow = async () => {
             await trigger.onDemand(demand);
             await jest.advanceTimersByTimeAsync(0);
         };
-        return { builds, logs, demandNow };
+        return { builds, logs, fields, demandNow };
     }
+
+    // prod, 2026-12-16: template.held said nothing, so a Run's log showed a cold boot with no reason. It names the failure now.
+    it('names the failure that holds the build on template.held', async () => {
+        const w = await failedWorld('bake_failed:error: RUN npm ci: exit status 1');
+        await w.demandNow();
+        expect(w.fields.find(([m]) => m === 'template.held')?.[1]).toMatchObject({ failure: 'bake_failed:error: RUN npm ci: exit status 1' });
+    });
 
     it('starts no build for 30 minutes after a failed one, says so, and builds again after that', async () => {
         const w = await failedWorld('bake_failed');

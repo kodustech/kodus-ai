@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/driver"
@@ -130,12 +131,58 @@ func TestAnOlderHubNeverHearsImageBakeFailedButTheSealIsRefused(t *testing.T) {
 	}
 }
 
+// prod, 2026-12-16: a bake failed after a green setup, the hub only heard reason "error", and the host (with the cell's
+// log) was deleted. The error text now reaches the hub (image.bake_failed detail, to a hub that accepts
+// bakeFailureDetail) and the seal nack the fleet reads, redacted and clipped.
+func TestAFailedBakeCarriesItsRedactedErrorTextToTheHubAndTheSealNack(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a", 36)
+	cause := "build service api: RUN npm ci: exit status 1 (auth " + token + ")\n" + strings.Repeat("x", 2*protocol.MaxBakeFailureDetail)
+	h := newHarness(t, func(c *Config) {
+		c.HostSeal = &recSealer{}
+		c.Parts.Baker = failingBaker{err: errors.New(cause)}
+	})
+	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBakeOutcome, protocol.FeatureBakeFailureDetail}})
+	bakeThenRelease(t, h)
+	got := h.conn.next(t, isImageBakeFailed).(*protocol.ImageBakeFailedBody)
+	if got.Detail == nil {
+		t.Fatal("image.bake_failed carries no detail")
+	}
+	d := *got.Detail
+	if !strings.HasPrefix(d, "build service api: RUN npm ci: exit status 1") || strings.Contains(d, token) || strings.Contains(d, "\n") || len(d) > protocol.MaxBakeFailureDetail {
+		t.Fatalf("detail %q: want the error text, redacted, one line, at most %d bytes", d, protocol.MaxBakeFailureDetail)
+	}
+	var n *hubclient.NackError
+	if err := h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{}); !errors.As(err, &n) || n.Code != "bake_failed_error" || n.Message != d {
+		t.Fatalf("seal nack %v, want bake_failed_error with the detail", err)
+	}
+}
+
+// A hub that accepts bakeOutcome but not bakeFailureDetail gets image.bake_failed without the field its strict decoder refuses.
+func TestAHubWithoutBakeFailureDetailGetsNoDetail(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.HostSeal = &recSealer{}
+		c.Parts.Baker = failingBaker{err: errors.New("docker exploded")}
+	})
+	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBakeOutcome}})
+	bakeThenRelease(t, h)
+	if got := h.conn.next(t, isImageBakeFailed).(*protocol.ImageBakeFailedBody); got.Detail != nil {
+		t.Fatalf("detail %q sent to a hub that does not accept it", *got.Detail)
+	}
+}
+
+// The setup claim's known values are redacted from the detail like the token patterns.
+func TestBakeFailureDetailRedactsTheSetupClaimsKnownValues(t *testing.T) {
+	d := bakeFailureDetail(errors.New("pull private-registry.example/app with s3cr3t-value-123 failed"), []string{"", "s3cr3t-value-123"})
+	if strings.Contains(d, "s3cr3t-value-123") || !strings.Contains(d, "pull private-registry.example/app") {
+		t.Fatalf("detail %q", d)
+	}
+}
+
 // A later bake that makes an image clears the failure: the seal goes again.
 func TestALaterGoodBakeClearsTheFailedBake(t *testing.T) {
 	s := &recSealer{}
 	h := newHarness(t, func(c *Config) { c.HostSeal = s })
-	why := "error"
-	h.a.bakeFailedWhy.Store(&why)
+	h.a.bakeFailedWhy.Store(&bakeFailure{reason: "error"})
 	bakeThenRelease(t, h)
 	if err := h.handle("", protocol.MessageTypeCellSeal, &protocol.CellSealBody{}); err != nil {
 		t.Fatalf("seal refused after a good bake: %v", err)

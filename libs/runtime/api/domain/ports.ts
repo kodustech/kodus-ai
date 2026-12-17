@@ -1127,6 +1127,8 @@ export interface RuntimeTemplateReader {
     readyFor(organizationId: string, environmentId: string): Promise<{ mainSha?: string; builtAt: string; commitsBehind: number } | null>;
     /** The environment's template the Runtime stopped rebuilding after repeated failures (`retries_stopped`): how many failures, the last failure's reason and when. Null when none. */
     stoppedFor(organizationId: string, environmentId: string): Promise<{ failures: number; reason: string; stoppedAt: string } | null>;
+    /** The environment's newest failed template build while it has no ready template: Runs boot from the cell base. Null when none. Optional: a reader without it says nothing. */
+    failedFor?(organizationId: string, environmentId: string): Promise<{ reason: string; failedAt: string } | null>;
 }
 
 export const RUNTIME_TEMPLATE_READER = Symbol.for('RuntimeApi.TemplateReader');

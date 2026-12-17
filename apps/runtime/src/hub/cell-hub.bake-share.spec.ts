@@ -150,6 +150,17 @@ describe('shared baked environments at the hub', () => {
         expect(b.sock.last()).toMatchObject({ type: 'nack', body: { code: 'wrong_org' } });
     });
 
+    // prod, 2026-12-16: the hub logged reason "error" and the cause died with the host. The cell's error text is logged now.
+    it("logs the failed bake's error text (feature bakeFailureDetail) on bake.failed", async () => {
+        const ctx = setup();
+        const a = await ctx.connect('cell-a', [...SHARING, 'bakeOutcome', 'bakeFailureDetail']);
+        await ctx.bake(a, { key: 'setup:1' });
+        const body = { orgId: 'org-a', environmentId: 'shop', recipeSha: 'r1', sha: SHA, reason: 'error', detail: 'build service api: RUN npm ci: exit status 1' };
+        await a.onMessage(frame('cell-a', 'image.bake_failed', body));
+        expect(a.sock.last()).toMatchObject({ type: 'ack' });
+        expect(ctx.logs.find((l) => l.msg === 'bake.failed')).toMatchObject({ level: 'warn', reason: 'error', detail: 'build service api: RUN npm ci: exit status 1' });
+    });
+
     it('refuses image.shared from a cell whose hello named no bakeShare', async () => {
         const ctx = setup();
         const a = await ctx.connect('cell-a', BASE_FEATURES);

@@ -13,7 +13,8 @@ import { RotateCcwIcon } from "lucide-react";
 /**
  * The environment's template stopped rebuilding by itself after failing again and again (retries_stopped): says why in plain
  * words and lets an admin try again. The button is gone once the Runtime releases the template (the next read has no
- * `templateRetry`).
+ * `templateRetry`). A template whose last build failed with none ready (`failed`) is said too, without the button: the setup
+ * looks done, yet every Run builds both sides from scratch until Kody builds the template on its own.
  */
 export const TemplateRetryNotice = ({
     env,
@@ -29,6 +30,21 @@ export const TemplateRetryNotice = ({
     );
     const stopped = env.templateRetry;
     if (!stopped) return null;
+    if (stopped.state === "failed") {
+        return (
+            <div
+                role="status"
+                data-testid="template-failed-notice"
+                className="text-warning text-sm">
+                <p>
+                    This environment&apos;s template failed to build
+                    {stopped.reason ? ` (${stopped.reason})` : ""}. Pull request
+                    Runs boot cold, building both sides from scratch, until
+                    Kody builds it again on its own.
+                </p>
+            </div>
+        );
+    }
     return (
         <div
             role="status"
