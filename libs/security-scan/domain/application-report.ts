@@ -13,6 +13,8 @@ type Declaration = {
     path: string;
     kind: string;
     name: string;
+    /** Dockerfile FROM lines, so the fix names the line to change. */
+    line?: number;
     versioning?: string;
 };
 export type Source = {
@@ -76,13 +78,20 @@ export function inventory(
         kind: string,
         name: string,
         versioning?: string,
+        line?: number,
     ) {
         if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
             if (path.endsWith('.tf')) source.terraformIncomplete = true;
             source.partial = true;
             return;
         }
-        source.resources.push({ path, kind, name, versioning });
+        source.resources.push({
+            path,
+            kind,
+            name,
+            versioning,
+            ...(line ? { line } : {}),
+        });
     }
     // Bound work even if a YAML alias repeats the same dependency map.
     let remaining = 10000;
@@ -225,7 +234,13 @@ export function inventory(
                     /^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim,
                 )) {
                     if (!stages.has(m[1].toLowerCase()))
-                        declare(path, 'image', m[1]);
+                        declare(
+                            path,
+                            'image',
+                            m[1],
+                            undefined,
+                            body.slice(0, m.index).split('\n').length,
+                        );
                     if (m[2]) stages.add(m[2].toLowerCase());
                 }
             } else {

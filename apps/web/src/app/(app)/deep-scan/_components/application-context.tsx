@@ -25,6 +25,8 @@ import {
     Sparkles,
 } from "lucide-react";
 
+import { ImageChecks } from "./image-checks";
+
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 const icons = {
     code: ShieldCheck,
@@ -505,6 +507,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             ])}
                         />
                     )}
+                    {infrastructure && <ImageChecks sources={report.sources} />}
                     {view !== "cloud" &&
                         report.sources.map((s) => (
                             <section

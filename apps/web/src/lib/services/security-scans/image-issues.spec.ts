@@ -1,0 +1,76 @@
+import { digestCommand, imageIssues, imageRisk } from "./image-issues";
+
+it("says how much each base image reference can change", () => {
+    expect(imageRisk("node")).toBe("moving");
+    expect(imageRisk("node:latest")).toBe("moving");
+    expect(imageRisk("registry.example.com:5000/app")).toBe("moving");
+    expect(imageRisk("node:24-alpine")).toBe("tag");
+    expect(imageRisk("node:24@sha256:" + "a".repeat(64))).toBeUndefined();
+    expect(imageRisk("scratch")).toBeUndefined();
+});
+
+it("groups unpinned images with each line that uses them, moving ones first", () => {
+    const issues = imageIssues([
+        {
+            repository: { fullName: "acme/api" },
+            resources: [
+                { kind: "image", name: "node:24", path: "Dockerfile", line: 1 },
+                {
+                    kind: "image",
+                    name: "node:24",
+                    path: "worker/Dockerfile",
+                    line: 3,
+                },
+                {
+                    kind: "image",
+                    name: "nginx",
+                    path: "web/Dockerfile",
+                    line: 1,
+                },
+                {
+                    kind: "image",
+                    name: "alpine@sha256:" + "b".repeat(64),
+                    path: "Dockerfile",
+                    line: 9,
+                },
+                { kind: "Deployment", name: "api", path: "k8s.yaml" },
+            ],
+        },
+    ]);
+    expect(issues.map((i) => [i.title, i.severity])).toEqual([
+        ["nginx", "high"],
+        ["node:24", "medium"],
+    ]);
+    expect(issues[1].resources.map((r) => r.id)).toEqual([
+        "Dockerfile:1",
+        "worker/Dockerfile:3",
+    ]);
+    expect(issues[1].resources[0].command).toBe(digestCommand("node:24"));
+});
+
+it("names the repository when the scan read more than one", () => {
+    const [issue] = imageIssues([
+        {
+            repository: { fullName: "acme/api" },
+            resources: [
+                { kind: "image", name: "node", path: "Dockerfile", line: 1 },
+            ],
+        },
+        {
+            repository: { fullName: "acme/web" },
+            resources: [
+                { kind: "image", name: "node", path: "Dockerfile", line: 1 },
+            ],
+        },
+    ]);
+    expect(issue.resources.map((r) => r.id)).toEqual([
+        "acme/api/Dockerfile:1",
+        "acme/web/Dockerfile:1",
+    ]);
+});
+
+it("keeps a quote in a reference out of the shell command", () => {
+    expect(digestCommand("a'; rm -rf / #")).toBe(
+        "docker buildx imagetools inspect 'a; rm -rf / #' --format '{{json .Manifest.Digest}}'",
+    );
+});

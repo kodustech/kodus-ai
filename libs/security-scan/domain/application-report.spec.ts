@@ -25,6 +25,8 @@ it('excludes earlier build stages, with case-insensitive aliases local to each f
         'alpine:3.21',
         'base',
     ]);
+    // The line of each FROM, so the fix names the line to change.
+    expect(s.resources.map((r) => r.line)).toEqual([1, 4, 1]);
     expect(s.partial).toBe(false);
 });
 

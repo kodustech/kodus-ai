@@ -65,7 +65,7 @@ const plural = (n: number, one: string, many = one + "s") =>
     n + " " + (n === 1 ? one : many);
 /** Provider links are kept only on AWS or NVD by the API; checked again here. */
 const safe = (url?: string) => (url?.startsWith("https://") ? url : undefined);
-const anchor = (key: string) =>
+export const anchor = (key: string) =>
     "issue-" + key.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 80);
 
 /**
@@ -362,7 +362,7 @@ function Summary({ issues }: { issues: Issue[] }) {
     );
 }
 
-function FixFirst({
+export function FixFirst({
     issues,
     onShow,
 }: {
@@ -464,7 +464,7 @@ function KindSection({
 
 const SHOWN = 20;
 
-function IssueRow({
+export function IssueRow({
     issue,
     open,
     onToggle,
@@ -473,7 +473,8 @@ function IssueRow({
     issue: Issue;
     open: boolean;
     onToggle: (open: boolean) => void;
-    onIgnore: (key: string, reason?: string) => Promise<boolean>;
+    /** Absent where nothing is recorded to ignore by, as for base images. */
+    onIgnore?: (key: string, reason?: string) => Promise<boolean>;
 }) {
     const [reason, setReason] = useState<string | null>(null);
     const [copied, setCopied] = useState("");
@@ -582,7 +583,8 @@ function IssueRow({
                                             }}>
                                             {copied === r.id
                                                 ? "Copied"
-                                                : "Copy fix command"}
+                                                : (issue.commandLabel ??
+                                                  "Copy fix command")}
                                         </Button>
                                     )}
                                 </li>
@@ -597,7 +599,7 @@ function IssueRow({
                             </Button>
                         )}
                     </div>
-                    {reason === null ? (
+                    {!onIgnore ? null : reason === null ? (
                         <Button
                             size="xs"
                             variant="cancel"

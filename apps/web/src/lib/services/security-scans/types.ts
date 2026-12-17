@@ -128,6 +128,8 @@ export type SecurityScan = {
                 kind: string;
                 name: string;
                 path: string;
+                /** Dockerfile FROM lines. */
+                line?: number;
                 versioning?: string;
             }[];
         }[];

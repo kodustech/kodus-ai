@@ -45,7 +45,7 @@ it('only reads regular Git blobs and propagates cancellation', async () => {
     const sandbox = { repoDir: '/repo', run } as unknown as SandboxInstance;
     const output = await readContext(sandbox, repository);
     expect(output.resources).toEqual([
-        { path: 'Dockerfile', name: 'node:24', kind: 'image' },
+        { path: 'Dockerfile', name: 'node:24', kind: 'image', line: 1 },
     ]);
     expect(run).toHaveBeenCalledTimes(3);
     expect(output.partial).toBe(true);

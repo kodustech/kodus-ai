@@ -50,6 +50,8 @@ export type Issue = {
     source: string;
     detail?: string;
     fix?: AccountFinding["fix"];
+    /** What the copy button says when the command is a step, not the fix. */
+    commandLabel?: string;
     package?: string;
     fixedIn?: string;
     /** Cost anomalies: summed spend above the expected. */
