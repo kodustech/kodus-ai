@@ -1237,20 +1237,25 @@ it('opens a silent primary without replaying stalled calls or relying on caller 
     ]);
 });
 
-it('keeps the full request budget before headers on a normal non-streaming completion', async () => {
-    mockProvider(200);
-    const transport = global.fetch;
-    global.fetch = async (url, init) => {
-        if (!String(url).endsWith('/models'))
-            await new Promise((resolve) => setTimeout(resolve, 200000));
-        return transport(url, init);
-    };
-    const check = expect(
-        isolatedRequest()('', payload).then((r) => r.json()),
-    ).resolves.toEqual(await success().json());
-    await jest.advanceTimersByTimeAsync(200001);
-    await check;
-});
+it.each([false, true])(
+    'keeps the full request budget before headers on ordinary calls (stream %s)',
+    async (stream) => {
+        mockProvider(200);
+        const transport = global.fetch;
+        global.fetch = async (url, init) => {
+            if (!String(url).endsWith('/models'))
+                await new Promise((resolve) => setTimeout(resolve, 200000));
+            return transport(url, init);
+        };
+        const check = expect(
+            isolatedRequest()('', { body: JSON.stringify({ stream }) }).then(
+                (r) => r.json(),
+            ),
+        ).resolves.toEqual(await success().json());
+        await jest.advanceTimersByTimeAsync(200001);
+        await check;
+    },
+);
 
 it('counts prolonged pre-header silence once per caller deadline when the one-shot timer wins', async () => {
     mockProvider(200);

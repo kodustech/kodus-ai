@@ -358,14 +358,9 @@ export function gatewayFetch(
                             );
                         }, timeoutMs);
                     };
-                    // Non-streaming providers may generate the entire answer
-                    // before sending headers. Keep ordinary calls on the
-                    // standard round-trip deadline, not the recovery lease.
-                    progress(
-                        !probe && !body.stream
-                            ? LLM_CALL_TIMEOUT_MS
-                            : UPSTREAM_IDLE_MS,
-                    );
+                    // Generation can delay headers even when streaming.
+                    // Only recovery probes have a shorter initial lease.
+                    progress(probe ? UPSTREAM_IDLE_MS : LLM_CALL_TIMEOUT_MS);
                     const started = Date.now();
                     let reply: Response;
                     try {
