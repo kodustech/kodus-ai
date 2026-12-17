@@ -494,26 +494,35 @@ describe('sweepOrganization — debiting', () => {
     });
 });
 
-it('bills the serving quote once from its immutable receipt and never guesses a missing quote',async()=>{
-    const model='deepseek-v4.1-flash-1017';
-    const previous=process.env.API_KODUS_PROVIDER_MODELS;
-    process.env.API_KODUS_PROVIDER_MODELS=model;
-    try{
-    expect(kodusModelPricing(model)?.inputPerMillion).toBeGreaterThan(0);
-    const usage=span('served',{model,cacheRead:500000});
-    const kodusReceipt={selection:model,upstream:'refuseless',model:'deepseek-v4.1-flash-fast',fallback:true,verifiedAt:minutesAgo(11).toISOString(),
-        pricing:{inputPerMillion:0.01,cacheReadPerMillion:0.002,outputPerMillion:0.08}};
-    const {service,charges,debit}=harness({spans:[
-        {...usage,attributes:{...usage.attributes,kodusReceipt}},
-        span('missing',{model}),
-    ]});
-    await service.sweepOrganization('org-1',NOW);
-    await service.sweepOrganization('org-1',NOW);
-    expect(charges[0]).toMatchObject({receipt:kodusReceipt,amountUsd:0.014,status:'debited'});
-    expect(charges[1].status).toBe('unpriced');
-    expect(debit).toHaveBeenCalledTimes(1);
-    }finally{
-        if(previous===undefined)delete process.env.API_KODUS_PROVIDER_MODELS;
-        else process.env.API_KODUS_PROVIDER_MODELS=previous;
+it.each([
+    ['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-fast', 0.01, 0.002, 0.08, 0.014],
+    ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash-1214', 0.04, 0.003, 0.12, 0.0335],
+] as const)('bills %s once from its serving quote and never guesses a missing quote', async (
+    model, served, inputPerMillion, cacheReadPerMillion, outputPerMillion, amountUsd,
+) => {
+    const previous = process.env.API_KODUS_PROVIDER_MODELS;
+    process.env.API_KODUS_PROVIDER_MODELS = 'deepseek-v4.1-flash-1214';
+    try {
+        expect(kodusModelPricing(model)?.inputPerMillion).toBe(
+            model === 'deepseek-v4.1-flash-1214' ? 0.08 : undefined,
+        );
+        const usage = span('served', { model, cacheRead: 500000 });
+        const kodusReceipt = {
+            selection: model, upstream: 'refuseless', model: served, fallback: true,
+            verifiedAt: minutesAgo(11).toISOString(),
+            pricing: { inputPerMillion, cacheReadPerMillion, outputPerMillion },
+        };
+        const { service, charges, debit } = harness({ spans: [
+            { ...usage, attributes: { ...usage.attributes, kodusReceipt } },
+            span('missing', { model }),
+        ] });
+        await service.sweepOrganization('org-1', NOW);
+        await service.sweepOrganization('org-1', NOW);
+        expect(charges[0]).toMatchObject({ receipt: kodusReceipt, amountUsd, status: 'debited' });
+        expect(charges[1].status).toBe('unpriced');
+        expect(debit).toHaveBeenCalledTimes(1);
+    } finally {
+        if (previous === undefined) delete process.env.API_KODUS_PROVIDER_MODELS;
+        else process.env.API_KODUS_PROVIDER_MODELS = previous;
     }
 });
