@@ -820,6 +820,7 @@ const STAGES = [
                     'libs/code-review/pipeline/stages/summary-failure-to-approve.flow.spec.ts',
                     'libs/code-review/infrastructure/approval/pull-request-approval-check.service.spec.ts',
                     'libs/code-review/infrastructure/approval/__tests__/pull-request-approval-check.run.spec.ts',
+                    'libs/code-review/infrastructure/approval/__tests__/pull-request-approval-check.recheck.spec.ts',
                 ],
             },
             {
