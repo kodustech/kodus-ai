@@ -325,6 +325,29 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         await expect(restore(skipped.provider)).resolves.toBe(true);
     });
 
+    it('holds while only the lower stacked branch moved, and approves once the PR is restacked', async () => {
+        const lowerOnly = { head: { sha: REVIEWED.head, ref: 'feat' } };
+        const { provider, codeManagement, pullRequestManager } = build({
+            live: [livePr(lowerOnly), livePr(), livePr()],
+        });
+        // The base moved under the reviewed head: the PR now also carries
+        // the lower branch's rewritten commit.
+        pullRequestManager.getRebaseInterdiff.mockResolvedValueOnce({
+            ...sameCode,
+            files: [{ filename: 'version.ts' }],
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+
+        // Restacked: a new head, the reviewed code again.
+        await expect(restore(provider)).resolves.toBe(true);
+        expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ headSha: LIVE.head }),
+            PlatformType.GITHUB,
+        );
+    });
+
     it('approves again after an amend that kept the reviewed code on the same base', async () => {
         const { provider, codeManagement } = build({
             live: [

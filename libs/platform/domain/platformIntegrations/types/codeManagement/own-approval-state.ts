@@ -184,16 +184,11 @@ export function azureOwnApprovalState(input: {
                     examples = [];
                 }
                 const listed = Array.isArray(examples) ? examples : [];
-                const total = Number(
-                    value(thread, 'CodeReviewResetMultipleVotesNumVoters'),
+                // A reset of more voters than it lists may or may not have
+                // taken Kody's: only a listed Kody counts.
+                const includesKody = listed.some(
+                    (ref) => identity(thread, ref) === input.kodyId,
                 );
-                // Kody unlisted counts only when the thread says it reset
-                // more voters than it lists.
-                const includesKody =
-                    listed.some(
-                        (ref) => identity(thread, ref) === input.kodyId,
-                    ) ||
-                    (Number.isFinite(total) && total > listed.length);
                 return includesKody ? { kind: 'reset' as const } : undefined;
             }
             return undefined;

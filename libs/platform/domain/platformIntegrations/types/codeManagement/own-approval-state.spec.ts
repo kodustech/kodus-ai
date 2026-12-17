@@ -62,6 +62,24 @@ describe('GitHub', () => {
         await expect(state(githubPushDismissal, [])).resolves.toBe('removed');
     });
 
+    it('reads an approval given after a push dismissal as standing (a stale event)', async () => {
+        const dismissed = githubPushDismissal.reviews[0];
+        await expect(
+            state({
+                reviews: [
+                    dismissed,
+                    {
+                        ...dismissed,
+                        id: dismissed.id + 1,
+                        state: 'APPROVED',
+                        submitted_at: '2099-01-01T00:00:00Z',
+                    },
+                ],
+                timeline: githubPushDismissal.timeline,
+            }),
+        ).resolves.toBe('approved');
+    });
+
     it('reads a dismissed change request as no approval', async () => {
         // kodus-ai #3082: Kody withdrew its own change request.
         await expect(
@@ -239,18 +257,17 @@ describe('Azure DevOps', () => {
     });
 
     // Kody's approval is gone and no reset is known to have taken it.
-    it('does not count Kody in a reset that names neither Kody nor its voter count', () => {
+    it('does not count Kody in a reset that does not list Kody, even one of more voters than it lists', () => {
         const reset = threads[resetAt];
         const withoutCount = {
             ...reset,
-            properties: Object.fromEntries(
-                Object.entries(reset.properties).filter(
-                    ([key]) =>
-                        key !== 'CodeReviewResetMultipleVotesNumVoters' &&
-                        key !==
-                            'CodeReviewResetMultipleVotesExampleVoterIdentities',
-                ),
-            ),
+            properties: {
+                ...reset.properties,
+                CodeReviewResetMultipleVotesNumVoters: { $value: '9' },
+                CodeReviewResetMultipleVotesExampleVoterIdentities: {
+                    $value: '[]',
+                },
+            },
         };
 
         expect(
