@@ -30,6 +30,9 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
+import { timeoutSignal } from '@libs/llm/llm-call';
+import { enabledOffering } from '@libs/llm/providers/kodus/routes';
+import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
 import { asServedSlot } from '@libs/llm/served-slot';
 import type { RequestContext } from '@libs/llm/routing-strategy';
@@ -225,7 +228,22 @@ export class LLM {
         // never veto failover — a primary failure re-issues cleanly on the fallback.
         const { schema, ...rest } = req;
         const baseParams = toExecutorParams(rest);
-        return runWithModelFailover(
+        // A fallback can use the remaining wall time, but cannot restart
+        // the entire gateway deadline after the primary exhausted its waits.
+        if (
+            slot?.fallback &&
+            slot.provider === 'kodus' &&
+            enabledOffering(slot.model) &&
+            req.timeoutMs != null
+        ) {
+            const wall = timeoutSignal(
+                req.timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS,
+            );
+            baseParams.signal = req.signal
+                ? AbortSignal.any([req.signal, wall])
+                : wall;
+        }
+        const result = runWithModelFailover(
             attempts,
             (attemptSlot) => {
                 const params: BaseReviewCallParams = {
@@ -238,5 +256,14 @@ export class LLM {
             },
             failoverOpts,
         );
+        const shared = baseParams.signal;
+        if (!shared || shared === req.signal) return result;
+        return result.catch((error) => {
+            // Retry delays reject with AbortError even for a timed-out
+            // signal. Preserve the caller's cancellation if it won the race.
+            if (shared.aborted && error?.name === 'AbortError')
+                throw shared.reason;
+            throw error;
+        });
     }
 }

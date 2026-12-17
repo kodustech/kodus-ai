@@ -92,6 +92,7 @@ import {
     sleep,
 } from '@libs/llm/retry-policy';
 import {
+    RateLimitPausedClock,
     newWindowBudget,
     rateLimitKey,
     reportRateLimitOnlyIfFinal,
@@ -158,8 +159,8 @@ export interface BaseReviewCallParams {
     runName: string;
     organizationId?: string;
     attrs?: Record<string, unknown>;
-    /** Per-call hard-timeout budget (ms). Defaults to LLM_CALL_TIMEOUT_MS (10min).
-     *  Secondary passes that must not hold a pipeline slot pass a shorter one. */
+    /** Active model budget in ms. Explicit deadlines on managed gateway
+     *  selections allow up to one additional provider wait budget. */
     timeoutMs?: number;
     /** Force a default model on the env/managed path (no BYOK slot) — the trial
      *  default (e.g. the PR summary's KODUS_TRIAL_MODEL). Ignored when a real slot
@@ -450,20 +451,32 @@ function runReviewCall<T>(
     mode: ReviewCallMode<T>,
 ): Promise<T> {
     const { timeoutMs, byokConfig } = params;
-    // Only gateway routes share a deadline across directory retries and
-    // cooldowns. Saved direct upstreams keep their per-attempt timeout.
-    const deadline =
-        timeoutMs != null &&
-        byokConfig?.provider === 'kodus' &&
-        enabledOffering(byokConfig.model)
-            ? timeoutSignal(timeoutMs)
-            : undefined;
-    return reportRateLimitOnlyIfFinal(async () => {
+    if (
+        timeoutMs == null ||
+        byokConfig?.provider !== 'kodus' ||
+        !enabledOffering(byokConfig.model)
+    ) {
+        return reportRateLimitOnlyIfFinal(() =>
+            runReviewCallOnce(params, mode),
+        );
+    }
+
+    // Only named waits pause the active budget. Bound combined cooldowns
+    // and rate-limit windows even if the caller supplies no wall deadline.
+    const clock = new RateLimitPausedClock();
+    const deadline = AbortSignal.any([
+        clock.timeoutSignal(timeoutMs),
+        timeoutSignal(timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS),
+    ]);
+    return clock.run(async () => {
         try {
-            return await runReviewCallOnce(params, mode, deadline);
+            return await reportRateLimitOnlyIfFinal(() =>
+                runReviewCallOnce(params, mode, deadline),
+            );
         } catch (error) {
-            // Abortable sleeps replace the timeout reason with AbortError.
-            if (deadline?.aborted && !params.signal?.aborted)
+            // Let reporting see a wait's original 429 cause before restoring
+            // the timeout reason lost by an abortable sleep.
+            if (deadline.aborted && !params.signal?.aborted)
                 throw deadline.reason;
             throw error;
         }

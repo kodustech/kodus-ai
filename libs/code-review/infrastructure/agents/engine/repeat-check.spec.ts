@@ -49,7 +49,7 @@ const hasManagedModelKeyMock = hasManagedModelKey as jest.Mock;
 
 const slot = { provider: 'openai', model: 'm' } as unknown as NormalizedModel;
 
-it.each([502, 503, 'reset'])(
+it.each([502, 503, 'reset', 'outage'])(
     'suppresses a rephrased duplicate through the real gateway after %s',
     async (failure) => {
         const env = process.env;
@@ -62,8 +62,13 @@ it.each([502, 503, 'reset'])(
             API_KODUS_PROVIDER_REFUSELESS_API_KEY: '',
         };
         const completions: string[] = [];
+        const outage = failure === 'outage';
+        if (outage)
+            jest.useFakeTimers({
+                doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+            });
         try {
-            global.fetch = async (url) => {
+            global.fetch = async (url, init) => {
                 if (String(url).endsWith('/models'))
                     return Response.json({
                         data: [
@@ -78,6 +83,8 @@ it.each([502, 503, 'reset'])(
                         ],
                     });
                 completions.push(String(url));
+                if (outage && completions.length <= 5)
+                    return new Response(null, { status: 503 });
                 if (completions.length === 1) {
                     if (failure === 'reset')
                         throw Object.assign(new Error('reset'), {
@@ -85,13 +92,18 @@ it.each([502, 503, 'reset'])(
                         });
                     return new Response(null, { status: Number(failure) });
                 }
-                const verdicts = [
-                    {
-                        finding: 0,
+                if (outage)
+                    await new Promise((resolve) => setTimeout(resolve, 20000));
+                const messages = JSON.parse(String(init?.body)).messages;
+                const prompt = messages.at(-1).content as string;
+                const verdicts = Array.from(
+                    prompt.matchAll(/<Finding n="(\d+)">/g),
+                    ([, n]) => ({
+                        finding: Number(n),
                         verdict: 'same_occurrence',
                         earlierId: 'bug-old',
-                    },
-                ];
+                    }),
+                );
                 return Response.json({
                     id: 'retry',
                     object: 'chat.completion',
@@ -119,16 +131,28 @@ it.each([502, 503, 'reset'])(
                 relevantFile: 'src/retry.ts',
                 suggestionContent: 'Retries never execute.',
             };
-            const result = await checkRepeats([finding], [bugComment], {
+            const findings = Array.from(
+                { length: outage ? 25 : 1 },
+                (_, n) => ({
+                    ...finding,
+                    suggestionContent: finding.suggestionContent + ' Case ' + n,
+                }),
+            );
+            const pending = checkRepeats(findings, [bugComment], {
                 organizationId: 'org-1',
                 byokConfig: { provider: 'kodus', model } as NormalizedModel,
             });
+            if (outage) await jest.advanceTimersByTimeAsync(210000);
+            const result = await pending;
             expect(completions).toEqual(
-                Array(2).fill('https://api.silkcompute.com/chat/completions'),
+                Array(outage ? 14 : 2).fill(
+                    'https://api.silkcompute.com/chat/completions',
+                ),
             );
             expect(result.kept).toEqual([]);
-            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+            expect(result.repeats.map((r) => r.finding)).toEqual(findings);
         } finally {
+            if (outage) jest.useRealTimers();
             global.fetch = original;
             process.env = env;
         }

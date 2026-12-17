@@ -154,24 +154,27 @@ it.each([false, true])(
     },
 );
 
-it.each([
-    'deepseek-v4.1-flash-1017',
-    'deepseek-v4.1-flash-1017-abliterated',
-])('allows org fallback without redirecting retired %s', (model) => {
-    const fetch = jest.fn();
-    global.fetch = fetch;
-    let failure: unknown;
-    try {
-        kodusModule.build({ provider: 'kodus', model } as ProviderBuildConfig);
-    } catch (error) {
-        failure = error;
-    }
-    expect(classifyLLMError(failure).category).toBe(
-        LlmErrorCategory.GATEWAY_UNAVAILABLE,
-    );
-    expect(shouldFailoverToNextModel(failure)).toBe(true);
-    expect(fetch).not.toHaveBeenCalled();
-});
+it.each(['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-1017-abliterated'])(
+    'allows org fallback without redirecting retired %s',
+    (model) => {
+        const fetch = jest.fn();
+        global.fetch = fetch;
+        let failure: unknown;
+        try {
+            kodusModule.build({
+                provider: 'kodus',
+                model,
+            } as ProviderBuildConfig);
+        } catch (error) {
+            failure = error;
+        }
+        expect(classifyLLMError(failure).category).toBe(
+            LlmErrorCategory.GATEWAY_UNAVAILABLE,
+        );
+        expect(shouldFailoverToNextModel(failure)).toBe(true);
+        expect(fetch).not.toHaveBeenCalled();
+    },
+);
 
 it('allows an organization fallback when no platform key is configured', () => {
     delete process.env.API_KODUS_PROVIDER_SILK_API_KEY;
@@ -1125,6 +1128,7 @@ it.each(['agent', 'text', 'structured', 'concurrent', 'concurrent429'])(
                 model: offer.id,
             } as NormalizedModel,
             runName: 'gateway-recovery',
+            timeoutMs: concurrent ? 500000 : 60000,
             signal: clock.timeoutSignal(concurrent ? 500000 : 90000),
         };
         const result = clock.run(() =>
@@ -1204,20 +1208,128 @@ it.each([false, true])(
     },
 );
 
-it('includes directory retry waits in the explicit gateway timeout', async () => {
-    const fetch = jest.fn(async () => new Response('down', { status: 503 }));
-    global.fetch = fetch;
-    const result = LLM.run({
-        byokConfig: { provider: 'kodus', model: offer.id } as NormalizedModel,
-        user: 'ping',
-        runName: 'gateway-deadline',
-        timeoutMs: 5000,
-    }).catch((error) => error);
-    await jest.advanceTimersByTimeAsync(5001);
-    expect(
-        await Promise.race([result, Promise.resolve('pending')]),
-    ).toMatchObject({ name: 'TimeoutError' });
-    expect(fetch).toHaveBeenCalled();
+describe('explicit gateway deadlines', () => {
+    beforeEach(() => {
+        // Failure counters are keyed by route identity, even after cooldown.
+        jest.replaceProperty(offer, 'routes', structuredClone(offer.routes));
+    });
+
+    it.each([
+        [2, 20000, 'OK'],
+        [3, 70000, 'TimeoutError'],
+    ] as const)(
+        'bounds a 60s call after %i one-minute provider windows',
+        async (waits, answerMs, expected) => {
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            jest.spyOn(Math, 'random').mockReturnValue(0.5);
+            mockProvider(200);
+            const provider = global.fetch;
+            let requests = 0;
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models')) return provider(url, init);
+                if (++requests <= waits)
+                    return new Response(null, {
+                        status: 429,
+                        headers: { 'retry-after': '60' },
+                    });
+                await new Promise((resolve) => setTimeout(resolve, answerMs));
+                return success();
+            };
+            const pending = LLM.run({
+                byokConfig: {
+                    provider: 'kodus',
+                    model: offer.id,
+                } as NormalizedModel,
+                user: 'ping',
+                runName: 'gateway-window',
+                timeoutMs: 60000,
+            }).catch((error) => error.name);
+            await jest.advanceTimersByTimeAsync(240001);
+            expect(
+                await Promise.race([pending, Promise.resolve('pending')]),
+            ).toBe(expected);
+            expect(requests).toBe(waits + 1);
+        },
+    );
+
+    it.each(['generation', 'window'])(
+        'shares the wall deadline during fallback %s',
+        async (phase) => {
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+            process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+            jest.spyOn(Math, 'random').mockReturnValue(0.5);
+            mockProvider(200);
+            const provider = global.fetch;
+            const hosts: string[] = [];
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models')) return provider(url, init);
+                hosts.push(new URL(String(url)).hostname);
+                if (String(url).includes('silkcompute') || phase === 'window')
+                    return new Response(null, {
+                        status: 429,
+                        headers: { 'retry-after': '60' },
+                    });
+                await new Promise<void>((resolve, reject) => {
+                    const timer = setTimeout(resolve, 60000);
+                    init?.signal?.addEventListener('abort', () => {
+                        clearTimeout(timer);
+                        reject(init.signal?.reason);
+                    });
+                });
+                return success();
+            };
+            const result = LLM.run({
+                byokConfig: {
+                    provider: 'kodus',
+                    model: offer.id,
+                    apiKey: '',
+                    fallback: {
+                        provider: 'kodus',
+                        model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        apiKey: '',
+                    },
+                },
+                user: 'ping',
+                runName: 'gateway-fallback-wall',
+                timeoutMs: 60000,
+            }).catch((error) => error.name);
+            await jest.advanceTimersByTimeAsync(239999);
+            expect(hosts.at(-1)).toBe('fireworks.invalid');
+            expect(
+                await Promise.race([result, Promise.resolve('pending')]),
+            ).toBe('pending');
+            await jest.advanceTimersByTimeAsync(1);
+            expect(
+                await Promise.race([result, Promise.resolve('pending')]),
+            ).toBe('TimeoutError');
+        },
+    );
+
+    it('honors caller cancellation during a paused directory retry', async () => {
+        const caller = new AbortController();
+        const fetch = jest.fn(
+            async () => new Response('down', { status: 503 }),
+        );
+        global.fetch = fetch;
+        const result = LLM.run({
+            byokConfig: {
+                provider: 'kodus',
+                model: offer.id,
+            } as NormalizedModel,
+            user: 'ping',
+            runName: 'gateway-deadline',
+            signal: caller.signal,
+            timeoutMs: 5000,
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(5001);
+        expect(await Promise.race([result, Promise.resolve('pending')])).toBe(
+            'pending',
+        );
+        caller.abort();
+        await expect(result).resolves.toMatchObject({ name: 'AbortError' });
+        expect(fetch).toHaveBeenCalled();
+    });
 });
 
 it('retries a shared directory outage before dispatching exactly once per agent', async () => {

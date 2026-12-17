@@ -12,6 +12,8 @@ import { createLogger } from '@libs/core/log/logger';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { LLM } from '@libs/llm/llm';
+import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
+import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
 import { timeoutSignal } from '@libs/llm/llm-call';
 import {
     DEFAULT_SEVERITY_FLAGS,
@@ -56,18 +58,23 @@ export async function classifySeverity(
         // call at SEVERITY_TIMEOUT_MS so a stuck secondary pass can't hold the
         // pipeline. No system prompt, no span — matching the prior bare call.
         // A missing/failed model degrades through the catch below (→ all medium).
-        const text = await LLM.run({
-            byokConfig,
-            user: buildSeverityPrompt(suggestions, flags, organizationId),
-            runName: 'severity-classifier',
-            // Bound the entire pass, including rate-limit waits and reissues.
-            signal: timeoutSignal(SEVERITY_TIMEOUT_MS),
-            timeoutMs: SEVERITY_TIMEOUT_MS,
-            // Stamp the org so this secondary pass's usage/cost lands in the
-            // org's token-usage view instead of being recorded org-less (the
-            // dashboard filters by org, so an unstamped span is dropped).
-            organizationId,
-        });
+        // Share active time across retries and fallback. Even a busy queue
+        // cannot extend the pass beyond one additional window budget.
+        const clock = new RateLimitPausedClock();
+        const signal = AbortSignal.any([
+            clock.timeoutSignal(SEVERITY_TIMEOUT_MS),
+            timeoutSignal(SEVERITY_TIMEOUT_MS + RATE_LIMIT_WINDOW_BUDGET_MS),
+        ]);
+        const text = await clock.run(() =>
+            LLM.run({
+                byokConfig,
+                user: buildSeverityPrompt(suggestions, flags, organizationId),
+                runName: 'severity-classifier',
+                signal,
+                timeoutMs: SEVERITY_TIMEOUT_MS,
+                organizationId,
+            }),
+        );
 
         const { classifications, parseOk } = parseSeverityResponse(text || '');
         if (!parseOk) {
