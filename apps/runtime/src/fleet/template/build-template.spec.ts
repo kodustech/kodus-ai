@@ -285,7 +285,9 @@ describe('the environment template step (agent37 profile, docs/runtime/host-prov
         const r = await buildEnvironmentTemplate(w.req, { ...w.deps, log: (m, f) => void logs.push([m, f]) });
         expect(r).toMatchObject({ ok: false, reason: 'setup_refused', cause: 'setup:token_unavailable: The repository download token could not be issued.' });
         expect(w.store.rows[0]).toMatchObject({ state: 'failed', failures: 1, failure: 'retries_stopped:1:setup_refused:setup:token_unavailable: The repository download token could not be issued.' });
-        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).toMatchObject({ consecutiveFailures: 1, reason: 'setup_refused', alarm: true, resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
+        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).toMatchObject({ consecutiveFailures: 1, reason: 'setup_refused', resume: 'new_cell_base_new_fingerprint_or_explicit_retry' });
+        // The environment's own stop is on its page, not a page to the team.
+        expect(logs.find(([m]) => m === 'template.retries_stopped')?.[1]).not.toHaveProperty('alarm');
         expect(await w.store.holds({ organizationId: 'org-kodus', environmentId: 'env-shop', poolId: 'agent37-other-pool', fingerprint: 'e'.repeat(64), cellBase: 'another-base' }, new Date())).toBe(true);
     });
 

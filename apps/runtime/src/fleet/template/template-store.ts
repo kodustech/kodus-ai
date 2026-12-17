@@ -64,6 +64,14 @@ const PLATFORM_BAKE_PATTERN = `(${IMAGE_BAKE_FAILURE}|bake_failed:(${BAKE_FAILUR
 const PLATFORM_BAKE = new RegExp(`^(${RETRIES_STOPPED_PREFIX}:[0-9]+:)?${PLATFORM_BAKE_PATTERN}`);
 /** Whether a stored failure is a failed image bake (Kodus's side), with or without the stop in front: never the environment's own. */
 export const isPlatformBakeFailure = (failure: string) => PLATFORM_BAKE.test(failure);
+/**
+ * A failed image bake that stopped the retries: the only stopped failure a build begins again from by itself (BACKS_OFF releases it
+ * after PLATFORM_BAKE_RETRY_HOURS). That build starts a fresh count, as an explicit retry does: otherwise a failure the stop does
+ * not count (a save, a passing provider error) would leave the row at the stop count with no `retries_stopped` in front, a hold
+ * no retry button and no admin retry can release.
+ */
+const STOPPED_PLATFORM_BAKE = new RegExp(`^${RETRIES_STOPPED_PREFIX}:[0-9]+:${PLATFORM_BAKE_PATTERN}`);
+export const isStoppedPlatformBake = (failure: string) => STOPPED_PLATFORM_BAKE.test(failure);
 /** A stored failure without the `retries_stopped:<n>:` its stop put in front: the build's own failure. */
 export const ownFailureOf = (failure: string) => failure.replace(new RegExp(`^${RETRIES_STOPPED_PREFIX}:\\d+:`), '');
 /** A failure that stops the retries at its first occurrence: nothing another try changes. */
@@ -229,7 +237,8 @@ export class PgTemplateStore implements TemplateStore {
             `INSERT INTO runtime.runtime_env_templates (org_id, environment_id, pool_id, fingerprint, snapshot_name, state, setup_host_id, cell_base, input_key, base_revision) VALUES ($1, $2, $3, $4, $5, 'building', $6, $7, $8, $9)
              ON CONFLICT (org_id, environment_id, pool_id, fingerprint) DO UPDATE SET state = 'building', failure = NULL, snapshot_gone_at = NULL, setup_key = NULL, setup_requested_at = NULL, setup_host_id = EXCLUDED.setup_host_id,
                  snapshot_name = EXCLUDED.snapshot_name, cell_base = EXCLUDED.cell_base, input_key = EXCLUDED.input_key, base_revision = EXCLUDED.base_revision,
-                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base OR (EXCLUDED.base_revision IS NOT NULL AND runtime_env_templates.base_revision IS DISTINCT FROM EXCLUDED.base_revision) THEN 0 ELSE runtime_env_templates.consecutive_failures END,
+                 consecutive_failures = CASE WHEN runtime_env_templates.cell_base IS DISTINCT FROM EXCLUDED.cell_base OR (EXCLUDED.base_revision IS NOT NULL AND runtime_env_templates.base_revision IS DISTINCT FROM EXCLUDED.base_revision)
+                     OR (runtime_env_templates.state = 'failed' AND coalesce(runtime_env_templates.failure, '') ~ '${STOPPED_PLATFORM_BAKE.source}') THEN 0 ELSE runtime_env_templates.consecutive_failures END,
                  retired_snapshot = CASE WHEN runtime_env_templates.state = 'ready' AND runtime_env_templates.snapshot_name <> EXCLUDED.snapshot_name THEN runtime_env_templates.snapshot_name ELSE runtime_env_templates.retired_snapshot END,
                  updated_at = now()
              WHERE runtime_env_templates.state IN ('failed', 'replaced')
