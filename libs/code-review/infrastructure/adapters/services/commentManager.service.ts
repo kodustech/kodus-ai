@@ -1282,6 +1282,11 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
         /** Agent named on lastReviewError, when the failure was attributed. */
         reviewErrorAgentName?: string | readonly string[],
     ): Promise<void> {
+        // The start comment could not be posted, so there is none to edit: the
+        // result goes in a comment of its own.
+        const postsNewComment = [commentId, noteId, threadId].every(
+            (id) => id == null,
+        );
         try {
             // When the review failed, we cannot honor a customer-configured
             // endReviewMessage template — those say "review completed", which
@@ -1367,9 +1372,7 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
                 },
                 body: commentBody,
             };
-            // The start comment could not be posted, so there is none to edit:
-            // the result goes in a comment of its own.
-            if ([commentId, noteId, threadId].every((id) => id == null)) {
+            if (postsNewComment) {
                 const posted =
                     await this.codeManagementService.createIssueComment(
                         commentRequest,
@@ -1388,13 +1391,13 @@ You must always respond in ${languageResultPrompt}.${findingsBlock}`;
             }
 
             this.logger.log({
-                message: `Updated overall comment for PR#${prNumber}`,
+                message: `${postsNewComment ? 'Created' : 'Updated'} overall comment for PR#${prNumber}`,
                 context: CommentManagerService.name,
                 metadata: { commentId, noteId, threadId },
             });
         } catch (error) {
             this.logger.error({
-                message: `Failed to update overall comment for PR#${prNumber}`,
+                message: `Failed to ${postsNewComment ? 'create' : 'update'} overall comment for PR#${prNumber}`,
                 context: CommentManagerService.name,
                 error: error.message,
                 metadata: {

@@ -68,7 +68,6 @@ import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { CommentManagerService } from './commentManager.service';
 import { LLMResponseProcessor } from '@libs/ai-engine/infrastructure/adapters/services/llmResponseProcessor.transform';
 
-
 // Lets one test load the dictionaries without the primaryAgentDidNotRun key.
 let mockStripPrimaryAgentSentence = false;
 jest.mock('@libs/common/utils/transforms/file', () => {
@@ -982,6 +981,12 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
             threadId,
             'Review done',
         );
+    const request = {
+        organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+        prNumber: 13,
+        repository: { id: 'repo-1', name: 'repo' },
+        body: 'Review done',
+    };
 
     beforeEach(() => {
         createIssueComment.mockReset();
@@ -993,19 +998,30 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
 
         await finish();
 
-        expect(createIssueComment).toHaveBeenCalledWith(
-            expect.objectContaining({ prNumber: 13, body: 'Review done' }),
-            undefined,
-        );
+        expect(createIssueComment).toHaveBeenCalledWith(request, undefined);
         expect(updateIssueComment).not.toHaveBeenCalled();
     });
 
-    it('fails when the host takes that one neither', async () => {
+    it('fails, and logs a failed create, when the host takes that one neither', async () => {
         createIssueComment.mockResolvedValue(null);
+        const error = jest
+            .spyOn((service as any).logger, 'error')
+            .mockImplementation(() => undefined);
 
-        await expect(finish()).rejects.toThrow(
-            'Could not post the review result for PR#13',
+        await expect(finish()).rejects.toEqual(
+            new Error('Could not post the review result for PR#13'),
         );
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to create overall comment for PR#13',
+        ]);
+
+        error.mockClear();
+        updateIssueComment.mockRejectedValue(new Error('gone'));
+        await expect(finish(7)).rejects.toEqual(new Error('gone'));
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to update overall comment for PR#13',
+        ]);
+        error.mockRestore();
     });
 
     it.each([
@@ -1014,7 +1030,12 @@ describe('CommentManagerService.updateOverallComment — no start comment', () =
     ])('edits the start comment when there is one', async (id, threadId) => {
         await finish(id, threadId);
 
-        expect(updateIssueComment).toHaveBeenCalledTimes(1);
+        expect(updateIssueComment.mock.calls).toEqual([
+            [
+                { ...request, commentId: id, noteId: undefined, threadId },
+                undefined,
+            ],
+        ]);
         expect(createIssueComment).not.toHaveBeenCalled();
     });
 });
@@ -1336,7 +1357,10 @@ describe('CommentManagerService — pure helpers', () => {
         it.each([
             ['git_host_blocked', 'Fixed outbound IP'],
             ['repository_access', "read the repository's contents"],
-            ['sandbox_unavailable', 'could not prepare a copy of the repository'],
+            [
+                'sandbox_unavailable',
+                'could not prepare a copy of the repository',
+            ],
             ['lookup_failed', 'Reading the repository failed'],
         ])('says in words what %s means', (reason, words) => {
             const out = svc().resolveSkippedRulesNotice(
@@ -1814,21 +1838,22 @@ describe('partial primary-agent failures name the reviewer that did not run', ()
     });
 
     it('names the security review in the configured review language', async () => {
-        const body = await summaryService().generatePullRequestFinishSummaryMarkdown(
-            org,
-            7,
-            [],
-            { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
-            [],
-            false,
-            securityOutOfCredits,
-            true,
-            undefined,
-            undefined,
-            undefined,
-            false,
-            'security',
-        );
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
+                [],
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                'security',
+            );
 
         expect(body).toContain(
             `A revisão de security não foi executada: ${securityOutOfCredits}`,
@@ -1862,21 +1887,22 @@ describe('partial primary-agent failures name the reviewer that did not run', ()
     });
 
     it('joins the reviewers in the review language', async () => {
-        const body = await summaryService().generatePullRequestFinishSummaryMarkdown(
-            org,
-            7,
-            [],
-            { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
-            [],
-            false,
-            securityOutOfCredits,
-            true,
-            undefined,
-            undefined,
-            undefined,
-            false,
-            ['security', 'performance'],
-        );
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
+                [],
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                ['security', 'performance'],
+            );
 
         expect(body).toContain(
             `As revisões de security e performance não foram executadas: ${securityOutOfCredits}`,
