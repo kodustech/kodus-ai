@@ -38,6 +38,19 @@ export const MACHINE_SIZES: Readonly<Record<MachineSizePreset, MachineSize>> = {
     xlarge: { memoryMb: 65_536, cpus: 8 },
 };
 
+/**
+ * The memory a claim can really use on each preset's VM: what the cell grants (its maxClaimMemoryMb, the VM's MemTotal less
+ * the cell's reserve for Docker, the cell, the egress and mirror containers), not the VM's nominal RAM. S, M and L are what
+ * live fleet cells announced (dev 2026-12-16); XL is estimated from them (no 8x64 host has run yet) and kept a little low.
+ * A claim on its own VM asks the whole grant (placement sizeOnOwnHost), so this is what builds and services get.
+ */
+export const MACHINE_SIZE_USABLE_MEMORY_MB: Readonly<Record<MachineSizePreset, number>> = {
+    small: 5_751,
+    medium: 13_803,
+    large: 29_729,
+    xlarge: 60_000,
+};
+
 export interface MachineSizePricingTier {
     /** Short display label shown in UI (S, M, L, XL). */
     label: 'S' | 'M' | 'L' | 'XL';

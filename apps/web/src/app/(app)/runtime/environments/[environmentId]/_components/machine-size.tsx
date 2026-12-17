@@ -12,6 +12,7 @@ import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
     formatMachinePrice,
     formatMachineSize,
+    formatMemoryGb,
     MACHINE_SIZE_OPTIONS,
     machineSizeChoiceLabel,
     machineSizeLabel,
@@ -254,6 +255,13 @@ export const MachineSizeSetting = ({
                                             o.value !== "default" &&
                                             " · Default"}
                                     </span>
+                                    {!selfHosted && o.usableMemoryMb && (
+                                        <span className="text-text-tertiary text-xs font-normal whitespace-nowrap">
+                                            About{" "}
+                                            {formatMemoryGb(o.usableMemoryMb)}{" "}
+                                            usable by builds and services
+                                        </span>
+                                    )}
                                     {reason && (
                                         <span
                                             id={`machine-size-${o.value}-reason`}
@@ -294,7 +302,8 @@ export const MachineSizeSetting = ({
             {!selfHosted && (
                 <p className="text-text-tertiary text-xs leading-relaxed">
                     Per VM-minute, billed by the second. Teams includes 1,000
-                    S-min/seat/mo (2,000 on Enterprise).
+                    S-min/seat/mo (2,000 on Enterprise). Usable memory is the
+                    VM's RAM less what the machine keeps for itself.
                 </p>
             )}
             {selfHosted && (

@@ -631,6 +631,17 @@ Written 2026-12-17, not proven live. The environment's machine size IS an agent3
 
 Rollout to prod (one 4x32 pool, environments saved as S or none): S and M environments run on L, said in the log, until kodus-infra adds the 4x8, 4x16 and 8x64 pools; then each moves to its own shape on its next setup, Run and template build, with no change here. The pool of each shape must hold a Run's two VMs (`maxHosts` >= 2) or that shape is not runnable.
 
+What a size really gets: a claim on its own VM asks the cell's whole grant (`sizeOnOwnHost`), and the cell grants the VM's `MemTotal` less its reserve (`apps/runtime-cell/cmd/cell/memory.go` `allocatableMemoryMB`, logged `memory.admission` with `reserveFrom`), not the nominal RAM. The Machine size card shows these numbers (`MACHINE_SIZE_USABLE_MEMORY_MB` in `libs/runtime/contracts/machine-size.ts`, mirrored in the web model and checked by its parity spec):
+
+| Size | VM | Usable memory (cell's `maxClaimMemoryMb`) | Source |
+|---|---|---|---|
+| S | 4x8 | 5,751 MB (about 5.6 GB) | live cell, dev 2026-12-16 |
+| M | 4x16 | 13,803 MB (about 13.5 GB) | live cell, dev 2026-12-16 |
+| L | 4x32 | 29,729 MB (about 29 GB) | live cell, dev 2026-12-16 |
+| XL | 8x64 | 60,000 MB (about 58.6 GB) | estimate (no 8x64 host has run); replace with the first live cell's figure |
+
+The reserve: `-memory-reserve-mb` (default -1, auto) leaves the host what it already uses when the cell starts plus 1024 MB (`memoryHeadroomMB`); the fleet base passes a fixed `-memory-reserve-mb 1024` (`scripts/runtime/dev-agent37/base-setup.sh`, since 2026-12-07). The gap of 2.4 to 3.0 GB under nominal RAM is the guest's own loss (kernel, firmware, page tables: `MemTotal` is already below the VM's RAM) plus that reserve. The figures fit the auto reserve (about 1.2 GB in use at start plus 1024) better than the fixed one, so some live hosts may run a base built before the flag (unverified: `memory.admission`'s `reserveFrom` on a host says which). Either way the 1024 MB is the only policy part: Docker, the cell, the egress and mirror containers live in it, it does not grow with the VM, and it stays until a host's measured peak says less is safe.
+
 ## Per-org, per-repo and per-environment settings (database)
 
 Stored in the product Postgres, written through the API (`apps/api/src/controllers/runtime/`). All take effect from the next Run, setup or claim round unless stated. "Deployment" means the env default in the control-plane tables.

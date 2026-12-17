@@ -2,7 +2,8 @@ import type { MachineSize, MachineSizePreset } from "../contracts";
 
 // The memory and CPUs every build and service of an environment gets (Agent37
 // VM shapes: S, M, L, XL). The values mirror libs/runtime/contracts/machine-size.ts
-// (MACHINE_SIZES and MACHINE_SIZE_PRICING), checked by machine-size.parity.spec.ts.
+// (MACHINE_SIZES, MACHINE_SIZE_USABLE_MEMORY_MB and MACHINE_SIZE_PRICING), checked by
+// machine-size.parity.spec.ts.
 
 /** A preset, or none chosen: the cell's default. */
 export type MachineSizeChoice = MachineSizePreset | "default";
@@ -12,6 +13,8 @@ export type MachineSizeOption = {
     label: string;
     /** Absent for the cell's default, which each cell sets. */
     size?: MachineSize;
+    /** What builds and services can really use on the VM, in MB: its RAM less what the host keeps for itself. */
+    usableMemoryMb?: number;
     /** Included disk size in GB on Agent37. */
     diskGb?: number;
     /** Customer price per VM-minute in USD (billed by the second). */
@@ -31,6 +34,7 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         value: "small",
         label: "S",
         size: { memoryMb: 8_192, cpus: 4 },
+        usableMemoryMb: 5_751,
         diskGb: 6,
         usdPerVmMinute: 0.001,
         multiplier: 1,
@@ -40,6 +44,7 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         value: "medium",
         label: "M",
         size: { memoryMb: 16_384, cpus: 4 },
+        usableMemoryMb: 13_803,
         diskGb: 12,
         usdPerVmMinute: 0.002,
         multiplier: 2,
@@ -49,6 +54,7 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         value: "large",
         label: "L",
         size: { memoryMb: 32_768, cpus: 4 },
+        usableMemoryMb: 29_729,
         diskGb: 24,
         usdPerVmMinute: 0.003,
         multiplier: 3,
@@ -58,12 +64,17 @@ export const MACHINE_SIZE_OPTIONS: readonly MachineSizeOption[] = [
         value: "xlarge",
         label: "XL",
         size: { memoryMb: 65_536, cpus: 8 },
+        usableMemoryMb: 60_000,
         diskGb: 48,
         usdPerVmMinute: 0.006,
         multiplier: 6,
         hint: "Maximum compute for Rust, C++, or massive multi-repo environments.",
     },
 ];
+
+/** "5.6 GB", "29 GB": memory in GB to one decimal, without a trailing ".0". */
+export const formatMemoryGb = (mb: number) =>
+    `${Number((mb / 1_024).toFixed(1))} GB`;
 
 /** "8 GB · 4 CPUs". */
 export const formatMachineSize = (s: MachineSize) =>

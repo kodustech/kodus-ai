@@ -371,6 +371,33 @@ describe("MachineSizeSetting", () => {
         ).not.toBeInTheDocument();
     });
 
+    // Behavior: the card showed only the VM's RAM; live cells grant less (the host keeps memory for Docker and the
+    // Runtime), so a build sized to "8 GB" was refused or killed. Each size says what builds and services really get.
+    it("says the memory builds and services can really use on each size", () => {
+        render(
+            <MachineSizeSetting
+                environmentId="env-1"
+                hasSetup={false}
+                canEdit
+            />,
+        );
+        expect(
+            screen.getByRole("radio", { name: /^S\b.*About 5\.6 GB usable/ }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("radio", { name: /^M\b.*About 13\.5 GB usable/ }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("radio", { name: /^L\b.*About 29 GB usable/ }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("radio", { name: /^XL\b.*About 58\.6 GB usable/ }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText(/Usable memory is the VM's RAM less/),
+        ).toBeInTheDocument();
+    });
+
     it("names the cell's own ceiling on a cell in the org's cloud", () => {
         render(
             <MachineSizeSetting
