@@ -533,9 +533,13 @@ describe('ConversationAgentProvider — a replier who cannot dismiss the finding
         });
 
         expect(save).not.toHaveBeenCalled();
-        expect(
-            JSON.stringify(modelRef.model.doGenerateCalls[1].prompt),
-        ).toContain("list of who can dismiss Kody's findings");
+        const [first] = modelRef.model.doGenerateCalls;
+        expect(JSON.stringify(first.tools ?? [])).not.toContain(
+            'KODUS_CREATE_MEMORY',
+        );
+        expect(JSON.stringify(first.prompt)).toContain(
+            "list of who can dismiss Kody's findings",
+        );
     });
 
     it('saves it for anyone when the repository lists nobody', async () => {

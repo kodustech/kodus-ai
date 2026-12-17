@@ -1,53 +1,39 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 
-import {
-    FINDING_DISMISSAL_REFUSAL,
-    refuseRelaxingTools,
-} from './finding-dismissal-gate';
+import { withoutRelaxingTools } from './finding-dismissal-gate';
 
-const stub = (execute: jest.Mock) =>
+const stub = () =>
     tool({
         description: 'stub',
         inputSchema: z.object({}),
-        execute,
+        execute: jest.fn(),
     });
 
-describe('refuseRelaxingTools', () => {
+describe('withoutRelaxingTools', () => {
     const metadata = {
         KODUS_CREATE_MEMORY: { readOnlyHint: false, relaxesReview: true },
+        KODUS_UPDATE_KODY_RULE: { readOnlyHint: false, relaxesReview: true },
         KODUS_CREATE_KODY_RULE: { readOnlyHint: false },
     };
 
-    it('refuses a tool that relaxes the review, without running it', async () => {
-        const execute = jest.fn().mockResolvedValue('saved');
-        const tools = refuseRelaxingTools(
-            { KODUS_CREATE_MEMORY: stub(execute) },
+    it('leaves out every tool that relaxes the review, so it can be neither offered nor called', () => {
+        const tools = withoutRelaxingTools(
+            {
+                KODUS_CREATE_MEMORY: stub(),
+                KODUS_UPDATE_KODY_RULE: stub(),
+                KODUS_CREATE_KODY_RULE: stub(),
+            },
             metadata,
         );
 
-        const result = await tools.KODUS_CREATE_MEMORY.execute!(
-            {},
-            {} as never,
-        );
-
-        expect(result).toBe(FINDING_DISMISSAL_REFUSAL);
-        expect(String(result)).toMatch(/not been performed/i);
-        expect(execute).not.toHaveBeenCalled();
+        expect(Object.keys(tools)).toEqual(['KODUS_CREATE_KODY_RULE']);
     });
 
-    it('lets every other tool through', async () => {
-        const execute = jest.fn().mockResolvedValue('created');
-        const tools = refuseRelaxingTools(
-            { KODUS_CREATE_KODY_RULE: stub(execute), grep: stub(execute) },
-            metadata,
-        );
+    it('keeps every other tool as it was', () => {
+        const grep = stub();
+        const tools = withoutRelaxingTools({ grep }, metadata);
 
-        await expect(
-            tools.KODUS_CREATE_KODY_RULE.execute!({}, {} as never),
-        ).resolves.toBe('created');
-        await expect(tools.grep.execute!({}, {} as never)).resolves.toBe(
-            'created',
-        );
+        expect(tools.grep).toBe(grep);
     });
 });

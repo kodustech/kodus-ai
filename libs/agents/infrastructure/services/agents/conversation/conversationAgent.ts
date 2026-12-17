@@ -53,7 +53,7 @@ import {
     createWriteAuthorization,
     requireDeclaredAction,
 } from './write-authorization';
-import { refuseRelaxingTools } from './finding-dismissal-gate';
+import { withoutRelaxingTools } from './finding-dismissal-gate';
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
 import { DecisionLoopPolicy } from './decision-loop.policy';
@@ -246,21 +246,20 @@ export class ConversationAgentProvider {
             isWriteTool,
             writeAuthorization,
         );
-        // Outermost, so a refused call reaches neither gate nor audit.
         const tools: Record<string, Tool> = prepareContext?.findingDismissal
-            ? refuseRelaxingTools(declared, mcp.metadata)
+            ? withoutRelaxingTools(declared, mcp.metadata)
             : declared;
         if (prepareContext?.findingDismissal) {
             this.logger.log({
                 message:
-                    "Conversation replier cannot dismiss Kody's findings: tools that relax the review refuse",
+                    "Conversation replier cannot dismiss Kody's findings: tools that relax the review left out",
                 context: ConversationAgentProvider.name,
                 metadata: {
                     organizationAndTeamData,
                     threadId: thread.id?.toString(),
                     repositoryId: prepareContext?.repository?.id?.toString(),
                     standing: prepareContext.findingDismissal.standing,
-                    refusedTools: Object.entries(mcp.metadata)
+                    withheldTools: Object.entries(mcp.metadata)
                         .filter(([, meta]) => meta.relaxesReview)
                         .map(([name]) => name),
                 },
