@@ -55,6 +55,11 @@ import {
 /** GitLab's project and group access token users (`project_<id>_bot_<hex>`), the bot accounts a webhook names. */
 const GITLAB_BOT_USERNAME = /^(?:project|group)_\d+_bot(?:_[0-9a-f]+)?$/i;
 import { gitlabDefaultBranchPushOf } from './default-branch-push';
+import {
+    APPROVAL_RECHECK_TOKEN,
+    type ApprovalRecheckTrigger,
+    type IApprovalRecheck,
+} from '@libs/code-review/domain/approval/approval-recheck.contract';
 export { gitlabDefaultBranchPushOf } from './default-branch-push';
 
 /**
@@ -157,6 +162,50 @@ export const shouldTriggerGitlabCodeReview = (
     return false;
 };
 
+/** Keys GitLab adds to `changes` that say nothing about what changed. */
+const GITLAB_BOOKKEEPING_CHANGES = new Set([
+    'updated_at',
+    'updated_by_id',
+    'last_edited_at',
+    'last_edited_by_id',
+]);
+
+type GitlabApprovalRecheckPayload = GitlabCodeReviewTriggerPayload & {
+    readonly object_attributes?: {
+        readonly blocking_discussions_resolved?: boolean | null;
+    } | null;
+};
+
+/**
+ * What an MR `update` that starts no review means to its approval: GitLab
+ * sends one with no changes once every thread is resolved, and one with
+ * `changes.labels` when the labels change.
+ */
+export const gitlabApprovalRecheckTriggerOf = (
+    payload: GitlabApprovalRecheckPayload,
+): ApprovalRecheckTrigger | null => {
+    const attributes = payload?.object_attributes ?? {};
+    if (attributes.action !== 'update' || attributes.state !== 'opened') {
+        return null;
+    }
+    if (shouldTriggerGitlabCodeReview(payload)) {
+        return null;
+    }
+    const changed = Object.keys(payload?.changes ?? {}).filter(
+        (key) => !GITLAB_BOOKKEEPING_CHANGES.has(key),
+    );
+    if (changed.includes('labels')) {
+        return { kind: 'labels_changed' };
+    }
+    if (
+        changed.length === 0 &&
+        attributes.blocking_discussions_resolved === true
+    ) {
+        return { kind: 'threads_resolved' };
+    }
+    return null;
+};
+
 /**
  * Handler for GitLab webhook events.
  * Processes both merge request and comment events.
@@ -182,6 +231,11 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
         @Optional()
         @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
         private readonly runtimeGate?: RuntimePullRequestGate,
+        // Provided where the webhook jobs run (the code-review worker);
+        // elsewhere the approval cron picks these updates up.
+        @Optional()
+        @Inject(APPROVAL_RECHECK_TOKEN)
+        private readonly approvalRecheck?: IApprovalRecheck,
     ) {}
 
     /**
@@ -286,6 +340,19 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 params,
                 context.organizationAndTeamData,
             );
+
+            const recheckTrigger = gitlabApprovalRecheckTriggerOf(payload);
+            if (recheckTrigger && this.approvalRecheck) {
+                await this.approvalRecheck.recheck({
+                    platformType: PlatformType.GITLAB,
+                    organizationAndTeamData: context.organizationAndTeamData,
+                    teamAutomationId: context.teamAutomationId,
+                    repository: { id: repository.id, name: repository.name },
+                    prNumber: mrNumber,
+                    trigger: recheckTrigger,
+                    correlationId: params.correlationId,
+                });
+            }
 
             // Check if we should trigger code review based on the MR action
             if (this.shouldTriggerCodeReviewForGitLab(payload)) {
