@@ -34,6 +34,17 @@ Under **Code review → Approval**, turn on **Add a GitHub label** to mark these
 
 If someone removes the label from a pull request, Kody respects that choice for the current review. The review still shows that human approval is required. A new clean review can apply the label again.
 
+## Who can dismiss Kody's findings
+
+By default anyone can resolve a finding's thread, or reply until Kody stops raising it. Under **Code review → Approval**, list the people or teams whose word settles a finding. Pick people from your Git provider's members; teams (GitHub, GitLab and Azure Repos only) are the provider's team slugs. The list is set for the workspace or a repository, never a directory.
+
+With a list:
+
+- A thread resolved by someone not listed keeps automatic approval on hold, and Kody keeps its change request. On Azure Repos, which does not record who resolved a thread, a resolved thread counts once someone listed replied in it.
+- A reply from someone not listed does not stop Kody raising the same finding on the next review. Kody may still agree with them in the thread, but it does not drop the finding, and it names who can.
+- Kody does not save a memory or change a Kody Rule for someone not listed in that thread.
+- A code change that addresses a finding still closes it, whoever made it.
+
 ## Approval policies
 
 Each policy has a name, a switch and optional conditions. All conditions within a policy must match. Any enabled policy can authorize approval; the first match in the saved order is recorded on the PR.
@@ -104,6 +115,11 @@ Turn on **Prefer kodus-config.yml settings** in **Code review → General** (rep
 pullRequestApprovalActive: true
 approvalSensitivePaths:
   - 'src/payments/**'
+findingDismissal:
+  users:
+    - '12345678' # a provider user id, as the members list gives it
+  teams:
+    - 'acme/reviewers'
 approvalPolicies:
   - id: docs
     name: Documentation
@@ -126,6 +142,6 @@ approvalPolicies:
     instruction: 'Only dependency updates that keep the same major version.'
 ```
 
-`approvalSensitivePaths` is the **Human approval** list. `authors` takes usernames and bots, `authorTeams` takes provider teams, and `labels` takes PR labels. Keep policy IDs stable and names distinct. You can have up to 50 policies, and an eligibility instruction is up to 4,000 characters. An explicit empty list disables all policies. Existing unrestricted approval resolves to one enabled **Existing approval policy**, preserving the master switch.
+`findingDismissal` is the list of who can dismiss Kody's findings; an invalid list holds automatic approval until it is fixed. `approvalSensitivePaths` is the **Human approval** list. `authors` takes usernames and bots, `authorTeams` takes provider teams, and `labels` takes PR labels. Keep policy IDs stable and names distinct. You can have up to 50 policies, and an eligibility instruction is up to 4,000 characters. An explicit empty list disables all policies. Existing unrestricted approval resolves to one enabled **Existing approval policy**, preserving the master switch.
 
 Legacy `approvalLabels` and `approvalAuthors` still scope that migrated policy. If a higher-priority file uses legacy filters with a new policy list that has no migrated policy, update the file to `approvalPolicies`; Kody rejects the ambiguous configuration rather than ignoring a restriction.
