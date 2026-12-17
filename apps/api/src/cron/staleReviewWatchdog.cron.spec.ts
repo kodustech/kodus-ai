@@ -361,12 +361,38 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 STALE_MESSAGE,
                 'Kody Review Finished',
             );
-            expect(checksAdapter.isCheckRunOpen).not.toHaveBeenCalled();
+            // Asked last, right before the post would go out.
+            expect(
+                checksAdapter.isCheckRunOpen.mock.invocationCallOrder[0],
+            ).toBeLessThan(
+                automationExecutionService.isCheckRunSuperseded.mock
+                    .invocationCallOrder[0],
+            );
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
             // Kept for the sweep, which concludes it once no newer run owns it.
             expect(
                 automationExecutionService.mergeCheckRun,
             ).toHaveBeenCalledWith('stale-uuid-1', interrupted);
+        });
+
+        it('records a check a newer run already closed as closed on the platform', async () => {
+            automationExecutionService.findStaleInProgress.mockResolvedValue([
+                staleExecutionWithCheck,
+            ]);
+            automationExecutionService.isCheckRunSuperseded.mockResolvedValue(
+                true,
+            );
+            checksAdapter.isCheckRunOpen.mockResolvedValue(false);
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).toHaveBeenCalledWith('stale-uuid-1', {
+                concludedAt: NOW.toISOString(),
+                concludedBy: 'platform',
+            });
         });
 
         it('posts nothing when it cannot tell whether a newer run took the check over', async () => {
@@ -674,6 +700,86 @@ describe('StaleReviewWatchdogCronProvider', () => {
             expect(
                 automationExecutionService.mergeCheckRun,
             ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 5 });
+        });
+
+        it('asks who owns the check after reading the platform, right before posting', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished(),
+            ]);
+
+            await provider.handleCron();
+
+            expect(
+                automationExecutionService.isCheckRunSuperseded,
+            ).toHaveBeenCalledWith('finished-uuid-1');
+            const [read] =
+                checksAdapter.isCheckRunOpen.mock.invocationCallOrder;
+            const [owner] =
+                automationExecutionService.isCheckRunSuperseded.mock
+                    .invocationCallOrder;
+            const [post] =
+                checksAdapter.updateCheckRun.mock.invocationCallOrder;
+            expect(read).toBeLessThan(owner);
+            expect(owner).toBeLessThan(post);
+        });
+
+        // A review that starts on the same commit after the rows were picked
+        // takes the check over.
+        it('leaves a check a newer review took after selection to that review', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished(),
+            ]);
+            automationExecutionService.isCheckRunSuperseded.mockResolvedValue(
+                true,
+            );
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalled();
+            expect(logger.log).toHaveBeenCalledWith({
+                message: 'Left a review check to the newer review that owns it',
+                context: 'StaleReviewWatchdogCronProvider',
+                metadata: {
+                    executionUuid: 'finished-uuid-1',
+                    checkRunId: 654321,
+                    platformType: PlatformType.GITHUB,
+                    organizationId: 'org-1',
+                    pullRequestNumber: undefined,
+                    status: AutomationStatus.ERROR,
+                    conclusion: CheckConclusion.FAILURE,
+                    source: 'derived',
+                    attempt: 1,
+                },
+            });
+            expect(logger.log).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Concluded 0 of 1 review checks left open',
+                    metadata: expect.objectContaining({
+                        found: 1,
+                        concluded: 0,
+                        superseded: 1,
+                    }),
+                }),
+            );
+        });
+
+        it('posts nothing, and counts no attempt, when it cannot tell who owns the check', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({ checkRun: { sweepAttempts: 4 } }),
+            ]);
+            automationExecutionService.isCheckRunSuperseded.mockRejectedValue(
+                new Error('db error'),
+            );
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalled();
         });
 
         it('posts nothing through an adapter that cannot read a check', async () => {

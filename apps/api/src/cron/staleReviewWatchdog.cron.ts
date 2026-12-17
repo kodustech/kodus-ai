@@ -64,8 +64,10 @@ interface CheckOutcome {
 
 // What became of one attempt to conclude a stored check. `closed`: the
 // platform already shows a conclusion, whatever posted it, so nothing is
-// posted over it. `unknown`: the platform could not say.
-type PostResult = 'posted' | 'refused' | 'closed' | 'unknown' | 'no_check';
+// posted over it. `unknown`: the platform could not say. `superseded`: a
+// newer run owns the check, or it cannot be told whether one does.
+type PostResult =
+    'posted' | 'refused' | 'closed' | 'unknown' | 'superseded' | 'no_check';
 
 const INTERRUPTED_OUTCOME: CheckOutcome = {
     conclusion: CheckConclusion.FAILURE,
@@ -282,13 +284,10 @@ export class StaleReviewWatchdogCronProvider {
         const outcome = this.recordedOutcome(checkRun) ?? INTERRUPTED_OUTCOME;
 
         // The "already running" gate lets a new review start before the
-        // reaper acts, and on the same commit it reuses this check. Left to
-        // the sweep below, which concludes it once no newer run owns it.
-        const superseded = await this.isCheckRunSuperseded(execution);
-        const result: PostResult | 'superseded' =
-            superseded === false
-                ? await this.postConclusion(execution, outcome)
-                : 'superseded';
+        // reaper acts, and on the same commit it reuses this check. A
+        // superseded check is left to the sweep below, which concludes it
+        // once no newer run owns it.
+        const result = await this.postConclusion(execution, outcome);
 
         if (result === 'no_check') {
             return 'no_check';
@@ -321,7 +320,7 @@ export class StaleReviewWatchdogCronProvider {
         return result === 'closed' ? 'closed_on_platform' : result;
     }
 
-    // Null when it cannot be told, which the reaper treats as superseded:
+    // Null when it cannot be told, which every post treats as superseded:
     // posting over a live review is worse than leaving it to the sweep.
     private async isCheckRunSuperseded(
         execution: AutomationExecutionEntity,
@@ -362,7 +361,13 @@ export class StaleReviewWatchdogCronProvider {
             return;
         }
 
-        const tally = { concluded: 0, alreadyClosed: 0, failed: 0, gaveUp: 0 };
+        const tally = {
+            concluded: 0,
+            alreadyClosed: 0,
+            superseded: 0,
+            failed: 0,
+            gaveUp: 0,
+        };
 
         for (const execution of executions) {
             tally[await this.concludeUnfinishedCheck(execution)]++;
@@ -382,7 +387,9 @@ export class StaleReviewWatchdogCronProvider {
 
     private async concludeUnfinishedCheck(
         execution: AutomationExecutionEntity,
-    ): Promise<'concluded' | 'alreadyClosed' | 'failed' | 'gaveUp'> {
+    ): Promise<
+        'concluded' | 'alreadyClosed' | 'superseded' | 'failed' | 'gaveUp'
+    > {
         const dataExecution = execution.dataExecution || {};
         const checkRun: CheckRunRecord = dataExecution.checkRun;
         const recordedOutcome = this.recordedOutcome(checkRun);
@@ -433,6 +440,19 @@ export class StaleReviewWatchdogCronProvider {
                     metadata,
                 });
                 return 'alreadyClosed';
+            }
+
+            // A review that started on the commit after this row was picked.
+            // Not an attempt: the next pick skips the row while that review
+            // owns the check.
+            if (result === 'superseded') {
+                this.logger.log({
+                    message:
+                        'Left a review check to the newer review that owns it',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    metadata,
+                });
+                return 'superseded';
             }
 
             await this.automationExecutionService.mergeCheckRun(
@@ -503,7 +523,11 @@ export class StaleReviewWatchdogCronProvider {
         };
     }
 
-    /** Posts the conclusion on the stored check, only while it is open. */
+    /**
+     * Posts the conclusion on the stored check, only while it is open and
+     * no newer run owns it. Ownership is read last, right before the post:
+     * a review can start on the commit at any point of a pass.
+     */
     private async postConclusion(
         execution: AutomationExecutionEntity,
         outcome: CheckOutcome,
@@ -539,6 +563,10 @@ export class StaleReviewWatchdogCronProvider {
             }
             if (!open) {
                 return 'closed';
+            }
+
+            if ((await this.isCheckRunSuperseded(execution)) !== false) {
+                return 'superseded';
             }
 
             const posted = await adapter.updateCheckRun({
