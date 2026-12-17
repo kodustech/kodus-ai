@@ -227,11 +227,15 @@ describe('skills and commands', () => {
 
     it('checks instruction files for credentials too, and ignores prose about tokens', () => {
         expect(
-            at(
-                'CLAUDE.md',
-                'Never commit a token. Example: AKIA' + 'X'.repeat(16),
-            ),
+            at('CLAUDE.md', 'Use the key AKIA2E0A8F3B244C9986 here.'),
         ).toEqual([['agent-file-secret', 'high', 1, ['AWS access key']]]);
+        // Documentation placeholders are not credentials.
+        expect(
+            at(
+                'AGENTS.md',
+                'Example: AKIAIOSFODNN7EXAMPLE or ghp_' + 'x'.repeat(36),
+            ),
+        ).toEqual([]);
         expect(
             at('AGENTS.md', 'Set GITHUB_TOKEN=your-token-here first.'),
         ).toEqual([]);

@@ -372,4 +372,26 @@ describe('repository checks', () => {
         } as any);
         expect(await useCase.checks('org', ['123'], null)).toEqual([]);
     });
+
+    it('skips a newer scan that did not read the infrastructure', async () => {
+        const { scans, useCase } = setup();
+        const older = '507f1f77bcf86cd799439015';
+        scans.findRecent.mockResolvedValue([
+            {
+                ...scan('507f1f77bcf86cd799439016', 'completed'),
+                analyses: ['supply'],
+            },
+            {
+                ...scan(older, 'completed'),
+                analyses: ['supply', 'infrastructure'],
+            },
+        ] as any);
+        scans.findById.mockResolvedValue({
+            ...scan(older, 'completed'),
+            applicationReport: report,
+        } as any);
+        const [only] = await useCase.checks('org', undefined, null);
+        expect(scans.findById).toHaveBeenCalledWith(older);
+        expect(only.issues).toHaveLength(2);
+    });
 });

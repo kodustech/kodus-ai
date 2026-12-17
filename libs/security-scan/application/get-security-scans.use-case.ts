@@ -184,6 +184,10 @@ export class GetSecurityScansUseCase {
                 scan.status !== SecurityScanStatus.STOPPED_BY_BUDGET
             )
                 continue;
+            // These checks come from the infrastructure read: a newer scan
+            // without it says nothing about them, an older one with it does.
+            if (scan.analyses && !scan.analyses.includes('infrastructure'))
+                continue;
             const { id, name, fullName, platform, host } = scan.repository;
             if (
                 wanted &&

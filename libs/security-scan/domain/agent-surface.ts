@@ -313,7 +313,16 @@ const CREDENTIALS: [string, RegExp][] = [
 
 function credentialRisks(path: string, body: string): AgentRisk[] {
     for (const [kind, re] of CREDENTIALS) {
-        const line = lineOf(body, re);
+        const match = new RegExp(re.source, 'g');
+        let m: RegExpExecArray | null;
+        let line: number | undefined;
+        // Documentation placeholders (AKIAIOSFODNN7EXAMPLE, ghp_xxxx...) are
+        // not credentials.
+        while ((m = match.exec(body)))
+            if (!/EXAMPLE|xxxx|(.)\1{7,}/i.test(m[0])) {
+                line = body.slice(0, m.index).split('\n').length;
+                break;
+            }
         // The kind only: the value is the secret.
         if (line)
             return [
