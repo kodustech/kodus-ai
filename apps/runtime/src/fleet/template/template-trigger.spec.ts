@@ -10,7 +10,7 @@ import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 
 import { bakeFingerprintOf } from './bake-probe';
-import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
+import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, shapedPools, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
 const FP = 'c'.repeat(64);
 const pool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16' } } });
@@ -883,14 +883,26 @@ describe('a setup that finished, with pools of several shapes', () => {
         expect(await builtOn(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }))).toEqual(['a37-s']);
     });
 
-    // A record written before sizes existed is the default preset (S), where a pool serves it: one template, not one per shape.
-    it('a setup that names no size builds only on the S pool when one exists, and on every pool when none does', async () => {
+    // A record written before sizes existed is the default preset (S): one template, not one per shape.
+    it('a setup that names no size builds only on the S pool, and on the smallest larger one when no S pool exists', async () => {
         expect(await builtOn(record())).toEqual(['a37-s']);
         pools.splice(0, 1);
         try {
-            expect((await builtOn(record())).sort()).toEqual(['a37-l', 'a37-m', 'a37-xl']);
+            expect(await builtOn(record())).toEqual(['a37-m']);
         } finally {
             pools.unshift(shaped('a37-s', '4x8'));
         }
+    });
+
+    // Behavior (rollout): prod has only a 4x32 pool while its environments are S; placement runs them on L, so the template
+    // must be built there too, or every Run boots cold.
+    it("builds on the shape placement runs the environment on: the smallest larger one when its own has no pool", async () => {
+        const onlyL = pools.filter((p) => p.poolId === 'a37-l');
+        expect(shapedPools(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }), onlyL).map((p) => p.poolId)).toEqual(['a37-l']);
+        // Never a smaller shape: an XL environment builds nowhere when only L exists.
+        expect(shapedPools(record({ machineSize: { memoryMb: 65_536, cpus: 8 } }), onlyL)).toEqual([]);
+        // An account that cannot hold a Run's two VMs of a shape runs nothing there: the next larger shape takes it.
+        const sizedPools = pools.map((p) => ({ ...p, maxHosts: p.poolId === 'a37-m' ? 1 : 4 }));
+        expect(shapedPools(record({ machineSize: { memoryMb: 16_384, cpus: 4 } }), sizedPools).map((p) => p.poolId)).toEqual(['a37-l']);
     });
 });

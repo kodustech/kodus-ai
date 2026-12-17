@@ -6,12 +6,14 @@
 // so an org with its own cells is not exempt from the plan here.
 //
 // The installation bounds it too: the environment's size IS a VM shape, so a
-// preset is offered only when a perRun pool the org may use serves that shape
-// (a pool of class 4x32 serves L). One no pool serves is refused when it is
-// saved and disabled on the screen (`unserved`), so it never asks for a VM
-// nothing can make. The claim gets the whole VM, whatever its cell grants.
+// preset is offered only when the shape rule placement uses runs it
+// (contracts/machine-size.ts shapeFor over runnableShapesOf): a perRun pool
+// of its shape, or of a larger one (an upsize, said on the screen as "runs on
+// L"), whose account holds a Run's two VMs. One nothing runs is refused when
+// it is saved and disabled on the screen (`unserved`), so it never asks for a
+// VM nothing can make. The claim gets the whole VM, whatever its cell grants.
 
-import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, presetOfSize, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, presetOfSize, runnableShapesOf, shapeFor, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 export interface RuntimeMachineSizePlan {
     /** The largest preset an admin may choose (API_RUNTIME_MACHINE_SIZE_MAX). */
@@ -25,17 +27,16 @@ export interface MachineShapePool {
     maxHosts?: number | null;
 }
 
-/** A Run needs two VMs of its shape awake at once (base and PR, never one machine). */
-export const RUN_VMS = 2;
+export { RUN_VMS } from '@libs/runtime/contracts/machine-size';
 
 /**
- * The presets the installation serves the org: the shapes of the perRun pools it may use whose account holds a Run's two VMs
- * at once (or whose limit is unknown). null: nothing known (no perRun pool, or one of unknown shape), so only the plan bounds
- * the size, as before pools had shapes.
+ * The shapes the installation runs for the org (`runnableShapesOf`, the set placement reads): those of the perRun pools it may
+ * use whose account holds a Run's two VMs at once (or whose limit is unknown). null: nothing known (no perRun pool, or one of
+ * unknown shape), so only the plan bounds the size, as before pools had shapes.
  */
 export function servedPresetsOf(pools: readonly MachineShapePool[]): Set<MachineSizePreset> | null {
     if (!pools.length || pools.some((p) => p.serves === undefined)) return null;
-    return new Set(pools.filter((p) => p.maxHosts === undefined || p.maxHosts === null || p.maxHosts >= RUN_VMS).map((p) => p.serves!));
+    return runnableShapesOf(pools);
 }
 
 export { DEFAULT_MACHINE_SIZE_PRESET };
@@ -43,21 +44,25 @@ export { DEFAULT_MACHINE_SIZE_PRESET };
 // The presets are listed smallest first, so their position is their order.
 const rank = (preset: MachineSizePreset) => MACHINE_SIZE_PRESETS.indexOf(preset);
 
-/** A size is served when the preset whose VM holds it is (`presetOfSize`). Unknown (null): served. */
-export function sizeServed(size: MachineSize, served: Set<MachineSizePreset> | null | undefined): boolean {
-    if (!served) return true;
-    const preset = presetOfSize(size);
-    return !!preset && served.has(preset);
+/** The shape a preset runs on (`shapeFor`): its own, or the smallest larger one served; null: nothing as large. Unknown (null served): its own. */
+export function runsOnOf(preset: MachineSizePreset, served: Set<MachineSizePreset> | null | undefined): MachineSizePreset | null {
+    return served ? shapeFor(preset, served) : preset;
 }
 
-/** The sentence an unserved preset is refused with. */
-export const unservedMessage = (preset: MachineSizePreset) => `${MACHINE_SIZE_PRICING[preset].label} is not available on this installation.`;
+/** A size is served when the shape rule runs the preset whose VM holds it (`presetOfSize`), on its own shape or a larger one. Unknown (null): served. */
+export function sizeServed(size: MachineSize, served: Set<MachineSizePreset> | null | undefined): boolean {
+    if (!served) return true;
+    return shapeFor(presetOfSize(size), served) !== null;
+}
+
+/** The sentence an unserved preset is refused with. The screen adds what the customer can do (contact Kodus, or raise the account's limit). */
+export const unservedMessage = (preset: MachineSizePreset) => `${MACHINE_SIZE_PRICING[preset].label} is not available here: no machine of that size or larger can run a Run.`;
 
 /** Why a preset cannot be chosen: above the plan's ceiling, or no pool of the installation serves its VM shape; null when it can. */
 export function machineSizeUnavailable(plan: RuntimeMachineSizePlan, preset: MachineSizePreset, served: Set<MachineSizePreset> | null | undefined): { reason: 'plan' | 'unserved'; message: string } | null {
     const label = MACHINE_SIZE_PRICING[preset].label;
     if (rank(preset) > rank(plan.maxPreset)) return { reason: 'plan', message: `${label} is above this plan's largest size (${MACHINE_SIZE_PRICING[plan.maxPreset].label}).` };
-    if (served && !served.has(preset)) return { reason: 'unserved', message: unservedMessage(preset) };
+    if (runsOnOf(preset, served) === null) return { reason: 'unserved', message: unservedMessage(preset) };
     return null;
 }
 
@@ -74,12 +79,12 @@ export function effectiveMachineSize(plan: RuntimeMachineSizePlan, setting: Mach
 
 /**
  * The size an environment with none chosen boots at: S on the Kodus fleet, so it never gets the cell's smaller default for the
- * same price. None (the host's own default) for an org that runs its own cells, whose screen offers "Host default"; when no
- * pool serves S; and when nothing is known of the pools.
+ * same price (on a larger VM while no S pool exists: the shape rule's upsize). None (the host's own default) for an org that
+ * runs its own cells, whose screen offers "Host default"; when nothing runs S or larger; and when nothing is known of the pools.
  */
 export function defaultMachineSize(input: { ownCells: boolean; served: Set<MachineSizePreset> | null | undefined }): MachineSizePreset | null {
     if (input.ownCells || !input.served) return null;
-    return input.served.has(DEFAULT_MACHINE_SIZE_PRESET) ? DEFAULT_MACHINE_SIZE_PRESET : null;
+    return runsOnOf(DEFAULT_MACHINE_SIZE_PRESET, input.served) ? DEFAULT_MACHINE_SIZE_PRESET : null;
 }
 
 export class MachineSizeAbovePlanError extends Error {}

@@ -7,7 +7,7 @@ import type { FleetMetrics } from '../fleet-metrics';
 import { bakeFingerprintOf } from './bake-probe';
 import type { SetupCandidatesReader } from './setup-candidates-store';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
-import type { TemplateBuildTrigger } from './template-trigger';
+import { shapedPools, type ImagePool, type TemplateBuildTrigger } from './template-trigger';
 import { staleReason, type TemplateFreshnessPolicy } from './template-freshness';
 import { staleBuild } from './template-watchdog';
 
@@ -35,7 +35,8 @@ export interface TemplateRebuildDeps {
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
     liveSetupHosts?(): Promise<Set<string> | null>;
     /** The image provider's perRun pools of the fleet, with the orgs each admits. */
-    imagePools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /** With each pool's account ceiling (`maxHosts`), so the shape rule reads what placement reads. */
+    imagePools(): Promise<ImagePool[]>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
     /** The image provider's saved templates. Absent: stranded snapshots are left where they are. */
     images?: Pick<HostImagePort, 'remove' | 'get'>;
@@ -83,7 +84,9 @@ export class TemplateRebuildPass {
         let triggered = 0;
         for (const rec of candidates) {
             if (!eligible(rec)) continue;
-            const why = await this.needsBuild(rec, pools.filter((p) => admitted(p, rec.organizationId)), now);
+            // Only the pools of the environment's shape: a pool of another shape never holds its template, and read as `new`
+            // every pass it hid the freshness of the template the Runs boot from.
+            const why = await this.needsBuild(rec, shapedPools(rec, pools.filter((p) => admitted(p, rec.organizationId))), now);
             if (!why) {
                 // The template is kept although main moved: the main commit still gets its baseline suite run (e2e-suites.md section 2.1).
                 await this.d.trigger.onMainKept(rec);

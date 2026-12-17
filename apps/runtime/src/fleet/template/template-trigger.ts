@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 
 import { cellBaseOf, IMAGE_PROVIDERS, presetOfPoolClass, type HostPool } from '@libs/runtime/fleet/pool';
-import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor } from '@libs/runtime/contracts/machine-size';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
@@ -34,6 +34,27 @@ export interface SuiteBaselineRequester {
     request(req: { organizationId: string; environmentId: string; repositoryId: string; mainSha: string; fingerprint: string }): Promise<void>;
 }
 
+/** An image pool as the template steps read it: its spec, and the hosts its account holds awake at once (status `maxHosts`). */
+export interface ImagePool {
+    poolId: string;
+    pool: HostPool;
+    maxHosts?: number | null;
+}
+
+/**
+ * The image pools whose hosts are the shape the environment runs on (the size IS the VM): a template lives on one pool, so a
+ * pool of another shape would pay a setup host for a template no Run of the environment boots from. The shape is placement's
+ * (candidate-pools.ts shapeOfAsk): the setup's size, or the default preset S when it names none, on its own pool, else on the
+ * smallest larger shape a pool runs (an upsize during a rollout); a pool of unknown shape is kept, as before. No pool of a known
+ * shape: every pool, as before shapes.
+ */
+export function shapedPools<P extends ImagePool>(rec: Pick<EnvironmentSetupRecord, 'machineSize'>, pools: readonly P[]): P[] {
+    const shaped = pools.map((p) => ({ p, serves: presetOfPoolClass(p.pool.hostClass) }));
+    if (!shaped.some((x) => x.serves !== undefined)) return [...pools];
+    const runsOn = shapeFor(rec.machineSize ? presetOfSize(rec.machineSize) : DEFAULT_MACHINE_SIZE_PRESET, runnableShapesOf(shaped.map((x) => ({ serves: x.serves, maxHosts: x.p.maxHosts }))));
+    return shaped.filter((x) => x.serves === undefined || x.serves === runsOn).map((x) => x.p);
+}
+
 export interface TemplateTriggerDeps {
     // lastFailure: said on template.held, so a held build names why it failed. Optional: a store without it logs the hold alone.
     store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'> & Partial<Pick<TemplateStore, 'lastFailure'>>;
@@ -41,8 +62,11 @@ export interface TemplateTriggerDeps {
     environmentSetups: { get(environmentId: string): Promise<EnvironmentSetupRecord | null> };
     /** The pool a Run's demand is on. */
     poolOf(poolId: string): Promise<{ poolId: string; pool: HostPool } | null>;
-    /** The perRun pools of the installation's image provider (IMAGE_PROVIDERS) that may build templates for the org. */
-    imagePoolsOf(organizationId: string): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /**
+     * The perRun pools of the installation's image provider (IMAGE_PROVIDERS) that may build templates for the org, with the hosts
+     * each one's account holds awake at once (its status `maxHosts`; absent or null: unknown), which the shape rule reads.
+     */
+    imagePoolsOf(organizationId: string): Promise<ImagePool[]>;
     build(req: BuildTemplateRequest): Promise<BuildTemplateResult>;
     /** Absent: no baseline is asked for when a template turns ready. */
     baselines?: SuiteBaselineRequester;
@@ -168,21 +192,9 @@ export class TemplateBuildTrigger {
         for (const p of await this.shapedPoolsOf(rec)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
     }
 
-    /**
-     * The admitted image pools whose hosts are the environment's size (the size IS the VM): a template lives on one pool, so a
-     * pool of another shape would pay a setup host for a template no Run of the environment boots from. A setup that names no
-     * size is the default preset when a pool serves it, as placement reads it (candidate-pools.ts); with none, every pool, as
-     * before. A pool of unknown shape is kept, as before.
-     */
-    private async shapedPoolsOf(rec: EnvironmentSetupRecord): Promise<Array<{ poolId: string; pool: HostPool }>> {
-        const pools = await this.d.imagePoolsOf(rec.organizationId);
-        const servesDefault = pools.some((p) => presetOfPoolClass(p.pool.hostClass) === DEFAULT_MACHINE_SIZE_PRESET);
-        if (!rec.machineSize && !servesDefault) return pools;
-        const preset = rec.machineSize ? presetOfSize(rec.machineSize) : DEFAULT_MACHINE_SIZE_PRESET;
-        return pools.filter((p) => {
-            const serves = presetOfPoolClass(p.pool.hostClass);
-            return serves === undefined || serves === preset;
-        });
+    /** The admitted image pools of the shape the environment runs on (`shapedPools`). */
+    private async shapedPoolsOf(rec: EnvironmentSetupRecord): Promise<ImagePool[]> {
+        return shapedPools(rec, await this.d.imagePoolsOf(rec.organizationId));
     }
 
     /**

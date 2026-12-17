@@ -177,10 +177,43 @@ describe('the machine size is one VM of its shape', () => {
         expect(candidatePools([s, kodusStatic], sized(32_768, 4))).toBeNull();
         // A pool of unknown shape (fake) takes any size, as before.
         expect(candidatePools([s, shape('fake', undefined, { provider: 'fake' })], sized(32_768, 4))?.perRun).toEqual(['fake']);
-        // No size asked (a record from before sizes): the default preset S when a pool serves it, the shape its template is on.
+        // No size asked (a record from before sizes): the default preset S, the shape its template is on.
         expect(candidatePools([s, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-s']);
-        // With no S pool: any shape, by weight, as before.
-        expect(candidatePools([m, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-l', 'a37-m']);
+        // With no S pool: the smallest larger shape, as the template trigger reads it (never every shape by weight).
+        expect(candidatePools([m, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })).toMatchObject({ perRun: ['a37-m'], upsized: { from: 'small', to: 'medium' } });
+    });
+
+    // Behavior (rollout): prod had only a 4x32 pool while its environments were S, so every S and M Run was refused
+    // size_unavailable. Its own shape first; with none, the smallest larger one, said; refused only when nothing as large runs.
+    it('a size with no pool of its shape runs on the smallest larger shape, said as an upsize; never on a smaller one', () => {
+        expect(candidatePools([l], sized(8_192, 4))).toEqual({ pools: ['a37-l'], perRun: ['a37-l'], boundKey: 'run:kodus/r-1/pr', splitSides: true, upsized: { from: 'small', to: 'large' } });
+        expect(candidatePools([l, xl], sized(16_384, 4))).toMatchObject({ perRun: ['a37-l'], upsized: { from: 'medium', to: 'large' } });
+        // Its own shape, when a pool has it: no upsize.
+        expect(candidatePools([s, l], sized(8_192, 4))).not.toHaveProperty('upsized');
+        // A setup and a suite shard take the same shape as the Run, so the template is where the Runs boot.
+        expect(candidatePools([l], { organizationId: 'kodus', consumer: 'setup', setupKey: 'k-1', size: { memoryMb: 8_192, cpus: 4 } })?.perRun).toEqual(['a37-l']);
+        expect(candidatePools([l], { organizationId: 'kodus', consumer: 'suite', suiteRunId: 'sr', shard: 0, size: { memoryMb: 8_192, cpus: 4 } })?.perRun).toEqual(['a37-l']);
+        // Never down: XL with only L is refused.
+        expect(candidatePools([s, l], sized(65_536, 8))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+    });
+
+    // Behavior: the API offers a shape only when its account holds a Run's two VMs; placement reads the same rule, so it never
+    // takes a pool the screen said cannot run (dev 2026-12-17: a 40 GB account, L holds one VM, XL none).
+    it("a pool whose account cannot hold a Run's two VMs runs nothing: the next larger shape takes it, or it is refused", () => {
+        const l1 = shape('a37-l', 'large', { maxHosts: 1 });
+        const xl0 = shape('a37-xl', 'xlarge', { maxHosts: 0 });
+        expect(candidatePools([s, m, l1, xl0], sized(32_768, 4))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+        expect(candidatePools([shape('a37-m', 'medium', { maxHosts: 1 }), l], sized(16_384, 4))).toMatchObject({ perRun: ['a37-l'], upsized: { from: 'medium', to: 'large' } });
+        // A claim that names no size is refused too when nothing as large as S runs.
+        expect(candidatePools([shape('a37-s', 'small', { maxHosts: 1 })], { ...run, side: 'pr' })).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+    });
+
+    // Behavior: the shape is decided on the pools the org may use, so a breaker open on its own pool keeps the Run waiting
+    // for that pool's host instead of moving it to another shape (and away from its template).
+    it("a breaker open on the claim's own pool never moves it to a larger shape", () => {
+        expect(candidatePools([shape('a37-s', 'small', { scalable: false, recovering: true }), l], sized(8_192, 4))).toMatchObject({ perRun: ['a37-s'] });
+        // Not scalable for a reason that does not end by itself (base missing): no pool, as any unscalable pool, never L.
+        expect(candidatePools([shape('a37-s', 'small', { scalable: false }), l], sized(8_192, 4))).toBeNull();
     });
 
     // Behavior: two sides never share a VM; each side, and a base built cold, has a key of its own.

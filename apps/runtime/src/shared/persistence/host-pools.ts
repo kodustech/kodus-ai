@@ -37,7 +37,8 @@ export function poolViewOf(row: { pool_id: string; scope: string; provider: stri
         // The reasons that end by themselves (reconcile.ts statusOf): the pool is still where a Run waits for its host.
         ...(row.provider !== 'static' && row.status?.scalable === false && RECOVERING_REASONS.has(row.status?.reason) ? { recovering: true } : {}),
         ...(Number(row.status?.hostClass?.memoryMb) > 0 && Number(row.status?.hostClass?.cpus) > 0 ? { hostClass: { memoryMb: Number(row.status.hostClass.memoryMb), cpus: Number(row.status.hostClass.cpus) } } : {}),
-        ...(Number.isInteger(row.status?.maxHosts) && row.status.maxHosts > 0 ? { maxHosts: row.status.maxHosts } : {}),
+        // 0 is kept: an account that holds no host of the class runs no Run there (runnableShapesOf), as the API's offer reads it.
+        ...(Number.isInteger(row.status?.maxHosts) && row.status.maxHosts >= 0 ? { maxHosts: row.status.maxHosts } : {}),
         // The VM shape is the machine size the pool serves (a sized claim goes only to a pool of its preset).
         ...(row.lifecycle === 'perRun' && presetOfPoolClass(row.spec?.hostClass) ? { serves: presetOfPoolClass(row.spec?.hostClass) } : {}),
     };

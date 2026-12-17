@@ -14,6 +14,8 @@ import {
     DEFAULT_ORG_SHARED_CLAIM_CAP,
     type CellLocation,
     type InTransaction,
+    logUpsized,
+    type PlacementLog,
     recordPoolDemand,
 } from '../persistence/cell-directory';
 import type { HostPoolReader } from '../persistence/host-pools';
@@ -52,6 +54,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
             sharedClaimCap?: number;
             /** The pools placement chooses among (as PgCellDirectory); absent: no placement. */
             pools?: HostPoolReader;
+            /** Where a placement on a larger shape is said (as PgCellDirectory); absent: not said. */
+            log?: PlacementLog;
         },
     ) {}
 
@@ -85,7 +89,8 @@ export class PgPhysicalAdmissionDirectory implements PhysicalAdmissionDirectory 
         // The same placement as the legacy path (docs/runtime/host-providers.md §4.4): a Run's pair on its
         // first pool; on a perRun pool only the Run's (or the environment setup's) bound cell, with the demand that makes the fleet start it.
         const placement = await this.placementOf(req);
-        // No perRun pool of the claim's shape: refused as a size no host grants, never placed on another shape.
+        logUpsized(this.opts.log, placement, { organizationId: req.organizationId, kind: req.kind, key: req.key });
+        // No perRun pool of the claim's shape nor a larger one: refused as a size no host grants, never placed on a smaller shape.
         if (placement?.sizeUnserved) return { status: 'refused', reason: 'size_unavailable', retryable: false };
         // A side is reserved alone only on its own host, and a pair only on one: a request that no longer matches what
         // placement says now (the pool's host class changed) is asked again whole, never placed on the wrong host.

@@ -16,12 +16,13 @@ describe('poolViewOf', () => {
         expect(shaped('perRun', undefined)).toBeUndefined();
     });
 
-    // Behavior: the suite reads the account ceiling the fleet wrote; a null (no limit) or a junk value is no ceiling.
-    it('carries the account ceiling the fleet wrote, and none for null or junk', () => {
+    // Behavior: the suite and placement read the account ceiling the fleet wrote; a null (no limit) or a junk value is no ceiling.
+    it('carries the account ceiling the fleet wrote, 0 included, and none for null or junk', () => {
         const withMax = (maxHosts: unknown) => poolViewOf({ ...row('perRun', undefined), status: { scalable: true, maxHosts } }).maxHosts;
         expect(withMax(1)).toBe(1);
         expect(withMax(null)).toBeUndefined();
-        expect(withMax(0)).toBeUndefined();
+        // An account that holds no host of the class: kept, so placement and the API's offer run nothing there.
+        expect(withMax(0)).toBe(0);
         expect(withMax('2')).toBeUndefined();
     });
 

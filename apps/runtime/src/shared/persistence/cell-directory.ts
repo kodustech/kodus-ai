@@ -4,7 +4,7 @@ import { lockKey, lockStatement, withTransaction } from '@libs/runtime/run/adapt
 import type { Pool } from 'pg';
 
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
-import type { MachineSize } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type IsolationMinimum, isolationsSatisfying } from '@libs/runtime/contracts/isolation';
 import { candidatePools, templateSetupKey, type Placement } from '@libs/runtime/placement/candidate-pools';
 import { CELL_FEATURES, type CellFeature } from '@libs/runtime/protocol/messages';
@@ -377,8 +377,9 @@ export async function reserveCellFor(
         if (h?.own_cell) opts = { ...opts, prefer: h.own_cell };
     }
     const placement = templateKey ? undefined : opts.placement;
-    // No perRun pool of the claim's shape (the environment's size is one VM): refused, never placed on another shape.
-    if (placement?.sizeUnserved && opts.size) return { refused: 'size_unavailable', size: opts.size, largest: null };
+    // No perRun pool of the claim's shape nor a larger one (the environment's size is one VM): refused, never placed on a smaller shape.
+    // A claim that names no size is the default preset's (candidatePools).
+    if (placement?.sizeUnserved) return { refused: 'size_unavailable', size: opts.size ?? { ...MACHINE_SIZES[DEFAULT_MACHINE_SIZE_PRESET] }, largest: null };
     // Base and PR never span pools: once a side is placed, its pool is the only candidate.
     let pools: string[] | null = placement ? (sibling?.pool_id ? [sibling.pool_id] : placement.pools) : null;
     let key: string | null = templateKey;
@@ -480,6 +481,20 @@ export interface PgCellDirectoryOptions {
     inTransaction: InTransaction;
     /** The pools placement chooses among; absent: no placement (every eligible cell, as before pools). */
     pools?: HostPoolReader;
+    /** Where a placement on a larger shape than the claim's is said (`placement.size_upsized`); absent: not said. */
+    log?: PlacementLog;
+}
+
+/** One structured log line (the process's RuntimeLogger). */
+export type PlacementLog = (msg: string, fields: Record<string, unknown>) => void;
+
+/**
+ * Says a claim placed on a larger VM shape than its own (candidatePools `upsized`: no pool of its shape yet, as in a rollout
+ * before the pools of every shape exist), so the cost of the bigger host is seen. Ids and presets only.
+ */
+export function logUpsized(log: PlacementLog | undefined, placement: { upsized?: { from: string; to: string }; pools: string[] } | null | undefined, ids: Record<string, unknown>): void {
+    if (!log || !placement?.upsized) return;
+    log('placement.size_upsized', { ...ids, asked: placement.upsized.from, runsOn: placement.upsized.to, poolId: placement.pools[0] });
 }
 
 export class PgCellDirectory implements CellDirectory {
@@ -494,6 +509,7 @@ export class PgCellDirectory implements CellDirectory {
             (this.opts.pools && want.consumer
                 ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.size ? { size: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
                 : undefined);
+        logUpsized(this.opts.log, placement, { organizationId: orgId, consumer: want.consumer, runId: want.runId, side: want.side, suiteRunId: want.suiteRunId, shard: want.shard, environmentId: want.environmentId });
         const r = await reserveCellCapped(this.opts.inTransaction, orgId, { ...want, placement, sharedClaimCap: this.opts.sharedClaimCap ?? DEFAULT_ORG_SHARED_CLAIM_CAP });
         if ('row' in r) {
             const row = r.row;

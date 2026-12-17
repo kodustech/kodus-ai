@@ -108,7 +108,7 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
         if (imageProvider && this.requester && !this.templates) {
             // A template build's own setup record (runtime_template_setups, by setup key): only the bake probe reads it.
             const templateSetups = new PgTemplateSetupStore(this.pool);
-            const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool }));
+            const allImagePools = async () => (await store.controlledPools()).pools.filter((p) => p.pool.provider === imageProvider.kind && p.pool.lifecycle === 'perRun').map((p) => ({ poolId: p.poolId, pool: p.pool, maxHosts: p.status.maxHosts }));
             const imagePoolsOf = async (organizationId: string) => (await allImagePools()).filter((p) => !p.pool.admission || p.pool.admission.allowOrgs.includes(organizationId));
             const poll = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), attempts: 360, intervalMs: 10_000 };
             const setupHostDeps = {

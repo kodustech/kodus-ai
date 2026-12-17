@@ -7,7 +7,7 @@ import { Inject, Injectable, NotFoundException, Optional, ServiceUnavailableExce
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
 import type { ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
 import { MACHINE_SIZE_PRESETS, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
-import { machineSizeUnavailable } from '../../domain/machine-size-plan';
+import { machineSizeUnavailable, runsOnOf } from '../../domain/machine-size-plan';
 import { RuntimeMachineCapacity } from '../runtime-machine-capacity.service';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { EnvironmentLearnRecord, EnvironmentSetupRecord, RuntimeRunProjection } from '@libs/runtime/run';
@@ -212,11 +212,15 @@ export class EnvironmentViewBuilder {
         if (!plan) return undefined;
         const { served, defaultPreset } = this.capacity ? await this.capacity.of(env.organizationId) : { served: null, defaultPreset: null };
         const unavailable: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['unavailable'] = {};
+        const runsOn: NonNullable<RuntimeEnvironmentView['machineSizeOffer']>['runsOn'] = {};
         for (const preset of MACHINE_SIZE_PRESETS) {
             const why = machineSizeUnavailable(plan, preset, served);
             if (why) unavailable[preset] = why;
+            // No pool of its own shape yet: placement runs it on the smallest larger one, and the card says so.
+            const on = runsOnOf(preset, served);
+            if (!why && on && on !== preset) runsOn[preset] = on;
         }
-        return { defaultPreset, unavailable };
+        return { defaultPreset, unavailable, ...(Object.keys(runsOn).length ? { runsOn } : {}) };
     }
 
     /** The environment's ready template: the main commit it holds and how old it is. A read that fails says nothing (the screen loses a line, never the environment). */

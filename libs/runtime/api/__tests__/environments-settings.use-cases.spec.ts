@@ -635,11 +635,11 @@ describe('Machine size', () => {
 
     // Behavior (product rule 2026-12-16): the size is a VM shape; a preset is offered when a pool serves that shape, never
     // refused for what a cell grants (the claim gets the whole VM).
-    it('refuses a preset no pool serves, says it is not available on this installation, and keeps the saved size', async () => {
+    it('refuses a preset nothing as large runs, says it is not available here, and keeps the saved size', async () => {
         const s = await setup(config(), fleet());
         const env = await s.create.execute({ user: owner, repositoryId: REPO });
         const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet());
-        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(new BadRequestException('L is not available on this installation.'));
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(new BadRequestException('L is not available here: no machine of that size or larger can run a Run.'));
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
         // Clearing the choice is never refused for the installation.
         expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: null } })).toMatchObject({ machineSize: null });
@@ -654,7 +654,9 @@ describe('Machine size', () => {
         await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
         const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
         expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
-        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).rejects.toThrow('M is not available on this installation.');
+        // M has no pool of its own: it runs on L (placement's upsize), so it is offered and the view says where it runs.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
+        expect((await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer).toMatchObject({ runsOn: { medium: 'large' } });
     });
 
     it('blocks a saved size no pool serves before any machine starts', async () => {
@@ -676,7 +678,7 @@ describe('Machine size', () => {
         expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 8_192, cpus: 4 } });
         expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({
             machineSize: null,
-            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'unserved', message: 'L is not available on this installation.' }, xlarge: { reason: 'plan' } } },
+            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'unserved', message: 'L is not available here: no machine of that size or larger can run a Run.' }, xlarge: { reason: 'plan' } } },
         });
         const offer = (await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer!;
         expect(Object.keys(offer.unavailable).sort()).toEqual(['large', 'xlarge']);

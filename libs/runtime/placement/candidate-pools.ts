@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { type IsolationMinimum, isolationSatisfies } from '@libs/runtime/contracts/isolation';
-import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 // Which pools may take a claim, in order (docs/runtime/host-providers.md §6.2).
 // Pure: the worker's cell directory reads the pool rows and runs this inside
@@ -93,6 +93,12 @@ export interface Placement {
      * serve other presets: nothing is placed, and the claim is refused `size_unavailable` rather than put on another shape.
      */
     sizeUnserved?: boolean;
+    /**
+     * No perRun pool runs the claim's own shape, so it goes to the smallest larger shape a pool runs (a rollout before the
+     * pools of every shape exist): `from` is the preset asked, `to` the shape it runs on. The directories log it
+     * (`placement.size_upsized`).
+     */
+    upsized?: { from: MachineSizePreset; to: MachineSizePreset };
 }
 
 /** The key that binds a perRun host to one side of one Run of one org, for a pair that does not fit one host. */
@@ -141,13 +147,11 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
     const setupBound = ask.consumer === 'setup' && !!ask.setupKey;
     const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound;
     const admitted = pools.filter((p) => (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) && !p.cordoned);
-    // The size picks the VM shape: a perRun pool of another shape never takes the claim (a small Run never pays a 32 GB host,
-    // and a large one never lands where its cell cannot grant it). A claim that names no size (a record written before sizes
-    // existed) is the default preset when a pool serves it, so it lands on the shape its template is built on
-    // (template-trigger.ts shapedPoolsOf); with no such pool it takes any shape, as before. A pool of unknown shape takes any size.
-    const servesDefault = admitted.some((p) => p.lifecycle === 'perRun' && p.serves === DEFAULT_MACHINE_SIZE_PRESET);
-    const preset = !runBound ? undefined : ask.size ? presetOfSize(ask.size) : servesDefault ? DEFAULT_MACHINE_SIZE_PRESET : undefined;
-    const shaped = (p: PoolView) => p.lifecycle !== 'perRun' || !runBound || (!ask.size && preset === undefined) || p.serves === undefined || p.serves === preset;
+    // The size picks the VM shape (shapeOfAsk): a perRun pool of another shape never takes the claim (a small Run never pays a
+    // 32 GB host, and a large one never lands where its cell cannot grant it). A pool of unknown shape takes any size.
+    const shape = runBound ? shapeOfAsk(admitted, ask) : undefined;
+    const preset = shape?.runsOn;
+    const shaped = (p: PoolView) => p.lifecycle !== 'perRun' || !runBound || shape === undefined || p.serves === undefined || p.serves === preset;
     const usable = admitted.filter(
         (p) =>
             (p.scalable || p.recovering === true) &&
@@ -156,8 +160,8 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
             (!ask.isolation || !p.labels.isolation || isolationSatisfies(p.labels.isolation, ask.isolation)),
     );
     if (!usable.some((p) => p.provider !== 'static')) {
-        // No pool of the claim's shape, while the org may use pools of other shapes: said, never placed on another shape.
-        const unserved = !!ask.size && runBound && !admitted.some((p) => p.lifecycle === 'perRun' && shaped(p)) && admitted.some((p) => p.lifecycle === 'perRun' && p.serves !== undefined);
+        // No pool of the claim's shape nor of a larger one, while the org may use pools of other shapes: said, never placed on a smaller shape.
+        const unserved = !!shape && shape.runsOn === null && !admitted.some((p) => p.lifecycle === 'perRun' && shaped(p));
         if (unserved && !usable.length) return { pools: [], perRun: [], sizeUnserved: true };
         return null;
     }
@@ -173,7 +177,23 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
         perRun,
         ...(perRun.length ? { boundKey: boundKeyOf(ask, suiteBound, setupBound, splitSides) } : {}),
         ...(splitSides ? { splitSides } : {}),
+        ...(shape?.asked && shape.runsOn && shape.runsOn !== shape.asked && perRunPools.some((p) => p.serves === shape.runsOn) ? { upsized: { from: shape.asked, to: shape.runsOn } } : {}),
     };
+}
+
+/**
+ * The VM shape a run-bound claim goes to (contracts/machine-size.ts shapeFor): the preset its size names (`presetOfSize`, the
+ * smallest that holds it; no size, a record written before sizes, is the default preset S), on the shapes the org's perRun
+ * pools run (`runnableShapesOf`: an account that cannot hold a Run's two VMs runs none). Its own shape when a pool runs it;
+ * else the smallest larger one (`runsOn` above `asked`: an upsize, which the directories log as `placement.size_upsized`); null
+ * when none as large is run. The rule is decided on the pools the org may use, scalable or not, so a breaker open on a pool
+ * never moves an environment to another shape. Undefined: no pool of a known shape, so any shape takes it, as before shapes.
+ */
+function shapeOfAsk(admitted: readonly PoolView[], ask: PlacementAsk): { asked: MachineSizePreset | null; runsOn: MachineSizePreset | null } | undefined {
+    const perRun = admitted.filter((p) => p.lifecycle === 'perRun');
+    if (!perRun.some((p) => p.serves !== undefined)) return undefined;
+    const asked = ask.size ? presetOfSize(ask.size) : DEFAULT_MACHINE_SIZE_PRESET;
+    return { asked, runsOn: shapeFor(asked, runnableShapesOf(perRun)) };
 }
 
 function boundKeyOf(ask: PlacementAsk, suiteBound: boolean, setupBound: boolean, splitSides = false): string {

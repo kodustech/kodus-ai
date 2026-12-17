@@ -74,9 +74,14 @@ export interface RuntimeEnvironmentView {
     /**
      * What the Machine size card may offer (only on the environment's own page): the preset an environment with none
      * chosen boots at (null: the host's own default), and why each preset that cannot be chosen is not offered (above
-     * the plan, or no pool of the installation serves its VM shape). A preset absent from `unavailable` can be chosen.
+     * the plan, or no pool of the installation runs its VM shape or a larger one). A preset absent from `unavailable` can be
+     * chosen. `runsOn`: a preset that has no pool of its own shape yet and runs on the smallest larger one (placement's upsize).
      */
-    machineSizeOffer?: { defaultPreset: MachineSizePreset | null; unavailable: Partial<Record<MachineSizePreset, { reason: 'plan' | 'unserved'; message: string }>> };
+    machineSizeOffer?: {
+        defaultPreset: MachineSizePreset | null;
+        unavailable: Partial<Record<MachineSizePreset, { reason: 'plan' | 'unserved'; message: string }>>;
+        runsOn?: Partial<Record<MachineSizePreset, MachineSizePreset>>;
+    };
     /** What a PR from a fork does (contracts/enums.ts); set only for an environment of the product table. */
     forkPullRequests?: ForkPullRequestPolicy;
     /**

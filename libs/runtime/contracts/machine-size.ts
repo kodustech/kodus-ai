@@ -81,5 +81,35 @@ export function presetOfSize(size: MachineSize): MachineSizePreset | null {
 /** A size fits a maximum when neither its memory nor its CPUs are above it. */
 export const fitsWithin = (size: MachineSize, max: MachineSize): boolean => size.memoryMb <= max.memoryMb && size.cpus <= max.cpus;
 
+/** A Run needs two VMs of its shape awake at once (base and PR, never one machine). */
+export const RUN_VMS = 2;
+
+/** A perRun pool as the shape rule reads it: the preset its VM shape is (absent: not a known shape), and the hosts its account holds awake at once (absent or null: no limit known). */
+export interface ShapedPool {
+    serves?: MachineSizePreset;
+    maxHosts?: number | null;
+}
+
+/**
+ * The VM shapes an installation can run an environment on: those of its perRun pools whose account holds a Run's two VMs at
+ * once, or whose limit is unknown. Placement (candidate-pools.ts), the template trigger and the API's offer all read it, so
+ * the screen never offers a size placement would refuse.
+ */
+export function runnableShapesOf(pools: readonly ShapedPool[]): Set<MachineSizePreset> {
+    return new Set(pools.filter((p) => p.serves !== undefined && (p.maxHosts === undefined || p.maxHosts === null || p.maxHosts >= RUN_VMS)).map((p) => p.serves!));
+}
+
+/**
+ * The shape a preset runs on, given the shapes the installation runs: its own when served; else the smallest larger shape
+ * served (an upsize, so an environment keeps running while its own shape has no pool, as during a rollout); null when no
+ * shape as large is served, or the size is above the largest preset (null preset). Never a smaller shape: a size the customer
+ * chose is never silently shrunk.
+ */
+export function shapeFor(preset: MachineSizePreset | null, served: ReadonlySet<MachineSizePreset>): MachineSizePreset | null {
+    if (preset === null) return null;
+    if (served.has(preset)) return preset;
+    return MACHINE_SIZE_PRESETS.slice(MACHINE_SIZE_PRESETS.indexOf(preset) + 1).find((p) => served.has(p)) ?? null;
+}
+
 /** A size as the cell names it in its refusals (driver.ClaimSize.String): "16384 MB / 8 CPUs". */
 export const describeMachineSize = (s: MachineSize): string => `${s.memoryMb} MB / ${s.cpus} CPUs`;
