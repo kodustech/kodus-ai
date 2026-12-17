@@ -5,5 +5,12 @@ export const CONDITIONAL_APPROVAL_ACCESS_SERVICE_TOKEN = Symbol.for(
 );
 
 export interface IConditionalApprovalAccessService {
-    isEnabled(org: OrganizationAndTeamData): Promise<boolean>;
+    /**
+     * `false` also when the lookup failed, so nothing approves on an unknown
+     * answer. A caller that must tell the two apart asks for the failure.
+     */
+    isEnabled(
+        org: OrganizationAndTeamData,
+        options?: { throwOnLookupFailure?: boolean },
+    ): Promise<boolean>;
 }

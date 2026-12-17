@@ -114,8 +114,9 @@ it.each([false, undefined])(
 it('does not broaden existing entitlement checks', async () => {
     access.isEnabled.mockResolvedValue(false);
     const result = await stage.execute(context());
-    expect(result.riskAssessment).toMatchObject({
+    expect(result.riskAssessment).toEqual({
         status: 'unavailable',
+        reason: 'Risk assessment is unavailable for this organization.',
         expected: true,
     });
     expect(assessPrRisk).not.toHaveBeenCalled();
@@ -129,7 +130,45 @@ it('does not broaden existing entitlement checks', async () => {
             baseSha: 'base',
             description: {},
         }),
-    ).toContain('Risk assessment is unavailable');
+    ).toBe(
+        'Risk assessment is unavailable: Risk assessment is unavailable for this organization.',
+    );
+});
+
+it('reports a failed access lookup as a failure, not as no access', async () => {
+    // The access service answers false on a failed lookup unless asked to throw.
+    access.isEnabled.mockImplementation(async (_org, options) => {
+        if (options?.throwOnLookupFailure) throw new Error('billing is down');
+        return false;
+    });
+    const result = await stage.execute(context());
+    expect(result.riskAssessment).toEqual({
+        status: 'unavailable',
+        reason: 'Kody could not assess risk for this PR.',
+        failure: { category: 'unexpected', errorName: 'Error' },
+    });
+    expect(result.errors).toEqual([
+        {
+            stage: 'AssessPrRiskStage',
+            severity: 'partial',
+            error: new Error('Kody could not assess risk for this PR.'),
+            metadata: {
+                reason: 'approval_risk_assessment_failed',
+                category: 'unexpected',
+                errorName: 'Error',
+            },
+        },
+    ]);
+    expect(assessPrRisk).not.toHaveBeenCalled();
+    expect(
+        riskApprovalVeto(true, result.riskAssessment, {
+            headSha: 'head',
+            baseSha: 'base',
+            description: {},
+        }),
+    ).toBe(
+        'Risk assessment is unavailable: Kody could not assess risk for this PR.',
+    );
 });
 
 it.each([

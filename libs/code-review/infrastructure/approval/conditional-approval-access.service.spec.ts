@@ -78,3 +78,42 @@ it('fails closed when the flag or license lookup fails', async () => {
     );
     expect(await access.isEnabled(org)).toBe(false);
 });
+
+it.each([
+    [
+        'the license lookup rejects',
+        () =>
+            licenseService.validateOrganizationLicense.mockRejectedValueOnce(
+                new Error('unavailable'),
+            ),
+        'unavailable',
+    ],
+    [
+        'billing does not answer',
+        () =>
+            licenseService.validateOrganizationLicense.mockResolvedValueOnce({
+                valid: false,
+                unavailable: true,
+            }),
+        'The license service did not answer.',
+    ],
+])(
+    'reports the failure to a caller that asks for it when %s',
+    async (_name, arrange, message) => {
+        arrange();
+        expect(await access.isEnabled(org)).toBe(false);
+        arrange();
+        await expect(
+            access.isEnabled(org, { throwOnLookupFailure: true }),
+        ).rejects.toEqual(new Error(message));
+    },
+);
+
+it('answers a confirmed lack of access without failing', async () => {
+    licenseService.validateOrganizationLicense.mockResolvedValueOnce({
+        valid: false,
+    });
+    expect(await access.isEnabled(org, { throwOnLookupFailure: true })).toBe(
+        false,
+    );
+});

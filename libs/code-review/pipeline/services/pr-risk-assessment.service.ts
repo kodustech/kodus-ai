@@ -118,8 +118,13 @@ export class PrRiskAssessmentService {
             const { organizationAndTeamData, repository, pullRequest } =
                 context;
             // Nothing failed: the organization does not have the feature. The
-            // result still holds approval, but the review is not incomplete.
-            if (!(await this.access.isEnabled(organizationAndTeamData))) {
+            // result still holds approval, but the review is not incomplete. A
+            // lookup that failed throws, and is reported as a failure below.
+            if (
+                !(await this.access.isEnabled(organizationAndTeamData, {
+                    throwOnLookupFailure: true,
+                }))
+            ) {
                 return unavailable(
                     'Risk assessment is unavailable for this organization.',
                     true,

@@ -32,7 +32,10 @@ export class ConditionalApprovalAccessService implements IConditionalApprovalAcc
         private readonly licenseService: ILicenseService,
     ) {}
 
-    async isEnabled(org: OrganizationAndTeamData): Promise<boolean> {
+    async isEnabled(
+        org: OrganizationAndTeamData,
+        options: { throwOnLookupFailure?: boolean } = {},
+    ): Promise<boolean> {
         if (!org?.organizationId || !org?.teamId) return false;
         try {
             const releaseTrack = await this.organizationService.getReleaseTrack(
@@ -49,8 +52,13 @@ export class ConditionalApprovalAccessService implements IConditionalApprovalAcc
             if (!betaEnabled) return false;
             const license =
                 await this.licenseService.validateOrganizationLicense(org);
+            // Billing did not answer: that is not "no paid plan".
+            if (license?.unavailable) {
+                throw new Error('The license service did not answer.');
+            }
             return isTeamsOrEnterpriseTierAllowed(license);
         } catch (error) {
+            if (options.throwOnLookupFailure) throw error;
             this.logger.warn({
                 message:
                     'Could not resolve conditional approval access; treating it as off',
