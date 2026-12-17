@@ -40,6 +40,8 @@ const descriptions: Record<Analysis, string> = {
     infrastructure: "Terraform, Docker, K8s, Helm",
     cloud: "Storage versioning",
 };
+const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
+
 export function useAnalysisSelection(initial?: {
     analyses?: Analysis[];
     contextProfile?: string;
@@ -69,9 +71,7 @@ export function useAnalysisSelection(initial?: {
             analyses.length > 0 &&
             (!cloud ||
                 ((/^[a-zA-Z0-9_-]{1,48}$/.test(environment) ||
-                    /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){1,2}$/.test(
-                        environment,
-                    )) &&
+                    pluginSelection.test(environment)) &&
                     environment !== "repository")),
         contextProfile: cloud
             ? environment
@@ -178,7 +178,7 @@ function EnvironmentPicker({
         isError,
     } = useCloudConnections(teamId, repositoryId);
     const data = connections.filter((c) => c.verified !== false);
-    const selected = value.startsWith("c_") ? value.split(",") : [];
+    const selected = pluginSelection.test(value) ? value.split(",") : [];
     return (
         <div className="bg-card-lv2 space-y-2 rounded-lg p-3">
             <div className="flex justify-between gap-2">
@@ -223,25 +223,19 @@ function EnvironmentPicker({
                 </label>
             ))}
             {!isLoading &&
-                selected.some((id) => !data.some((c) => c.id === id)) && (
+                !!value &&
+                (!selected.length ||
+                    selected.some((id) => !data.some((c) => c.id === id))) && (
                     <button
                         type="button"
                         className="text-warning"
                         onClick={() => change("")}>
-                        Unavailable selection · Clear
+                        {selected.length
+                            ? "Unavailable selection"
+                            : "Saved environment"}{" "}
+                        · Clear
                     </button>
                 )}
-            <details open={!!value && !selected.length}>
-                <summary>Legacy AWS environment</summary>
-                <input
-                    className="bg-card-lv3 mt-1 w-full rounded-lg border p-2"
-                    aria-label="AWS environment"
-                    placeholder="Environment name from your administrator"
-                    value={selected.length ? "" : value}
-                    maxLength={48}
-                    onChange={(e) => change(e.target.value.trim())}
-                />
-            </details>
         </div>
     );
 }

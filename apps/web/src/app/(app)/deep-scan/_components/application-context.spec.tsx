@@ -172,7 +172,7 @@ it("preserves edges from scoped parents in a truncated lockfile", () => {
     ]);
 });
 
-it("allows standalone inventories and requires a named cloud environment", () => {
+it("allows standalone inventories and requires a cloud plugin for new scans", () => {
     function Form() {
         const choice = useAnalysisSelection();
         return (
@@ -196,14 +196,41 @@ it("allows standalone inventories and requires a named cloud environment", () =>
             disabled,
         );
     }
-    fireEvent.change(
-        screen.getByPlaceholderText("Environment name from your administrator"),
-        { target: { value: "staging" } },
-    );
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText("Legacy AWS environment")).toBeNull();
+    fireEvent.click(screen.getByLabelText("AWS · QA"));
     expect(
         (screen.getByText("supply+infrastructure+cloud") as HTMLButtonElement)
             .disabled,
     ).toBe(false);
+});
+
+it("keeps a saved profile until explicitly cleared or replaced with a plugin", () => {
+    function Form() {
+        const choice = useAnalysisSelection({
+            analyses: ["cloud"],
+            contextProfile: "staging",
+        });
+        return (
+            <>
+                <ContextOptions
+                    choice={choice}
+                    repositoryId="r"
+                    disabled={false}
+                />
+                <output>
+                    {choice.valid ? choice.contextProfile : "invalid"}
+                </output>
+            </>
+        );
+    }
+    render(<Form />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("staging");
+    fireEvent.click(screen.getByText("Saved environment · Clear"));
+    expect(screen.getByRole("status").textContent).toBe("invalid");
+    fireEvent.click(screen.getByLabelText("Google Cloud · QA"));
+    expect(screen.getByRole("status").textContent).toBe("c_" + "2".repeat(32));
 });
 
 it("shows only the selected analysis and expands long dependency lists in batches", async () => {
