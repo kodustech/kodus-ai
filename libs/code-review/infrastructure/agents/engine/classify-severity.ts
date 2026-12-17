@@ -12,6 +12,7 @@ import { createLogger } from '@libs/core/log/logger';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { LLM } from '@libs/llm/llm';
+import { timeoutSignal } from '@libs/llm/llm-call';
 import {
     DEFAULT_SEVERITY_FLAGS,
     buildSeverityPrompt,
@@ -59,6 +60,8 @@ export async function classifySeverity(
             byokConfig,
             user: buildSeverityPrompt(suggestions, flags, organizationId),
             runName: 'severity-classifier',
+            // Bound the entire pass, including rate-limit waits and reissues.
+            signal: timeoutSignal(SEVERITY_TIMEOUT_MS),
             timeoutMs: SEVERITY_TIMEOUT_MS,
             // Stamp the org so this secondary pass's usage/cost lands in the
             // org's token-usage view instead of being recorded org-less (the
