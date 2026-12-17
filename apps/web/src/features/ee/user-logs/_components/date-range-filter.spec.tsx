@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import { DateRangeFilter } from "./date-range-filter";
 
@@ -32,6 +32,30 @@ describe("DateRangeFilter calendar", () => {
             "Friday",
             "Saturday",
         ]);
+    });
+});
+
+describe("DateRangeFilter calendar days", () => {
+    beforeEach(() => {
+        jest.useFakeTimers({ now: new Date(2026, 11, 16, 12) });
+    });
+
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
+    it("keeps the only selected day when it is clicked again", () => {
+        const onDateRangeChange = jest.fn();
+        render(<DateRangeFilter onDateRangeChange={onDateRangeChange} />);
+        fireEvent.click(
+            screen.getByRole("button", { name: "Select date range" }),
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: /December 12/ }));
+        fireEvent.click(screen.getByRole("button", { name: /December 12/ }));
+
+        const day12 = { from: "2026-12-12", to: "2026-12-12" };
+        expect(onDateRangeChange.mock.calls).toEqual([[day12], [day12]]);
     });
 });
 
@@ -87,4 +111,32 @@ describe("DateRangeFilter in a tab left open past midnight", () => {
         expect(day(/December 17/).disabled).toBe(false);
         expect(day(/December 18/).disabled).toBe(true);
     });
+
+    it.each([
+        [
+            "is shown again",
+            () => fireEvent(document, new Event("visibilitychange")),
+        ],
+        ["gets focus", () => fireEvent.focus(window)],
+        ["stays in front", () => act(() => jest.advanceTimersByTime(60_000))],
+    ])(
+        "stops calling the applied range Today when the tab %s",
+        (_case, happen) => {
+            const onDateRangeChange = jest.fn();
+            render(<DateRangeFilter onDateRangeChange={onDateRangeChange} />);
+            toggle();
+            pick("Today");
+            toggle();
+            const button = document.querySelector("[aria-haspopup=dialog]")!;
+            expect(button.textContent).toBe("Today");
+
+            jest.setSystemTime(new Date(2026, 11, 17, 9));
+            happen();
+
+            expect(button.textContent).toBe("16/Dec/2026-16/Dec/2026");
+            expect(onDateRangeChange.mock.calls).toEqual([
+                [{ from: "2026-12-16", to: "2026-12-16" }],
+            ]);
+        },
+    );
 });

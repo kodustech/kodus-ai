@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Calendar } from "@components/ui/calendar";
 import {
@@ -9,7 +9,7 @@ import {
     PopoverTrigger,
 } from "@components/ui/popover";
 import { Separator } from "@components/ui/separator";
-import { formatDate, parseISO, subMonths, subWeeks } from "date-fns";
+import { formatDate, isSameDay, parseISO, subMonths, subWeeks } from "date-fns";
 import { enUS } from "date-fns/locale";
 import { CalendarIcon } from "lucide-react";
 import { type PropsRange } from "react-day-picker";
@@ -55,6 +55,23 @@ export const DateRangeFilter = ({
     // State, not `new Date()` in the render: the React Compiler would keep the
     // first value, and the tab may stay open past midnight.
     const [today, setToday] = useState(() => new Date());
+
+    // The applied range keeps its dates after midnight, so its label has to stop
+    // saying "Today". The interval covers a tab that never leaves the screen.
+    useEffect(() => {
+        const refresh = () => {
+            const now = new Date();
+            setToday((current) => (isSameDay(current, now) ? current : now));
+        };
+        const interval = setInterval(refresh, 60_000);
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, []);
 
     const isSelected = (preset: Preset) => {
         const range = presetRange(preset, today);
@@ -120,6 +137,7 @@ export const DateRangeFilter = ({
                 <Calendar
                     {...props}
                     mode="range"
+                    required
                     disabled={{ after: today }}
                     selected={{
                         from: selectedRange?.from
@@ -130,18 +148,12 @@ export const DateRangeFilter = ({
                             : undefined,
                     }}
                     max={31 * 3} // 3 months max range (considering 31 days per month)
-                    onSelect={(d) => {
-                        const fallback = dateToString(new Date());
-                        const range = {
-                            from: d?.from ? dateToString(d?.from) : fallback,
-                            to: d?.to
-                                ? dateToString(d?.to)
-                                : d?.from
-                                  ? dateToString(d.from)
-                                  : fallback,
-                        };
-
-                        handleRangeChange(range);
+                    onSelect={({ from, to = from }) => {
+                        if (!from || !to) return;
+                        handleRangeChange({
+                            from: dateToString(from),
+                            to: dateToString(to),
+                        });
                     }}
                 />
 
