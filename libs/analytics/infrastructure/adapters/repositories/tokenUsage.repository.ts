@@ -1200,6 +1200,12 @@ function servingCost(row: RawAggRow): CostBreakdown | undefined {
 // Compute a candidate debit before grouping. Only a matching credential
 // (possibly proven by a later receipt in the same window) may use it.
 function legacyMicrosExpr() {
+    const aliases = new Map<string, string[]>();
+    for (const [old, current] of RETIRED_KODUS_MODELS) {
+        const ids = aliases.get(current);
+        if (ids) ids.push(old);
+        else aliases.set(current, [old]);
+    }
     const input = { $ifNull: ['$attributes.tu.input', 0] };
     const read = { $ifNull: ['$attributes.tu.cacheRead', 0] };
     const write = { $ifNull: ['$attributes.tu.cacheWrite', 0] };
@@ -1239,12 +1245,7 @@ function legacyMicrosExpr() {
                     case: {
                         $in: [
                             '$attributes.tu.model',
-                            [
-                                id,
-                                ...Array.from(RETIRED_KODUS_MODELS)
-                                    .filter(([, current]) => current === id)
-                                    .map(([old]) => old),
-                            ],
+                            [id, ...(aliases.get(id) ?? [])],
                         ],
                     },
                     then: { $floor: { $add: [walletMicros, 0.5] } },

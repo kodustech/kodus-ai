@@ -220,8 +220,10 @@ let available = false;
                 await repo.getDailyUsage(query),
             ]) {
                 expect(rows).toHaveLength(2);
-                expect(rows.find((r) => r.kodusCost)?.kodusCost).toMatchObject({
+                expect(rows.find((r) => r.kodusCost)?.kodusCost).toEqual({
                     input: 0.000003,
+                    output: 0,
+                    cacheWrite: 0,
                     cacheRead: 0.000003,
                     total: 0.000007,
                 });
