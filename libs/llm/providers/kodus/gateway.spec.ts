@@ -3,6 +3,10 @@ import { runWithBYOKLimiter } from '../../byok-limiter';
 import { kodusAttempt } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
+import {
+    getLlmObservability,
+    setLlmObservability,
+} from '../../llm-observability';
 import { RateLimitPausedClock } from '../../rate-limit-window';
 import '../../providers';
 import { classifyLLMError, LlmErrorCategory } from '../../error-classifier';
@@ -1268,71 +1272,98 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
-    it('waits for the pinned supplier after a tool without replay or failover', async () => {
-        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
-        mockProvider(200);
-        const transport = global.fetch;
-        const sent: string[] = [];
-        const release = Promise.withResolvers<void>();
-        global.fetch = async (url, init) => {
-            if (String(url).endsWith('/models')) return transport(url, init);
-            sent.push(new URL(String(url)).hostname);
-            if (sent.length === 1) {
-                const json = await success().json();
-                json.choices[0] = {
-                    index: 0,
-                    message: {
-                        role: 'assistant',
-                        content: null,
-                        tool_calls: [
-                            {
-                                id: 't1',
-                                type: 'function',
-                                function: { name: 'lookup', arguments: '{}' },
+    it.each([true, false])(
+        'waits for the pinned supplier after a tool without replay or failover (span %s)',
+        async (span) => {
+            const previous = getLlmObservability();
+            setLlmObservability(
+                span
+                    ? {
+                          runAiSdkLLMInSpan: ({ exec }) =>
+                              kodusCall.run(
+                                  { requests: 0, durationMs: 0 },
+                                  exec,
+                              ),
+                      }
+                    : undefined,
+            );
+            try {
+                process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+                mockProvider(200);
+                const transport = global.fetch;
+                const sent: string[] = [];
+                const release = Promise.withResolvers<void>();
+                global.fetch = async (url, init) => {
+                    if (String(url).endsWith('/models'))
+                        return transport(url, init);
+                    sent.push(new URL(String(url)).hostname);
+                    if (sent.length === 1) {
+                        const json = await success().json();
+                        json.choices[0] = {
+                            index: 0,
+                            message: {
+                                role: 'assistant',
+                                content: null,
+                                tool_calls: [
+                                    {
+                                        id: 't1',
+                                        type: 'function',
+                                        function: {
+                                            name: 'lookup',
+                                            arguments: '{}',
+                                        },
+                                    },
+                                ],
                             },
-                        ],
-                    },
-                    finish_reason: 'tool_calls',
+                            finish_reason: 'tool_calls',
+                        };
+                        return Response.json(json);
+                    }
+                    if (String(url).includes('refuseless'))
+                        return new Response(null, { status: 402 });
+                    if (sent.length === 2) await release.promise;
+                    return success();
                 };
-                return Response.json(json);
-            }
-            if (sent.length === 2) await release.promise;
-            return success();
-        };
-        let blocker: Promise<string> | undefined;
-        const execute = jest.fn(async () => {
-            blocker = kodusCall.exit(() => generate());
-            return 'found';
-        });
-        const result = kodusCall.run({ requests: 0, durationMs: 0 }, () =>
-            LLM.run({
-                byokConfig: {
-                    provider: BYOKProvider.KODUS,
-                    model: offer.id,
-                    apiKey: '',
-                    fallback: {
+                let blocker: Promise<string> | undefined;
+                const execute = jest.fn(async () => {
+                    blocker = kodusCall.exit(() => generate());
+                    return 'found';
+                });
+                const result = LLM.run({
+                    byokConfig: {
                         provider: BYOKProvider.KODUS,
-                        model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        model: offer.id,
                         apiKey: '',
+                        fallback: {
+                            provider: BYOKProvider.KODUS,
+                            model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                            apiKey: '',
+                        },
                     },
-                },
-                messages: [{ role: 'user', content: 'ping' }],
-                runName: 'pinned-tool',
-                loop: {
-                    tools: { lookup: { inputSchema: z.object({}), execute } },
-                    maxSteps: 2,
-                },
-            }),
-        );
-        await jest.advanceTimersByTimeAsync(20001);
-        expect(sent).toEqual(Array(2).fill('api.silkcompute.com'));
-        release.resolve();
-        await jest.advanceTimersByTimeAsync(1);
-        expect(await blocker).toBe('OK');
-        expect(await result).toMatchObject({ text: 'OK' });
-        expect(execute).toHaveBeenCalledTimes(1);
-        expect(sent).toEqual(Array(3).fill('api.silkcompute.com'));
-    });
+                    messages: [{ role: 'user', content: 'ping' }],
+                    runName: 'pinned-tool',
+                    loop: {
+                        tools: {
+                            lookup: { inputSchema: z.object({}), execute },
+                        },
+                        maxSteps: 2,
+                    },
+                }).then((response) => response.text);
+                const output = expect(result).resolves.toBe('OK');
+                await jest.advanceTimersByTimeAsync(20001);
+                const queued = [...sent];
+                release.resolve();
+                await jest.advanceTimersByTimeAsync(1);
+                expect(await blocker).toBe('OK');
+                expect(queued).toEqual(Array(2).fill('api.silkcompute.com'));
+                await output;
+                expect(execute).toHaveBeenCalledTimes(1);
+                expect(sent).toEqual(Array(3).fill('api.silkcompute.com'));
+            } finally {
+                setLlmObservability(previous);
+            }
+        },
+    );
 
     it('keeps the organization fallback available when the alternate refuses', async () => {
         process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
@@ -1388,7 +1419,10 @@ describe('explicit gateway deadlines', () => {
         expect(sent).toEqual(['S', 'R']);
         release.resolve();
         expect(await first).toBe('OK');
-        expect(await second).toContain('No available Kodus route');
+        expect(await second).toBe(
+            'No available Kodus route within the verified price limit for ' +
+                offer.id,
+        );
         expect(sent).toEqual(['S', 'R']);
     });
 

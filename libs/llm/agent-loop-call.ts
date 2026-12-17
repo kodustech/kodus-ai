@@ -1,3 +1,4 @@
+import { kodusCall } from './providers/kodus/receipt';
 import { kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
@@ -491,7 +492,11 @@ export async function runAgentLoopCall(
                   usageOnError,
                   attrsOnError,
               })
-            : exec();
+            // A standalone loop still needs one supplier per call once
+            // the first step makes restarting on a fallback unsafe.
+            : slot?.provider === 'kodus'
+              ? kodusCall.run({ requests: 0, durationMs: 0 }, exec)
+              : exec();
 
     // The steps the provider already answered, so a loop that throws after them
     // (an abort) still reports their usage to its own span (#2389). Kept off the
