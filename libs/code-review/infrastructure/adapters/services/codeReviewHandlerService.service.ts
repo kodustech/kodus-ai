@@ -46,6 +46,11 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
 import { recordModelFailovers } from '@libs/llm/model-failover';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
+import { isSkipReason } from '@libs/code-review/pipeline/constants/skip-reason';
+import { SkipNoticeService } from './skip-notice/skip-notice.service';
+
+/** The notice a skipped run posted on the PR, stored on its execution. */
+type PostedSkipNotice = { reason: string; postedAt: string };
 
 /**
  * The minimum needed to answer a user on the PR outside the pipeline —
@@ -103,6 +108,7 @@ export class CodeReviewHandlerService {
         @Inject(USER_SERVICE_TOKEN)
         private readonly usersService: IUsersService,
         private readonly permissionValidationService: PermissionValidationService,
+        private readonly skipNoticeService: SkipNoticeService,
     ) {}
 
     /**
@@ -337,7 +343,7 @@ export class CodeReviewHandlerService {
             };
 
             // Handle reactions based on classified result status
-            await this.handleReactionsByStatus(
+            const skipNotice = await this.handleReactionsByStatus(
                 initialContext,
                 classifiedResult,
             );
@@ -413,6 +419,7 @@ export class CodeReviewHandlerService {
                 orphanedBaseCommit: result?.orphanedBaseCommit,
                 businessLogicValidatedAt: result?.businessLogicValidatedAt,
                 licenseNoticePostedAt: result?.licenseNoticePostedAt,
+                skipNotice,
                 reviewWarnings: withFallbackWarnings(
                     result?.reviewWarnings,
                     failovers,
@@ -516,7 +523,7 @@ export class CodeReviewHandlerService {
     private async handleReactionsByStatus(
         context: CodeReviewPipelineContext,
         result: CodeReviewPipelineContext,
-    ): Promise<void> {
+    ): Promise<PostedSkipNotice | undefined> {
         const status = result.statusInfo?.status;
 
         if (status === AutomationStatus.SKIPPED) {
@@ -540,18 +547,52 @@ export class CodeReviewHandlerService {
                 return;
             }
 
+            const reasonKey = result.statusInfo?.reasonKey;
+            const notice = isSkipReason(reasonKey)
+                ? await this.skipNoticeService.notify(result, reasonKey)
+                : undefined;
+
             await this.removeCurrentReaction(context);
-            await this.addStatusReaction(result, ReviewStatusReaction.SKIP);
+
+            // The repository turns skip feedback off in settings this run
+            // could only read once it had skipped (kodus-config.yml, a
+            // directory, automated review off).
+            if (notice?.status === 'silenced') {
+                return;
+            }
+
+            // Azure Repos and Bitbucket show the 👀 as a comment: the notice
+            // takes its place, and once a reason is explained a later skip
+            // for it posts nothing.
+            const commentOnly =
+                context.platformType === PlatformType.AZURE_REPOS ||
+                context.platformType === PlatformType.BITBUCKET;
+            const explained =
+                notice?.status === 'posted' ||
+                notice?.status === 'already_posted';
+
+            const addsSkipEmoji = !(commentOnly && explained);
+            if (addsSkipEmoji) {
+                await this.addStatusReaction(result, ReviewStatusReaction.SKIP);
+            }
 
             this.logger.log({
-                message: `Review skipped for PR#${context.pullRequest.number} - adding skip reaction`,
+                message: addsSkipEmoji
+                    ? `Review skipped for PR#${context.pullRequest.number} - adding skip reaction`
+                    : `Review skipped for PR#${context.pullRequest.number} - the skip notice stands in for the skip reaction`,
                 context: CodeReviewHandlerService.name,
                 metadata: {
                     skipReason: result.statusInfo?.message,
+                    reasonKey,
+                    skipNotice: notice?.status,
+                    platformType: context.platformType,
                     organizationAndTeamData: context.organizationAndTeamData,
                 },
             });
-            return;
+
+            return notice?.status === 'posted'
+                ? { reason: notice.reason, postedAt: notice.postedAt }
+                : undefined;
         }
 
         if (status === AutomationStatus.ERROR) {

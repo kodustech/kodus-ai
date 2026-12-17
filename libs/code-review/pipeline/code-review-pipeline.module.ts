@@ -14,6 +14,7 @@ import { UpdateCommentsAndGenerateSummaryStage } from './stages/finish-comments.
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { IntegrationCoreModule } from '@libs/integrations/modules/integrations-core.module';
 import { CodeHostCredentialAlertService } from '../infrastructure/adapters/services/code-host-credential-alert.service';
+import { SkipNoticeService } from '../infrastructure/adapters/services/skip-notice/skip-notice.service';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 
 import { RequestChangesOrApproveStage } from './stages/finish-process-review.stage';
@@ -175,6 +176,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
         // Services
         CloneParamsResolverService,
         CodeHostCredentialAlertService,
+        SkipNoticeService,
 
         // Stages
         ValidateNewCommitsStage,
@@ -254,6 +256,7 @@ import { ReviewOrchestratorService } from '../infrastructure/agents/review-orche
 
         CodeReviewJobProcessorService,
         CodeReviewPipelineObserver,
+        SkipNoticeService,
         // Export stages if needed by tests or other modules
         CreateFileCommentsStage,
         CreatePrLevelCommentsStage,

@@ -27,6 +27,7 @@ import { IStageValidationResult } from '@libs/core/infrastructure/pipeline/inter
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { MAX_REVIEW_FILES, SkipReason } from '../constants/skip-reason';
 import { reviewedBaseOf } from '@libs/code-review/utils/reviewed-commit';
 
 @Injectable()
@@ -45,7 +46,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
     private static readonly LEGACY_MAX_FILES = 350;
     /** Higher ceiling for the agent engine, which chunks by token budget.
      *  Still bounded to prevent abuse (huge auto-generated PRs). */
-    private static readonly AGENT_MAX_FILES = 2000;
+    private static readonly AGENT_MAX_FILES = MAX_REVIEW_FILES;
     /** Files matched against `ignorePaths` between event-loop yields. */
     private static readonly SPLIT_YIELD_EVERY = 500;
 
@@ -126,7 +127,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
         );
 
         if (!validation.canProceed) {
-            const { message, technicalReason, metadata } =
+            const { message, technicalReason, metadata, reasonKey } =
                 validation.details || {};
 
             this.logger.warn({
@@ -138,6 +139,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                     totalFilesBeforeFilter: filesToProcess?.length || 0,
                     ignorePaths,
                     technicalReason,
+                    reasonKey,
                     customAgentRiskSkips: context.customAgentRiskSkips,
                     ...metadata,
                 },
@@ -150,6 +152,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                         message,
                         context.customAgentRiskSkips,
                     ),
+                    reasonKey,
                 };
                 draft.ignoredFiles = ignoredList?.map((f) => f.filename) || [];
                 draft.ignoredFileChanges =
@@ -342,6 +345,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                 canProceed: false,
                 details: {
                     reasonCode: AutomationMessage.NO_FILES_IN_PR,
+                    reasonKey: SkipReason.NO_FILES_CHANGED,
                     message: StageMessageHelper.skippedWithReason(
                         PipelineReasons.FILES.NO_CHANGES,
                     ),
@@ -358,6 +362,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                 canProceed: false,
                 details: {
                     reasonCode: AutomationMessage.NO_FILES_AFTER_IGNORE,
+                    reasonKey: SkipReason.ALL_FILES_IGNORED,
                     message: StageMessageHelper.skippedWithReason(
                         PipelineReasons.FILES.ALL_IGNORED,
                         `Ignored: ${messageFiles}${suffix}`,
@@ -374,6 +379,7 @@ export class FetchChangedFilesStage extends BasePipelineStage<CodeReviewPipeline
                 canProceed: false,
                 details: {
                     reasonCode: AutomationMessage.TOO_MANY_FILES,
+                    reasonKey: SkipReason.TOO_MANY_FILES,
                     message: StageMessageHelper.skippedWithReason(
                         PipelineReasons.FILES.TOO_MANY,
                         `Count: ${count}, Limit: ${maxFilesToAnalyze}`,

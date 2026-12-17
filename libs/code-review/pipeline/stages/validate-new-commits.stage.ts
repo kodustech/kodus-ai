@@ -14,6 +14,7 @@ import {
     AutomationMessage,
     AutomationStatus,
 } from '@libs/automation/domain/automation/enum/automation-status';
+import { SkipReason } from '../constants/skip-reason';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
 import {
     lastReviewModeOf,
@@ -178,6 +179,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                         PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
                         'Provider rate-limited the commit fetch (HTTP 429)',
                     ),
+                    reasonKey: SkipReason.PROVIDER_RATE_LIMITED,
                 };
             });
         }
@@ -283,6 +285,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                                 PipelineReasons.COMMITS.PROVIDER_RATE_LIMITED,
                                 'Provider rate-limited the diff fetch (HTTP 429)',
                             ),
+                            reasonKey: SkipReason.PROVIDER_RATE_LIMITED,
                         };
                     });
                 }
@@ -375,6 +378,9 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                         draft.statusInfo = {
                             status: AutomationStatus.SKIPPED,
                             message,
+                            reasonKey: gone.length
+                                ? SkipReason.REBASE_ONLY_REMOVALS
+                                : SkipReason.REBASE_NO_CHANGES,
                         };
                         draft.prAllCommits = allCommits;
                         if (lastExecutionResult) {
@@ -401,9 +407,6 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
         if (!validationResult.canProceed) {
             const details = validationResult.details;
             const message = details?.message || 'Skipped validation';
-            const reasonCode =
-                details?.reasonCode ||
-                AutomationMessage.NO_NEW_COMMITS_SINCE_LAST;
 
             this.logger.warn({
                 message: `Skipping code review for PR#${context.pullRequest.number} - ${message}`,
@@ -428,11 +431,9 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                         context.pullRequest.head.sha;
                 draft.statusInfo = {
                     status: AutomationStatus.SKIPPED,
-                    message: reasonCode,
+                    message,
+                    reasonKey: details?.reasonKey,
                 };
-
-                // Use the pre-formatted message from details if available
-                draft.statusInfo.message = message;
 
                 draft.prAllCommits = allCommits;
                 if (lastExecutionResult) {
@@ -690,6 +691,7 @@ export class ValidateNewCommitsStage extends BasePipelineStage<CodeReviewPipelin
                     technicalReason:
                         'All new commits identified as merge commits',
                     reasonCode: AutomationMessage.ONLY_MERGE_COMMITS_SINCE_LAST,
+                    reasonKey: SkipReason.ONLY_MERGE_COMMITS,
                 },
             };
         }

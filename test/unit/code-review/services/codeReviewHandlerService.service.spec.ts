@@ -38,7 +38,8 @@ describe('CodeReviewHandlerService - skip feedback control', () => {
             createOrUpdateConfig: jest.fn(),
         } as any,
         { firstReviewCompleted: jest.fn() } as any,
-        // organization, users and permission services: not reached here
+        // organization, users, permission and skip notice services: not reached here
+        undefined,
         undefined,
         undefined,
         undefined,
