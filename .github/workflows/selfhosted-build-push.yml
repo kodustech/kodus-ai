@@ -169,14 +169,24 @@ jobs:
                   # ruleset is not one, so without this an already-open
                   # ineligible PR would keep its stale `success` and slip
                   # through the freeze.
+                  #
+                  # A fork PR is blocked whatever its title: its eligibility
+                  # run has a read-only token and cannot update this status, so
+                  # a `success` posted here would survive the fork retitling
+                  # the PR to feat/fix during the freeze. Admins can still
+                  # Bypass and merge an exempt fork PR.
                   gh pr list -R "$REPO" --state open --limit 200 \
-                      --json title,headRefOid \
-                      --jq '.[] | "\(.headRefOid)\t\(.title)"' > /tmp/open-prs.tsv || true
-                  while IFS=$'\t' read -r SHA TITLE; do
+                      --json title,headRefOid,isCrossRepository \
+                      --jq '.[] | "\(.headRefOid)\t\(.isCrossRepository)\t\(.title)"' > /tmp/open-prs.tsv || true
+                  while IFS=$'\t' read -r SHA CROSS TITLE; do
                       [ -z "$SHA" ] && continue
                       TYPE=$(printf '%s' "$TITLE" | grep -oE '^(feat|fix|perf|refactor|docs|style|test|chore|ci|build)' || true)
-                      case "$TYPE" in
-                          chore|ci|docs|build|test|style)
+                      case "$CROSS:$TYPE" in
+                          true:*)
+                              STATE=failure
+                              DESC="Fork PR blocked while release-freeze is active (its title cannot be re-checked). Admins can Bypass and merge."
+                              ;;
+                          false:chore|false:ci|false:docs|false:build|false:test|false:style)
                               STATE=success
                               DESC="$TYPE: PR exempt from release-freeze (not user-facing, no runtime impact)"
                               ;;

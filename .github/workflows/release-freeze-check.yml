@@ -63,10 +63,11 @@ jobs:
                   # A fork PR's GITHUB_TOKEN is read-only whatever this file's
                   # `permissions` says, so the status POST answers 403. On a
                   # fork the verdict is reported by this job's own result
-                  # instead (red when ineligible). The required status stays
-                  # missing, which blocks the merge during a freeze, and
-                  # selfhosted-build-push.yml re-posts it on every open PR,
-                  # forks included, when the freeze turns on or off.
+                  # instead (red when ineligible). During a freeze the required
+                  # status on a fork PR is `failure` (selfhosted-build-push.yml
+                  # posts it when the freeze turns on, since this run could not
+                  # correct a stale success after a retitle) or missing (new
+                  # commit), so the merge needs an admin bypass either way.
                   IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
               run: |
                   set -euo pipefail
