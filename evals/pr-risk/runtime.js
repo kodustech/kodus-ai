@@ -83,6 +83,9 @@ function stageFor(item, storedConfig, { withMap = false } = {}) {
     factory.registerCodeManagementService(PlatformType.GITHUB, {
         getPullRequest: async () => pr,
         getFilesByPullRequestId: async () => item.files,
+        // The team memberships the provider would answer for this PR's author.
+        getApprovalTeamMembership: async ({ team }) =>
+            item.teams?.[team] ?? 'not-member',
     });
     const host = new CodeManagementService(integrations, factory);
     const parameters = new OrganizationParametersService({
