@@ -1852,4 +1852,67 @@ describe('KodyRulesService: the conversation source of a chat-written item', () 
         expect(request.targetRuleUuid).toBe('m1');
         expect(request.conversationSource).toEqual(conversationSource);
     });
+
+    describe('once stored', () => {
+        const pending = {
+            uuid: 'p1',
+            type: KodyRulesType.MEMORY,
+            status: KodyRulesStatus.PENDING,
+            title: 'Ledger calls go through its client',
+            rule: 'Call the ledger through its client',
+            repositoryId: '42',
+            origin: KodyRulesOrigin.MCP_AGENT,
+            conversationSource,
+        };
+        let stored: { uuid: string; rules: Record<string, unknown>[] };
+
+        // The repository as Mongo applies an update: the changed fields
+        // written onto the stored rule.
+        beforeEach(() => {
+            stored = { uuid: 'doc-1', rules: [{ ...pending }] };
+            repo.findByOrganizationId.mockImplementation(async () =>
+                structuredClone(stored),
+            );
+            repo.updateRule.mockImplementation(
+                async (_doc: string, ruleId: string, fields: object) => {
+                    const rule = stored.rules.find((r) => r.uuid === ruleId);
+                    Object.assign(rule, fields);
+                    return structuredClone(stored);
+                },
+            );
+        });
+
+        const storedMemory = () => stored.rules.find((r) => r.uuid === 'p1');
+
+        it('keeps it when the memory is approved', async () => {
+            await svc.createOrUpdate(
+                ORG,
+                { ...pending, status: KodyRulesStatus.ACTIVE } as any,
+                SYSTEM,
+            );
+
+            expect(storedMemory()).toMatchObject({
+                status: KodyRulesStatus.ACTIVE,
+                conversationSource,
+            });
+        });
+
+        it('keeps it when the memory is edited without it', async () => {
+            await svc.createOrUpdate(
+                ORG,
+                {
+                    uuid: 'p1',
+                    title: 'Ledger calls',
+                    rule: 'Always call the ledger through its client',
+                } as any,
+                SYSTEM,
+            );
+
+            expect(storedMemory()).toMatchObject({
+                title: 'Ledger calls',
+                rule: 'Always call the ledger through its client',
+                conversationSource,
+            });
+        });
+    });
 });

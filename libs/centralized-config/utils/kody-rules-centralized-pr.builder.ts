@@ -86,17 +86,33 @@ function conversationSourceLine(
     source: IKodyRuleConversationSource | undefined,
 ): string | undefined {
     if (!source) return undefined;
-    const code = (value: string) => `\`${value.replace(/`/g, '')}\``;
-    const where = `Asked by ${code(source.requestedBy.login)} on ${code(
+    const where = `Asked by ${inlineCode(source.requestedBy.login)} on ${inlineCode(
         `${source.repository.name}#${source.pullRequest.number}`,
     )}`;
     if (source.comment.url)
-        return `${where} in [this comment](${source.comment.url}).`;
+        return `${where} in [this comment](${linkTarget(source.comment.url)}).`;
     if (source.pullRequest.url) {
-        return `${where} in [this pull request](${source.pullRequest.url}).`;
+        return `${where} in [this pull request](${linkTarget(source.pullRequest.url)}).`;
     }
     return `${where}.`;
 }
+
+// A line break would end the code span and let the rest of the name render
+// as Markdown (a mention, a link).
+const inlineCode = (value: string) =>
+    `\`${value
+        .replace(/`/g, '')
+        .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
+        .replace(/ {2,}/g, ' ')
+        .trim()}\``;
+
+// Brackets or spaces would end the link early.
+const linkTarget = (url: string) =>
+    url.replace(
+        /[()<>\s]/g,
+        (c) =>
+            `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    );
 
 export function buildKodyRuleCentralizedFilePath(params: {
     centralizedConfigPrService: CentralizedConfigPrService;
