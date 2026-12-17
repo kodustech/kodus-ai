@@ -58,6 +58,10 @@ import {
     RuntimeWebhookEvents,
     type RuntimePullRequestEvent,
 } from '../runtime-webhook-events';
+import {
+    APPROVAL_RECHECK_TOKEN,
+    type IApprovalRecheck,
+} from '@libs/code-review/domain/approval/approval-recheck.contract';
 
 /** The Runtime event of a pull request webhook (Cloud and Data Center); undefined when it is none. */
 const RUNTIME_PR_EVENTS: Record<string, RuntimePullRequestEvent> = {
@@ -133,6 +137,11 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
         @Optional()
         @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
         private readonly runtimeGate?: RuntimePullRequestGate,
+        // Provided where the webhook jobs run (the code-review worker);
+        // elsewhere the approval cron picks resolved comments up.
+        @Optional()
+        @Inject(APPROVAL_RECHECK_TOKEN)
+        private readonly approvalRecheck?: IApprovalRecheck,
     ) {}
 
     /**
@@ -159,6 +168,10 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                 'pr:merged',
                 'pr:declined',
             ].includes(params.event) ||
+                // Only the approval re-check reads a resolved comment (Cloud;
+                // Data Center sends no such event).
+                (!!this.approvalRecheck &&
+                    params.event === 'pullrequest:comment_resolved') ||
                 // Only the Runtime reads these: new commits on a Data Center
                 // PR, and pushes (the default branch's environment setup).
                 (!!this.runtimeGate &&
@@ -188,6 +201,9 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
             case 'pr:declined':
                 await this.handlePullRequest(params);
                 break;
+            case 'pullrequest:comment_resolved':
+                await this.recheckApproval(params);
+                break;
             case 'pr:from_ref_updated':
                 await this.recordDataCenterSourceUpdateForRuntime(params);
                 break;
@@ -205,6 +221,41 @@ export class BitbucketPullRequestHandler implements IWebhookEventHandler {
                     },
                 });
         }
+    }
+
+    /**
+     * A resolved comment can be what an approval was waiting for: the PR is
+     * decided again now instead of at the next cron pass.
+     */
+    private async recheckApproval(params: IWebhookEventParams): Promise<void> {
+        const { payload } = params;
+        const pullRequest = payload?.pullrequest;
+        if (!this.approvalRecheck || !pullRequest?.id) return;
+        if (pullRequest.state && pullRequest.state !== 'OPEN') return;
+        const repositoryId = String(payload?.repository?.uuid ?? '').replace(
+            /[{}]/g,
+            '',
+        );
+        const context = await this.webhookContextService.getContext(
+            PlatformType.BITBUCKET,
+            repositoryId,
+            bitbucketWebhookSource(payload),
+        );
+        if (!context?.organizationAndTeamData) return;
+
+        const commentId = payload?.comment?.id;
+        await this.approvalRecheck.recheck({
+            platformType: PlatformType.BITBUCKET,
+            organizationAndTeamData: context.organizationAndTeamData,
+            teamAutomationId: context.teamAutomationId,
+            repository: { id: repositoryId, name: payload?.repository?.name },
+            prNumber: pullRequest.id,
+            trigger: {
+                kind: 'thread_resolved',
+                commentId: commentId == null ? undefined : String(commentId),
+            },
+            correlationId: params.correlationId,
+        });
     }
 
     private async handlePullRequest(

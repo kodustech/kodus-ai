@@ -16,6 +16,7 @@ jest.mock('@llamaduck/forgejo-ts', () => ({
 
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 
+import { BitbucketCloudService } from './bitbucket/bitbucket-cloud.service';
 import { ForgejoService } from './forgejo.service';
 import { GithubService } from './github/github.service';
 
@@ -182,5 +183,104 @@ describe('Forgejo hook', () => {
             }),
         );
         expect(forgejoCreateHook).not.toHaveBeenCalled();
+    });
+});
+
+describe('Bitbucket Cloud hook', () => {
+    const before = [
+        'pullrequest:created',
+        'pullrequest:updated',
+        'pullrequest:rejected',
+        'pullrequest:fulfilled',
+        'pullrequest:comment_created',
+        'repo:push',
+    ];
+    const make = (existing?: Record<string, unknown>) => {
+        process.env.GLOBAL_BITBUCKET_CODE_MANAGEMENT_WEBHOOK = URL_;
+        const service = quiet(Object.create(BitbucketCloudService.prototype));
+        jest.spyOn(service, 'getAuthDetails').mockResolvedValue({});
+        const webhooks = {
+            listForRepo: jest.fn().mockResolvedValue({
+                data: { values: existing ? [existing] : [] },
+            }),
+            create: jest.fn().mockResolvedValue({}),
+            update: jest.fn().mockResolvedValue({}),
+        };
+        jest.spyOn(service, 'instanceBitbucketApi').mockReturnValue({
+            webhooks,
+        });
+        jest.spyOn(service, 'getPaginatedResults').mockImplementation(
+            async (_api: unknown, res: any) => res.data.values,
+        );
+        return { service, webhooks };
+    };
+    const bitbucketRepositories = [{ id: 'r1', workspaceId: 'ws' }];
+
+    it('subscribes a new hook to resolved comments', async () => {
+        const { service, webhooks } = make();
+
+        await service.ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: bitbucketRepositories,
+        });
+
+        expect(webhooks.create).toHaveBeenCalledWith(
+            expect.objectContaining({
+                _body: expect.objectContaining({
+                    events: expect.arrayContaining([
+                        'pullrequest:comment_resolved',
+                    ]),
+                }),
+            }),
+        );
+    });
+
+    it('adds resolved comments to a hook created before them, keeping its other events', async () => {
+        const { service, webhooks } = make({
+            uuid: '{hook-1}',
+            url: URL_,
+            description: 'Kodus Webhook',
+            active: true,
+            events: [...before, 'repo:fork'],
+        });
+
+        const result = await service.ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: bitbucketRepositories,
+        });
+
+        expect(webhooks.update).toHaveBeenCalledWith({
+            repo_slug: '{r1}',
+            workspace: '{ws}',
+            uid: '{hook-1}',
+            _body: {
+                description: 'Kodus Webhook',
+                url: URL_,
+                active: true,
+                events: expect.arrayContaining([
+                    ...before,
+                    'repo:fork',
+                    'pullrequest:comment_resolved',
+                ]),
+            },
+        });
+        expect(webhooks.create).not.toHaveBeenCalled();
+        expect(result.configured).toEqual(['r1']);
+    });
+
+    it('leaves a hook that already has every event alone', async () => {
+        const { service, webhooks } = make({
+            uuid: '{hook-1}',
+            url: URL_,
+            events: [...before, 'pullrequest:comment_resolved'],
+        });
+
+        await service.ensureRepositoryWebhooks({
+            organizationAndTeamData: orgTeam,
+            repositories: bitbucketRepositories,
+        });
+
+        expect(webhooks.update).not.toHaveBeenCalled();
+        expect(webhooks.create).not.toHaveBeenCalled();
     });
 });

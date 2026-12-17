@@ -28,6 +28,8 @@ export class BitbucketController {
             'pullrequest:fulfilled',
             'pullrequest:rejected',
             'pullrequest:comment_created',
+            // A resolved comment can be what an approval waits for.
+            'pullrequest:comment_resolved',
 
             // data center
             'pr:opened',
