@@ -84,9 +84,11 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
         it("says it always reasons, not that it has no reasoning", () => {
             renderKind(kind);
             expect(screen.getByText(ALWAYS_ON_COPY)).toBeInTheDocument();
-            expect(screen.getByText(APP_DEFAULT_COPY)).toBeInTheDocument();
             expect(
-                screen.queryByText(MODEL_OWN_DEFAULT_COPY),
+                screen.getByText(MODEL_OWN_DEFAULT_COPY),
+            ).toBeInTheDocument();
+            expect(
+                screen.queryByText(APP_DEFAULT_COPY),
             ).not.toBeInTheDocument();
             expect(
                 screen.queryByText(UNSUPPORTED_COPY),
@@ -128,9 +130,13 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
             }
             expect(toggle("Off")).toBeDisabled();
             expect(screen.getByText(LEVELS_COPY)).toBeInTheDocument();
-            expect(screen.getByText(APP_DEFAULT_COPY)).toBeInTheDocument();
+            // MiniMax M3.1 on the Anthropic wire keeps its own default: no
+            // level is sent when the slot has none saved (#2036).
             expect(
-                screen.queryByText(MODEL_OWN_DEFAULT_COPY),
+                screen.getByText(MODEL_OWN_DEFAULT_COPY),
+            ).toBeInTheDocument();
+            expect(
+                screen.queryByText(APP_DEFAULT_COPY),
             ).not.toBeInTheDocument();
             expect(screen.queryByText(ALWAYS_ON_COPY)).not.toBeInTheDocument();
             expect(
@@ -238,6 +244,11 @@ describe("ByokAdvancedSettings — reasoning copy per production capability kind
             expect(
                 screen.getByText(/always reasons, so it can.t be turned off/),
             ).toBeInTheDocument();
+            // This brand is sent the app's default level when none is saved.
+            expect(screen.getByText(APP_DEFAULT_COPY)).toBeInTheDocument();
+            expect(
+                screen.queryByText(MODEL_OWN_DEFAULT_COPY),
+            ).not.toBeInTheDocument();
             expect(toggle("Off")).toBeDisabled();
             for (const level of ["Low", "Medium", "High", "Custom"]) {
                 expect(toggle(level)).toBeEnabled();

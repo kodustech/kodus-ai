@@ -2,6 +2,8 @@ import { REGISTRY } from '@libs/llm/providers';
 import { resolveTemperaturePolicy } from '@libs/llm/providers/kernel/temperature';
 import type { ProviderBuildConfig } from '@libs/llm/providers/kernel/types';
 import type { TemperaturePolicy } from '@libs/llm/providers/kernel/model-types';
+import { defaultReasoningEffortFor } from '@libs/llm/reasoning-options';
+import type { NormalizedModel } from '@libs/llm/byok-config';
 import { reasoningOffUnavailable } from '@libs/llm/validate-model-tuning';
 import { ProviderService } from '@libs/core/infrastructure/services/providers/provider.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
@@ -41,6 +43,11 @@ export interface ModelUiCapabilities {
     supportsReasoning: boolean;
     /** It always reasons, and no level can be set for it (#2036). */
     reasoningAlwaysOn?: boolean;
+    /** A slot that leaves its level unset is still sent a concrete level
+     *  (`defaultReasoningEffortFor`): the app's default, not the model's own.
+     *  Absent ⇒ nothing is sent and the model's own default stays in force
+     *  (e.g. MiniMax M3.1 on the Anthropic wire). Set only when true. */
+    sendsDefaultReasoningLevel?: boolean;
     /** Off is not a valid reasoning choice for this model: it always reasons
      *  and refuses to be turned off (the same predicate the connect Test uses).
      *  True even when levels can still be picked. Set only when true. */
@@ -114,6 +121,16 @@ export class GetModelCapabilitiesUseCase {
                 ? caps.reasoningConfig.options
                 : [];
 
+        // The runtime answer for a slot with no saved level: a concrete
+        // level sent on its behalf (`medium`), or none (undefined, or the
+        // 'none' that keeps the model's own default for MiniMax M3.1 on the
+        // Anthropic wire). The form reads it to tell "the default level the
+        // app picks" from "the model's own default".
+        const defaultReasoningEffort = defaultReasoningEffortFor({
+            provider,
+            model: modelId,
+        } as NormalizedModel);
+
         return {
             temperature,
             ...(temperatureWhenReasoningOff
@@ -123,6 +140,9 @@ export class GetModelCapabilitiesUseCase {
             ...(caps.reasoningAlwaysOn ? { reasoningAlwaysOn: true } : {}),
             ...(reasoningOffUnavailable({ provider, model: modelId })
                 ? { reasoningOffUnavailable: true }
+                : {}),
+            ...(defaultReasoningEffort && defaultReasoningEffort !== 'none'
+                ? { sendsDefaultReasoningLevel: true }
                 : {}),
             reasoningOptions,
             reasoningOverrideExample: providerModule.reasoningOverrideExample?.(

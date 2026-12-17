@@ -320,8 +320,11 @@ export const ByokAdvancedSettings = ({
                         {reasoningOffUnavailable && !reasoningUnsupported && (
                             <p className="text-text-tertiary text-xs">
                                 This model always reasons, so it can&apos;t be
-                                turned off. With no level picked, it runs at the
-                                default level the app picks.
+                                turned off. With no level picked, it runs at the{" "}
+                                {caps?.sendsDefaultReasoningLevel
+                                    ? "default level the app picks"
+                                    : "model's own default"}
+                                .
                             </p>
                         )}
 
@@ -330,7 +333,7 @@ export const ByokAdvancedSettings = ({
                                 <p className="text-text-tertiary text-xs">
                                     This model always reasons. Its level
                                     can&apos;t be set on this endpoint, so it
-                                    runs at the default level the app picks.
+                                    runs at the model&apos;s own default.
                                 </p>
                             ) : (
                                 <p className="text-text-tertiary text-xs">

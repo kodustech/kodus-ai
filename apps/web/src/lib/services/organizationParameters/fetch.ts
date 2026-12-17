@@ -415,6 +415,10 @@ export type ModelUiCapabilities = {
     /** It always reasons, and no level can be set for it on this endpoint.
      *  The API sends it only when true; absent means the model does not. */
     reasoningAlwaysOn?: boolean;
+    /** A slot with no level saved is still sent a concrete level (the app's
+     *  default); absent means nothing is sent and the model's own default
+     *  stays in force. Set only when true. */
+    sendsDefaultReasoningLevel?: boolean;
     /** Off is not a valid reasoning choice for this model: it always reasons
      *  and refuses to be turned off. Set only when true. */
     reasoningOffUnavailable?: boolean;
