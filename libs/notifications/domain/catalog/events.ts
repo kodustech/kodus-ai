@@ -26,6 +26,9 @@ export enum NotificationEvent {
 
     // ── Code review ────────────────────────────────────────────
     REVIEW_AUTO_APPROVED = 'review.auto_approved',
+    DEEP_SCAN_COMPLETED = 'deep_scan.completed',
+    DEEP_SCAN_FAILED = 'deep_scan.failed',
+    DEEP_SCAN_BUDGET_REACHED = 'deep_scan.budget_reached',
     REVIEW_FAILED = 'review.failed',
     REVIEW_SKIPPED_NO_LICENSE = 'review.skipped_no_license',
 
@@ -95,6 +98,13 @@ export interface KodyRuleAutoPauseEntry {
     /** Digest only: the rule was resumed before the digest went out. */
     resumed?: boolean;
 }
+
+export type DeepScanPayload = {
+    scanId: string;
+    repoName: string;
+    scheduled: boolean;
+    partial?: boolean;
+};
 
 export interface NotificationPayloadMap {
     [NotificationEvent.AUTH_EMAIL_CONFIRMATION]: {
@@ -192,6 +202,9 @@ export interface NotificationPayloadMap {
         approvedAt: string;
     };
 
+    [NotificationEvent.DEEP_SCAN_COMPLETED]: DeepScanPayload;
+    [NotificationEvent.DEEP_SCAN_FAILED]: DeepScanPayload;
+    [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: DeepScanPayload;
     [NotificationEvent.REVIEW_FAILED]: {
         prUrl: string;
         repoName: string;

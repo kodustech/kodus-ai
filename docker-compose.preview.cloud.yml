@@ -16,6 +16,7 @@ x-signer: &signer
         - preview-bao-signer:/preview-signer:ro
     environment: &signer-env
         API_CLOUD_MODE: 'true'
+        API_USER_INVITE_BASE_URL: ${RUNO_PUBLIC_URL}
         API_DEEP_SCAN_OPENBAO_ADDR: https://runtime-openbao:8200
         API_DEEP_SCAN_OPENBAO_TRANSIT_MOUNT: deep-scan-transit
         API_DEEP_SCAN_OPENBAO_CA_FILE: /preview-signer/ca.pem
@@ -65,9 +66,11 @@ services:
     worker:
         environment:
             - API_CLOUD_MODE=true
+            - API_USER_INVITE_BASE_URL=${RUNO_PUBLIC_URL}
     worker-analytics:
         environment:
             - API_CLOUD_MODE=true
+            - API_USER_INVITE_BASE_URL=${RUNO_PUBLIC_URL}
     worker-security-scan:
         <<: *signer
     webhooks:

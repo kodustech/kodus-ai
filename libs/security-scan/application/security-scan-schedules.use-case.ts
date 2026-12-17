@@ -353,11 +353,7 @@ export class SecurityScanSchedulesUseCase {
                     ...(schedule.contextProfile && {
                         contextProfile: schedule.contextProfile,
                     }),
-                    requestedBy:
-                        schedule.includeLinkedRepositories ||
-                        schedule.contextProfile
-                            ? schedule.createdBy
-                            : { email: 'schedule' },
+                    requestedBy: schedule.createdBy ?? { email: 'schedule' },
                 });
                 await this.schedules.recordRun(schedule.uuid, {
                     lastRunAt,

@@ -1,3 +1,4 @@
+import { ScanNotifications } from '../application/scan-notifications';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -176,6 +177,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         private readonly model: Model<SecurityScanModel>,
         @InjectModel(SecurityScanCoverageModel.name)
         private readonly coverageModel?: Model<SecurityScanCoverageModel>,
+        private readonly notifications?: ScanNotifications,
     ) {}
 
     async findCoverage(
@@ -284,7 +286,11 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             !!changes.status && changes.status !== SecurityScanStatus.RUNNING;
         const doc = await this.model
             .findOneAndUpdate(
-                { _id: uuid, ...guardFilter(guard) },
+                {
+                    _id: uuid,
+                    ...(ended ? { status: { $in: ACTIVE } } : {}),
+                    ...guardFilter(guard),
+                },
                 {
                     $set: changes,
                     ...(ended || released
@@ -312,7 +318,10 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 { returnDocument: 'after' },
             )
             .exec();
-        return doc ? toRecord(doc) : null;
+        if (!doc) return null;
+        const record = toRecord(doc);
+        if (ended) await this.notifications?.ended(record);
+        return record;
     }
 
     async claim(
@@ -507,30 +516,53 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         const silentFor = (ms: number) => ({
             $lt: new Date(Date.now() - ms),
         });
-        const result = await this.model.updateMany(
-            {
-                organizationId,
-                $or: [
-                    {
-                        status: SecurityScanStatus.RUNNING,
-                        updatedAt: silentFor(after.runningMs),
-                    },
-                    {
-                        status: SecurityScanStatus.QUEUED,
-                        updatedAt: silentFor(after.queuedMs),
-                    },
-                ],
-            },
-            {
-                $set: {
-                    status: SecurityScanStatus.FAILED,
-                    error: STALE_SCAN_ERROR,
-                    finishedAt: new Date().toISOString(),
+        // Only the process that atomically ended a stale scan owns its notification.
+        const filter = {
+            organizationId,
+            $or: [
+                {
+                    status: SecurityScanStatus.RUNNING,
+                    updatedAt: silentFor(after.runningMs),
                 },
-                $unset: { activeKey: '', runningJobId: '', leaseExpiresAt: '' },
-            },
-        );
-        return result.modifiedCount;
+                {
+                    status: SecurityScanStatus.QUEUED,
+                    updatedAt: silentFor(after.queuedMs),
+                },
+            ],
+        };
+        let count = 0;
+        for (;;) {
+            const doc = await this.model
+                .findOneAndUpdate(
+                    filter,
+                    {
+                        $set: {
+                            status: SecurityScanStatus.FAILED,
+                            error: STALE_SCAN_ERROR,
+                            finishedAt: new Date().toISOString(),
+                        },
+                        $unset: {
+                            activeKey: '',
+                            runningJobId: '',
+                            leaseExpiresAt: '',
+                        },
+                    },
+                    {
+                        returnDocument: 'after',
+                        projection: {
+                            organizationId: 1,
+                            repository: 1,
+                            requestedBy: 1,
+                            scheduleId: 1,
+                            status: 1,
+                        },
+                    },
+                )
+                .exec();
+            if (!doc) return count;
+            count++;
+            await this.notifications?.ended(toRecord(doc));
+        }
     }
 }
 

@@ -546,3 +546,14 @@ it('skips an ownerless context schedule and keeps ordinary scans out of context'
     );
     expect(start.execute.mock.calls[0][0]).not.toHaveProperty('contextProfile');
 });
+
+it('keeps the creator for ordinary scheduled scan notifications', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ createdBy: { userId: 'creator' } }),
+    ]);
+    await useCase.runDue(now);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ requestedBy: { userId: 'creator' } }),
+    );
+});

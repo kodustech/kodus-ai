@@ -647,6 +647,59 @@ describe('NotificationDispatcherService', () => {
         });
     });
 
+    it.each([
+        ['author', ['owner', 'author']],
+        ['owner', ['owner']],
+        ['revoked', ['owner']],
+        ['not-a-member', ['owner']],
+    ] as const)(
+        'limits Deep Scan delivery to readers, including initiator %s once',
+        async (initiator, expected) => {
+            const t = makeDispatcher();
+            const dispatcher = new NotificationDispatcherService(
+                [t.emailAdapter, t.inAppAdapter],
+                t.deliveryRepo,
+                t.routingRuleRepo,
+                t.usersService as unknown as IUsersService,
+                t.sseService,
+                t.metricsCollector as unknown as MetricsCollectorService,
+                restrictionsBy((id) =>
+                    id === 'revoked' || id === 'restricted-owner'
+                        ? { allowsRepository: () => false }
+                        : null,
+                ) as any,
+            );
+            t.usersService.find.mockResolvedValueOnce(
+                ['owner', 'author', 'other', 'revoked', 'restricted-owner'].map(
+                    (uuid) => ({
+                        uuid,
+                        email: uuid + '@example.org',
+                        role: uuid.endsWith('owner') ? 'owner' : 'contributor',
+                    }),
+                ) as any,
+            );
+            await dispatcher.dispatch(
+                baseMessage({
+                    event: NotificationEvent.DEEP_SCAN_COMPLETED,
+                    repository: { id: '123' },
+                    payload: {
+                        repoName: 'acme/api',
+                        scanId: 'abc',
+                        scheduled: true,
+                    },
+                    recipients: [{ kind: 'user', userId: initiator }],
+                }),
+            );
+            for (const adapter of [t.emailAdapter, t.inAppAdapter]) {
+                expect(
+                    adapter.deliver.mock.calls.map(
+                        ([delivery]) => delivery.userId,
+                    ),
+                ).toEqual(expected);
+            }
+        },
+    );
+
     describe('mixed events (directed recipient + config audience)', () => {
         // A defaultRoles event that ALSO carries an explicit directed
         // recipient: the directed user is delivered even when their role is

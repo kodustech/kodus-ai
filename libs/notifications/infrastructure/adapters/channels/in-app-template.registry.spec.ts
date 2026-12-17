@@ -26,6 +26,21 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             repoName: 'acme/api',
             prUrl: 'https://github.com/acme/api/pull/1',
         },
+        [NotificationEvent.DEEP_SCAN_COMPLETED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
+        [NotificationEvent.DEEP_SCAN_FAILED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
+        [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
         [NotificationEvent.REVIEW_FAILED]: {
             repoName: 'acme/api',
             reason: 'timeout',

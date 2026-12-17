@@ -9,11 +9,13 @@ import {
     SheetHeader,
     SheetTitle,
 } from "@components/ui/sheet";
+import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     analysisLabel,
     type SecurityScan,
     type SecurityScanStatus,
 } from "@services/security-scans/types";
+import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import {
     CheckCircle2Icon,
@@ -23,6 +25,7 @@ import {
     LoaderCircleIcon,
     XCircleIcon,
 } from "lucide-react";
+import { useQueryState } from "nuqs";
 
 import {
     formatScanCoverage,
@@ -49,7 +52,15 @@ const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
  */
 export const ScanHistoryButton = ({ scans }: { scans: SecurityScan[] }) => {
     const [open, setOpen] = useState(false);
-    if (scans.length === 0) return null;
+    const [scanId, setScanId] = useQueryState("scan");
+    const linked = useQuery({
+        queryKey: ["deep-scan-history", scanId],
+        enabled: !!scanId && /^[a-f0-9]{24}$/i.test(scanId),
+        queryFn: () => getSecurityScan(scanId!),
+        retry: false,
+        gcTime: 0,
+    });
+    if (!scans.length && !scanId) return null;
 
     return (
         <>
@@ -64,20 +75,40 @@ export const ScanHistoryButton = ({ scans }: { scans: SecurityScan[] }) => {
                 </span>
             </Button>
 
-            <Sheet open={open} onOpenChange={setOpen}>
+            <Sheet
+                open={open || !!scanId}
+                onOpenChange={(next) => {
+                    setOpen(next);
+                    if (!next && scanId) setScanId(null);
+                }}>
                 <SheetContent className="w-full gap-0 py-0 sm:max-w-lg">
                     <SheetHeader className="border-card-lv3/60 border-b px-6 pt-5 pb-4">
                         <SheetTitle>Scan history</SheetTitle>
                         <SheetDescription>
-                            The most recent deep scans of the repositories you
-                            can see, newest first.
+                            {scanId
+                                ? "The requested scan appears first, followed by recent scans."
+                                : "Recent scans for repositories you can access, newest first."}
                         </SheetDescription>
                     </SheetHeader>
 
                     <ul className="divide-card-lv3/60 min-h-0 flex-1 divide-y overflow-y-auto">
-                        {scans.map((scan) => (
-                            <ScanRow key={scan.uuid} scan={scan} />
-                        ))}
+                        {scanId &&
+                            (linked.data ? (
+                                <ScanRow key={scanId} scan={linked.data} />
+                            ) : (
+                                <li
+                                    role="status"
+                                    className="text-text-secondary px-6 py-3 text-sm">
+                                    {linked.isFetching
+                                        ? "Loading scan…"
+                                        : "This scan is unavailable or you no longer have access."}
+                                </li>
+                            ))}
+                        {scans
+                            .filter((scan) => scan.uuid !== scanId)
+                            .map((scan) => (
+                                <ScanRow key={scan.uuid} scan={scan} />
+                            ))}
                     </ul>
                 </SheetContent>
             </Sheet>

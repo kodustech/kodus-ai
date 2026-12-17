@@ -77,6 +77,21 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             organizationName: 'Acme',
             removedBy: 'jane@acme.com',
         },
+        [NotificationEvent.DEEP_SCAN_COMPLETED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
+        [NotificationEvent.DEEP_SCAN_FAILED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
+        [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: {
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+        },
         [NotificationEvent.REVIEW_FAILED]: {
             prUrl: 'https://github.com/acme/api/pull/1',
             repoName: 'acme/api',

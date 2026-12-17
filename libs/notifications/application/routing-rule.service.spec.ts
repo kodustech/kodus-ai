@@ -22,6 +22,24 @@ describe('RoutingRuleService', () => {
         service = new RoutingRuleService(routingRuleRepo);
     });
 
+    it('lists three Deep Scan events in settings with both channels for owners', () => {
+        const config = service.getConfig();
+        expect(config.categories).toContainEqual({
+            value: 'deep_scan',
+            label: 'Deep Scan',
+        });
+        const events = config.events.filter((e) => e.category === 'deep_scan');
+        expect(events).toHaveLength(3);
+        for (const event of events) {
+            expect(event.defaultRoles).toEqual(['owner']);
+            expect(event.defaultChannels).toMatchObject({
+                email: true,
+                in_app: true,
+            });
+            expect(event.criticality).not.toBe('system');
+        }
+    });
+
     describe('upsertRules — validation', () => {
         it('rejects any upsert that targets a SYSTEM event', async () => {
             await expect(

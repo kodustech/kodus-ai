@@ -1,3 +1,5 @@
+import { NotificationModule } from '@libs/notifications/modules/notification.module';
+import { ScanNotifications } from './application/scan-notifications';
 import { CloudConnections } from './application/cloud-connections';
 import { TerraformCode } from './application/terraform-code';
 import {
@@ -57,6 +59,7 @@ import {
 
 @Module({
     imports: [
+        NotificationModule,
         MongooseModule.forFeature([
             { name: SecurityScanModel.name, schema: SecurityScanSchema },
             {
@@ -83,6 +86,7 @@ import {
         forwardRef(() => OrganizationModule),
     ],
     providers: [
+        ScanNotifications,
         CloudConnections,
         TerraformCode,
         // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
