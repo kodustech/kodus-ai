@@ -4,7 +4,7 @@ import type { HostPool } from '@libs/runtime/fleet/pool';
 import type { Demand, FleetStore, HostFailure, HostTrouble, HostReason, HostRow, HostState, PoolStatus, StoredPool } from './fleet-store';
 import type { HubFleetPort, PerRunHostDeps, StepRetry, TemplateResolver } from './per-run-host';
 import { expiredRow, type KeptBuildHost, type KeptBuildHostKey, type KeptBuildHostStore } from './template/kept-build-hosts';
-import { countsTowardStop, isPlatformBakeFailure, PLATFORM_BAKE_RETRY_HOURS, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
+import { countsTowardStop, isPlatformBakeFailure, isStoppedPlatformBake, PLATFORM_BAKE_RETRY_HOURS, PROVIDER_BLOCKED_BACKOFF_HOURS, PROVIDER_BLOCKED_FAILURE, PROVIDER_TRANSIENT_FAILURE, RETRIES_STOPPED_PREFIX, SAVE_FAILED_BACKOFF_MINUTES, SAVE_FAILED_PREFIX, SETUP_REFUSED_FAILURE, stopsAtOnce, TEMPLATE_STOP_AFTER_FAILURES, type TemplateRow, type TemplateStore } from './template/template-store';
 import { WATCHDOG_FAILURE_PREFIX } from './template/template-watchdog';
 
 // Test doubles of runtime-fleet: the store in memory, a hub that mints and
@@ -361,7 +361,7 @@ export class InMemoryTemplateStore implements TemplateStore {
         const r = this.row(t.organizationId, t.environmentId, t.poolId, t.fingerprint);
         if (!r) this.rows.push({ ...t, inputKey: t.inputKey ?? t.fingerprint, state: 'building', touchedAt: Date.now() });
         else if (r.state === 'failed' || r.state === 'replaced' || (r.state === 'ready' && r.cellBase !== t.cellBase))
-            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase && (!t.baseRevision || r.baseRevision === t.baseRevision) ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, baseRevision: t.baseRevision, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
+            Object.assign(r, { state: 'building', gone: false, failures: r.cellBase === t.cellBase && (!t.baseRevision || r.baseRevision === t.baseRevision) && !(r.state === 'failed' && isStoppedPlatformBake(r.failure ?? '')) ? (r.failures ?? 0) : 0, touchedAt: Date.now(), setupHostId: t.setupHostId, name: t.name, cellBase: t.cellBase, baseRevision: t.baseRevision, inputKey: t.inputKey ?? t.fingerprint, retired: r.state === 'ready' && r.name !== t.name ? r.name : r.retired });
         else return false;
         return true;
     }

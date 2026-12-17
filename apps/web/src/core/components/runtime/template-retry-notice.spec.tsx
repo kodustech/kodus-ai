@@ -102,6 +102,9 @@ describe("TemplateRetryNotice for a failed image bake", () => {
         expect(notice).toHaveTextContent("on Kodus's side");
         expect(notice).toHaveTextContent("Kody tries again by itself");
         expect(notice).not.toHaveTextContent("run the setup again");
+        // A Run on a perRun pool needs the template (each side on its own host): it waits, it does not start without it.
+        expect(notice).toHaveTextContent("Pull request Runs wait for it");
+        expect(notice).not.toHaveTextContent("start without it");
     });
 
     it("says a stopped image bake is tried again by itself, not that Kody stopped rebuilding it", () => {

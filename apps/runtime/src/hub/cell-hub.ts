@@ -494,7 +494,11 @@ export class CellHub {
         this.hosts.set(conn, key);
         const unsafe = host.smt !== 'off' || host.ksm !== 'off' || host.swap !== 'off' || host.vulnerable.length > 0;
         const exposed = conn.cred.owner === 'kodus' && host.policy === 'dedicated' && unsafe;
-        const bound = exposed && !!(await this.store.session(conn.cred.cellId))?.boundKey;
+        // A failed read never costs the heartbeat its ack or memory report: the host counts as unbound, so the report still alarms.
+        const bound = exposed && !!(await this.store.session(conn.cred.cellId).catch((e: unknown) => {
+            this.log('warn', 'cell.host.binding_unread', { cellId: conn.cred.cellId, error: (e as Error).message });
+            return null;
+        }))?.boundKey;
         const shared = exposed && !bound;
         this.log(shared ? 'warn' : 'info', shared ? 'cell.host.unsafe_shared' : 'cell.host', {
             cellId: conn.cred.cellId,

@@ -127,6 +127,21 @@ describe('the template rebuild pass', () => {
                 expect(own.finished).toHaveLength(0);
             },
         );
+        it('the 6 h retry of a stopped image bake starts a fresh count: a failure the stop does not count never holds the environment for good', async () => {
+            const w = world([record()]);
+            for (let i = 0; i < 3; i++) {
+                await w.templates.begin({ ...tpl, cellBase: '' });
+                await w.templates.fail(tpl, 'image_bake_failed:error');
+            }
+            w.templates.rows[0].failedAt = Date.now() - (PLATFORM_BAKE_RETRY_HOURS * 60 + 1) * 60_000;
+            expect(await w.templates.begin({ ...tpl, cellBase: '' })).toBe(true);
+            expect(w.templates.rows[0].failures).toBe(0);
+            // The retry ends with a save the provider failed (not counted): an ordinary short backoff, never the stop.
+            await w.templates.fail(tpl, 'save_failed:provider_500');
+            w.templates.rows[0].failedAt = Date.now() - 24 * 3_600_000;
+            await w.pass.tick();
+            expect(w.finished).toHaveLength(1);
+        });
         it('says so when the third failure stops it', async () => {
             const w = world([record()]);
             await failOnce(w);
