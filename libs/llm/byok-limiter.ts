@@ -34,6 +34,8 @@ type QueuedTask<T> = {
 
 const DEFAULT_LIMITER_QUEUE_TIMEOUT_MS = 0;
 
+export class BYOKQueueTimeout extends Error {}
+
 /** Signals whose call was aborted while it still waited for a slot: no request
  *  left for that call, so a span must not report one in flight (#2389). */
 const abortedBeforeSlot = new WeakSet<AbortSignal>();
@@ -360,7 +362,7 @@ export class BYOKConcurrencyLimiter {
                     }
                     this.emitThrottleSignal('queue-timeout', queueTimeoutMs);
                     reject(
-                        new Error(
+                        new BYOKQueueTimeout(
                             `[BYOK-QUEUE-TIMEOUT] ${label} waited more than ${Math.round(
                                 queueTimeoutMs / 1000,
                             )}s for an LLM concurrency slot`,

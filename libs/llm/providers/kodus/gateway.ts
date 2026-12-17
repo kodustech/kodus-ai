@@ -3,7 +3,7 @@ import {
     kodusAttempt,
     KodusRouteCooling,
     KodusRouteNotStarted,
-    KodusRouteUnavailable,
+    KodusCompletionUnconfirmed,
 } from './route-error';
 import {
     alertRoute,
@@ -13,7 +13,10 @@ import {
     type Sample,
     type AlertReason,
 } from './health';
-import { runWithKodusPlatformLimiter } from '../../byok-limiter';
+import {
+    BYOKQueueTimeout,
+    runWithKodusPlatformLimiter,
+} from '../../byok-limiter';
 import { kodusCall, type Receipt } from './receipt';
 import {
     endpoints,
@@ -264,6 +267,7 @@ export function gatewayFetch(
         )
             candidates.reverse();
         const attempt = kodusAttempt.getStore();
+        let queueBudget = attempt?.queueTimeoutMs;
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;
@@ -308,9 +312,15 @@ export function gatewayFetch(
             let signal = init.signal ?? undefined;
             signal?.throwIfAborted();
             const streamed = deferred<Response>();
+            const queuedAt = Date.now();
             const limited = runWithKodusPlatformLimiter(
-                { upstream, abortSignal: signal },
+                { upstream, abortSignal: signal, queueTimeoutMs: queueBudget },
                 async () => {
+                    if (queueBudget && queueBudget > 0)
+                        queueBudget = Math.max(
+                            1,
+                            queueBudget - (Date.now() - queuedAt),
+                        );
                     // A preceding job can open the circuit while this one queues.
                     if (cooling()) return null;
                     let verifiedAt: string;
@@ -385,7 +395,7 @@ export function gatewayFetch(
                                 } else fail('transport');
                             }
                             controller.abort(
-                                new KodusRouteUnavailable(
+                                new KodusCompletionUnconfirmed(
                                     probe
                                         ? 'Kodus recovery probe expired'
                                         : 'Kodus completion stalled',
@@ -423,7 +433,7 @@ export function gatewayFetch(
                         else signal?.throwIfAborted();
                         if (connectionRefused(err)) return null;
                         // Do not leak raw provider errors into SDK retry classification.
-                        throw new KodusRouteUnavailable(
+                        throw new KodusCompletionUnconfirmed(
                             'Unconfirmed Kodus completion',
                         );
                     }
@@ -447,7 +457,7 @@ export function gatewayFetch(
                     if (reply.status === 408 || reply.status >= 500) {
                         fail('ambiguous response');
                         void reply.body?.cancel().catch(() => undefined);
-                        throw new KodusRouteUnavailable(
+                        throw new KodusCompletionUnconfirmed(
                             'Unconfirmed Kodus completion HTTP ' + reply.status,
                         );
                     }
@@ -490,7 +500,7 @@ export function gatewayFetch(
                                     lastActivity,
                                 );
                             else signal?.throwIfAborted();
-                            throw new KodusRouteUnavailable(
+                            throw new KodusCompletionUnconfirmed(
                                 'Interrupted Kodus completion',
                             );
                         });
@@ -583,10 +593,18 @@ export function gatewayFetch(
                     return reply;
                 },
                 'kodus-gateway',
-            ).finally(() => {
-                if (deadline) clearTimeout(deadline);
-                if (probe && current()) probes.delete(route);
-            });
+            )
+                .catch((error) => {
+                    if (!(error instanceof BYOKQueueTimeout)) throw error;
+                    // A saturated route never dispatched. Let an idle alternate
+                    // start immediately without spending a second queue budget.
+                    queueBudget = 1;
+                    return null;
+                })
+                .finally(() => {
+                    if (deadline) clearTimeout(deadline);
+                    if (probe && current()) probes.delete(route);
+                });
             const response = body.stream
                 ? await Promise.race([limited, streamed.promise])
                 : await limited;

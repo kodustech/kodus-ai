@@ -1,3 +1,4 @@
+import { KodusCompletionUnconfirmed } from '@libs/llm/providers/kodus/route-error';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
@@ -1734,6 +1735,17 @@ describe('checkRepeats', () => {
 
         expect(result.kept).toEqual([bug]);
         expect(result.repeats).toEqual([]);
+    });
+
+    it('does not replay an unconfirmed gateway completion', async () => {
+        const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+        runSpy.mockRejectedValueOnce(new KodusCompletionUnconfirmed('503'));
+        const result = await checkRepeats([finding], [bugComment], {
+            organizationId: 'org-1',
+            byokConfig: slot,
+        });
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(result.kept).toEqual([finding]);
     });
 
     it('rechecks a gateway outage before posting a duplicate', async () => {

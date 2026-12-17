@@ -20,6 +20,7 @@
  * Shared with `evals/review-rounds`, so the eval runs the check production
  * runs.
  */
+import { KodusCompletionUnconfirmed } from '@libs/llm/providers/kodus/route-error';
 import { jsonSchema } from 'ai';
 import pLimit from 'p-limit';
 import {
@@ -986,10 +987,11 @@ export async function checkRepeats<T extends RepeatCheckFinding>(
                     const durationMs = elapsed();
                     const { category } = classifyLLMError(error);
                     if (
-                        !isAbortOrHardTimeout(error) &&
-                        category !== LlmErrorCategory.GATEWAY_UNAVAILABLE &&
-                        category !== LlmErrorCategory.TRANSIENT &&
-                        category !== LlmErrorCategory.RATE_LIMIT
+                        error instanceof KodusCompletionUnconfirmed ||
+                        (!isAbortOrHardTimeout(error) &&
+                            category !== LlmErrorCategory.GATEWAY_UNAVAILABLE &&
+                            category !== LlmErrorCategory.TRANSIENT &&
+                            category !== LlmErrorCategory.RATE_LIMIT)
                     ) {
                         for (const entry of batch) retryable.delete(entry);
                     }

@@ -2,6 +2,8 @@
 
 Existing Fireworks selections retain their IDs and keys. New selections are opt-in within the existing cloud alpha. Set `API_KODUS_PROVIDER_MODELS` to a comma-separated subset of the IDs in [routes.ts](./routes.ts) on both API and workers. An empty value keeps the existing catalog. Supply only dedicated platform keys from the vault.
 
+Deploy all API sweepers with the selection list empty before enabling new models. Verify the unique charge index and wait for all old sweepers to stop. Before rollback, disable new selections, drain in-flight reviews and telemetry, and reconcile pending charges with the new sweeper. Older sweepers can permanently mark logical IDs as unpriced. Investigate any such entry against its original receipt before correcting the ledger.
+
 | Selection | Primary | Alternate |
 | --- | --- | --- |
 | deepseek-v4.1-flash-1017 | Silk | Refuseless |
