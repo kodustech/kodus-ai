@@ -143,7 +143,9 @@ export function azureOwnApprovalState(input: {
     kodyId: string;
     threads: ReadonlyArray<AzureThread>;
 }): OwnApprovalState {
-    if ((input.currentVote ?? 0) > 0) return 'approved';
+    // Not a reviewer any more: a person took Kody off the PR.
+    if (input.currentVote === undefined) return 'none';
+    if (input.currentVote > 0) return 'approved';
     const value = (thread: AzureThread, key: string) =>
         thread.properties?.[key]?.$value;
     const identity = (thread: AzureThread, ref: unknown) =>
@@ -185,10 +187,13 @@ export function azureOwnApprovalState(input: {
                 const total = Number(
                     value(thread, 'CodeReviewResetMultipleVotesNumVoters'),
                 );
+                // Kody unlisted counts only when the thread says it reset
+                // more voters than it lists.
                 const includesKody =
                     listed.some(
                         (ref) => identity(thread, ref) === input.kodyId,
-                    ) || !(total <= listed.length);
+                    ) ||
+                    (Number.isFinite(total) && total > listed.length);
                 return includesKody ? { kind: 'reset' as const } : undefined;
             }
             return undefined;

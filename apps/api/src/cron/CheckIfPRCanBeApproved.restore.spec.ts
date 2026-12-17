@@ -52,6 +52,7 @@ const sameCode = {
     uncomparedFiles: [],
     revertedFiles: [],
     droppedFiles: [],
+    renamedFiles: [],
     hunksKept: 0,
     hunksDropped: 1,
     currentFiles: [{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],
@@ -60,7 +61,8 @@ const sameCode = {
 
 function build(
     options: {
-        runs?: { reviewed?: any; newest?: any };
+        /** The newest run that was not skipped; the reviewed one by default. */
+        runs?: { reviewed?: any; newestNotSkipped?: any };
         state?: string | null;
         interdiff?: any;
         live?: any[];
@@ -71,10 +73,14 @@ function build(
     } = {},
 ) {
     const reviewed = options.runs?.reviewed ?? reviewedRun();
-    const newest = options.runs?.newest ?? reviewed;
+    const newestNotSkipped = options.runs?.newestNotSkipped ?? reviewed;
     const executions = {
+        // The reviewed run is read with the two review statuses, the newest
+        // run that was not skipped with every other status.
         findLatestExecutionByFilters: jest.fn(async (filter: any) =>
-            filter.status ? reviewed : newest,
+            filter.status?.includes(AutomationStatus.ERROR)
+                ? newestNotSkipped
+                : reviewed,
         ),
         find: jest.fn().mockResolvedValue([]),
         update: jest.fn().mockResolvedValue(undefined),
@@ -223,6 +229,10 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             'a reviewed file left the PR',
             { ...sameCode, droppedFiles: ['logo.png'] },
         ],
+        [
+            'a reviewed file was renamed since',
+            { ...sameCode, renamedFiles: ['b.ts'] },
+        ],
         ['the diff could not be read', null],
     ])('does not approve when %s', async (_label, interdiff) => {
         const { provider, codeManagement } = build({ interdiff });
@@ -283,21 +293,52 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
     });
 
-    it('waits for a newer review that failed, but not for a skipped rebase', async () => {
+    it('waits for a newer review that failed, even with skipped runs after it, but not for a skipped rebase', async () => {
+        // Failed last, or failed and then skipped: the newest run that was
+        // not skipped is the failed one.
         const failed = build({
             runs: {
-                newest: { uuid: 'run-2', status: AutomationStatus.ERROR },
+                newestNotSkipped: {
+                    uuid: 'run-2',
+                    status: AutomationStatus.ERROR,
+                },
             },
         });
         await expect(restore(failed.provider)).resolves.toBe(false);
         expect(failed.codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        expect(
+            failed.executions.findLatestExecutionByFilters,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                status: [
+                    AutomationStatus.PENDING,
+                    AutomationStatus.IN_PROGRESS,
+                    AutomationStatus.SUCCESS,
+                    AutomationStatus.ERROR,
+                    AutomationStatus.PARTIAL_ERROR,
+                ],
+            }),
+        );
 
-        const skipped = build({
-            runs: {
-                newest: { uuid: 'run-2', status: AutomationStatus.SKIPPED },
-            },
-        });
+        // Only skipped runs since the review: it is still the newest one.
+        const skipped = build();
         await expect(restore(skipped.provider)).resolves.toBe(true);
+    });
+
+    it('approves again after an amend that kept the reviewed code on the same base', async () => {
+        const { provider, codeManagement } = build({
+            live: [
+                livePr({ base: { sha: REVIEWED.base, ref: 'main' } }),
+                livePr({ base: { sha: REVIEWED.base, ref: 'main' } }),
+            ],
+        });
+
+        await expect(restore(provider)).resolves.toBe(true);
+
+        expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ headSha: LIVE.head }),
+            PlatformType.GITHUB,
+        );
     });
 
     it.each([
@@ -338,13 +379,29 @@ describe('Restoring an approval the host removed when the branch moved', () => {
     });
 
     it('reads the host again later when it did not confirm the approval', async () => {
-        const { provider, executions } = build({
-            status: [PullRequestReviewState.DISMISSED],
-        });
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            const { provider, executions, codeManagement } = build({
+                status: [
+                    PullRequestReviewState.DISMISSED,
+                    PullRequestReviewState.APPROVED,
+                ],
+            });
 
-        await expect(restore(provider)).resolves.toBe(false);
+            await expect(restore(provider)).resolves.toBe(false);
+            expect(executions.update).not.toHaveBeenCalled();
 
-        expect(executions.update).not.toHaveBeenCalled();
+            // The next pass leaves the host alone for a while...
+            await expect(restore(provider)).resolves.toBe(false);
+            expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(1);
+
+            // ...and then reads it again.
+            now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
+            await expect(restore(provider)).resolves.toBe(true);
+            expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(2);
+        } finally {
+            now.mockRestore();
+        }
     });
 
     it('does nothing when approval is off', async () => {

@@ -1,0 +1,75 @@
+import { holdsReviewedCode, riskAtSnapshot } from './restore-approval';
+
+describe('holdsReviewedCode', () => {
+    const same = {
+        files: [],
+        revertedFiles: [],
+        droppedFiles: [],
+        renamedFiles: [],
+    };
+
+    it('holds when the interdiff found nothing new, gone or moved', () => {
+        expect(holdsReviewedCode(same)).toBe(true);
+    });
+
+    it.each([
+        ['new changes', { ...same, files: [{}] }],
+        ['a reverted change', { ...same, revertedFiles: ['a.ts'] }],
+        ['a dropped file', { ...same, droppedFiles: ['a.png'] }],
+        [
+            'a rename the review did not see',
+            { ...same, renamedFiles: ['b.ts'] },
+        ],
+    ])('does not hold with %s', (_label, interdiff) => {
+        expect(holdsReviewedCode(interdiff)).toBe(false);
+    });
+
+    it('does not hold when the diff could not be read', () => {
+        expect(holdsReviewedCode(null)).toBe(false);
+    });
+});
+
+describe('riskAtSnapshot', () => {
+    const reviewed = { headSha: 'head-1', baseSha: 'base-1' };
+    const live = { headSha: 'head-2', baseSha: 'base-2' };
+    const assessed = (snapshot: Record<string, string>) =>
+        ({
+            status: 'assessed',
+            level: 'low',
+            snapshot: { configurationKey: 'cfg', ...snapshot },
+        }) as any;
+
+    it('carries an assessment of the reviewed commits to the live ones', () => {
+        const risk = riskAtSnapshot(assessed(reviewed), reviewed, live);
+
+        expect((risk as any)?.snapshot).toEqual({
+            configurationKey: 'cfg',
+            headSha: 'head-2',
+            baseSha: 'base-2',
+        });
+    });
+
+    it('carries nothing from an assessment of other commits', () => {
+        expect(
+            riskAtSnapshot(
+                assessed({ headSha: 'head-0', baseSha: 'base-1' }),
+                reviewed,
+                live,
+            ),
+        ).toBeUndefined();
+        expect(
+            riskAtSnapshot(
+                assessed({ headSha: 'head-1', baseSha: 'base-0' }),
+                reviewed,
+                live,
+            ),
+        ).toBeUndefined();
+    });
+
+    it('leaves a missing or disabled assessment as it is', () => {
+        const disabled = { status: 'disabled' } as any;
+
+        expect(riskAtSnapshot(undefined, reviewed, live)).toBeUndefined();
+        expect(riskAtSnapshot(disabled, reviewed, live)).toBe(disabled);
+    });
+});

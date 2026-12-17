@@ -227,6 +227,40 @@ describe('Azure DevOps', () => {
             }),
         ).toBe('approved');
     });
+
+    it('reads Kody taken off the reviewers as no approval', () => {
+        expect(
+            azureOwnApprovalState({
+                kodyId: 'kody-identity',
+                currentVote: undefined,
+                threads: threads.slice(0, resetAt + 1),
+            }),
+        ).toBe('none');
+    });
+
+    // Kody's approval is gone and no reset is known to have taken it.
+    it('does not count Kody in a reset that names neither Kody nor its voter count', () => {
+        const reset = threads[resetAt];
+        const withoutCount = {
+            ...reset,
+            properties: Object.fromEntries(
+                Object.entries(reset.properties).filter(
+                    ([key]) =>
+                        key !== 'CodeReviewResetMultipleVotesNumVoters' &&
+                        key !==
+                            'CodeReviewResetMultipleVotesExampleVoterIdentities',
+                ),
+            ),
+        };
+
+        expect(
+            azureOwnApprovalState({
+                kodyId: 'kody-identity',
+                currentVote: 0,
+                threads: [...threads.slice(0, resetAt), withoutCount],
+            }),
+        ).toBe('removed');
+    });
 });
 
 describe('Bitbucket Cloud', () => {

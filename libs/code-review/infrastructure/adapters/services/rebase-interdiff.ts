@@ -41,6 +41,9 @@ export interface RebaseInterdiffResult {
      *  a pure rename) that the current diff no longer lists: what left the PR
      *  with them is unknown. */
     droppedFiles: string[];
+    /** Files the current diff names under another path than the reviewed
+     *  diff did: a rename the review did not see, whatever its lines. */
+    renamedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -258,6 +261,7 @@ export function rebaseInterdiff(
         uncomparedFiles: [],
         revertedFiles: [],
         droppedFiles: [],
+        renamedFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
@@ -271,6 +275,8 @@ export function rebaseInterdiff(
                 ? previousByName.get(file.previous_filename)
                 : undefined);
         if (before) compared.add(before.filename);
+        if (before && before.filename !== file.filename)
+            result.renamedFiles.push(file.filename);
         const hunks = file.patch ? splitHunks(file.patch) : [];
         const previousHunks = before?.patch ? splitHunks(before.patch) : [];
         // #2319: a reviewed change line the current diff no longer carries is

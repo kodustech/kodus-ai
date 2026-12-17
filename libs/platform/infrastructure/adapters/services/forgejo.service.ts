@@ -3795,9 +3795,10 @@ export class ForgejoService implements Omit<
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail || !params.repository?.name) return null;
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name,
+            if (!authDetail) return null;
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
                 'getOwnApprovalState',
             );
             if (!repoInfo) return null;
@@ -5538,7 +5539,9 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
-                                    ...(params.signal && { signal: params.signal }),
+                                    ...(params.signal && {
+                                        signal: params.signal,
+                                    }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5590,7 +5593,11 @@ export class ForgejoService implements Omit<
                             }
 
                             if (result?.error) return null;
-                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
+                            if (
+                                !params.prLevel &&
+                                thumbsUp === 0 &&
+                                thumbsDown === 0
+                            ) {
                                 return null;
                             }
 

@@ -210,7 +210,8 @@ export class BitbucketService implements Omit<
                 .filter(
                     (comment: any) =>
                         Array.isArray(comment.replies) &&
-                        (comment.replies.length > 0 || summaryIds.has(comment.id)),
+                        (comment.replies.length > 0 ||
+                            summaryIds.has(comment.id)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -261,7 +262,8 @@ export class BitbucketService implements Omit<
                 commentsWithNumberOfReactions
                     .filter(
                         (comment) =>
-                            comment.totalReactions > 0 || summaryIds.has(comment.id),
+                            comment.totalReactions > 0 ||
+                            summaryIds.has(comment.id),
                     )
                     .map((comment: any) => ({
                         reactions: {
@@ -555,7 +557,9 @@ export class BitbucketService implements Omit<
     async repositorySourceApiHost(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string> {
-        const impl = await this.getRuntimeImplementation(organizationAndTeamData);
+        const impl = await this.getRuntimeImplementation(
+            organizationAndTeamData,
+        );
         if (!impl.repositorySourceApiHost) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
@@ -846,12 +850,14 @@ export class BitbucketService implements Omit<
     }
 
     async getOwnApprovalState(params: any): Promise<OwnApprovalState | null> {
-        const impl = await this.getImplementation(
+        // A connection that cannot be read is not guessed to be Cloud: the
+        // state stays unknown.
+        const impl = await this.getRuntimeImplementation(
             params.organizationAndTeamData,
-        );
+        ).catch(() => undefined);
         // Data Center's Auto Unapprove leaves no trace that tells it from a
         // person withdrawing the approval: it has no reader.
-        return (await impl.getOwnApprovalState?.(params)) ?? null;
+        return (await impl?.getOwnApprovalState?.(params)) ?? null;
     }
 
     async checkIfPullRequestShouldBeApproved(params: any) {

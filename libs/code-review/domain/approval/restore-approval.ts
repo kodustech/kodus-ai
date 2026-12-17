@@ -21,6 +21,7 @@ export function holdsReviewedCode(
               files: readonly unknown[];
               revertedFiles: readonly unknown[];
               droppedFiles: readonly unknown[];
+              renamedFiles?: readonly unknown[];
           }
         | null
         | undefined,
@@ -29,20 +30,29 @@ export function holdsReviewedCode(
         !!interdiff &&
         interdiff.files.length === 0 &&
         interdiff.revertedFiles.length === 0 &&
-        interdiff.droppedFiles.length === 0
+        interdiff.droppedFiles.length === 0 &&
+        (interdiff.renamedFiles?.length ?? 0) === 0
     );
 }
 
 /**
  * The review's shared risk assessment, carried to the commits that hold the
  * same code. The description and settings it was made with stay as they were,
- * so a change to either still makes it stale.
+ * so a change to either still makes it stale. An assessment of other commits
+ * than the reviewed ones is not carried: no assessment is left, and the
+ * approval waits for one.
  */
 export function riskAtSnapshot(
     risk: RiskAssessmentResult | undefined,
+    reviewed: { headSha: string; baseSha: string },
     snapshot: { headSha: string; baseSha: string },
 ): RiskAssessmentResult | undefined {
     if (!risk || risk.status === 'disabled' || !risk.snapshot) return risk;
+    if (
+        risk.snapshot.headSha !== reviewed.headSha ||
+        risk.snapshot.baseSha !== reviewed.baseSha
+    )
+        return undefined;
     return {
         ...risk,
         snapshot: {

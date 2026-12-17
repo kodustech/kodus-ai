@@ -227,16 +227,10 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
             'mayAllowNoComments',
         );
         // #3101: any run in the window whose approval was Kody's own.
-        const [kodyApprovedSql] = queryBuilder.addSelect.mock.calls.find(
-            ([, alias]: [string, string]) => alias === 'kodyApproved',
+        expect(queryBuilder.addSelect).toHaveBeenCalledWith(
+            `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve')`,
+            'kodyApproved',
         );
-        for (const marker of [
-            `'kodyApproved') IS NOT NULL`,
-            `'approvalDecision'->>'kind') = 'approve'`,
-            `'approvalDecision'->>'alreadyApproved') = 'true'`,
-            `'approvalRecheck'->>'kind') = 'approve'`,
-        ])
-            expect(kodyApprovedSql).toContain(marker);
         expect(queryBuilder.setParameters).toHaveBeenCalledWith(
             expect.objectContaining({
                 teamAutomationId: 'team-automation-1',

@@ -901,6 +901,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             return connectionByRepository.get(repository.id);
                         };
 
+                        const repositoryConfigById = new Map<
+                            string,
+                            (typeof codeReviewConfig.repositories)[number]
+                        >();
+                        for (const repo of codeReviewConfig.repositories) {
+                            if (repo?.id)
+                                repositoryConfigById.set(repo.id, repo);
+                        }
+
                         // #3101 first: a PR given its approval back here needs
                         // nothing from the checks below this pass.
                         const restored = new Set<string>();
@@ -909,9 +918,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                 prLimit(async () => {
                                     if (cronRunGate.stopping) return;
                                     const repositoryConfig =
-                                        codeReviewConfig?.repositories?.find(
-                                            (repo) =>
-                                                repo?.id === pr?.repository?.id,
+                                        repositoryConfigById.get(
+                                            pr?.repository?.id,
                                         );
                                     if (!repositoryConfig) return;
                                     const organizationAndTeamData =
@@ -957,10 +965,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                                     const repository = pr?.repository;
 
                                     const codeReviewConfigFromRepo =
-                                        codeReviewConfig?.repositories?.find(
-                                            (codeReviewConfigRepo) =>
-                                                codeReviewConfigRepo?.id ===
-                                                repository?.id,
+                                        repositoryConfigById.get(
+                                            repository?.id,
                                         );
 
                                     if (!codeReviewConfigFromRepo) {
@@ -1976,21 +1982,20 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             if (!reviewed || !reviewExecutionAllowsApproval(reviewed))
                 return false;
-            // A newer run that failed, or is still going, speaks for the PR;
-            // a skipped one (the rebase changed nothing) does not.
-            const newest =
+            // Any newer run that failed, or is still going, speaks for the PR,
+            // even with skipped ones (the rebase changed nothing) after it.
+            const newestNotSkipped =
                 await this.automationExecutionService.findLatestExecutionByFilters(
                     {
+                        status: Object.values(AutomationStatus).filter(
+                            (status) => status !== AutomationStatus.SKIPPED,
+                        ),
                         teamAutomation: { uuid: teamAutomationId },
                         pullRequestNumber: pr.number,
                         repositoryId: repository.id,
                     },
                 );
-            if (
-                newest?.uuid !== reviewed.uuid &&
-                newest?.status !== AutomationStatus.SKIPPED
-            )
-                return false;
+            if (newestNotSkipped?.uuid !== reviewed.uuid) return false;
             const data = reviewed.dataExecution ?? {};
             const reviewedHead = this.getLastAnalyzedCommitSha(
                 data.lastAnalyzedCommit,
@@ -2020,7 +2025,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             // Nothing moved: the checks below this pass own the PR.
             if (headSha === reviewedHead && baseSha === reviewedBase)
                 return false;
-            const checkKey = `${organizationAndTeamData.organizationId}:${repository.id}:${pr.number}:${headSha}:${baseSha}`;
+            const checkKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewedHead}:${reviewedBase}:${headSha}:${baseSha}`;
             if ((this.restoreChecks.get(checkKey) ?? 0) > Date.now())
                 return false;
             const waitFor = (ms: number) => {
@@ -2077,6 +2082,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         filesToReview: interdiff?.files.length,
                         revertedFiles: interdiff?.revertedFiles.length,
                         droppedFiles: interdiff?.droppedFiles.length,
+                        renamedFiles: interdiff?.renamedFiles?.length,
                     },
                 );
             }
@@ -2111,7 +2117,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     'approval restore findings',
                 );
             const snapshot = { headSha, baseSha };
-            const risk = riskAtSnapshot(data.riskAssessment, snapshot);
+            const risk = riskAtSnapshot(
+                data.riskAssessment,
+                { headSha: reviewedHead, baseSha: reviewedBase },
+                snapshot,
+            );
             const riskStillHolds = async () =>
                 config.riskAssessmentActive === true &&
                 !(await this.sharedRiskIsCurrent({
@@ -2276,7 +2286,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             }
             const readStatus = () =>
                 this.codeManagementService
-                    .getReviewStatusByPullRequest(request)
+                    .getReviewStatusByPullRequest(request, platformType)
                     .catch(() => undefined);
             let confirmed = await readStatus();
             if (!confirmed) confirmed = await readStatus();

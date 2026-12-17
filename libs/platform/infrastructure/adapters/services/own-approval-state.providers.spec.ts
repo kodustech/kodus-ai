@@ -114,7 +114,7 @@ describe('GitHub — getOwnApprovalState', () => {
 });
 
 describe('GitLab — getOwnApprovalState', () => {
-    const build = (approvedBy: number[], notes: any[]) => {
+    const build = (approvedBy: number[] | null, notes: any[]) => {
         const all = jest.fn().mockResolvedValue(notes);
         const service = make(GitlabService, {
             logger,
@@ -122,7 +122,9 @@ describe('GitLab — getOwnApprovalState', () => {
             instanceGitlabApi: () => ({
                 MergeRequestApprovals: {
                     showConfiguration: jest.fn().mockResolvedValue({
-                        approved_by: approvedBy.map((id) => ({ user: { id } })),
+                        approved_by: approvedBy?.map((id) => ({
+                            user: { id },
+                        })),
                     }),
                 },
                 Users: {
@@ -172,16 +174,54 @@ describe('GitLab — getOwnApprovalState', () => {
         ).resolves.toBe('approved');
         expect(all).not.toHaveBeenCalled();
     });
+
+    it('answers null when GitLab lists no approvers at all', async () => {
+        const { service, all } = build(null, []);
+        await expect(
+            (service as any).getOwnApprovalState(params),
+        ).resolves.toBeNull();
+        expect(all).not.toHaveBeenCalled();
+    });
 });
 
 describe('Azure Repos — getOwnApprovalState', () => {
+    const threads = azureResetThenManual.threads;
+    const resetAt = threads.findIndex(
+        (thread) =>
+            thread.properties.CodeReviewThreadType.$value ===
+            'ResetMultipleVotes',
+    );
+    const build = (reviewers: unknown, comments: unknown) =>
+        make(AzureReposService, {
+            logger,
+            getAuthDetails: jest
+                .fn()
+                .mockResolvedValue({ orgName: 'acme', token: 't' }),
+            getProjectIdFromRepository: jest.fn().mockResolvedValue('p-1'),
+            azureReposRequestHelper: {
+                getAuthenticatedUserId: jest
+                    .fn()
+                    .mockResolvedValue('kody-identity'),
+                getListOfPullRequestReviewers: jest
+                    .fn()
+                    .mockResolvedValue(reviewers),
+                getPullRequestComments: jest.fn().mockResolvedValue(comments),
+            },
+        });
+
+    it.each([
+        ['the reviewers', null, threads],
+        ['the threads', [{ id: 'kody-identity', vote: 0 }], null],
+    ])(
+        'answers null when %s cannot be read',
+        async (_label, reviewers, comments) => {
+            await expect(
+                (build(reviewers, comments) as any).getOwnApprovalState(params),
+            ).resolves.toBeNull();
+        },
+    );
+
     it('reads the policy reset as removed on push', async () => {
-        const threads = azureResetThenManual.threads;
-        const resetAt = threads.findIndex(
-            (thread) =>
-                thread.properties.CodeReviewThreadType.$value ===
-                'ResetMultipleVotes',
-        );
         const service = make(AzureReposService, {
             logger,
             getAuthDetails: jest
@@ -249,6 +289,13 @@ describe('Bitbucket Cloud', () => {
         expect(api.pullrequests.listActivities).not.toHaveBeenCalled();
     });
 
+    it('answers null when the PR lists no participants at all', async () => {
+        const { service } = build(undefined as any);
+        await expect(
+            (service as any).getReviewStatusByPullRequest(params),
+        ).resolves.toBeNull();
+    });
+
     it.each([
         [{ approved: true }, PullRequestReviewState.APPROVED],
         [
@@ -270,7 +317,7 @@ describe('Bitbucket Cloud', () => {
 describe('Bitbucket — the router', () => {
     it('answers null on Data Center, whose history cannot tell', async () => {
         const service = make(BitbucketService, {
-            getImplementation: jest
+            getRuntimeImplementation: jest
                 .fn()
                 .mockResolvedValue(
                     Object.create(BitbucketDataCenterService.prototype),
@@ -280,14 +327,33 @@ describe('Bitbucket — the router', () => {
             (service as any).getOwnApprovalState(params),
         ).resolves.toBeNull();
     });
+
+    it('answers null, not Cloud’s answer, when the connection cannot be read', async () => {
+        const cloud = { getOwnApprovalState: jest.fn() };
+        const service = make(BitbucketService, {
+            bitbucketCloudService: cloud,
+            integrationService: {
+                getPlatformAuthDetails: jest
+                    .fn()
+                    .mockRejectedValue(new Error('db down')),
+            },
+        });
+        await expect(
+            (service as any).getOwnApprovalState(params),
+        ).resolves.toBeNull();
+        expect(cloud.getOwnApprovalState).not.toHaveBeenCalled();
+    });
 });
 
 describe('Forgejo — getOwnApprovalState', () => {
+    const configured = jest
+        .fn()
+        .mockResolvedValue([{ id: 'repo-1', name: 'alice/r' }]);
     const build = () =>
         make(ForgejoService, {
             logger,
             getAuthDetails: jest.fn().mockResolvedValue({}),
-            extractRepoInfo: () => ({ owner: 'alice', repo: 'r' }),
+            findOneByOrganizationAndTeamDataAndConfigKey: configured,
             createForgejoClient: () => ({}),
             paginate: async (fetchPage: (p: number, l: number) => unknown) =>
                 fetchPage(1, 50),
@@ -320,5 +386,23 @@ describe('Forgejo — getOwnApprovalState', () => {
             (build() as any).getOwnApprovalState(params),
         ).resolves.toBe('approved');
         expect(issueGetCommentsAndTimeline).not.toHaveBeenCalled();
+    });
+
+    it('finds a repository given by its bare name through the configured ones', async () => {
+        jest.mocked(repoListPullReviews).mockResolvedValue({
+            data: forgejoDismissals.reviews,
+        } as any);
+        await expect(
+            (build() as any).getOwnApprovalState({
+                ...params,
+                repository: { id: 'repo-1', name: 'r' },
+            }),
+        ).resolves.toBe('approved');
+        expect(configured).toHaveBeenCalled();
+        expect(repoListPullReviews).toHaveBeenCalledWith(
+            expect.objectContaining({
+                path: { owner: 'alice', repo: 'r', index: 7 },
+            }),
+        );
     });
 });

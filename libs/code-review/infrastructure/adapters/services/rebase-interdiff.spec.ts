@@ -236,6 +236,20 @@ describe('rebaseInterdiff', () => {
         const result = rebaseInterdiff([renamed], [file('src/a.ts', hunkA)]);
 
         expect(result.files).toEqual([]);
+        // The lines are the same; the path is not what the review saw.
+        expect(result.renamedFiles).toEqual(['src/b.ts']);
+    });
+
+    it('names no rename when the reviewed diff already had it', () => {
+        const renamed = () =>
+            file('src/b.ts', hunkA, {
+                status: 'renamed',
+                previous_filename: 'src/a.ts',
+            });
+
+        const result = rebaseInterdiff([renamed()], [renamed()]);
+
+        expect(result.renamedFiles).toEqual([]);
     });
 
     it('treats two hunks that merged into one as unchanged when each change was there before', () => {
