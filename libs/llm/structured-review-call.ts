@@ -99,6 +99,7 @@ import {
     retryThroughNamedWindows,
     waitRateLimitWindow,
 } from '@libs/llm/rate-limit-window';
+import { kodusCall } from './providers/kodus/receipt';
 import { getLlmObservability } from '@libs/llm/llm-observability';
 import { abortedInFlightAttrs } from '@libs/llm/aborted-in-flight';
 import {
@@ -751,7 +752,11 @@ async function runReviewCallOnce<T>(
                               `${systemOverride ?? system}\n${override?.prompt ?? user}`,
                       ),
               })
-            : exec();
+            // A tool can invoke another model inside a pinned agent loop.
+            // Without a span, isolate its receipt here just as the port does.
+            : mainSlot?.provider === 'kodus'
+              ? kodusCall.run({ requests: 0, durationMs: 0 }, exec)
+              : exec();
 
         return run.then(
             (r: any) => {

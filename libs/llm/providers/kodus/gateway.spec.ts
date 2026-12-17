@@ -1272,6 +1272,26 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
+    it('isolates a nested selection from the parent receipt', async () => {
+        const calls = mockProvider(200);
+        const parent = {
+            requests: 1,
+            durationMs: 3,
+            receipt: {
+                ...offerings[3].routes[0],
+                selection: offerings[3].id,
+                verifiedAt: new Date().toISOString(),
+                fallback: false,
+            },
+        };
+        const before = structuredClone(parent);
+        expect(await kodusCall.run(parent, () => generate())).toBe('OK');
+        expect(calls().map(([url]) => url)).toEqual([
+            'https://api.silkcompute.com/chat/completions',
+        ]);
+        expect(parent).toEqual(before);
+    });
+
     it.each([true, false])(
         'waits for the pinned supplier after a tool without replay or failover (span %s)',
         async (span) => {
@@ -1319,14 +1339,16 @@ describe('explicit gateway deadlines', () => {
                         };
                         return Response.json(json);
                     }
-                    if (String(url).includes('refuseless'))
+                    if (sent.length === 2)
                         return new Response(null, { status: 402 });
-                    if (sent.length === 2) await release.promise;
+                    if (sent.length === 4) await release.promise;
                     return success();
                 };
+                let nested: string | undefined;
                 let blocker: Promise<string> | undefined;
                 const execute = jest.fn(async () => {
-                    blocker = kodusCall.exit(() => generate());
+                    nested = await generate();
+                    blocker = generate();
                     return 'found';
                 });
                 const result = LLM.run({
@@ -1355,10 +1377,17 @@ describe('explicit gateway deadlines', () => {
                 release.resolve();
                 await jest.advanceTimersByTimeAsync(1);
                 expect(await blocker).toBe('OK');
-                expect(queued).toEqual(Array(2).fill('api.silkcompute.com'));
+                expect(nested).toBe('OK');
+                const beforeRelease = [
+                    'api.silkcompute.com',
+                    'api.silkcompute.com',
+                    'api.refuseless.com',
+                    'api.silkcompute.com',
+                ];
+                expect(queued).toEqual(beforeRelease);
                 await output;
                 expect(execute).toHaveBeenCalledTimes(1);
-                expect(sent).toEqual(Array(3).fill('api.silkcompute.com'));
+                expect(sent).toEqual([...beforeRelease, 'api.silkcompute.com']);
             } finally {
                 setLlmObservability(previous);
             }
