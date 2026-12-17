@@ -131,3 +131,31 @@ export const sameMachineSize = (
     a: MachineSize | null | undefined,
     b: MachineSize | null | undefined,
 ) => a?.memoryMb === b?.memoryMb && a?.cpus === b?.cpus;
+
+/** What the API says of the presets (environment `machineSizeOffer`): the unset default and the ones not offered. */
+export type MachineSizeOfferLike = {
+    defaultPreset: MachineSizePreset | null;
+    unavailable: Partial<Record<MachineSizePreset, unknown>>;
+};
+
+const PRESETS_SMALLEST_FIRST: readonly MachineSizePreset[] =
+    MACHINE_SIZE_OPTIONS.flatMap((o) =>
+        o.value === "default" ? [] : [o.value],
+    );
+
+/**
+ * A blocker that asks for a larger machine, as one click: the size the environment is on (its saved preset, else the
+ * offer's default) and the next larger one the installation offers. No next when nothing larger is offered, when the
+ * offer is unknown, or when the environment is on the host's own default (its size is the host's, not a preset).
+ */
+export const machineSizeStepOf = (
+    saved: MachineSizePreset | null | undefined,
+    offer: MachineSizeOfferLike | undefined,
+): { current: MachineSizePreset; next?: MachineSizePreset } | undefined => {
+    const current = saved ?? offer?.defaultPreset ?? undefined;
+    if (!current || !offer) return undefined;
+    const next = PRESETS_SMALLEST_FIRST.slice(
+        PRESETS_SMALLEST_FIRST.indexOf(current) + 1,
+    ).find((p) => !offer.unavailable[p]);
+    return next ? { current, next } : { current };
+};

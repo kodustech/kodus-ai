@@ -440,7 +440,7 @@ describe('an entry the cell refuses to unpack', () => {
         expect(oom.fixes.map((f) => f.action)).toEqual(['bump_machine', 'fix_recipe', 'retry_setup']);
         expect(oom.fixes[0]).toMatchObject({ who: 'settings', label: 'Give the environment a larger machine' });
         expect(oom.fixes[0].detail).toContain('Machine size');
-        expect(oom.fixes[0].detail).toContain('Large 16 GB');
+        expect(oom.fixes[0].detail).toContain('M 16 GB');
         // A self-hosted cell's own bounds stay on the card.
         expect(oom.fixes[0].detail).toContain('-gvisor-mem-limit');
         expect(oom.fixes[0].detail).toContain('-gvisor-mem-max');

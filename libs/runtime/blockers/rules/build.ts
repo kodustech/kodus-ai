@@ -43,7 +43,7 @@ export const outOfMemoryRule = bySignature('out_of_memory', ({ input }) => {
         evidence: evidenceOf({ text: input.message }),
         fixes: [
             largerMachine(
-                `In the environment's Machine size, choose a larger size (Medium 8 GB, Large 16 GB: a heavy compiled build needs it) and run the setup again. ${SELF_HOSTED_MEMORY}`,
+                `In the environment's Machine size, choose the next size up (each doubles the memory: S 8 GB, M 16 GB, L 32 GB, XL 64 GB) and run the setup again. ${SELF_HOSTED_MEMORY}`,
             ),
             fixRecipe(
                 'Build less at once: a development build instead of the production one, fewer parallel jobs (GOFLAGS=-p=2, NODE_OPTIONS=--max-old-space-size), and the compile caches in RUN --mount=type=cache instead of the image.',
@@ -134,7 +134,7 @@ export const composeRefusedRule = bySignature('compose_refused', ({ input }) => 
             evidence: evidenceOf({ text: input.message }),
             fixes: [
                 largerMachine(
-                    `The message names the services and the machine size. In the environment's Machine size, choose a larger size (Medium 8 GB, Large 16 GB) and run the setup again. ${SELF_HOSTED_MEMORY}`,
+                    `The message names the services and the machine size. In the environment's Machine size, choose the next size up (S 8 GB, M 16 GB, L 32 GB, XL 64 GB) and run the setup again. ${SELF_HOSTED_MEMORY}`,
                 ),
                 fixRecipe(
                     'Or declare less: lower mem_limit (or deploy.resources.limits.memory) of the services the message names in the compose file the recipe names. Together they must fit the machine size, with room kept for the sandbox.',

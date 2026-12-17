@@ -6,6 +6,7 @@ import type { BlockerGroup } from "@services/runtime/contracts";
 import {
     useAddEnvironmentRepository,
     useApplyBlockerFix,
+    useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
@@ -14,6 +15,7 @@ import { BlockerCard, fixButtonLabel, learnedLabel } from "./blocker-card";
 jest.mock("@services/runtime/queries", () => ({
     useApplyBlockerFix: jest.fn(),
     useAddEnvironmentRepository: jest.fn(),
+    useUpdateEnvironmentSettings: jest.fn(),
 }));
 jest.mock("@components/ui/toaster/use-toast", () => ({ toast: jest.fn() }));
 jest.mock("next/link", () => ({
@@ -24,8 +26,15 @@ jest.mock("next/link", () => ({
 }));
 
 const mutate = jest.fn();
+const updateSettings = jest.fn();
 beforeEach(() => {
     mutate.mockReset();
+    updateSettings.mockReset();
+    (useUpdateEnvironmentSettings as jest.Mock).mockReturnValue({
+        mutate: updateSettings,
+        isPending: false,
+        isSuccess: false,
+    });
     (useApplyBlockerFix as jest.Mock).mockReturnValue({
         mutate,
         isPending: false,
@@ -463,5 +472,107 @@ describe("BlockerCard allowing a host", () => {
             "/runtime/settings?secretName=NPM_TASKFORCESH_TOKEN&secretHost=npm.taskforce.sh#secrets",
         );
         expect(screen.queryByRole("button", { name: /Allow/ })).not.toBeInTheDocument();
+    });
+
+    describe("a fix that asks for a larger machine", () => {
+        const OOM: BlockerGroup = {
+            signature: "build_out_of_memory",
+            kind: "resources",
+            title: "The build ran out of memory (5751 MB per build)",
+            count: 1,
+            fixes: [
+                {
+                    id: "bump_machine",
+                    action: "bump_machine",
+                    who: "settings",
+                    label: "Give the environment a larger machine",
+                },
+                {
+                    id: "fix_recipe",
+                    action: "fix_recipe",
+                    who: "dev",
+                    label: "Fix the recipe",
+                },
+            ],
+        };
+        const machineFix = () =>
+            within(screen.getByRole("list", { name: "Fixes" })).getAllByRole(
+                "listitem",
+            )[0];
+
+        it("saves the next size up in one click, which sets the environment up on it", () => {
+            render(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={OOM}
+                    canApply
+                    machineSize={{ current: "small", next: "medium" }}
+                />,
+            );
+            const fix = machineFix();
+            expect(
+                within(fix).getByText("The environment is on S · 8 GB · 4 CPUs."),
+            ).toBeInTheDocument();
+            fireEvent.click(
+                within(fix).getByRole("button", {
+                    name: "Run the setup on M · 16 GB · 4 CPUs",
+                }),
+            );
+            expect(updateSettings).toHaveBeenCalledWith(
+                { environmentId: "env-1", machineSize: "medium" },
+                expect.any(Object),
+            );
+            // The button is the way there: the settings link would be a second path to the same change.
+            expect(within(fix).queryByRole("link")).not.toBeInTheDocument();
+        });
+
+        it("waits for a setup already on its way and is not offered to a viewer who cannot change it", () => {
+            const { rerender } = render(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={OOM}
+                    canApply
+                    setupInFlight
+                    machineSize={{ current: "small", next: "medium" }}
+                />,
+            );
+            expect(
+                within(machineFix()).getByRole("button", { name: "Setting up…" }),
+            ).toBeDisabled();
+            rerender(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={OOM}
+                    canApply={false}
+                    machineSize={{ current: "small", next: "medium" }}
+                />,
+            );
+            expect(
+                within(machineFix()).getByRole("button", {
+                    name: "Run the setup on M · 16 GB · 4 CPUs",
+                }),
+            ).toBeDisabled();
+        });
+
+        it("says the largest size offered is reached and keeps the recipe fix", () => {
+            render(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={OOM}
+                    canApply
+                    machineSize={{ current: "xlarge" }}
+                />,
+            );
+            const fix = machineFix();
+            expect(
+                within(fix).getByText(
+                    "XL · 64 GB · 8 CPUs is the largest size available here, so the build has to need less.",
+                ),
+            ).toBeInTheDocument();
+            expect(within(fix).queryByRole("button")).not.toBeInTheDocument();
+            expect(
+                within(fix).getByRole("link", { name: "Change the machine size" }),
+            ).toBeInTheDocument();
+        });
     });
 });

@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import NextLink from "next/link";
-import { BlockerCard } from "@components/runtime/blocker-card";
+import {
+    BlockerCard,
+    type MachineSizeStep,
+} from "@components/runtime/blocker-card";
 import { flash, RuntimeDisclosure } from "@components/runtime/disclosure";
 import { EgressApprovalsList } from "@components/runtime/egress-access";
 import {
@@ -59,6 +62,7 @@ import {
     repositoryIdsOfEnvironment,
 } from "@services/runtime/model/environment-repositories";
 import { setupTakeaway } from "@services/runtime/model/environment-sections";
+import { machineSizeStepOf } from "@services/runtime/model/machine-size";
 import {
     useEnvironmentBlockers,
     useEnvironmentLessons,
@@ -172,10 +176,13 @@ const BlockersSummary = ({
     canApply,
     blocked,
     setupInFlight = false,
+    machineSize,
 }: {
     environmentId: string;
     healthHref: string;
     canApply: boolean;
+    /** The environment's size and the next one offered, for a fix that asks for a larger machine. */
+    machineSize?: MachineSizeStep;
     /** The environment is blocked: the section stays, even empty, since the next step points here. */
     blocked: boolean;
     /** A setup is requested or running: a fix that asks for another one waits for it. */
@@ -245,6 +252,7 @@ const BlockersSummary = ({
                                             group={g}
                                             canApply={canApply}
                                             setupInFlight={setupInFlight}
+                                            machineSize={machineSize}
                                             detailsHref={`${healthHref}#${blockerAnchorId(g.signature)}`}
                                         />
                                     ))}
@@ -503,6 +511,10 @@ export const EnvironmentDetailPage = ({
                             canApply={canManageRuntime && !runOnly}
                             blocked={env.state === "blocked"}
                             setupInFlight={isEnvironmentBusy(env)}
+                            machineSize={machineSizeStepOf(
+                                env.machineSize,
+                                env.machineSizeOffer,
+                            )}
                         />
                         <LinkTabs
                             aria-label="Environment settings"
