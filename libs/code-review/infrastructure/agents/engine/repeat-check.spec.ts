@@ -54,7 +54,7 @@ it.each([502, 503, 'reset'])(
     async (failure) => {
         const env = process.env;
         const original = global.fetch;
-        const model = 'deepseek-v4.1-flash-1017';
+        const model = 'deepseek-v4.1-flash-1214';
         process.env = {
             ...env,
             API_KODUS_PROVIDER_MODELS: model,
@@ -70,9 +70,9 @@ it.each([502, 503, 'reset'])(
                             {
                                 id: model,
                                 pricing: {
-                                    prompt: '0.00000002',
-                                    completion: '0.00000016',
-                                    input_cache_read: '0.000000004',
+                                    prompt: '0.00000008',
+                                    completion: '0.00000024',
+                                    input_cache_read: '0.000000006',
                                 },
                             },
                         ],

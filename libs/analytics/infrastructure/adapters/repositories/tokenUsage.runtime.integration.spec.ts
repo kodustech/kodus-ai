@@ -205,11 +205,32 @@ run('TokenUsageRepository.getRuntimeUsage (integration, real Mongo)', () => {
             runIds: ['legacy-runtime'],
         });
         expect(rows).toHaveLength(1);
-        expect(rows[0]).toMatchObject({
+        expect(rows[0]).toEqual({
             runId: 'legacy-runtime',
             runName: 'runtime.plan.model-turn',
             isByok: true,
-            kodusCost: { total: 1.23 },
+            model,
+            input: 1_000_000,
+            output: 100,
+            total: 1_000_100,
+            cacheRead: 0,
+            cacheWrite: 0,
+            outputReasoning: 0,
+            kodusCacheSavings: 0,
+            kodusRates: [
+                {
+                    inputPerMillion: 1.32,
+                    outputPerMillion: 3.96,
+                    cacheReadPerMillion: 0.044,
+                },
+            ],
+            kodusCost: {
+                input: 1.32,
+                output: 0.000396,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 1.23,
+            },
         });
     });
 });

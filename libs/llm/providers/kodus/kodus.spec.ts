@@ -327,7 +327,7 @@ it('allows organization failover for a disabled selection while keeping unknown 
     const previous = process.env.API_KODUS_PROVIDER_MODELS;
     process.env.API_KODUS_PROVIDER_MODELS = '';
     try {
-        const disabled = 'deepseek-v4.1-flash-1017';
+        const disabled = 'deepseek-v4.1-flash-1214';
         const failure = (model: string) => {
             try {
                 kodusModule.build(slot(model));

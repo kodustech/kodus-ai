@@ -36,11 +36,11 @@ function route(
 // establish equivalence. The config allowlist is also the rollout switch.
 export const offerings: Offering[] = [
     {
-        id: 'deepseek-v4.1-flash-1017',
-        name: 'DeepSeek V4.1 Flash 1017',
+        id: 'deepseek-v4.1-flash-1214',
+        name: 'DeepSeek V4.1 Flash 1214',
         routes: [
-            route('silk', 'deepseek-v4.1-flash-1017', 0.02, 0.16, 0.004),
-            route('refuseless', 'deepseek-v4.1-flash-fast', 0.01, 0.08, 0.002),
+            route('silk', 'deepseek-v4.1-flash-1214', 0.08, 0.24, 0.006),
+            route('refuseless', 'deepseek-v4.1-flash-1214', 0.04, 0.12, 0.003),
         ],
     },
     {
@@ -62,14 +62,14 @@ export const offerings: Offering[] = [
         ],
     },
     {
-        id: 'deepseek-v4.1-flash-1017-abliterated',
-        name: 'DeepSeek V4.1 Flash 1017 · Abliterated',
+        id: 'deepseek-v4.1-flash-abliterated',
+        name: 'DeepSeek V4.1 Flash · Abliterated',
         routes: [
             route(
                 'refuseless',
                 'deepseek-v4.1-flash-abliterated',
-                0.12,
-                0.45,
+                0.11,
+                0.38,
                 0.019,
             ),
         ],

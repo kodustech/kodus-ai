@@ -638,9 +638,11 @@ async function runReviewCallOnce<T>(
             ? undefined
             : timeoutSignal(timeoutMs ?? LLM_CALL_TIMEOUT_MS);
         const signal =
-            callSignal && ownTimeout
-                ? AbortSignal.any([ownTimeout, callSignal])
-                : (callSignal ?? ownTimeout);
+            deadline && callSignal
+                ? AbortSignal.any([callSignal])
+                : callSignal && ownTimeout
+                  ? AbortSignal.any([ownTimeout, callSignal])
+                  : (callSignal ?? ownTimeout);
         const cached = applyOneShotCache({
             system: systemOverride ?? system,
             prompt: override?.prompt ?? user,

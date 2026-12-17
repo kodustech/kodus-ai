@@ -1,6 +1,6 @@
 # Kodus BYOK routes
 
-The Refuseless [DeepSeek Flash Fast listing](https://refuseless.com/models/deepseek-v4.1-flash-fast) identifies the original Flash 1017 weights.
+Both upstream model directories list the same DeepSeek Flash 1214 ID. The former 1017 preview ID is not redirected.
 
 Existing Fireworks selections retain their IDs and keys. New selections are opt-in within the existing cloud alpha. Set `API_KODUS_PROVIDER_MODELS` to a comma-separated subset of the IDs in [routes.ts](./routes.ts) on both API and workers. An empty value keeps the existing catalog. Supply only dedicated platform keys from the vault.
 
@@ -8,12 +8,12 @@ Deploy all API sweepers with the selection list empty before enabling new models
 
 | Selection | Primary | Alternate |
 | --- | --- | --- |
-| deepseek-v4.1-flash-1017 | Silk | Refuseless |
+| deepseek-v4.1-flash-1214 | Silk | Refuseless |
 | glm-5.3-flash | Wafer serverless | — |
 | qwen4-35b-a3b | Refuseless | — |
 | kimi-k3.1-pro | Silk | Refuseless |
 
-The four IDs with an additional `-abliterated` suffix are separate Refuseless selections. Keep them disabled until the derivative's license, weights, data handling and evals are approved. Kimi has its own license. Confirm vendor terms for customer workloads before enabling each route. The Wafer hostname also serves subscriptions. Use a serverless API key.
+The four derivatives (DeepSeek uses `deepseek-v4.1-flash-abliterated`, the others append `-abliterated`) are separate Refuseless selections. Keep them disabled until the derivative's license, weights, data handling and evals are approved. Kimi has its own license. Confirm vendor terms for customer workloads before enabling each route. The Wafer hostname also serves subscriptions. Use a serverless API key.
 
 ## Operations
 

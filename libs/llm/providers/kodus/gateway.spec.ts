@@ -30,7 +30,7 @@ const success = () =>
         id: 'a',
         created: 123,
         object: 'chat.completion',
-        model: 'deepseek-v4.1-flash-fast',
+        model: 'deepseek-v4.1-flash-1214',
         choices: [
             {
                 index: 0,
@@ -41,7 +41,7 @@ const success = () =>
         usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
     });
 
-function mockProvider(status = 429, price = '0.00000002') {
+function mockProvider(status = 429, price = '0.00000008') {
     const mock = jest.fn(async (url: string, _init: RequestInit) => {
         const silk = url.includes('silkcompute');
         if (url.endsWith('/models'))
@@ -52,8 +52,8 @@ function mockProvider(status = 429, price = '0.00000002') {
                               id: primary.model,
                               pricing: {
                                   prompt: price,
-                                  completion: '0.00000016',
-                                  input_cache_read: '0.000000004',
+                                  completion: '0.00000024',
+                                  input_cache_read: '0.000000006',
                               },
                           },
                       ]
@@ -62,9 +62,9 @@ function mockProvider(status = 429, price = '0.00000002') {
                               id: offer.routes[1].model,
                               pricing: {
                                   currency: 'USD',
-                                  input_per_m: 0.01,
-                                  output_per_m: 0.08,
-                                  cached_input_per_m: 0.002,
+                                  input_per_m: 0.04,
+                                  output_per_m: 0.12,
+                                  cached_input_per_m: 0.003,
                               },
                           },
                       ],
@@ -236,7 +236,7 @@ it('fails over before output on a real SDK call, pins the winning tariff for fur
             selection: offer.id,
             upstream: 'refuseless',
             fallback: true,
-            pricing: { inputPerMillion: 0.01 },
+            pricing: { inputPerMillion: 0.04 },
         },
     });
     expect(calls().map(([url]) => new URL(url).hostname)).toEqual([
@@ -255,17 +255,17 @@ it('checks every component at the inclusive 20% boundary', () => {
         ...primary,
         pricing: {
             inputPerMillion: input,
-            outputPerMillion: 0.192,
+            outputPerMillion: 0.288,
             cacheReadPerMillion: cache,
         },
     });
-    expect(withinCap(primary, priced(0.024, 0.0048))).toBe(true);
-    expect(withinCap(primary, priced(0.0241, 0.0048))).toBe(false);
-    expect(withinCap(primary, priced(0.024, 0.005))).toBe(false);
+    expect(withinCap(primary, priced(0.096, 0.0072))).toBe(true);
+    expect(withinCap(primary, priced(0.0961, 0.0072))).toBe(false);
+    expect(withinCap(primary, priced(0.096, 0.008))).toBe(false);
 });
 
 it('fails closed on drift even with no fallback', async () => {
-    const calls = mockProvider(200, '0.00000003');
+    const calls = mockProvider(200, '0.00000009');
     await expect(
         gatewayFetch({ ...offer, routes: [primary] }, () => 'k')('', payload),
     ).rejects.toThrow('verified price');
@@ -553,7 +553,7 @@ it('rechecks an expired quote and makes no paid request at the new rate', async 
     await request('', payload);
     expect(first()).toHaveLength(1);
     jest.advanceTimersByTime(60001);
-    const changed = mockProvider(200, '0.00000005');
+    const changed = mockProvider(200, '0.00000015');
     await expect(request('', payload)).rejects.toThrow('verified price');
     expect(changed()).toHaveLength(0);
 });
@@ -1209,7 +1209,7 @@ it.each(['currency', 'request', 'higher first', 'higher last'])(
             else if (scenario === 'request') entry.pricing.request = '0.05';
             else {
                 const higher = structuredClone(entry);
-                higher.pricing.prompt = '0.00000005';
+                higher.pricing.prompt = '0.00000015';
                 if (scenario === 'higher first') data.unshift(higher);
                 else data.push(higher);
             }

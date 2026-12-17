@@ -35,7 +35,7 @@ const selections = (
     full
         ? offerings.map((o) => o.id)
         : [
-              'deepseek-v4.1-flash-1017',
+              'deepseek-v4.1-flash-1214',
               'glm-5.3-flash',
               'qwen4-35b-a3b-abliterated',
           ]
