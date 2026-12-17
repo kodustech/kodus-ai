@@ -152,6 +152,9 @@ describe('ForgejoChecksService', () => {
             checkRunId: 'sha:abc123def456',
         };
 
+        // Queued pages must not leak into the next test.
+        beforeEach(() => mockRepoGetCombinedStatusByRef.mockReset());
+
         const statuses = (...entries: Array<[string, string]>) => ({
             data: {
                 statuses: entries.map(([context, status]) => ({
@@ -159,6 +162,26 @@ describe('ForgejoChecksService', () => {
                     status,
                 })),
             },
+        });
+
+        // A full page of other contexts, newer than the Kodus status.
+        const otherContexts = (page: number) =>
+            statuses(
+                ...Array.from({ length: 50 }, (_, i): [string, string] => [
+                    `ci/job-${page}-${i}`,
+                    'success',
+                ]),
+            );
+
+        const readOfPage = (page: number) => ({
+            client: {},
+            throwOnError: true,
+            path: {
+                owner: 'myorg',
+                repo: 'myrepo',
+                ref: 'abc123def456',
+            },
+            query: { page, limit: 50 },
         });
 
         it.each([
@@ -174,23 +197,64 @@ describe('ForgejoChecksService', () => {
             );
 
             await expect(service.isCheckRunOpen(params)).resolves.toBe(open);
-            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledWith({
-                client: {},
-                throwOnError: true,
-                path: {
-                    owner: 'myorg',
-                    repo: 'myrepo',
-                    ref: 'abc123def456',
-                },
-            });
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(1);
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledWith(
+                readOfPage(1),
+            );
         });
 
-        it('reads a commit with no Kodus status as closed', async () => {
-            mockRepoGetCombinedStatusByRef.mockResolvedValue(
-                statuses(['ci/build', 'pending']),
-            );
+        it.each([
+            ['pending', true],
+            ['success', false],
+        ])(
+            'finds a %s Kodus status behind a page of newer contexts',
+            async (status, open) => {
+                mockRepoGetCombinedStatusByRef
+                    .mockResolvedValueOnce(otherContexts(1))
+                    .mockResolvedValueOnce(
+                        statuses(
+                            ['ci/lint', 'success'],
+                            ['Kodus Code Review', status],
+                        ),
+                    );
+
+                await expect(service.isCheckRunOpen(params)).resolves.toBe(
+                    open,
+                );
+                expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(2);
+                expect(mockRepoGetCombinedStatusByRef).toHaveBeenNthCalledWith(
+                    2,
+                    readOfPage(2),
+                );
+            },
+        );
+
+        it('reads a commit with no Kodus status as closed, once the pages run out', async () => {
+            mockRepoGetCombinedStatusByRef
+                .mockResolvedValueOnce(otherContexts(1))
+                .mockResolvedValueOnce(statuses(['ci/build', 'pending']))
+                .mockResolvedValueOnce({ data: {} });
 
             await expect(service.isCheckRunOpen(params)).resolves.toBe(false);
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(3);
+        });
+
+        it('cannot tell after 20 full pages without the Kodus status', async () => {
+            mockRepoGetCombinedStatusByRef.mockImplementation(
+                async ({ query }: { query: { page: number } }) =>
+                    otherContexts(query.page),
+            );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(20);
+        });
+
+        it('cannot tell when a later page fails', async () => {
+            mockRepoGetCombinedStatusByRef
+                .mockResolvedValueOnce(otherContexts(1))
+                .mockRejectedValueOnce(new Error('ECONNRESET'));
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
         });
 
         it('cannot tell without the head SHA in the id', async () => {

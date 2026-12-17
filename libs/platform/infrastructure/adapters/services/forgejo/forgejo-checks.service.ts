@@ -37,6 +37,11 @@ const COMMIT_STATUS_CONTEXT = 'Kodus Code Review';
 
 const CHECK_ID_PREFIX = 'sha:';
 
+// Forgejo's default MAX_RESPONSE_ITEMS; a larger limit is capped to it.
+const STATUS_READ_PAGE_SIZE = 50;
+// 1000 contexts on one commit. Past that the read answers "cannot tell".
+const STATUS_READ_MAX_PAGES = 20;
+
 /** The commit status context a check name posts under. */
 const contextOf = (name: string | undefined): string =>
     !name || name === KODY_CHECK_RUN_NAME ? COMMIT_STATUS_CONTEXT : name;
@@ -163,7 +168,9 @@ export class ForgejoChecksService implements IChecksAdapter {
     }
 
     // The latest status under the check's context, from every PR on the
-    // commit.
+    // commit. The combined status is paged newest first, and the review's
+    // status is posted when it starts, so CI contexts posted after it push
+    // it past the first page.
     async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
         const { organizationAndTeamData, repository, checkRunId } = params;
 
@@ -182,21 +189,49 @@ export class ForgejoChecksService implements IChecksAdapter {
 
             const client = this.forgejoService.createForgejoClient(authDetail);
 
-            const { data } = await repoGetCombinedStatusByRef({
-                client,
-                throwOnError: true,
-                path: {
-                    owner: repository.owner,
-                    repo: repository.name,
-                    ref: target.sha,
+            // Ends on an empty page, not a short one: a server with a lower
+            // MAX_RESPONSE_ITEMS returns short pages before the last.
+            for (let page = 1; page <= STATUS_READ_MAX_PAGES; page++) {
+                const { data } = await repoGetCombinedStatusByRef({
+                    client,
+                    throwOnError: true,
+                    path: {
+                        owner: repository.owner,
+                        repo: repository.name,
+                        ref: target.sha,
+                    },
+                    query: { page, limit: STATUS_READ_PAGE_SIZE },
+                });
+
+                const statuses = data?.statuses ?? [];
+                const status = statuses.find(
+                    (entry) => entry.context === target.context,
+                );
+
+                if (status) {
+                    return (
+                        status.status ===
+                        statusStateMap[CheckStatus.IN_PROGRESS]
+                    );
+                }
+
+                if (!statuses.length) {
+                    return false;
+                }
+            }
+
+            this.logger.warn({
+                message:
+                    'Forgejo commit status not found within the pages read',
+                context: ForgejoChecksService.name,
+                metadata: {
+                    checkRunId,
+                    repository: repository.name,
+                    pagesRead: STATUS_READ_MAX_PAGES,
+                    pageSize: STATUS_READ_PAGE_SIZE,
                 },
             });
-
-            const status = data?.statuses?.find(
-                (entry) => entry.context === target.context,
-            );
-
-            return status?.status === statusStateMap[CheckStatus.IN_PROGRESS];
+            return null;
         } catch (error) {
             this.logger.warn({
                 message: 'Failed to read the Forgejo commit status',
