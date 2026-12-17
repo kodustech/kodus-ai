@@ -198,11 +198,18 @@ export class GetSecurityScansUseCase {
                 visible(finding.publisher.repository) &&
                 visible(finding.subscriber.repository),
         );
-        const hidden = findings.length < report.findings.length;
+        const serviceLinks = report.serviceLinks?.filter(
+            ({ from, to }) =>
+                visible(from.repository) && visible(to.repository),
+        );
+        const hidden =
+            findings.length < report.findings.length ||
+            serviceLinks?.length !== report.serviceLinks?.length;
         return {
             ...scan,
             contractReport: {
                 ...report,
+                serviceLinks,
                 findings,
                 // How many repositories were reviewed says something about
                 // the ones this reader cannot see: not shown once any finding

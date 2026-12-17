@@ -48,11 +48,18 @@ import type {
 } from '../domain/rabbit-contract';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import { GetSecurityScansUseCase } from './get-security-scans.use-case';
+import {
+    declarations,
+    serviceLinks,
+    type Declaration,
+} from '../domain/service-contracts';
 
 type Key = Pick<ContractRepository, 'id' | 'platform' | 'host'>;
 export const sameContractRepo = (a: Key, b: Key) =>
     a.id === b.id && a.platform === b.platform && a.host === b.host;
-type Snapshot = ReturnType<typeof readRabbitEndpoints>;
+type Snapshot = ReturnType<typeof readRabbitEndpoints> & {
+    declarations: Declaration[];
+};
 type LinkedSnapshots = {
     sources?: import('../domain/application-report').Source[];
     snapshots: Snapshot[];
@@ -102,20 +109,39 @@ async function snapshot(
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)
     )
         throw new Error('Missing revision');
-    const match = await git(
-        `grep -Ilz --no-textconv -F -e '@golevelup/nestjs-rabbitmq' ${revision} -- '*.ts'`,
-    );
-    if (match.exitCode === 1) return { endpoints: [], partial: false };
-    if (match.exitCode !== 0)
-        throw new Error('Could not inspect the source tree');
-    const paths = match.stdout.split('\0');
-    let partial = paths.pop() !== '' || paths.length > MAX_FILES;
+    const paths: string[] = [];
+    let partial = false;
+    // Keep the existing message review first in the shared file/byte budget.
+    for (const pattern of [
+        "-F -e '@golevelup/nestjs-rabbitmq' " + revision + " -- '*.ts'",
+        `-E -e '(^|[[:space:]{,])"?(openapi|swagger|asyncapi)"?[[:space:]]*:|backstage[.]io/|^[[:space:]]*service[[:space:]]+' ` +
+            revision +
+            " -- '*.yaml' '*.yml' '*.json' '*.proto'",
+    ]) {
+        const match = await git('grep -Ilz --no-textconv ' + pattern);
+        if (match.exitCode === 1) continue;
+        if (match.exitCode !== 0) {
+            partial = true;
+            continue;
+        }
+        const names = match.stdout.split('\0');
+        if (names.pop() !== '') partial = true;
+        for (const name of names) {
+            if (paths.length === MAX_FILES) {
+                partial = true;
+                break;
+            }
+            paths.push(name);
+        }
+    }
+    const interfaces: Declaration[] = [];
     const entries = paths.slice(0, MAX_FILES).filter((entry) => {
         if (entry.startsWith(revision + ':')) return true;
         partial = true;
         return false;
     });
-    if (!entries.length) return { endpoints: [], partial };
+    if (!entries.length)
+        return { endpoints: [], declarations: interfaces, partial };
     // Every file in one round trip: its size, then its bytes in base64, NUL
     // separated. Too large a file, or past the total, is named with '-' and
     // no bytes. One call per repository, not two per file, so a service with
@@ -139,6 +165,21 @@ async function snapshot(
             partial = true;
             continue;
         }
+        const file = entry.slice(revision.length + 1);
+        if (!file.endsWith('.ts')) {
+            try {
+                const parsed = declarations(
+                    { repository: { ...repo, revision }, file },
+                    bytes.toString('utf8'),
+                );
+                const remaining = 500 - interfaces.length;
+                interfaces.push(...parsed.slice(0, remaining));
+                partial ||= parsed.length > remaining;
+            } catch {
+                partial = true;
+            }
+            continue;
+        }
         const found = readRabbitEndpoints(
             { ...repo, revision },
             entry.slice(revision.length + 1),
@@ -147,11 +188,15 @@ async function snapshot(
         partial ||= found.partial;
         endpoints.push(...found.endpoints);
         if (endpoints.length > 2000)
-            return { endpoints: endpoints.slice(0, 2000), partial: true };
+            return {
+                endpoints: endpoints.slice(0, 2000),
+                declarations: interfaces,
+                partial: true,
+            };
     }
     // Fewer records than files: the output was cut.
     partial ||= fields.length < entries.length * 3;
-    return { endpoints, partial };
+    return { endpoints, declarations: interfaces, partial };
 }
 
 @Injectable()
@@ -461,8 +506,11 @@ export class LinkedRabbitContracts {
         linked: LinkedSnapshots,
         signal?: AbortSignal,
     ): Promise<RabbitContractReport> {
-        const report: RabbitContractReport = {
+        const report: RabbitContractReport & {
+            serviceLinks: ReturnType<typeof serviceLinks>;
+        } = {
             repositoriesReviewed: linked.snapshots.length,
+            serviceLinks: [],
             findings: [],
             partial: linked.partial,
         };
@@ -483,6 +531,14 @@ export class LinkedRabbitContracts {
             report.partial ||= origin.partial;
             for (const other of linked.snapshots) {
                 report.partial ||= other.partial;
+                const remaining = 100 - report.serviceLinks.length;
+                const links = serviceLinks(
+                    origin.declarations,
+                    other.declarations,
+                    remaining + 1,
+                );
+                report.serviceLinks.push(...links.slice(0, remaining));
+                report.partial ||= links.length > remaining;
                 const room = 250 - report.findings.length;
                 const findings = compareRabbitContracts(
                     origin.endpoints,

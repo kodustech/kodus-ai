@@ -26,6 +26,7 @@ export interface RabbitContractReport {
     findings: RabbitContractFinding[];
     partial: boolean;
     repositoriesReviewed?: number;
+    serviceLinks?: import('./service-contracts').ServiceLink[];
 }
 
 interface Endpoint extends ContractLocation {
@@ -382,8 +383,7 @@ export function compareRabbitContracts(
         for (const publisher of senders.filter(
             (p) => p.direction === 'publish',
         )) {
-            for (const subscriber of byExchange.get(publisher.exchange) ??
-                []) {
+            for (const subscriber of byExchange.get(publisher.exchange) ?? []) {
                 if (!topicMatches(subscriber.routingKey, publisher.routingKey))
                     continue;
                 const missing = subscriber.fields.filter(

@@ -300,13 +300,7 @@ const RunSecurityScanDialog = ({
                             )}
                     </FormControl.Root>
 
-                    <ContextOptions
-                        teamId={teamId}
-                        repositoryId={repositoryId}
-                        choice={choice}
-                        disabled={submitting}
-                    />
-                    {choice.linked && (
+                    {repositoryId && choice.linked && (
                         <IncludeLinkedRepositories
                             code={choice.code}
                             checked={includeLinkedRepositories}
@@ -315,8 +309,14 @@ const RunSecurityScanDialog = ({
                         />
                     )}
 
+                    <ContextOptions
+                        teamId={teamId}
+                        repositoryId={repositoryId}
+                        choice={choice}
+                        disabled={submitting}
+                    />
                     <div
-                        className={`grid items-start gap-4 sm:grid-cols-2 [&>*]:min-w-0 ${choice.code ? "md:grid-cols-3" : ""}`}>
+                        className={`grid items-start gap-4 ${choice.code ? "md:grid-cols-[1fr_1.25fr_1fr]" : "sm:grid-cols-2"} [&>*]:min-w-0`}>
                         {choice.code && (
                             <FormControl.Root>
                                 <FormControl.Label htmlFor="security-scan-mode">
@@ -331,8 +331,11 @@ const RunSecurityScanDialog = ({
                                         }>
                                         <SelectTrigger
                                             id="security-scan-mode"
+                                            className="h-10 px-3 [&_svg]:shrink-0"
                                             size="md">
-                                            <SelectValue />
+                                            <span className="truncate">
+                                                <SelectValue />
+                                            </span>
                                         </SelectTrigger>
                                         <SelectContent>
                                             <SelectItem value="incremental">
@@ -360,9 +363,21 @@ const RunSecurityScanDialog = ({
                                     }}>
                                     <SelectTrigger
                                         id="security-scan-model"
+                                        className="h-10 px-3 [&_svg]:shrink-0"
+                                        title={
+                                            modelId === ROUTING_MODEL
+                                                ? scanModels.routingLabel
+                                                : scanModels.nameOf(modelId)
+                                        }
                                         size="md"
                                         loading={scanModels.isLoading}>
-                                        <SelectValue />
+                                        <span className="truncate">
+                                            <SelectValue>
+                                                {modelId === ROUTING_MODEL
+                                                    ? scanModels.routingName
+                                                    : undefined}
+                                            </SelectValue>
+                                        </span>
                                     </SelectTrigger>
                                     <SelectContent>
                                         <SelectItem value={ROUTING_MODEL}>
@@ -384,7 +399,7 @@ const RunSecurityScanDialog = ({
                                 htmlFor={`security-scan-max-${limitBy}`}>
                                 Usage limit
                             </FormControl.Label>
-                            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                            <div className="ring-card-lv3 flex rounded-xl ring-1">
                                 <FormControl.Input>
                                     <Input
                                         id={`security-scan-max-${limitBy}`}
@@ -395,6 +410,7 @@ const RunSecurityScanDialog = ({
                                                 ? "decimal"
                                                 : "numeric"
                                         }
+                                        className="rounded-r-none px-3 ring-0 focus:relative focus:z-10"
                                         placeholder="No limit"
                                         value={
                                             limitBy === "usd"
@@ -418,6 +434,7 @@ const RunSecurityScanDialog = ({
                                     }>
                                     <SelectTrigger
                                         aria-label="Limit unit"
+                                        className="border-card-lv3 h-10 w-auto gap-2 rounded-l-none border-l px-3 ring-0 [&_svg]:mr-0"
                                         size="md">
                                         <SelectValue />
                                     </SelectTrigger>

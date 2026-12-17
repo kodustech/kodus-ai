@@ -111,3 +111,9 @@ Local synthetic evaluation against 4c66e69cb used DeepSeek V4.1 Flash through Ko
 | Median latency                                |   4.27 s |          4.83 s |
 
 These are report calls only. Costs use completed response counters and product rates. Repricing those same first-iteration responses by the number of inventory sections yielded 14.8% median absolute percentage error. This is an in-sample fit. The final language prompt and ranking of inventory examples have local input tests only. Cloud comparisons use simulated data. No result measures production detection rates.
+
+## Linked repository coverage
+
+With Code Security and linked repositories enabled, the worker compares the selected revision with each authorized linked checkout. Backstage Component declarations match consumers to providers by normalized API or component reference, including namespace. Identical OpenAPI, AsyncAPI and gRPC service documents are shared artifacts only. The comparison uses the file contents, so formatting changes can prevent a match. The report records paths and revisions and checks access to both sides again when displayed.
+
+These links describe declared architecture. They do not establish runtime HTTP traffic, compatibility or tenant isolation. The existing NestJS RabbitMQ check is separate. Shared artifacts do not count as findings or feed policy conclusions. Each checkout has a shared budget of 200 files, 192 KiB per file and 8 MiB total. The report marks incomplete reads or truncation as partial.

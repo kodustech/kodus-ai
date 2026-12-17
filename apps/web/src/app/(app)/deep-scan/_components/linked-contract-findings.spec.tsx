@@ -89,3 +89,37 @@ it("filters from either endpoint and rechecks both repositories when copying", a
         included: [],
     });
 });
+
+it("distinguishes shared HTTP documents from declared calls without a RabbitMQ finding", () => {
+    const scan: SecurityScan = {
+        ...run,
+        contractReport: {
+            ...report,
+            partial: false,
+            findings: [],
+            serviceLinks: [
+                {
+                    kind: "OpenAPI",
+                    from: { repository: repo("api"), file: "orders.yaml" },
+                    to: { repository: repo("worker"), file: "openapi.json" },
+                },
+            ],
+        },
+    };
+    const { rerender } = render(
+        <LinkedContractFindings
+            scans={[scan]}
+            selection={repositoryKey(repo("worker"))}
+        />,
+    );
+    expect(screen.getByText(/Identical OpenAPI contract/)).toBeTruthy();
+    expect(screen.queryByText(/RabbitMQ/)).toBeNull();
+    expect(screen.queryByText(/→/)).toBeNull();
+    rerender(
+        <LinkedContractFindings
+            scans={[scan]}
+            selection={repositoryKey(repo("unrelated"))}
+        />,
+    );
+    expect(screen.queryByText(/Identical OpenAPI contract/)).toBeNull();
+});

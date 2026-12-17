@@ -93,6 +93,13 @@ it('checks both repositories for joint evidence on detail and listing', async ()
         contractReport: {
             partial: false,
             repositoriesReviewed: 1,
+            serviceLinks: [
+                {
+                    kind: 'OpenAPI',
+                    from: { repository },
+                    to: { repository: linked },
+                },
+            ],
             findings: [
                 {
                     publisher: { repository },

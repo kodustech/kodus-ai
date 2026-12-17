@@ -149,6 +149,11 @@ export type SecurityScan = {
     contractReport?: {
         partial: boolean;
         repositoriesReviewed?: number;
+        serviceLinks?: {
+            kind: "OpenAPI" | "AsyncAPI" | "gRPC" | "dependsOn" | "consumesApi";
+            from: Omit<ContractLocation, "line">;
+            to: Omit<ContractLocation, "line">;
+        }[];
         findings: ContractFinding[];
     };
     mode?: SecurityScanMode;

@@ -65,12 +65,25 @@ export const LinkedContractFindings = ({
                           (r) => repositoryKey(r) === selection,
                       ),
                   );
-        if (selection && selection !== key && !findings.length) return [];
+        const serviceLinks = (report.serviceLinks ?? []).filter(
+            ({ from, to }) =>
+                !selection ||
+                [from, to].some(
+                    ({ repository }) => repositoryKey(repository) === selection,
+                ),
+        );
+        if (
+            selection &&
+            selection !== key &&
+            !findings.length &&
+            !serviceLinks.length
+        )
+            return [];
         return [
             {
                 uuid: scan.uuid,
                 repository: scan.repository,
-                report: { ...report, findings },
+                report: { ...report, findings, serviceLinks },
             },
         ];
     });
@@ -78,17 +91,16 @@ export const LinkedContractFindings = ({
     return (
         <section
             className="flex flex-col gap-3"
-            aria-label="Linked RabbitMQ contracts">
-            <h2 className="text-base font-semibold">
-                Linked RabbitMQ contracts
-            </h2>
+            aria-label="Linked repositories">
+            <h2 className="text-base font-semibold">Linked repositories</h2>
             {reports.map(({ uuid, repository, report }) => (
                 <div
                     key={uuid}
                     className="border-card-lv3/60 rounded-xl border p-4">
                     <p className="text-sm">
-                        {repository.fullName} · {report.findings.length}{" "}
-                        contract findings
+                        {repository.fullName}
+                        {report.findings.length > 0 &&
+                            ` · ${report.findings.length} RabbitMQ findings`}
                         {report.repositoriesReviewed !== undefined &&
                             ` · ${report.repositoriesReviewed} linked ${
                                 report.repositoriesReviewed === 1
@@ -97,6 +109,47 @@ export const LinkedContractFindings = ({
                             } reviewed`}
                         {report.partial && " · Partial coverage"}
                     </p>
+                    {report.serviceLinks.length > 0 && (
+                        <ul className="divide-card-lv3/60 divide-y">
+                            {report.serviceLinks.map(({ kind, from, to }) => {
+                                const declared =
+                                    kind === "dependsOn" ||
+                                    kind === "consumesApi";
+                                return (
+                                    <li
+                                        key={JSON.stringify([kind, from, to])}
+                                        className="py-3 text-sm">
+                                        <p>
+                                            {from.repository.fullName}{" "}
+                                            {declared ? "→" : "·"}{" "}
+                                            {to.repository.fullName}
+                                        </p>
+                                        <p className="text-text-secondary text-xs break-all">
+                                            {kind === "dependsOn"
+                                                ? "Declared service dependency"
+                                                : kind === "consumesApi"
+                                                  ? "Declared API dependency"
+                                                  : `Identical ${kind} contract`}{" "}
+                                            · {from.file}@
+                                            {from.repository.revision.slice(
+                                                0,
+                                                8,
+                                            )}{" "}
+                                            · {to.file}@
+                                            {to.repository.revision.slice(0, 8)}
+                                        </p>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                    {report.serviceLinks.length === 0 &&
+                        !report.findings.length && (
+                            <p className="text-text-secondary text-xs">
+                                No matching declarations or shared contracts
+                                found. Runtime calls are not checked.
+                            </p>
+                        )}
                     <ul className="divide-card-lv3/60 divide-y">
                         {report.findings.map((finding) => {
                             const id = identity(finding);
