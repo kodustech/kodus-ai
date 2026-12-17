@@ -621,15 +621,42 @@ describe('KodyRulesTools: where a chat-written rule or memory was asked for', ()
         expect(storedRule().conversationSource).toEqual(source);
     });
 
+    const warnings = () =>
+        jest
+            .spyOn(
+                (tools as unknown as { logger: { warn: () => void } }).logger,
+                'warn',
+            )
+            .mockImplementation(() => undefined);
+
     it('ignores a source sent with a team key: only Kody may name who asked', async () => {
+        const warn = warnings();
+
         await createMemory(extraFrom(teamKey, source));
         await createRule(extraFrom(teamKey, source));
 
         expect(storedMemory()).not.toHaveProperty('conversationSource');
         expect(storedRule()).not.toHaveProperty('conversationSource');
+        expect(warn.mock.calls).toEqual(
+            ['KODUS_CREATE_MEMORY', 'KODUS_CREATE_KODY_RULE'].map((tool) => [
+                {
+                    message: 'Ignored a conversation source not sent by Kody',
+                    context: 'KodyRulesTools',
+                    metadata: {
+                        tool,
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                        repositoryId: '42',
+                        principalKind: 'team-key',
+                    },
+                },
+            ]),
+        );
     });
 
     it('ignores a source that does not parse', async () => {
+        const warn = warnings();
+
         await createMemory(
             extraFrom(service, {
                 ...source,
@@ -638,6 +665,25 @@ describe('KodyRulesTools: where a chat-written rule or memory was asked for', ()
         );
 
         expect(storedMemory()).not.toHaveProperty('conversationSource');
+        expect(warn.mock.calls).toEqual([
+            [
+                {
+                    message:
+                        'Ignored a conversation source that does not parse',
+                    context: 'KodyRulesTools',
+                    metadata: {
+                        tool: 'KODUS_CREATE_MEMORY',
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                        repositoryId: '42',
+                        principalKind: 'service',
+                        issues: [
+                            { path: 'comment.url', code: 'invalid_format' },
+                        ],
+                    },
+                },
+            ],
+        ]);
     });
 
     it('writes as before when no source came', async () => {
@@ -659,8 +705,9 @@ describe('KodyRulesTools: where a chat-written rule or memory was asked for', ()
 
         const request =
             centralized.createMutationPullRequestIfEnabled.mock.calls[0][0];
-        expect(request.description).toContain(
-            'https://github.com/acme/ledger/pull/7#discussion_r99',
+        expect(request.description).toBe(
+            'This pull request proposes a centralized Kody configuration change.\n\n' +
+                'Asked by `dev` on `acme/ledger#7` in [this comment](https://github.com/acme/ledger/pull/7#discussion_r99).',
         );
         expect(kodyRulesService.createOrUpdate).not.toHaveBeenCalled();
     });

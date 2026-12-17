@@ -34,7 +34,7 @@ import {
     McpToolDefinition,
     PROACTIVE_HINT_META_KEY,
 } from '../types/mcp-tool.interface';
-import { trustedConversationSource } from '../utils/conversation-source';
+import { readConversationSource } from '../utils/conversation-source';
 import { wrapToolHandler } from '../utils/mcp-protocol.utils';
 
 /**
@@ -165,6 +165,35 @@ export class KodyRulesTools {
         private readonly deleteRuleInOrganizationByIdKodyRulesUseCase: DeleteRuleInOrganizationByIdKodyRulesUseCase,
         private readonly createOrUpdateKodyRulesUseCase: CreateOrUpdateKodyRulesUseCase,
     ) {}
+
+    /** The source this call may store; one it must ignore is logged here. */
+    private conversationSourceOf(
+        extra: unknown,
+        tool: string,
+        context: {
+            organizationId: string;
+            teamId?: string;
+            repositoryId: string;
+        },
+    ): IKodyRule['conversationSource'] {
+        const { source, ignored } = readConversationSource(extra);
+        if (ignored) {
+            this.logger.warn({
+                message:
+                    ignored.reason === 'not_sent_by_kody'
+                        ? 'Ignored a conversation source not sent by Kody'
+                        : 'Ignored a conversation source that does not parse',
+                context: KodyRulesTools.name,
+                metadata: {
+                    tool,
+                    ...context,
+                    principalKind: ignored.principalKind,
+                    ...(ignored.issues ? { issues: ignored.issues } : {}),
+                },
+            });
+        }
+        return source;
+    }
 
     getKodyRules(): McpToolDefinition {
         const inputSchema = z.object({
@@ -477,9 +506,15 @@ export class KodyRulesTools {
                     args: InputType,
                     extra?: unknown,
                 ): Promise<CreateKodyRuleResponse> => {
-                    const conversationSource = trustedConversationSource(
+                    const conversationSource = this.conversationSourceOf(
                         extra,
                         'KODUS_CREATE_KODY_RULE',
+                        {
+                            organizationId: args.organizationId,
+                            teamId: args.kodyRule.teamId,
+                            repositoryId:
+                                args.kodyRule.repositoryId || 'global',
+                        },
                     );
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
@@ -1065,9 +1100,15 @@ export class KodyRulesTools {
                     args: InputType,
                     extra?: unknown,
                 ): Promise<CreateMemoryRuleResponse> => {
-                    const conversationSource = trustedConversationSource(
+                    const conversationSource = this.conversationSourceOf(
                         extra,
                         'KODUS_CREATE_MEMORY',
+                        {
+                            organizationId: args.organizationId,
+                            teamId: args.teamId,
+                            repositoryId:
+                                args.kodyRule.repositoryId || 'global',
+                        },
                     );
                     const params: {
                         organizationAndTeamData: OrganizationAndTeamData;
