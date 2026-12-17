@@ -17,6 +17,10 @@ const (
 	// up keeps; upFailureHealth its last health checks.
 	upFailureLogLines = 80
 	upFailureHealth   = 3
+	// upFailureReadLines is how far back an unhealthy service's log is read,
+	// so its first exception line is kept even under a long stack
+	// (redact.TailKeepingException).
+	upFailureReadLines = 400
 	// upFailureLine cuts each health output, log line and progress line.
 	upFailureLine = 200
 	// upFailureProgress is how many of compose's own progress lines close
@@ -188,7 +192,7 @@ func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 			used += len(line) + 1
 			out = append(out, line)
 		}
-		raw, err := d.d.ComposeLogs(ctx, project, name, upFailureLogLines)
+		raw, err := d.d.ComposeLogs(ctx, project, name, upFailureReadLines)
 		if err != nil {
 			out = append(out, "  logs unavailable: "+redactLine(err.Error()))
 			continue
@@ -197,9 +201,16 @@ func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 		if text == "" {
 			continue
 		}
-		lines := strings.Split(text, "\n")
-		if len(lines) > upFailureLogLines {
-			lines = lines[len(lines)-upFailureLogLines:]
+		lines := redact.TailKeepingException(strings.Split(text, "\n"), upFailureLogLines)
+		// The app's first exception line is kept before the budget takes the tail: it says why the app died.
+		pinned := ""
+		if len(lines) > 1 && redact.FirstException(lines) == 0 {
+			pinned = "  log: " + redactLine(lines[0])
+			used += len(pinned) + 1
+			lines = lines[1:]
+		}
+		if pinned != "" {
+			out = append(out, pinned)
 		}
 		var logs []string
 		for j := len(lines) - 1; j >= 0; j-- {

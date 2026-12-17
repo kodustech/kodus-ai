@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,23 @@ func TestFailedBodyReasonIsClippedOnARune(t *testing.T) {
 	mid := failedBody(errors.New(strings.Repeat("é", redact.MaxReason) + "end"))
 	if len(mid.Reason) > redact.MaxReason || !utf8.ValidString(mid.Reason) {
 		t.Fatalf("reason %d bytes, valid %v", len(mid.Reason), utf8.ValidString(mid.Reason))
+	}
+}
+
+// A crash's reason keeps its first exception line when a long stack would
+// push it out of the cut (dev 2026-12-16).
+func TestFailedBodyKeepsTheFirstExceptionLineOfALongReason(t *testing.T) {
+	var frames []string
+	for i := 0; i < 200; i++ {
+		frames = append(frames, fmt.Sprintf("  log:     at Module._compile (/app/node_modules/webpack/lib/m%d.js:1:1)", i))
+	}
+	msg := "service exited: app\nservice app: state=exited exit=1\n" + strings.Repeat("  log: npm notice line\n", 100) + "  log: Error: Cannot find module './config'\n" + strings.Join(frames, "\n")
+	b := failedBody(errors.New(msg))
+	if len(b.Reason) > redact.MaxReason || !utf8.ValidString(b.Reason) {
+		t.Fatalf("reason %d bytes", len(b.Reason))
+	}
+	if !strings.Contains(b.Reason, "Error: Cannot find module './config'") || !strings.HasPrefix(b.Reason, "service exited: app") || !strings.HasSuffix(b.Reason, "m199.js:1:1)") {
+		t.Fatalf("reason %q", b.Reason)
 	}
 }
 

@@ -1,4 +1,5 @@
 import type { BlockerEvidence, BlockerInput, ClassifiedBlocker } from './catalog';
+import { tailKeepingException } from './exception-line';
 
 // The evidence a developer's coding agent reads to fix a recipe (env_blockers).
 // A card's own evidence is one line, enough for a screen; a failed build or boot
@@ -46,7 +47,8 @@ export function fullEvidenceOf(input: BlockerInput, card: ClassifiedBlocker): Bl
     const lead = stepLead(boot) ?? stepLead(clean(input.message.split('\n')));
     const quoted = card.evidence.service && card.evidence.service !== BOOT_OUTPUT ? services.find((s) => s.name === card.evidence.service) : undefined;
     const source = quoted ? clean(quoted.logTail) : lead?.lines.length ? lead.lines : boot;
-    const tail = source.slice(-FULL_EVIDENCE_LINES);
+    // The first exception line stays when it scrolled out of the tail: it is what the dev and the repair fix from.
+    const tail = tailKeepingException(source, FULL_EVIDENCE_LINES);
     const first = card.evidence.lines[0];
     const known = first === undefined || (!quoted && !!lead?.lines.length) || tail.some((l) => l.includes(first.slice(0, 120)));
     return {

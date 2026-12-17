@@ -145,7 +145,7 @@ func TestFailedComposeUpCarriesTheUnhealthyServicesState(t *testing.T) {
 			t.Fatalf("%q must not be in the failure:\n%s", not[:min(len(not), 12)], msg)
 		}
 	}
-	if f.logTails["app"] != 80 || f.logTails["db"] != 0 {
+	if f.logTails["app"] != upFailureReadLines || f.logTails["db"] != 0 {
 		t.Fatalf("log tails asked = %v", f.logTails)
 	}
 	if strings.Index(msg, "emu-199") > strings.Index(msg, "is unhealthy") {
@@ -153,6 +153,32 @@ func TestFailedComposeUpCarriesTheUnhealthyServicesState(t *testing.T) {
 	}
 	if len(msg) > maxUpFailureBytes+2048 {
 		t.Fatalf("failure of %d bytes is past its bound", len(msg))
+	}
+}
+
+// An app that crashed at boot says why: its first exception line is kept
+// above the tail of its stack (dev 2026-12-16: the blocker showed only the
+// frames of a webpack stack, not its Error: line).
+func TestFailedComposeUpKeepsTheAppsFirstExceptionLine(t *testing.T) {
+	frames := make([]string, 150)
+	for i := range frames {
+		frames[i] = fmt.Sprintf("    at Module._compile (/app/node_modules/webpack/lib/m%d.js:1:1)", i)
+	}
+	f := &failingUpDocker{
+		planted: []dockercli.Container{svc("app", "exited", func(s *dockercli.ContainerState) { s.ExitCode = 1 })},
+		logs:    map[string]string{"app": "> webpack --mode production\nError: Cannot find module './config'\n" + strings.Join(frames, "\n")},
+	}
+	_, err := bootFailing(t, f, 30*time.Second)
+	if !errors.Is(err, driver.ErrServiceExited) {
+		t.Fatalf("err = %v", err)
+	}
+	msg := err.Error()
+	exc, last := strings.Index(msg, "Error: Cannot find module './config'"), strings.Index(msg, "m149.js")
+	if exc < 0 || last < 0 || exc > last {
+		t.Fatalf("the exception line must come before the tail:\n%s", msg)
+	}
+	if strings.Contains(msg, "m60.js") {
+		t.Fatalf("the tail is bounded to %d lines:\n%s", upFailureLogLines, msg)
 	}
 }
 

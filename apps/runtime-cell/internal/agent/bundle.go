@@ -113,7 +113,7 @@ func (w *bundleWriter) services(services []driver.ServiceDiagnostics) {
 		}
 		lines := s.Log
 		if len(lines) > bundleLines {
-			lines, w.b.Truncated = lines[len(lines)-bundleLines:], true
+			lines, w.b.Truncated = redact.TailKeepingException(lines, bundleLines), true
 		}
 		item := protocol.ClaimFailedBodyBundleServicesItem{Name: w.red(s.Name, 128), State: w.red(s.State, 128), LogTail: make([]string, 0, len(lines))}
 		if item.Name == "" {
@@ -165,7 +165,7 @@ func (w *bundleWriter) bootOutput(cause error) {
 			w.b.Truncated = true
 		} else {
 			if len(lines) > bundleLines {
-				lines, w.b.Truncated = lines[len(lines)-bundleLines:], true
+				lines, w.b.Truncated = redact.TailKeepingException(lines, bundleLines), true
 			}
 			item := protocol.ClaimFailedBodyBundleServicesItem{Name: bootOutputService, State: "failed", LogTail: make([]string, 0, len(lines))}
 			for _, l := range lines {
