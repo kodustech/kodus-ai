@@ -644,8 +644,10 @@ it.each([0, 15])(
             expect(calls()).toHaveLength(2);
             const result = await pending;
             expect(result.status).toBe(200);
-            expect(calls()).toHaveLength(2);
-            expect(calls()[1][0]).not.toContain('silkcompute');
+            expect(calls().map(([url]) => url)).toEqual([
+                'https://api.silkcompute.com/chat/completions',
+                'https://api.refuseless.com/v1/chat/completions',
+            ]);
         } finally {
             await first.body?.cancel();
         }
