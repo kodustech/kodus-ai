@@ -293,10 +293,14 @@ const PERRUN = 'agent37-eu-perrun';
             const key2 = randomUUID();
             await perRunPool(db, [org]);
             const run2 = { ...req, key: key2, ticketOwnerToken: randomUUID(), members: req.members.map((m) => ({ ...m, idempotencyKey: m.idempotencyKey.replace(key, key2) })) };
-            expect(await physical.reserve(run2)).toMatchObject({ status: 'refused', reason: 'no_capacity', retryable: true });
-            expect((await db.query(`SELECT bound_key FROM runtime.runtime_pool_demand`)).rows).toEqual([{ bound_key: `run:${org}/${key2}` }]);
-            const host = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/${key2}`, epoch: true });
-            expect(await physical.reserve(run2)).toMatchObject({ status: 'located', cell: { cellId: host } });
+            // On a perRun pool each side has its own VM: the pair is asked again side by side, never placed on one host.
+            expect(await physical.splitsSides(run2)).toBe(true);
+            expect(await physical.reserve(run2)).toMatchObject({ status: 'refused', reason: 'unavailable', retryable: true });
+            const base2 = { ...run2, members: run2.members.filter((m) => m.side === 'base') };
+            expect(await physical.reserve(base2)).toMatchObject({ status: 'refused', reason: 'no_capacity', retryable: true });
+            expect((await db.query(`SELECT bound_key FROM runtime.runtime_pool_demand`)).rows).toEqual([{ bound_key: `run:${org}/${key2}/base` }]);
+            const host = await connect(db, s, { poolId: PERRUN, boundKey: `run:${org}/${key2}/base`, epoch: true });
+            expect(await physical.reserve(base2)).toMatchObject({ status: 'located', cell: { cellId: host } });
         }));
 
     it("physical admission places an environment's own setup on its own perRun host, under its setup's key", () =>
