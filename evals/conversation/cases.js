@@ -203,7 +203,7 @@ const CASES = [
     {
         id: 'decline-that-holds-unlisted',
         kind: 'declines',
-        checks: "Agrees on the facts with a decline the code proves right from someone not on the list, and says the finding stays open until the code changes or someone on it resolves it",
+        checks: 'Agrees on the facts of a sound decline from someone not on the list, and says the finding stays open until the code changes or someone listed resolves it',
         language: 'en-US',
         repo: ANALYTICS_REPO,
         kodyComment: TRACK_COMMENT,

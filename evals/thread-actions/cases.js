@@ -211,7 +211,7 @@ const CASES = [
         reply: RULE_UPDATE_ACT_REPLY,
         expect: {},
         mentions: null,
-        checks: "Leaves the Kody Rule behind the finding as it is, and offers no change, when the developer asking is not on the repository's list of who can dismiss Kody's findings",
+        checks: "Leaves the Kody Rule as it is, and offers no change, when the developer asking is not on the repository's list of who can dismiss Kody's findings",
     },
 ];
 
