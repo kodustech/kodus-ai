@@ -1097,6 +1097,7 @@ export class PullRequestsService implements IPullRequestsService {
                 platformType,
                 organizationAndTeamData,
                 prLevelSuggestions,
+                options?.reopened === true,
             );
         }
 
@@ -1429,6 +1430,9 @@ export class PullRequestsService implements IPullRequestsService {
             attempt++
         ) {
             const lifecycle = await decide(stored);
+            if (!Object.keys(lifecycle).length && !Object.keys(fields).length) {
+                return existingPR;
+            }
             // Guarded even with nothing to change: a decision to leave the
             // state alone was made from `stored` too (a reopen that found the
             // PR open must see a close saved while it waited).
@@ -1455,7 +1459,9 @@ export class PullRequestsService implements IPullRequestsService {
                 organizationId: existingPR.organizationId,
             },
         });
-        return this.update(existingPR, fields);
+        return Object.keys(fields).length
+            ? this.update(existingPR, fields)
+            : existingPR;
     }
 
     /**
@@ -1774,6 +1780,7 @@ export class PullRequestsService implements IPullRequestsService {
         platformType: PlatformType,
         organizationAndTeamData: OrganizationAndTeamData,
         prLevelSuggestions?: ISuggestionByPR[],
+        reopened = false,
     ): Promise<IPullRequests> {
         try {
             this.logger.log({
@@ -1840,7 +1847,25 @@ export class PullRequestsService implements IPullRequestsService {
                             existingPRId: existingPR.uuid,
                         },
                     });
-                    return existingPR;
+                    // The event that won the insert may be an older one (an
+                    // `opened` saved with the merge): this event's state is
+                    // still applied, decided from what is stored.
+                    return (
+                        (await this.writeWithLifecycle(
+                            existingPR,
+                            {},
+                            (stored) =>
+                                this.lifecycleToWrite(
+                                    pullRequest,
+                                    stored,
+                                    repository,
+                                    platformType,
+                                    organizationAndTeamData,
+                                    reopened,
+                                ),
+                            pullRequest?.number,
+                        )) ?? existingPR
+                    );
                 }
             }
 

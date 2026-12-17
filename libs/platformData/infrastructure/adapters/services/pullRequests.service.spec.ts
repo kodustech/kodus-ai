@@ -27,6 +27,8 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         create: jest.Mock;
         findByNumberAndRepositoryId: jest.Mock;
         findByNumberAndRepositoryName: jest.Mock;
+        updateIfLifecycleUnchanged: jest.Mock;
+        findLifecycle: jest.Mock;
     };
     let codeManagement: any;
 
@@ -61,6 +63,8 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
             create: jest.fn(),
             findByNumberAndRepositoryId: jest.fn(),
             findByNumberAndRepositoryName: jest.fn(),
+            updateIfLifecycleUnchanged: jest.fn(),
+            findLifecycle: jest.fn(),
         };
         codeManagement = {};
 
@@ -152,6 +156,47 @@ describe('PullRequestsService.handleInitialPullRequest — E11000 race recovery 
         expect(
             pullRequestsRepository.findByNumberAndRepositoryId,
         ).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies its own state to the row that won the insert', async () => {
+        pullRequestsRepository.create.mockRejectedValue(makeE11000());
+        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
+            ...fakeExistingPR,
+            status: 'open',
+            merged: false,
+        });
+        const merged = { ...fakeExistingPR, status: 'closed', merged: true };
+        pullRequestsRepository.updateIfLifecycleUnchanged.mockResolvedValue(
+            merged,
+        );
+
+        const result = await (service as any).handleInitialPullRequest(
+            {
+                number: 42,
+                state: 'closed',
+                merged: true,
+                closed_at: '2026-12-09T13:00:00Z',
+            },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+        );
+
+        expect(result).toBe(merged);
+        expect(
+            pullRequestsRepository.updateIfLifecycleUnchanged,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({ uuid: 'existing-pr-uuid' }),
+            { status: 'open', merged: false, closedAt: undefined },
+            {
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:00Z',
+            },
+        );
     });
 
     it('re-throws the original error when the fallback lookup also misses (non-recoverable case)', async () => {

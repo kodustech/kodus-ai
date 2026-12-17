@@ -450,5 +450,39 @@ let available = false;
             // otherwise: it is written, and the cron closes a wrong open.
             expect((await stored())?.status).toBe('open');
         });
+
+        it('applies a merge that lost the first insert to an opened saved with it', async () => {
+            await saveWhileHeld(
+                payload('closed', { state: 'closed', merged: true }),
+                async () => {
+                    await save(payload('opened', { state: 'open' }));
+                },
+            );
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-09T13:00:05Z',
+            });
+        });
+
+        it('applies a merge that lost the first insert to a close and a reopen saved with it', async () => {
+            const merge = payload('closed', { state: 'closed', merged: true });
+            merge.pull_request.closed_at = '2026-12-10T09:00:00Z';
+            merge.pull_request.merged_at = '2026-12-10T09:00:00Z';
+
+            await saveWhileHeld(merge, async () => {
+                await save(payload('closed', { state: 'closed' }));
+                providerState = 'open';
+                await save(payload('reopened', { state: 'open' }));
+                providerState = 'merged';
+            });
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
+                closedAt: '2026-12-10T09:00:00Z',
+            });
+        });
     },
 );
