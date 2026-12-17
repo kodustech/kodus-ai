@@ -27,7 +27,6 @@ import { LinkTab, LinkTabs } from "@components/ui/link-tabs";
 import { Page } from "@components/ui/page";
 import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
-import { toast } from "@components/ui/toaster/use-toast";
 import {
     Table,
     TableBody,
@@ -35,11 +34,13 @@ import {
     TableContainer,
     TableRow,
 } from "@components/ui/table";
+import { toast } from "@components/ui/toaster/use-toast";
 import {
     usePermission,
     usePermissionOnEvery,
 } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
+import type { RuntimeEnvironment } from "@services/runtime/contracts";
 import { shortRepositoryName, shortSha } from "@services/runtime/format";
 import {
     blockerAnchorId,
@@ -66,7 +67,6 @@ import {
     useRuntimeSettings,
     useUpdateEnvironmentRepository,
 } from "@services/runtime/queries";
-import { isSelfHosted } from "src/core/utils/self-hosted";
 import { decodeRouteParam } from "@services/runtime/route-params";
 import {
     ActivityIcon,
@@ -77,14 +77,15 @@ import {
     ServerIcon,
 } from "lucide-react";
 import { parseAsStringLiteral, useQueryState } from "nuqs";
+import { isSelfHosted } from "src/core/utils/self-hosted";
 
+import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { ApproveHostForm } from "./_components/egress-approval";
 import { EnvironmentPreviewSection } from "./_components/environment-preview";
 import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
 import { EnvironmentLessons } from "./_components/lessons";
 import { MachineSizeSetting } from "./_components/machine-size";
 import { EnvironmentNextStep } from "./_components/next-step";
-import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { EnvironmentRecipeEditor } from "./_components/recipe-editor";
 import { EnvironmentRepositories } from "./_components/repositories";
 import { WarmPool } from "./_components/warm-pool";
@@ -562,9 +563,14 @@ export const EnvironmentDetailPage = ({
                                             canManage={canManageRuntime}
                                         />
                                     )}
-                                    <EnvironmentConfigurationPanels id={env.environmentId} canEdit={canUpdateEnvironment} />
+                                    <EnvironmentConfigurationPanels
+                                        id={env.environmentId}
+                                        canEdit={canUpdateEnvironment}
+                                    />
                                     <details className="bg-card-lv1 rounded-xl p-4">
-                                        <summary className="cursor-pointer font-medium">Environment configuration source</summary>
+                                        <summary className="cursor-pointer font-medium">
+                                            Environment configuration source
+                                        </summary>
                                         <EnvironmentRecipeEditor
                                             key={
                                                 env.recipe?.updatedAt ??
@@ -574,7 +580,9 @@ export const EnvironmentDetailPage = ({
                                             env={env}
                                             canEdit={canUpdateEnvironment}
                                             canManage={canManageRuntime}
-                                            connected={settings.data?.repositories}
+                                            connected={
+                                                settings.data?.repositories
+                                            }
                                         />
                                     </details>
                                 </div>
@@ -582,13 +590,12 @@ export const EnvironmentDetailPage = ({
                                     <RuntimeSection
                                         id={MACHINE_SIZE_SECTION_ID}
                                         title="Machine size"
-                                        description="Applies to the environment on its next setup.">
+                                        description="Saving a new size sets the environment up on it.">
                                         <MachineSizeSetting
                                             key={env.machineSize ?? "default"}
                                             environmentId={env.environmentId}
                                             setting={env.machineSize}
-                                            bootedAt={env.setup?.machineSize}
-                                            hasSetup={!!env.setup}
+                                            {...machineSizeState(env)}
                                             canEdit={canManageRuntime}
                                             saveTarget={machineSaveTarget}
                                             selfHosted={
@@ -773,3 +780,24 @@ export const EnvironmentDetailPage = ({
         </Page.Root>
     );
 };
+
+/**
+ * What the Machine size card says about the setups: the size Runs use now (the last active setup's: this one when it is
+ * active, else the one it replaces), whether a setup is on its way and the size it boots at. `hasSetup` only once a setup
+ * was active, so a first setup never reads as "runs on".
+ */
+function machineSizeState(env: RuntimeEnvironment) {
+    const setup = env.setup;
+    const runningAt =
+        setup?.state === "active"
+            ? (setup.machineSize ?? null)
+            : setup?.servingMachineSize;
+    return {
+        runningAt,
+        hasSetup: runningAt !== undefined,
+        setupRunning: isEnvironmentBusy(env),
+        ...(setup?.state === "setting_up"
+            ? { setupTarget: setup.machineSize ?? null }
+            : {}),
+    };
+}

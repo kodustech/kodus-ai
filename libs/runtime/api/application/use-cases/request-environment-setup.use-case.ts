@@ -40,9 +40,23 @@ export class RequestEnvironmentSetupUseCase {
             resource: ResourceType.CodeReviewSettings,
             repoIds: await environmentRepositoryIds(this.members, env),
         });
-        // A setup already on its way answers a second request (a double click, a second tab): another one would start
-        // another machine for the same code. The answer is the environment as it stands, still setting up.
-        if (this.views && isSetupInFlight(env, await this.views.setup(env.organizationId, env.environmentId), this.now())) return env;
-        return this.setups.request(env, input.user);
+        return (await this.startFor(env, input.user)).environment;
+    }
+
+    /**
+     * The setup request itself, for a caller that already checked a stronger permission (the settings route, Manage on the
+     * environment): a setup already on its way answers a second request (a double click, a second tab, a size saved while
+     * one runs), because another one would start another machine. The answer is the environment as it stands, still setting
+     * up, and `inFlight`.
+     */
+    async startFor(env: ProductEnvironment, user: Partial<IUser>): Promise<{ environment: ProductEnvironment; inFlight: boolean }> {
+        if (this.views && isSetupInFlight(env, await this.views.setup(env.organizationId, env.environmentId), this.now())) return { environment: env, inFlight: true };
+        return { environment: await this.setups.request(env, user), inFlight: false };
+    }
+
+    /** Whether the environment ever asked for a setup (its record, or the product row's request): a first one takes any size anyway. */
+    async everSetUp(env: ProductEnvironment): Promise<boolean> {
+        if (env.setupRequestedAt) return true;
+        return !!(this.views && (await this.views.setup(env.organizationId, env.environmentId)));
     }
 }

@@ -525,6 +525,8 @@ export class EnvironmentViewBuilder {
                           ...(ours.progress ? { progress: ours.progress } : {}),
                           ...(ours.lastActive ? { lastActive: ours.lastActive } : {}),
                           ...(ours.machineSize ? { machineSize: ours.machineSize } : {}),
+                          // What Runs boot at while this setup is not active (setting up, or blocked): the last good setup's size.
+                          ...(ours.state !== 'active' && ours.serving ? { servingMachineSize: ours.serving.machineSize ?? null } : {}),
                           ...(ours.bootTiming ? { bootTiming: ours.bootTiming } : {}),
                           ...(ours.learn ? { learn: learnView(ours.learn) } : {}),
                           // Kody's last rewrite of the recipe for a new version of its instructions: versions, the reason, the outcome.

@@ -97,3 +97,26 @@ export const machineSizeAwaitsSetup = (
         want?.memoryMb !== bootedAt?.memoryMb || want?.cpus !== bootedAt?.cpus
     );
 };
+
+/** The preset a size is exactly, if any. */
+export const presetOfMachineSize = (size: MachineSize | null | undefined) =>
+    size
+        ? MACHINE_SIZE_OPTIONS.find(
+              (o) =>
+                  o.size?.memoryMb === size.memoryMb &&
+                  o.size?.cpus === size.cpus,
+          )
+        : undefined;
+
+/** A size a setup booted at, as a sentence reads it: "M · 16 GB · 4 CPUs", "6 GB · 3 CPUs" (a recipe's own), or "the host default". */
+export const machineSizeLabel = (size: MachineSize | null | undefined) => {
+    if (!size) return "the host default";
+    const o = presetOfMachineSize(size);
+    return o ? machineSizeChoiceLabel(o.value) : formatMachineSize(size);
+};
+
+/** The same size, absent on either side being the cell's default. */
+export const sameMachineSize = (
+    a: MachineSize | null | undefined,
+    b: MachineSize | null | undefined,
+) => a?.memoryMb === b?.memoryMb && a?.cpus === b?.cpus;

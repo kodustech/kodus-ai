@@ -1022,10 +1022,16 @@ export const useUpdateEnvironmentSettings = () => {
     const queryClient = useQueryClient();
     return useMutation({
         mutationFn: updateEnvironmentSettings,
-        onSuccess: (_res, variables) =>
+        onSuccess: (res, variables) => {
             queryClient.invalidateQueries({
                 queryKey: runtimeKeys.environment(variables.environmentId),
-            }),
+            });
+            // A new machine size started a setup: the list shows it setting up, as after the setup action.
+            if (res?.machineSizeSetup === "started")
+                queryClient.invalidateQueries({
+                    queryKey: runtimeKeys.environments(),
+                });
+        },
     });
 };
 

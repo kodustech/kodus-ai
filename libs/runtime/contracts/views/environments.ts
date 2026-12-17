@@ -2,7 +2,7 @@ import type { EgressApprovalRow, EgressBlockedRow, GitRecipeSource, ProductEnvir
 import type { PoolPolicy, PoolReason } from '@libs/runtime/api/domain/pool';
 import type { BlockerEvidence, BlockerFixView } from '@libs/runtime/blockers/catalog';
 import type { EnvironmentRepositoryRole, ForkPullRequestPolicy } from '@libs/runtime/contracts/enums';
-import type { MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import type { MachineSize, MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 import type { PreviewSecrets } from '@libs/runtime/contracts/preview';
 import type { EnvironmentLearnRecord, EnvironmentRecipeRecord, EnvironmentSetupRecord } from '@libs/runtime/run/environment-setup';
 
@@ -159,6 +159,11 @@ export interface RuntimeEnvironmentView {
                 /** The build files under .kodus/ that boot with such a recipe (Kody's, or the developer's agent's). */
                 files?: Array<{ path: string; content: string }>;
             };
+        /**
+         * While this setup is not active (setting up, or blocked) and an earlier one was: the size that earlier setup booted at,
+         * which the environment's Runs still use (null: the host's default). Absent: this setup is the one Runs use.
+         */
+        servingMachineSize?: MachineSize | null;
         /** Kody's learn loop: what it tried and how each attempt ended, in Kodus's words (S-23). */
         learn?: RuntimeLearnView;
         /** Past the hang detector's bound (libs/runtime/health/stuck.ts): reported, nothing was stopped. */

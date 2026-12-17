@@ -684,6 +684,42 @@ describe('Machine size', () => {
         expect(Object.keys(offer.unavailable).sort()).toEqual(['large', 'xlarge']);
     });
 
+    // Behavior (dev 2026-12-17): saving a size answered "it applies from the next setup" and Runs kept the old size until
+    // someone found the separate setup action. Now saving is the move: the setup on the new size starts with it.
+    it('saving a new size on an environment set up before starts the setup on it, the same request the setup action makes', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setups = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested');
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, undefined, s.setupEnvOnce);
+        // The first setup is still on its way: not doubled, said.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium', machineSizeSetup: 'in_flight' });
+        expect(setups()).toHaveLength(1);
+        // That setup ended: the next new size starts one at once, on the new size.
+        s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'started', state: 'setup_requested' });
+        expect(setups()).toHaveLength(2);
+        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        // The same size again, or another setting, starts nothing.
+        s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).not.toHaveProperty('machineSizeSetup');
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { diagnosticHold: true } })).not.toHaveProperty('machineSizeSetup');
+        expect(setups()).toHaveLength(2);
+    });
+
+    it('an environment never set up takes the size at its first setup; a request that throws keeps the size saved and says so', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const fresh = { ...s.environments.rows[0], setupRequestedAt: undefined, state: 'active' as const };
+        s.environments.rows[0] = fresh;
+        const never = { startFor: jest.fn(), everSetUp: async () => false };
+        const update = (setups: unknown) => new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, undefined, setups as never);
+        expect(await update(never).execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium', machineSizeSetup: 'next_setup' });
+        expect(never.startFor).not.toHaveBeenCalled();
+        const broken = { startFor: async () => { throw new Error('outbox down'); }, everSetUp: async () => true };
+        expect(await update(broken).execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'not_started' });
+        expect((await s.environments.get(ORG, env.environmentId))?.machineSize).toBe('large');
+    });
+
     it("an org on its own cells, or with nothing known of its pools, keeps the host's default", async () => {
         for (const capacity of [fleet({ ownCells: true }), fleet({ pools: [] })]) {
             const s = await setup(config(), capacity);
