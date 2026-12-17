@@ -56,7 +56,10 @@ import {
  * so a summary-only failure has nothing to do with whether the review itself
  * is trustworthy. #1844.
  */
-import { SUMMARY_GENERATION_FAILED_REASON } from '../constants/error-reasons';
+import {
+    INITIAL_COMMENT_STAGE_NAME,
+    SUMMARY_GENERATION_FAILED_REASON,
+} from '../constants/error-reasons';
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
 
 /** The steps of the PR summary: read the PR and its changes, ask the model, write it to the PR. */
@@ -108,6 +111,9 @@ function isTransientCodeHostError(error: unknown): boolean {
         isTransientFetchError(error)
     );
 }
+
+const isStartCommentError = (error: PipelineError): boolean =>
+    error?.stage === INITIAL_COMMENT_STAGE_NAME;
 
 @Injectable()
 export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<CodeReviewPipelineContext> {
@@ -182,9 +188,36 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         );
     }
 
+    /**
+     * A refused start comment costs nothing once the result is on the PR, and
+     * an error left here would make the next push read the whole PR again. The
+     * stage log and the error log keep the failure. A result that could not be
+     * posted throws before this point.
+     */
     protected async executeStage(
         context: CodeReviewPipelineContext,
     ): Promise<CodeReviewPipelineContext> {
+        const finished = await this.publishResult(context);
+        if (!finished.errors?.some(isStartCommentError)) return finished;
+
+        this.logger.warn({
+            message: `Review of PR#${context.pullRequest.number} finished without its start comment`,
+            context: this.stageName,
+            metadata: {
+                organizationAndTeamData: context.organizationAndTeamData,
+                prNumber: context.pullRequest.number,
+                repositoryId: context.repository.id,
+            },
+        });
+        return this.updateContext(finished, (draft) => {
+            draft.errors = draft.errors.filter((e) => !isStartCommentError(e));
+        });
+    }
+
+    private async publishResult(
+        context: CodeReviewPipelineContext,
+    ): Promise<CodeReviewPipelineContext> {
+        const startCommentFailed = !!context.errors?.some(isStartCommentError);
         const {
             lastExecution,
             codeReviewConfig,
@@ -230,7 +263,9 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
         // real and does block approval.
         const classifyErrors = (ctx: CodeReviewPipelineContext) => {
             const errors = (ctx.errors ?? []).filter(
-                (e) => e?.metadata?.reason !== SUMMARY_GENERATION_FAILED_REASON,
+                (e) =>
+                    e?.metadata?.reason !== SUMMARY_GENERATION_FAILED_REASON &&
+                    !isStartCommentError(e),
             );
             const reviewFailed = errors.some(
                 (e) => (e?.severity ?? 'critical') === 'critical',
@@ -273,6 +308,7 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
 
         if (
             !initialCommentData &&
+            !startCommentFailed &&
             !context.pullRequestMessagesConfig?.startReviewMessage
         ) {
             this.logger.warn({
@@ -616,11 +652,12 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
                 (endReviewMessage.status ===
                     PullRequestMessageStatus.ONLY_WHEN_OPENED &&
                     !context.lastExecution)) &&
-            startReviewMessage &&
-            (startReviewMessage.status === PullRequestMessageStatus.ACTIVE ||
-                startReviewMessage.status ===
+            (startCommentFailed ||
+                startReviewMessage?.status ===
+                    PullRequestMessageStatus.ACTIVE ||
+                startReviewMessage?.status ===
                     PullRequestMessageStatus.EVERY_PUSH ||
-                (startReviewMessage.status ===
+                (startReviewMessage?.status ===
                     PullRequestMessageStatus.ONLY_WHEN_OPENED &&
                     !context.lastExecution))
         ) {

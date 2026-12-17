@@ -139,6 +139,78 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         expect([commentId, noteId]).toEqual([undefined, undefined]);
     });
 
+    const startCommentError = {
+        stage: 'InitialCommentStage',
+        severity: 'partial',
+        error: new Error('Could not create initial review status for PR#7'),
+    };
+    const endMessage = {
+        status: PullRequestMessageStatus.ACTIVE,
+        content: 'Done!',
+    };
+
+    it.each([
+        ['no messages configured', null],
+        ['only an end message configured', { endReviewMessage: endMessage }],
+    ])(
+        'publishes the result when the start comment failed with %s',
+        async (_, pullRequestMessagesConfig) => {
+            const { stage, commentManagerService } = makeStage();
+
+            const result = await (stage as any).executeStage(
+                baseContext({
+                    initialCommentData: undefined,
+                    errors: [startCommentError],
+                    pullRequestMessagesConfig,
+                }),
+            );
+
+            expect(
+                commentManagerService.updateOverallComment,
+            ).toHaveBeenCalledTimes(1);
+            expect(commentManagerService.createComment).not.toHaveBeenCalled();
+            // reviewFailed and reviewHasPartialErrors: the comment is the
+            // proof that nothing is missing.
+            const args =
+                commentManagerService.updateOverallComment.mock.calls[0];
+            expect([args[10], args[12]]).toEqual([false, false]);
+            expect(result.errors).toEqual([]);
+        },
+    );
+
+    it('keeps every other error when it drops the one of the start comment', async () => {
+        const { stage } = makeStage();
+        const other = {
+            stage: 'CreatePrLevelCommentsStage',
+            severity: 'partial',
+            error: new Error('refused'),
+        };
+
+        const result = await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                errors: [startCommentError, other],
+            }),
+        );
+
+        expect(result.errors).toEqual([other]);
+    });
+
+    it('still posts nothing when no start comment was attempted', async () => {
+        const { stage, commentManagerService } = makeStage();
+
+        await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                pullRequestMessagesConfig: null,
+            }),
+        );
+
+        expect(
+            commentManagerService.updateOverallComment,
+        ).not.toHaveBeenCalled();
+    });
+
     // KRC-16 (#1826): a Kody Rule skipped for unsatisfied context is reported to
     // the PR through context.reviewWarnings. Verifier round 2 severed all three
     // passes of that argument and the whole suite stayed green — the wiring

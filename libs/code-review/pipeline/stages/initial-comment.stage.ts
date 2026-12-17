@@ -9,14 +9,16 @@ import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
 import { PullRequestMessageStatus } from '@libs/core/infrastructure/config/types/general/pullRequestMessages.type';
 import { CodeReviewPipelineContext } from '../context/code-review-pipeline.context';
+import { INITIAL_COMMENT_STAGE_NAME } from '../constants/error-reasons';
 
 @Injectable()
 export class InitialCommentStage extends BasePipelineStage<CodeReviewPipelineContext> {
-    stageName = 'InitialCommentStage';
+    stageName = INITIAL_COMMENT_STAGE_NAME;
     readonly label = 'Preparing Initial Feedback';
     readonly visibility = StageVisibility.PRIMARY;
-    // The review runs without it, and the end of the review posts its result
-    // in a comment of its own: not a failed review.
+    // The review runs without it. The end of the review posts its result in a
+    // comment of its own and then drops this error; when that fails too, the
+    // review does not count as a success.
     readonly errorSeverity = 'partial' as const;
 
     private readonly logger = createLogger(InitialCommentStage.name);
