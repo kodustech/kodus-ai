@@ -23,6 +23,15 @@ const ORG = { organizationId: 'org-1', teamId: 'team-1' };
 const REVIEWED = { head: 'head-reviewed', base: 'base-reviewed' };
 const LIVE = { head: 'head-rebased', base: 'base-moved' };
 
+/** The exact request the restore sends to approve the PR. */
+const approvalRequest = (headSha: string) => ({
+    organizationAndTeamData: ORG,
+    teamAutomationId: 'automation-1',
+    repository: { id: 'repo-1', name: 'api' },
+    prNumber: 7,
+    headSha,
+});
+
 const livePr = (overrides: Record<string, any> = {}) => ({
     number: 7,
     title: 'Add the thing',
@@ -178,7 +187,7 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             REVIEWED.base,
         );
         expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
-            expect.objectContaining({ prNumber: 7, headSha: LIVE.head }),
+            approvalRequest(LIVE.head),
             PlatformType.GITHUB,
         );
         expect(executions.update).toHaveBeenCalledWith(
@@ -343,7 +352,7 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         // Restacked: a new head, the reviewed code again.
         await expect(restore(provider)).resolves.toBe(true);
         expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
-            expect.objectContaining({ headSha: LIVE.head }),
+            approvalRequest(LIVE.head),
             PlatformType.GITHUB,
         );
     });
@@ -359,7 +368,7 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         await expect(restore(provider)).resolves.toBe(true);
 
         expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
-            expect.objectContaining({ headSha: LIVE.head }),
+            approvalRequest(LIVE.head),
             PlatformType.GITHUB,
         );
     });
@@ -491,7 +500,7 @@ describe('Restoring an approval the host removed when the branch moved', () => {
                 }),
             );
             expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
-                expect.objectContaining({ headSha: LIVE.head }),
+                approvalRequest(LIVE.head),
                 PlatformType.GITHUB,
             );
             expect(
