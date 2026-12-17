@@ -40,7 +40,7 @@ By default anyone can resolve a finding's thread, or reply until Kody stops rais
 
 With a list:
 
-- A thread resolved by someone not listed keeps automatic approval on hold, and Kody keeps its change request. On Azure Repos, which does not record who resolved a thread, a resolved thread counts once someone listed replied in it.
+- A thread resolved by someone not listed keeps automatic approval on hold, and Kody keeps its change request. On Azure Repos and Bitbucket Data Center, which do not report who resolved a thread, a resolved thread counts once someone listed replied in it.
 - A reply from someone not listed does not stop Kody raising the same finding on the next review. Kody may still agree with them in the thread, but it does not drop the finding, and it names who can.
 - Kody does not save a memory or change a Kody Rule for someone not listed in that thread.
 - A code change that addresses a finding still closes it, whoever made it.

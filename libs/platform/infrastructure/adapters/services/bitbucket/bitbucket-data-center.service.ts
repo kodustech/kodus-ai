@@ -2917,9 +2917,9 @@ export class BitbucketDataCenterService implements Omit<
                         createdAt: new Date(comment.createdDate).toISOString(),
                         updatedAt: new Date(comment.updatedDate).toISOString(),
                         isResolved,
-                        // threadResolver is documented but unconfirmed on a
-                        // live server: who replied lets the caller judge
-                        // without it.
+                        // Data Center 9.4 leaves threadResolver out of
+                        // /activities (only the comment endpoint has it): who
+                        // replied lets the caller judge without it.
                         ...(resolvedBy && { resolvedBy }),
                         replyAuthors: this.replyAuthors(
                             comment.id,
