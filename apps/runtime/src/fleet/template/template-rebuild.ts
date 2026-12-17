@@ -34,8 +34,7 @@ export interface TemplateRebuildDeps {
     freshness?: TemplateFreshnessPolicy;
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
     liveSetupHosts?(): Promise<Set<string> | null>;
-    /** The image provider's perRun pools of the fleet, with the orgs each admits. */
-    /** With each pool's account ceiling (`maxHosts`), so the shape rule reads what placement reads. */
+    /** The image provider's perRun pools of the fleet, with the orgs each admits and each pool's account ceiling (`maxHosts`), so the shape rule reads what placement reads. */
     imagePools(): Promise<ImagePool[]>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
     /** The image provider's saved templates. Absent: stranded snapshots are left where they are. */

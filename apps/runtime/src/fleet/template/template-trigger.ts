@@ -367,16 +367,16 @@ export class TemplateBuildTrigger {
             // A freshness rebuild of an unchanged key is a row of its own, so the ready template keeps serving while it builds.
             const fingerprint = refresh ? refreshFingerprintOf(inputKey, randomBytes(8).toString('hex')) : inputKey;
             const found = await this.d.store.find(organizationId, environmentId, poolId, fingerprint);
+            const cellBase = cellBaseOf(pool.hostClass) ?? '';
             // Ready on the pool's base now: nothing to build. Ready on another base holds the old cell, and is built again.
-            if (found?.state === 'ready' && found.cellBase === (cellBaseOf(pool.hostClass) ?? '')) return;
+            if (found?.state === 'ready' && found.cellBase === cellBase) return;
             // A Run's demand backs off a key whose build failed lately as the rebuild pass does (TemplateStore.holds): without it
             // every Run of an environment whose build keeps failing paid a setup host for the same failure. A refresh is the
             // rebuild pass's own decision, already taken against the same bound.
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-                const cellBase = cellBaseOf(pool.hostClass) ?? '';
                 if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase, baseRevision: await this.baseRevisionOf(cellBase) }, failedAfter, setupAtOf(rec))) {
-                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBaseOf(pool.hostClass) ?? '').catch((err: unknown) => {
+                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBase).catch((err: unknown) => {
                         // The hold is still logged; only its cause could not be read.
                         this.d.log?.('template.held_failure_unread', { environmentId, poolId, error: err instanceof Error ? err.message : String(err) });
                         return null;

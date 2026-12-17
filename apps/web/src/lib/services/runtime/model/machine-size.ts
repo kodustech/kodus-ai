@@ -1,4 +1,8 @@
-import type { MachineSize, MachineSizePreset } from "../contracts";
+import type {
+    MachineSize,
+    MachineSizeOffer,
+    MachineSizePreset,
+} from "../contracts";
 
 // The memory and CPUs every build and service of an environment gets (Agent37
 // VM shapes: S, M, L, XL). The values mirror libs/runtime/contracts/machine-size.ts
@@ -95,20 +99,6 @@ export const machineSizeChoiceLabel = (choice: MachineSizeChoice) => {
         : "the host default";
 };
 
-/**
- * The saved choice is not the size the last setup booted at, so it waits for
- * the next setup. Absent on either side is the cell's default.
- */
-export const machineSizeAwaitsSetup = (
-    saved: MachineSizeChoice,
-    bootedAt: MachineSize | undefined,
-) => {
-    const want = machineSizeOption(saved)?.size;
-    return (
-        want?.memoryMb !== bootedAt?.memoryMb || want?.cpus !== bootedAt?.cpus
-    );
-};
-
 /** The preset a size is exactly, if any. */
 export const presetOfMachineSize = (size: MachineSize | null | undefined) =>
     size
@@ -132,12 +122,6 @@ export const sameMachineSize = (
     b: MachineSize | null | undefined,
 ) => a?.memoryMb === b?.memoryMb && a?.cpus === b?.cpus;
 
-/** What the API says of the presets (environment `machineSizeOffer`): the unset default and the ones not offered. */
-export type MachineSizeOfferLike = {
-    defaultPreset: MachineSizePreset | null;
-    unavailable: Partial<Record<MachineSizePreset, unknown>>;
-};
-
 const PRESETS_SMALLEST_FIRST: readonly MachineSizePreset[] =
     MACHINE_SIZE_OPTIONS.flatMap((o) =>
         o.value === "default" ? [] : [o.value],
@@ -150,7 +134,7 @@ const PRESETS_SMALLEST_FIRST: readonly MachineSizePreset[] =
  */
 export const machineSizeStepOf = (
     saved: MachineSizePreset | null | undefined,
-    offer: MachineSizeOfferLike | undefined,
+    offer: Pick<MachineSizeOffer, "defaultPreset" | "unavailable"> | undefined,
 ): { current: MachineSizePreset; next?: MachineSizePreset } | undefined => {
     const current = saved ?? offer?.defaultPreset ?? undefined;
     if (!current || !offer) return undefined;

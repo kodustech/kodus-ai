@@ -36,7 +36,7 @@ export function refusedSetupOf(
     const message = at === -1 ? "" : rest.slice(at + 2).trim();
     return {
         message,
-        fix: REFUSED_FIX[signature] ?? "Fix that, then try again.",
+        fix: Object.hasOwn(REFUSED_FIX, signature) ? REFUSED_FIX[signature] : "Fix that, then try again.",
     };
 }
 

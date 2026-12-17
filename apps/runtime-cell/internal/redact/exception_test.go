@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -44,6 +45,21 @@ func TestFirstExceptionTakesAPythonTracebacksExceptionLine(t *testing.T) {
 	}
 	if got := FirstException([]string{"npm error code 1", "ERROR: failed to solve", "no errors: 0 found"}); got != -1 {
 		t.Fatalf("ordinary output read as an exception at %d", got)
+	}
+}
+
+// A log of tracebacks that never reach their exception line is read once, not once per traceback.
+func TestFirstExceptionReadsManyOpenTracebacksOnce(t *testing.T) {
+	lines := make([]string, 0, 40000)
+	for i := 0; i < 20000; i++ {
+		lines = append(lines, "  Traceback (most recent call last):", "  frame")
+	}
+	start := time.Now()
+	if got := FirstException(lines); got != -1 {
+		t.Fatalf("index %d", got)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("took %s", took)
 	}
 }
 

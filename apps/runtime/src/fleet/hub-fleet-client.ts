@@ -3,6 +3,7 @@ import { request as httpRequest } from 'http';
 
 import type { HubFleetPort } from './per-run-host';
 import { MAX_BAKE_FAILURE_DETAIL } from '@libs/runtime/protocol';
+import { clipChars } from '@libs/runtime/redaction';
 
 // runtime-fleet → hub internal fleet routes (hub/http/fleet.controller.ts),
 // over mTLS with the fleet's own client certificate (OU=worker, a CN in the
@@ -39,11 +40,10 @@ function sealCountsOf(text: string): SealCounts {
     };
 }
 
-/** The cell's own nack code the hub put in its 409 (`{ code: 'refused', cellCode }`), when there is one. */
 /** A failed bake's error text the hub relays from the cell's seal nack (`cellDetail`), already redacted and on one line there. */
 function cellDetailOf(text: string): string | undefined {
     const b = refusalBody(text);
-    return typeof b.cellDetail === 'string' && b.cellDetail.length > 0 ? b.cellDetail.slice(0, MAX_BAKE_FAILURE_DETAIL) : undefined;
+    return typeof b.cellDetail === 'string' && b.cellDetail.length > 0 ? clipChars(b.cellDetail, MAX_BAKE_FAILURE_DETAIL) : undefined;
 }
 
 /** The seal refused for a bake that ended with no image: the message is `bake_failed_<reason>`, `detail` the cell's error text when the hub relayed it. */
@@ -65,6 +65,7 @@ function refusalBody(text: string): { cellCode?: unknown; cellDetail?: unknown }
     }
 }
 
+/** The cell's own nack code the hub put in its 409 (`{ code: 'refused', cellCode }`), when there is one. */
 function cellCodeOf(text: string): string | undefined {
     const b = refusalBody(text);
     return typeof b.cellCode === 'string' && /^[a-z_]{1,64}$/.test(b.cellCode) ? b.cellCode : undefined;

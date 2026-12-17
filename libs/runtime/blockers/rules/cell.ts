@@ -262,7 +262,7 @@ export const hostUnavailableRule = bySignature('host_unavailable', ({ input }) =
     const words = hostFailureWordsOf(input.message);
     const fixes: BlockerFixView[] =
         words.reason === 'account_too_small'
-            ? [{ ...largerMachine(words.fix), label: 'Choose a smaller machine size' }]
+            ? [{ ...largerMachine(words.fix), id: 'smaller_machine', label: 'Choose a smaller machine size' }]
             : words.side === 'kodus'
               ? [waitForKodus(words.fix)]
               : [{ ...retry, detail: words.fix }];

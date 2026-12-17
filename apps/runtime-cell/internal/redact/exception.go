@@ -3,6 +3,7 @@ package redact
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // The line that says why an app crashed is its first exception line, not the
@@ -29,8 +30,15 @@ var linePrefix = regexp.MustCompile(`^(?:[\w.-]+\s+\|\s?)?(?:\d{4}-\d{2}-\d{2}[T
 // FirstException is the index of the first exception line in lines, -1 when
 // there is none. A Python traceback counts by its exception line.
 func FirstException(lines []string) int {
+	// A traceback whose scan reached the end found no line that is not
+	// indented after it, nor will any later one: scanned once.
+	tracebacksDone := false
 	for i := 0; i < len(lines); i++ {
 		if traceback.MatchString(lines[i]) {
+			if tracebacksDone {
+				continue
+			}
+			tracebacksDone = true
 			for j := i + 1; j < len(lines); j++ {
 				body := linePrefix.ReplaceAllString(lines[j], "")
 				if strings.TrimSpace(body) != "" && body[0] != ' ' && body[0] != '\t' {
@@ -98,10 +106,8 @@ func clipEnd(s string, limit int) (string, bool) {
 		return s, false
 	}
 	start := len(s) - limit
-	for start < len(s) && !isRuneStart(s[start]) {
+	for start < len(s) && !utf8.RuneStart(s[start]) {
 		start++
 	}
 	return s[start:], true
 }
-
-func isRuneStart(b byte) bool { return b&0xC0 != 0x80 }

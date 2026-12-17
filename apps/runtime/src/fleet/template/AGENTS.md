@@ -57,7 +57,7 @@ The environment template on agent37 (docs/runtime/host-providers.md §8.2): a pr
 
 ## Module map
 
-Files (15, tests apart): `bake-probe.ts`, `build-template.ts`, `fleet-template-trigger.ts`, `hub-host-sealer.ts`, `kept-build-hosts-sweep.ts`, `kept-build-hosts.ts`, `pg-template-setup-requester.ts`, `setup-candidates-store.ts`, `setup-host.ts`, `template-freshness.ts`, `template-name.ts`, `template-rebuild.ts`, `template-store.ts`, `template-trigger.ts`, `template-watchdog.ts`
+Files (16, tests apart): `bake-probe.ts`, `base-revision-cache.ts`, `build-template.ts`, `fleet-template-trigger.ts`, `hub-host-sealer.ts`, `kept-build-hosts-sweep.ts`, `kept-build-hosts.ts`, `pg-template-setup-requester.ts`, `setup-candidates-store.ts`, `setup-host.ts`, `template-freshness.ts`, `template-name.ts`, `template-rebuild.ts`, `template-store.ts`, `template-trigger.ts`, `template-watchdog.ts`
 
 Imports these Runtime modules:
 
@@ -70,6 +70,7 @@ Imports these Runtime modules:
 - [`libs/runtime/fleet`](../../../../../libs/runtime/fleet/AGENTS.md)
 - [`libs/runtime/placement`](../../../../../libs/runtime/placement/AGENTS.md)
 - [`libs/runtime/protocol`](../../../../../libs/runtime/protocol/AGENTS.md)
+- [`libs/runtime/redaction`](../../../../../libs/runtime/redaction/AGENTS.md)
 - [`libs/runtime/run`](../../../../../libs/runtime/run/AGENTS.md)
 - [`libs/runtime/run/adapters`](../../../../../libs/runtime/run/adapters/AGENTS.md)
 

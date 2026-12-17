@@ -73,6 +73,13 @@ export function redactPatterns(text: string, rules: readonly RedactionRule[] = R
     return { text: out, count, byRule };
 }
 
+/** The first `max` UTF-16 units of `text`, one fewer when the cut would split a surrogate pair (an emoji). */
+export function clipChars(text: string, max: number): string {
+    if (text.length <= max) return text;
+    const end = max > 0 && /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
+    return text.slice(0, Math.max(0, end));
+}
+
 /**
  * A cell's free error text as the control plane keeps it (a failed bake's cause): token patterns redacted, control
  * characters and runs of whitespace folded to one space, clipped to `max` characters. Undefined when nothing is left.
@@ -80,6 +87,6 @@ export function redactPatterns(text: string, rules: readonly RedactionRule[] = R
 export function redactedOneLine(text: unknown, max: number): string | undefined {
     if (typeof text !== 'string') return undefined;
     // eslint-disable-next-line no-control-regex
-    const line = redactPatterns(text).text.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim();
+    const line = clipChars(redactPatterns(text).text.replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim(), max).trim();
     return line || undefined;
 }

@@ -5,7 +5,7 @@
 // (run-diagnosis.ts). No pool name, host id or reason code reaches the text; the reason is found again from the
 // sentence (hostFailureOfText), and from the `(reason)` older messages carried.
 
-/** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES; host-failures.parity.spec.ts keeps this list whole). */
+/** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES is this list). */
 export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop', 'account_too_small'] as const;
 export type DiagnosisHostFailure = (typeof DIAGNOSIS_HOST_FAILURES)[number];
 

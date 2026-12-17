@@ -48,3 +48,12 @@ describe('tailKeepingException', () => {
         expect(tailKeepingException(['a'], 5)).toEqual(['a']);
     });
 });
+
+describe('a log of indented tracebacks that never reach their exception line', () => {
+    it('is read once, not once per traceback', () => {
+        const lines = Array.from({ length: 20_000 }, () => ['  Traceback (most recent call last):', '  frame']).flat();
+        const start = Date.now();
+        expect(firstExceptionLine(lines)).toBe(-1);
+        expect(Date.now() - start).toBeLessThan(2_000);
+    });
+});

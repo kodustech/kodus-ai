@@ -1,5 +1,5 @@
 import type { BlockerInput, ClassifiedBlocker } from '../catalog';
-import { type BlockerRule, ENV_NAME, evidenceOf, fixRecipe, largerMachine, type Line, retry, retryAfterResize } from './rule';
+import { type BlockerRule, ENV_NAME, evidenceOf, fixRecipe, largerMachine, type Line, MACHINE_SIZES_SAID, retry, retryAfterResize } from './rule';
 
 // The rules that read the cause from one log line: the reason first, then the
 // bundle's lines newest first. Each is a LineRule; LOG_RULES keeps their order,
@@ -116,7 +116,7 @@ const oom: LineRule = ({ text, service }) =>
               title: `${service ? `The ${service} service` : 'The app'} ran out of memory`,
               fixes: [
                   largerMachine(
-                      "In the environment's Machine size, choose the next size up (S 8 GB, M 16 GB, L 32 GB, XL 64 GB) and run the setup again. Or lower what it needs: NODE_OPTIONS=--max-old-space-size or a smaller worker count in the compose.",
+                      `In the environment's Machine size, choose the next size up (${MACHINE_SIZES_SAID}) and run the setup again. Or lower what it needs: NODE_OPTIONS=--max-old-space-size or a smaller worker count in the compose.`,
                   ),
                   fixRecipe(
                       `The cell gives each service the memory it declares (mem_limit, or deploy.resources.limits.memory) and shares the rest of the machine by role: a database or cache gets a small default, the app the rest. Declare mem_limit for ${service ? `the ${service} service` : 'the service'} in the compose file the recipe names, sized to what it needs, or lower what it uses.`,

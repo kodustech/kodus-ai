@@ -27,7 +27,6 @@ export interface MachineShapePool {
     maxHosts?: number | null;
 }
 
-export { RUN_VMS } from '@libs/runtime/contracts/machine-size';
 
 /**
  * The shapes the installation runs for the org (`runnableShapesOf`, the set placement reads): those of the perRun pools it may
@@ -39,7 +38,6 @@ export function servedPresetsOf(pools: readonly MachineShapePool[]): Set<Machine
     return runnableShapesOf(pools);
 }
 
-export { DEFAULT_MACHINE_SIZE_PRESET };
 
 // The presets are listed smallest first, so their position is their order.
 const rank = (preset: MachineSizePreset) => MACHINE_SIZE_PRESETS.indexOf(preset);

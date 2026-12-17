@@ -305,7 +305,8 @@ const FixRow = ({
     const setting = settingsFixLink(fix, environmentId);
     // A setup already on its way: another click would only start another machine for the same code.
     const waitsForSetup = setupInFlight && fix.action === "retry_setup";
-    const resize = fix.action === "bump_machine" ? machineSize : undefined;
+    // Only the larger-machine fix: a size the provider account cannot hold asks for a smaller one (id smaller_machine).
+    const resize = fix.id === "bump_machine" ? machineSize : undefined;
 
     const run = (mode?: "passthrough") =>
         apply.mutate(

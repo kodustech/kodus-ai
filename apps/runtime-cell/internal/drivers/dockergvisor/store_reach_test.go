@@ -85,3 +85,21 @@ func TestTheCellsPullSkipsAStoreThatDoesNotAnswer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A check the caller gave up on says nothing about the store: the next build asks again rather than skip the cache.
+func TestACanceledStoreCheckIsNotRemembered(t *testing.T) {
+	d, _ := bakeDriver(t)
+	d.hooksForTest().dialStore = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if d.storeReachable(ctx, "store.example:5000", false) {
+		t.Fatal("a canceled check read as reachable")
+	}
+	d.hooksForTest().dialStore = storeAnswers
+	if !d.storeReachable(context.Background(), "store.example:5000", false) {
+		t.Fatal("the canceled check was remembered as an unreachable store")
+	}
+}

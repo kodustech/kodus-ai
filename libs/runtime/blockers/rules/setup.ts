@@ -1,4 +1,5 @@
 import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
+import { clipChars } from '@libs/runtime/redaction';
 
 import type { BlockerFixView, BlockerKindView } from '../catalog';
 import { belowErrorLevel } from './log';
@@ -226,7 +227,7 @@ export const fallbackRule: BlockerRule = {
         return {
             kind: known,
             signature: input.signature,
-            title: isProjectBoot ? 'The project failed to build or start' : input.message.slice(0, 200) || 'The environment could not boot',
+            title: isProjectBoot ? 'The project failed to build or start' : clipChars(input.message, 200) || 'The environment could not boot',
             evidence: evidenceOf(failed ?? lines.filter((l) => l.service).at(-1) ?? lines.at(-1)),
             fixes: known === 'platform' ? [retry] : isProjectBoot ? [readBuildError, retryIfTemporary] : [retryIfTemporary],
         };

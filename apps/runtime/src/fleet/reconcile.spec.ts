@@ -246,6 +246,16 @@ describe('the fleet reconcile pass', () => {
         expect(w.started.map((s) => s.boundKey).slice(2)).toEqual(['run:org-a/r-2/base', 'run:org-a/r-2/pr']);
     });
 
+    it("another org's demand ordered between a Run's two sides never takes the slot the first side was started on", async () => {
+        const w = world();
+        w.provider.quotas = async () => ({ canStart: true, activeHosts: 0, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });
+        for (const side of ['base', 'pr']) w.store.addDemand({ poolId: w.poolId, boundKey: `run:org-a/r-1/${side}`, organizationId: 'org-a', environmentId: 'env-1', runId: 'r-1' });
+        w.store.addDemand({ poolId: w.poolId, boundKey: 'run:org-b/r-9', organizationId: 'org-b', environmentId: 'env-1', runId: 'r-9' });
+        // A share of one host per org puts org-b's Run between r-1's base and pr.
+        await reconcileOnce({ ...w.deps, orgMinHosts: 1 });
+        expect(w.started.map((s) => s.boundKey)).toEqual(['run:org-a/r-1/base', 'run:org-a/r-1/pr']);
+    });
+
     it('a side whose other side already has its host starts with one slot', async () => {
         const w = world();
         w.provider.quotas = async () => ({ canStart: true, activeHosts: 1, maxActiveHosts: 2, startsRemaining: { minute: null, hour: null, day: null }, classAvailable: true });

@@ -36,6 +36,7 @@ import { FLEET_GAUGE_FRESH_MS, FleetMetrics } from './fleet-metrics';
 import { TemplateRebuildPass } from './template/template-rebuild';
 import { PgTemplateSetupRequester } from './template/pg-template-setup-requester';
 import { PgTemplateStore, StoreTemplateResolver } from './template/template-store';
+import { BASE_REVISION_TTL_MS, baseRevisionCache } from './template/base-revision-cache';
 
 // runtime-fleet (docs/runtime/host-providers.md §4.1): the reconcile loop and
 // the host workflows. It holds the provider credentials and nothing else of
@@ -138,7 +139,8 @@ class FleetRunner implements OnApplicationBootstrap, OnApplicationShutdown {
                 // Only a host the build can adopt (the image provider's): a setup host of any other pool ends with its setup and builds nothing.
                 setupHostLive: (rec) => store.hostLiveForBoundKey(boundKeyOfSetup(rec.organizationId, rec.key), imageProvider.kind),
                 // A Run's demand retries a template that failed on an older revision of the cell base (rebuilt under its name).
-                baseRevisionOf: async (cellBase) => (imageProvider.images ? ((await imageProvider.images.get(cellBase))?.revision ?? null) : null),
+                // Cached a minute per base: every Run of an environment with no template asks it, and a base is rebuilt rarely.
+                baseRevisionOf: baseRevisionCache(imageProvider.images, BASE_REVISION_TTL_MS),
                 build: (req) => buildEnvironmentTemplate(req, { store: templateStore, kept: keptHosts, provider: imageProvider, setupHosts, adoptedHosts, cellBase: cellBaseOf(req.pool.hostClass) ?? '', poll, log }),
                 log,
                 metrics: this.metrics,

@@ -1,3 +1,5 @@
+import { MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+
 import type { BlockerEvidence, BlockerFixView, BlockerInput, ClassifiedBlocker } from '../catalog';
 
 // The shape of one rule of the blocker classifier (catalog.ts BLOCKER_RULES)
@@ -107,6 +109,12 @@ export const largerMachine = (detail: string): BlockerFixView => ({
     label: 'Give the environment a larger machine',
     detail,
 });
+
+/** The machine sizes as a card names them: "S 8 GB, M 16 GB, L 32 GB, XL 64 GB". */
+export const MACHINE_SIZES_SAID = MACHINE_SIZE_PRESETS.map((p) => `${MACHINE_SIZE_PRICING[p].label} ${MACHINE_SIZES[p].memoryMb / 1_024} GB`).join(', ');
+
+/** The last line of a message with text on it (a build's output ends with the line that names the failure). */
+export const lastLineOf = (message: string) => message.split('\n').filter((l) => l.trim()).at(-1) ?? message;
 
 export const SELF_HOSTED_MEMORY =
     'On your own host, a claim gets at most -gvisor-mem-max and -gvisor-cpus-max, and -gvisor-mem-limit when it asks no size: raise them on a machine that has the memory.';

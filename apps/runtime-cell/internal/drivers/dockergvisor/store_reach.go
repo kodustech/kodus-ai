@@ -69,6 +69,10 @@ func (d *Driver) storeReachable(ctx context.Context, host string, insecure bool)
 	if ok {
 		_ = conn.Close()
 	}
+	if !ok && ctx.Err() != nil {
+		// The caller gave up, which says nothing about the store: not remembered.
+		return false
+	}
 	d.storeReach.mu.Lock()
 	if d.storeReach.seen == nil {
 		d.storeReach.seen = map[string]storeAnswer{}

@@ -581,6 +581,11 @@ export type EnvironmentRepositoriesResult = {
     setupRequestedAt?: string;
 };
 
+/** What the API offers of the machine sizes: the unset default, why a preset is not offered, the larger one a preset runs on. */
+export type MachineSizeOffer = NonNullable<
+    RuntimeEnvironmentView["machineSizeOffer"]
+>;
+
 export type RuntimeEnvironment = Omit<
     RuntimeEnvironmentView,
     "managed" | "metrics" | "egressApprovals" | "pool"

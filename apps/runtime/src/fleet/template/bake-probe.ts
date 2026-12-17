@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 
 import { cacheNotSaved } from '@libs/runtime/environment';
+import { clipChars } from '@libs/runtime/redaction';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
@@ -60,7 +61,7 @@ export function blockedCauseOf(rec: Pick<EnvironmentSetupRecord, 'blockers'>): s
     const b = rec.blockers?.[0];
     if (!b?.signature) return undefined;
     const text = `${b.signature}${b.message ? `: ${b.message}` : ''}`.replace(/\s+/g, ' ').trim();
-    return text.length > BAKE_CAUSE_MAX ? `${text.slice(0, BAKE_CAUSE_MAX - 3)}...` : text;
+    return text.length > BAKE_CAUSE_MAX ? `${clipChars(text, BAKE_CAUSE_MAX - 3)}...` : text;
 }
 
 /**

@@ -12,9 +12,13 @@ const PREFIX = /^(?:[\w.-]+\s+\|\s?)?(?:\d{4}-\d{2}-\d{2}[T ][\d:.]+Z?\s+)?/;
 
 /** Index of the first exception line in `lines`, -1 when there is none. A Python traceback counts by its exception line. */
 export function firstExceptionLine(lines: readonly string[]): number {
+    // A traceback whose scan reached the end found no line that is not indented after it, nor will any later one: scanned once.
+    let tracebacksDone = false;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (TRACEBACK.test(line)) {
+            if (tracebacksDone) continue;
+            tracebacksDone = true;
             for (let j = i + 1; j < lines.length; j++) {
                 const body = lines[j].replace(PREFIX, '');
                 if (body.trim() && !/^\s/.test(body)) return j;

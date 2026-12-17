@@ -8,7 +8,6 @@ import {
     formatMachineSize,
     formatMemoryGb,
     MACHINE_SIZE_OPTIONS,
-    machineSizeAwaitsSetup,
     machineSizeChoiceLabel,
 } from "./machine-size";
 
@@ -47,16 +46,5 @@ describe("machine size labels", () => {
         expect(formatMemoryGb(5_751)).toBe("5.6 GB");
         expect(formatMemoryGb(29_729)).toBe("29 GB");
         expect(machineSizeChoiceLabel("default")).toBe("the host default");
-    });
-
-    it("waits for a setup only when the saved size is not the one it booted at", () => {
-        expect(machineSizeAwaitsSetup("default", undefined)).toBe(false);
-        expect(
-            machineSizeAwaitsSetup("medium", { memoryMb: 16_384, cpus: 4 }),
-        ).toBe(false);
-        expect(machineSizeAwaitsSetup("large", undefined)).toBe(true);
-        expect(
-            machineSizeAwaitsSetup("default", { memoryMb: 8_192, cpus: 4 }),
-        ).toBe(true);
     });
 });

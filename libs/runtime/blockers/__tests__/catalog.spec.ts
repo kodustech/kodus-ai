@@ -385,7 +385,7 @@ describe("a machine Kodus's provider account refused to start", () => {
 
     it('sends a size the account cannot hold awake to the machine size, never to a retry', () => {
         const r = refused('account_too_small');
-        expect(r.fixes.map((f) => [f.action, f.label])).toEqual([['bump_machine', 'Choose a smaller machine size']]);
+        expect(r.fixes.map((f) => [f.id, f.action, f.label])).toEqual([['smaller_machine', 'bump_machine', 'Choose a smaller machine size']]);
     });
 });
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { servesOrganization } from './claim-scope';
-import { boundKeyOfRunSide, boundKeyOfSetup, templateSetupKey } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, setupHostKey } from '@libs/runtime/placement/candidate-pools';
 
 import { type ClaimWorkspace, claimShaOf, runClaimWorkspace, setupClaimWorkspace } from '@libs/runtime/run/run-workspace';
 
@@ -142,9 +142,7 @@ export class TicketService {
                 ? boundKeyOfRunSide(request.organizationId, payload.request.runId, alone)
                 : null
             : payload.kind === 'setup'
-              ? payload.request.boundKey
-                  ? templateSetupKey(request.organizationId, payload.request.boundKey)
-                  : boundKeyOfSetup(request.organizationId, payload.request.key)
+              ? setupHostKey(request.organizationId, payload.request.boundKey, payload.request.key)
               : null;
         const ownHost = !!ownKey && !!session.boundKey && session.boundKey === ownKey && !!session.maxClaimSize;
         if (

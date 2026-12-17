@@ -133,6 +133,9 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
         // when the room holds both, so two Runs never each hold one VM while their other sides wait for room only they could free.
         const wanted = new Set(wants.map((w) => w.demand.boundKey));
         const pairDecided = new Map<string, boolean>();
+        // Slots kept for the second side of a pair whose first side started this pass: the fair order may put another demand
+        // between the two sides, and that one must not take the slot the pair was started on.
+        let keptForPairs = 0;
         for (const { demand, replaces } of await fairOrder(p, open, wants, room, d)) {
             const other = otherSideOf(demand.boundKey);
             // The account can never hold what this demand needs awake at once (a Run's two VMs, or one): failed now, said, never
@@ -143,11 +146,16 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
                 d.log('fleet.demand.account_too_small', { poolId: p.poolId, boundKey: demand.boundKey, maxHosts: status.maxHosts, needs });
                 continue;
             }
+            let free = left - keptForPairs;
             if (other && wanted.has(other)) {
                 let go = pairDecided.get(demand.boundKey);
                 if (go === undefined) {
-                    go = left >= 2;
+                    go = free >= 2;
                     pairDecided.set(other, go);
+                    if (go) keptForPairs++;
+                } else if (go) {
+                    keptForPairs--;
+                    free++;
                 }
                 if (!go) {
                     waiting++;
@@ -156,7 +164,7 @@ export async function reconcileOnce(d: ReconcileDeps, opts: { orphans?: boolean 
             }
             // The account holds no more hosts this pass: the demand waits, open, for a host to end.
             // A suite's shard also leaves the slots kept for Runs' hosts that have no machine yet.
-            if (left <= 0 || (demand.boundKey.startsWith('suite:') && left - reserved <= 0)) {
+            if (free <= 0 || (demand.boundKey.startsWith('suite:') && free - reserved <= 0)) {
                 waiting++;
                 continue;
             }

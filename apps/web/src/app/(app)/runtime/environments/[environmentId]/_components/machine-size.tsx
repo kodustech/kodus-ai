@@ -5,6 +5,7 @@ import { Label } from "@components/ui/label";
 import { RadioGroup } from "@components/ui/radio-group";
 import { toast } from "@components/ui/toaster/use-toast";
 import type {
+    MachineSizeOffer,
     MachineSizePreset,
     MachineSize as Size,
 } from "@services/runtime/contracts";
@@ -29,7 +30,7 @@ import { isSelfHosted } from "src/core/utils/self-hosted";
 // org's own cloud sets. Saving a new size starts the setup on it (the API
 // answers what it did in machineSizeSetup).
 
-type Unavailable = { reason: "plan" | "unserved"; message: string };
+type Unavailable = NonNullable<MachineSizeOffer["unavailable"][MachineSizePreset]>;
 
 export const MachineSizeSetting = ({
     environmentId,
@@ -65,11 +66,7 @@ export const MachineSizeSetting = ({
      * cannot be chosen is not offered (above the plan, or no machine that large on this installation), and the larger
      * machine a preset runs on while its own size has none.
      */
-    offer?: {
-        defaultPreset: MachineSizePreset | null;
-        unavailable: Partial<Record<MachineSizePreset, Unavailable>>;
-        runsOn?: Partial<Record<MachineSizePreset, MachineSizePreset>>;
-    };
+    offer?: MachineSizeOffer;
     /** Sets the environment up again, shown when the saved size is not the one it runs on and no setup moves it there. */
     setupAction?: ReactNode;
     saveTarget?: HTMLDivElement | null;

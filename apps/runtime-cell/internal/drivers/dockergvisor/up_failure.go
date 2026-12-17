@@ -203,14 +203,11 @@ func (d *Driver) serviceFailures(ctx context.Context, project string) string {
 		}
 		lines := redact.TailKeepingException(strings.Split(text, "\n"), upFailureLogLines)
 		// The app's first exception line is kept before the budget takes the tail: it says why the app died.
-		pinned := ""
 		if len(lines) > 1 && redact.FirstException(lines) == 0 {
-			pinned = "  log: " + redactLine(lines[0])
+			pinned := "  log: " + redactLine(lines[0])
 			used += len(pinned) + 1
-			lines = lines[1:]
-		}
-		if pinned != "" {
 			out = append(out, pinned)
+			lines = lines[1:]
 		}
 		var logs []string
 		for j := len(lines) - 1; j >= 0; j-- {

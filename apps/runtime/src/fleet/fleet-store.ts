@@ -7,6 +7,7 @@ import { PR_IMAGE_PUSH_HOLD_MS } from '@libs/runtime/fleet/image-store';
 import { HostPoolSchema, type HostPool } from '@libs/runtime/fleet/pool';
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
 import { TERMINAL_STATES } from '@libs/runtime/run/run-state';
+import { DIAGNOSIS_HOST_FAILURES } from '@libs/runtime/run/host-failure-words';
 
 // What runtime-fleet reads and writes in the Runtime database
 // (docs/runtime/host-providers.md §5.2): pools (status only; the spec is
@@ -20,8 +21,8 @@ export type HostState = (typeof HOST_STATES)[number];
 export const HOST_REASONS = ['demand', 'created', 'running', 'registered', 'served', 'expired', 'abandoned', 'failed', 'destroyed', 'orphan', 'bound'] as const;
 export type HostReason = (typeof HOST_REASONS)[number];
 
-/** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). */
-export const HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop', 'account_too_small'] as const;
+/** Why a host could not serve its Run: what the Run's blocker names (host_unavailable). One list with the words users read. */
+export const HOST_FAILURES = DIAGNOSIS_HOST_FAILURES;
 export type HostFailure = (typeof HOST_FAILURES)[number];
 
 export interface StoredPool {

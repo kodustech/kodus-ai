@@ -1,6 +1,6 @@
 import { BUILD_OOM_SIGNATURE, COMPOSE_UP_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
 
-import { bySignature, evidenceOf, fixRecipe, largerMachine, retryAfterResize, SELF_HOSTED_MEMORY } from './rule';
+import { bySignature, evidenceOf, fixRecipe, lastLineOf, largerMachine, MACHINE_SIZES_SAID, retryAfterResize, SELF_HOSTED_MEMORY } from './rule';
 
 // Rules for signatures the cell sets when the repository's build or checkout
 // could not become the environment: too slow, too large, refused by the
@@ -43,7 +43,7 @@ export const outOfMemoryRule = bySignature('out_of_memory', ({ input }) => {
         evidence: evidenceOf({ text: input.message }),
         fixes: [
             largerMachine(
-                `In the environment's Machine size, choose the next size up (each doubles the memory: S 8 GB, M 16 GB, L 32 GB, XL 64 GB) and run the setup again. ${SELF_HOSTED_MEMORY}`,
+                `In the environment's Machine size, choose the next size up (each doubles the memory: ${MACHINE_SIZES_SAID}) and run the setup again. ${SELF_HOSTED_MEMORY}`,
             ),
             fixRecipe(
                 'Build less at once: a development build instead of the production one, fewer parallel jobs (GOFLAGS=-p=2, NODE_OPTIONS=--max-old-space-size), and the compile caches in RUN --mount=type=cache instead of the image.',
@@ -75,7 +75,7 @@ export const buildOomRule = bySignature(BUILD_OOM_SIGNATURE, ({ input }) => {
         kind: 'resources',
         signature: BUILD_OOM_SIGNATURE,
         title: ran,
-        evidence: evidenceOf({ text: input.message.split('\n').filter((l) => l.trim()).at(-1) ?? input.message }),
+        evidence: evidenceOf({ text: lastLineOf(input.message) }),
         fixes: [
             largerMachine(`${ran}. Use a larger machine size or build fewer images in parallel. ${SELF_HOSTED_MEMORY}`),
             fixRecipe(FEWER_PARALLEL_BUILDS),
@@ -89,7 +89,7 @@ export const composeUpOomRule = bySignature(COMPOSE_UP_OOM_SIGNATURE, ({ input }
     kind: 'resources',
     signature: COMPOSE_UP_OOM_SIGNATURE,
     title: 'A service ran out of memory while the project started',
-    evidence: evidenceOf({ text: input.message.split('\n').filter((l) => l.trim()).at(-1) ?? input.message }),
+    evidence: evidenceOf({ text: lastLineOf(input.message) }),
     fixes: [
         largerMachine(`In the environment's Machine size, choose a larger size and run the setup again. ${SELF_HOSTED_MEMORY}`),
         fixRecipe(
@@ -134,7 +134,7 @@ export const composeRefusedRule = bySignature('compose_refused', ({ input }) => 
             evidence: evidenceOf({ text: input.message }),
             fixes: [
                 largerMachine(
-                    `The message names the services and the machine size. In the environment's Machine size, choose the next size up (S 8 GB, M 16 GB, L 32 GB, XL 64 GB) and run the setup again. ${SELF_HOSTED_MEMORY}`,
+                    `The message names the services and the machine size. In the environment's Machine size, choose the next size up (${MACHINE_SIZES_SAID}) and run the setup again. ${SELF_HOSTED_MEMORY}`,
                 ),
                 fixRecipe(
                     'Or declare less: lower mem_limit (or deploy.resources.limits.memory) of the services the message names in the compose file the recipe names. Together they must fit the machine size, with room kept for the sandbox.',

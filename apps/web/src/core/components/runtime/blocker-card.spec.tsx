@@ -554,6 +554,35 @@ describe("BlockerCard allowing a host", () => {
             ).toBeDisabled();
         });
 
+        it("never offers a larger size on a fix that asks for a smaller one", () => {
+            render(
+                <BlockerCard
+                    environmentId="env-1"
+                    group={{
+                        signature: "host_unavailable",
+                        kind: "capacity",
+                        title: "The machine size is larger than this installation can start",
+                        count: 1,
+                        fixes: [
+                            {
+                                id: "smaller_machine",
+                                action: "bump_machine",
+                                who: "settings",
+                                label: "Choose a smaller machine size",
+                            },
+                        ],
+                    }}
+                    canApply
+                    machineSize={{ current: "large", next: "xlarge" }}
+                />,
+            );
+            const fix = machineFix();
+            expect(within(fix).queryByRole("button")).not.toBeInTheDocument();
+            expect(
+                within(fix).getByRole("link", { name: "Change the machine size" }),
+            ).toBeInTheDocument();
+        });
+
         it("says the largest size offered is reached and keeps the recipe fix", () => {
             render(
                 <BlockerCard
@@ -573,6 +602,11 @@ describe("BlockerCard allowing a host", () => {
             expect(
                 within(fix).getByRole("link", { name: "Change the machine size" }),
             ).toBeInTheDocument();
+            const fixes = within(
+                screen.getByRole("list", { name: "Fixes" }),
+            ).getAllByRole("listitem");
+            expect(fixes).toHaveLength(2);
+            expect(within(fixes[1]).getByText("Fix the recipe")).toBeInTheDocument();
         });
     });
 });

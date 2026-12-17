@@ -16,7 +16,7 @@ import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSetup, boundKeyOfSuite, templateSetupKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
 import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
@@ -415,7 +415,7 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
 function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
     // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
-    if (req.consumer === 'setup') return templateSetupKey(req.organizationId, req.boundKey) ?? (req.setupKey && !req.boundKey ? boundKeyOfSetup(req.organizationId, req.setupKey) : undefined);
+    if (req.consumer === 'setup') return setupHostKey(req.organizationId, req.boundKey, req.setupKey) ?? undefined;
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;

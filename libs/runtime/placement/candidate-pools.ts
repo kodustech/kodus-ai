@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { type IsolationMinimum, isolationSatisfies } from '@libs/runtime/contracts/isolation';
-import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 // Which pools may take a claim, in order (docs/runtime/host-providers.md §6.2).
 // Pure: the worker's cell directory reads the pool rows and runs this inside
@@ -28,8 +28,6 @@ export interface PoolView {
      * placed on it waits as a demand until the fleet can start its host, instead of finding no cell.
      */
     recovering?: boolean;
-    /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
-    hostClass?: HostCapacity;
     /** The hosts of the pool's class the provider account holds awake at once (the controller's word); absent: no limit known. */
     maxHosts?: number;
     /**
@@ -38,18 +36,6 @@ export interface PoolView {
      * known (a fake or a pooled pool), and it takes any size, as before.
      */
     serves?: MachineSizePreset;
-}
-
-/** What a host holds, in MB and CPUs, before the cell's own reserve. */
-export interface HostCapacity {
-    memoryMb: number;
-    cpus: number;
-}
-
-/** A claim's machine size (the environment's size). */
-export interface PairSize {
-    memoryMb: number;
-    cpus: number;
 }
 
 export interface PlacementAsk {
@@ -69,7 +55,7 @@ export interface PlacementAsk {
      * The machine size the claim asks (the environment's size): it picks the VM shape, so only perRun pools that serve its
      * preset (`presetOfSize`, the smallest preset that holds it) are candidates. Absent: any shape, as before.
      */
-    size?: PairSize;
+    size?: MachineSize;
 }
 
 /**
@@ -211,6 +197,12 @@ export function templateSetupKey(organizationId: string, key: string | undefined
     if (!key) return null;
     const prefix = `template:${organizationId}/`;
     return key.startsWith(prefix) && key.length > prefix.length && !key.slice(prefix.length).includes('/') ? key : null;
+}
+
+/** The host a setup's claim has to itself: a template build's (its template key), else the environment's own setup's. */
+export function setupHostKey(organizationId: string, boundKey: string | undefined, setupKey: string | undefined): string | null {
+    if (boundKey) return templateSetupKey(organizationId, boundKey);
+    return setupKey ? boundKeyOfSetup(organizationId, setupKey) : null;
 }
 
 /**
