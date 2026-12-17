@@ -87,11 +87,25 @@ export type PullRequestWithFiles = {
     pullRequestFiles: PullRequestFile[] | null;
 };
 
+/**
+ * Someone in a review thread (#2952): `id` is the provider user id, as the
+ * members list gives it; `handle` is the login a team membership is checked
+ * with (GitHub login, GitLab username, Azure DevOps unique name).
+ */
+export type ReviewThreadPerson = {
+    id?: string | number;
+    handle?: string;
+};
+
 export type PullRequestReviewComment = {
     id: string | number;
     threadId?: string;
     fullDatabaseId?: string; // only needed on github to handle different ids due to graphQL API
     isResolved?: boolean;
+    /** Who resolved the thread, on hosts that say. */
+    resolvedBy?: ReviewThreadPerson | null;
+    /** Who replied in the thread, on hosts that do not say who resolved it. */
+    replyAuthors?: ReviewThreadPerson[];
     isOutdated?: boolean;
     body: string;
     author?: {

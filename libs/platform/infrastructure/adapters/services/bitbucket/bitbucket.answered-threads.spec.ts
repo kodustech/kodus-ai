@@ -26,7 +26,7 @@ const make = <T extends object>(
     return service;
 };
 
-describe('BitbucketCloudService.getAnsweredReviewThreadRootIds', () => {
+describe('BitbucketCloudService.getAnsweredReviewThreads', () => {
     const comment = (id: number, raw: string, parent?: number, extra = {}) => ({
         id,
         content: { raw },
@@ -61,13 +61,53 @@ describe('BitbucketCloudService.getAnsweredReviewThreadRootIds', () => {
             comment(10, '', 9, { deleted: true }),
         ]);
 
-        await expect(
-            service.getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set(['1', '6']));
+        const answered = await service.getAnsweredReviewThreads(params);
+        expect([...answered.keys()]).toEqual(['1', '6']);
+    });
+
+    it('names who replied by the braceless uuid the members list uses, leaving Kody out', async () => {
+        // As listComments returns a comment's `user`.
+        const account = (n: number, nickname: string) => ({
+            display_name: nickname,
+            uuid: `{0f0e0d0c-0000-4000-8000-00000000000${n}}`,
+            nickname,
+            account_id: `712020:0000000${n}`,
+            type: 'user',
+            links: {},
+        });
+        const kody = account(1, 'kody-bot');
+        const ana = account(2, 'ana.example');
+        const bruno = account(3, 'bruno.example');
+        const service = build([
+            comment(1, '`kody|code-review` finding', undefined, { user: kody }),
+            comment(2, PROMPT, 1, { user: kody }),
+            comment(3, 'intentional', 2, { user: ana }),
+            comment(4, '`kody|code-review` Understood.', 1, { user: kody }),
+            comment(5, 'agreed', 1, { user: bruno }),
+            comment(6, 'from a deleted account', 1, { user: undefined }),
+            comment(7, '`kody|code-review` second finding', undefined, {
+                user: kody,
+            }),
+            comment(8, '`kody|code-review` Answer.', 7, { user: kody }),
+        ]);
+
+        const answered = await service.getAnsweredReviewThreads(params);
+
+        expect(answered.get('1')).toEqual([
+            {
+                id: '0f0e0d0c-0000-4000-8000-000000000002',
+                handle: 'ana.example',
+            },
+            {
+                id: '0f0e0d0c-0000-4000-8000-000000000003',
+                handle: 'bruno.example',
+            },
+        ]);
+        expect(answered.get('7')).toEqual([]);
     });
 });
 
-describe('BitbucketDataCenterService.getAnsweredReviewThreadRootIds', () => {
+describe('BitbucketDataCenterService.getAnsweredReviewThreads', () => {
     const build = (values: unknown[]) =>
         make(BitbucketDataCenterService, {
             getAuthDetails: jest.fn().mockResolvedValue({}),
@@ -108,9 +148,8 @@ describe('BitbucketDataCenterService.getAnsweredReviewThreadRootIds', () => {
             { action: 'APPROVED' },
         ]);
 
-        await expect(
-            service.getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set(['21']));
+        const answered = await service.getAnsweredReviewThreads(params);
+        expect([...answered.keys()]).toEqual(['21']);
     });
 
     it('reads every page of activities', async () => {
@@ -149,9 +188,8 @@ describe('BitbucketDataCenterService.getAnsweredReviewThreadRootIds', () => {
             getAxiosInstance: () => ({ get }),
         });
 
-        await expect(
-            service.getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set(['61']));
+        const answered = await service.getAnsweredReviewThreads(params);
+        expect([...answered.keys()]).toEqual(['61']);
         expect(get.mock.calls[1][1].params.start).toBe(1000);
     });
 
@@ -171,8 +209,67 @@ describe('BitbucketDataCenterService.getAnsweredReviewThreadRootIds', () => {
             added({ id: 53, text: 'done', parent: { id: 52 } }),
         ]);
 
-        await expect(
-            service.getAnsweredReviewThreadRootIds(params),
-        ).resolves.toEqual(new Set(['31', '51']));
+        const answered = await service.getAnsweredReviewThreads(params);
+        expect([...answered.keys()]).toEqual(['31', '51']);
+    });
+
+    it('names who replied by the username the members list uses, leaving Kody out', async () => {
+        // As Data Center returns a comment's `author`: `name` is the
+        // username, `slug` its URL form, `id` a number.
+        const user = (id: number, name: string) => ({
+            name,
+            emailAddress: `${name.toLowerCase()}@example.com`,
+            id,
+            displayName: name,
+            active: true,
+            slug: name.toLowerCase(),
+            type: 'NORMAL',
+        });
+        const kody = user(101, 'kody-bot');
+        const ana = user(102, 'Ana.Example');
+        const bruno = user(103, 'Bruno.Example');
+        const service = build([
+            {
+                action: 'COMMENTED',
+                commentAction: 'ADDED',
+                comment: {
+                    id: 71,
+                    text: '`kody|code-review` finding',
+                    author: kody,
+                    comments: [
+                        {
+                            id: 72,
+                            text: PROMPT,
+                            author: kody,
+                            comments: [
+                                { id: 73, text: 'intentional', author: ana },
+                            ],
+                        },
+                        {
+                            id: 74,
+                            text: '`kody|code-review` Understood.',
+                            author: kody,
+                        },
+                    ],
+                },
+            },
+            {
+                action: 'COMMENTED',
+                commentAction: 'ADDED',
+                comment: {
+                    id: 75,
+                    text: 'agreed',
+                    author: bruno,
+                    parent: { id: 71 },
+                },
+            },
+        ]);
+
+        const answered = await service.getAnsweredReviewThreads(params);
+
+        expect(answered.get('71')).toEqual([
+            { id: 'Ana.Example', handle: 'Ana.Example' },
+            { id: 'Bruno.Example', handle: 'Bruno.Example' },
+        ]);
     });
 });

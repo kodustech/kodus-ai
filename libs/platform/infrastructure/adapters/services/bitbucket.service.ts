@@ -914,14 +914,14 @@ export class BitbucketService implements Omit<
         return impl.getPullRequestReviewComments(params);
     }
 
-    async getAnsweredReviewThreadRootIds(params: any) {
+    async getAnsweredReviewThreads(params: any) {
         const impl = await this.getImplementation(
             params.organizationAndTeamData,
         );
-        if (typeof impl.getAnsweredReviewThreadRootIds !== 'function') {
+        if (typeof impl.getAnsweredReviewThreads !== 'function') {
             return null;
         }
-        return impl.getAnsweredReviewThreadRootIds(params);
+        return impl.getAnsweredReviewThreads(params);
     }
 
     async isWebhookActive(params: any) {

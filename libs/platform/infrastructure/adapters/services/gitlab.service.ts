@@ -2,7 +2,7 @@ import { connectionCacheScope } from '@libs/integrations/domain/integrations/uti
 import { isTransientProviderError } from './transient-provider-error';
 import { buildGitlabLineRange } from '@libs/common/utils/gitlab-line-range';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
-import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { answeredReviewThreads } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from './git-server-url.guard';
 import {
@@ -134,6 +134,7 @@ import {
     PullRequestReviewComment,
     PullRequestReviewState,
     PullRequestWithFiles,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import {
     isDeniedStatus,
@@ -5715,6 +5716,9 @@ export class GitlabService implements Omit<
                                 firstDiscussionComment?.author?.username ?? '',
                         },
                         isResolved: isDiscussionResolved,
+                        resolvedBy: isDiscussionResolved
+                            ? discussionResolver(discussion.notes)
+                            : null,
                         createdAt: firstDiscussionComment.created_at,
                         updatedAt: firstDiscussionComment.updated_at,
                     };
@@ -5735,11 +5739,12 @@ export class GitlabService implements Omit<
         }
     }
 
-    async getAnsweredReviewThreadRootIds(params: {
+    async getAnsweredReviewThreads(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null> {
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         try {
             if (!repository?.id || !prNumber) return null;
@@ -5757,8 +5762,8 @@ export class GitlabService implements Omit<
                 { perPage: GITLAB_MAX_PER_PAGE },
             );
 
-            return answeredThreadRootIds(
-                (discussions ?? []).map((discussion: any) => {
+            return answeredReviewThreads(
+                (discussions ?? []).map((discussion) => {
                     const notes = discussion?.notes ?? [];
                     return {
                         // A file-level finding is saved under its first note's
@@ -5766,7 +5771,11 @@ export class GitlabService implements Omit<
                         rootIds: [notes[0]?.id, discussion?.id],
                         replies: notes
                             .slice(1)
-                            .filter((note: any) => note?.system !== true),
+                            .filter((note) => note?.system !== true)
+                            .map((note) => ({
+                                body: note.body,
+                                author: gitlabPerson(note.author),
+                            })),
                     };
                 }),
             );
@@ -7070,4 +7079,30 @@ function gitlabRepositoryFlags(project: {
         fork: Boolean(project?.forked_from_project),
         mirror: Boolean(project?.mirror),
     };
+}
+
+/**
+ * A GitLab user as `{ id, handle }`: the numeric id the members list gives
+ * (`Projects.allUsers`) and the username team membership is checked by.
+ * `resolved_by` comes back as a user object though gitbeaker types it as a
+ * string, so anything that is not an object names nobody.
+ */
+function gitlabPerson(user: unknown): ReviewThreadPerson | null {
+    if (!user || typeof user !== 'object') return null;
+    const { id, username } = user as { id?: unknown; username?: unknown };
+    const person: ReviewThreadPerson = {};
+    if (typeof id === 'number' || typeof id === 'string') person.id = id;
+    if (typeof username === 'string' && username) person.handle = username;
+    return person.id !== undefined || person.handle ? person : null;
+}
+
+/** Resolving a discussion resolves all its notes, so any of them can name who did it. */
+function discussionResolver(
+    notes: Array<Record<string, unknown>> | undefined,
+): ReviewThreadPerson | null {
+    for (const note of notes ?? []) {
+        const resolver = gitlabPerson(note?.resolved_by);
+        if (resolver) return resolver;
+    }
+    return null;
 }

@@ -75,6 +75,7 @@ import {
     PullRequestCodeReviewTime,
     PullRequestReviewState,
     PullRequestWithFiles,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import {
     FileChange,
@@ -93,7 +94,12 @@ import {
     EMPTY_REPO_SEED_PATH,
 } from '../code-management-defaults.constants';
 import { formatBitbucketSuggestionBody } from '@libs/common/utils/codeManagement/bitbucket-suggestion-comment';
-import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { answeredReviewThreads } from '@libs/common/utils/codeManagement/answered-review-threads';
+import {
+    DataCenterComment,
+    dataCenterPerson,
+    dataCenterRepliesByRoot,
+} from './bitbucket-comment-threads';
 import {
     getTranslationsForLanguageByCategory,
     TranslationsCategory,
@@ -2887,21 +2893,38 @@ export class BitbucketDataCenterService implements Omit<
             const commentActivities = activities.filter(
                 (act: any) => act.action === 'COMMENTED' && act.comment,
             );
+            const repliesByRoot = dataCenterRepliesByRoot(
+                commentActivities
+                    .filter((act: any) => act.commentAction === 'ADDED')
+                    .map((act: any) => act.comment),
+            );
 
             return commentActivities
                 .map((act: any) => {
                     const comment = act.comment;
+                    // The "Resolve" button sets threadResolved; Kody's own
+                    // resolve, and servers without threadResolved, set state.
+                    const isResolved =
+                        comment.threadResolved === true ||
+                        comment.state === 'RESOLVED';
+                    const resolvedBy = isResolved
+                        ? dataCenterPerson(comment.threadResolver)
+                        : undefined;
                     return {
                         id: comment.id,
                         threadId: comment.thread?.id || comment.id,
                         body: comment.text,
                         createdAt: new Date(comment.createdDate).toISOString(),
                         updatedAt: new Date(comment.updatedDate).toISOString(),
-                        // The "Resolve" button sets threadResolved; Kody's own
-                        // resolve, and servers without threadResolved, set state.
-                        isResolved:
-                            comment.threadResolved === true ||
-                            comment.state === 'RESOLVED',
+                        isResolved,
+                        // threadResolver is documented but unconfirmed on a
+                        // live server: who replied lets the caller judge
+                        // without it.
+                        ...(resolvedBy && { resolvedBy }),
+                        replyAuthors: this.replyAuthors(
+                            comment.id,
+                            repliesByRoot,
+                        ),
                         author: {
                             id: comment.author?.name || '',
                             username: comment.author?.name || '',
@@ -2924,11 +2947,12 @@ export class BitbucketDataCenterService implements Omit<
         }
     }
 
-    async getAnsweredReviewThreadRootIds(params: {
+    async getAnsweredReviewThreads(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null> {
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         try {
             const authDetails = await this.getAuthDetails(
@@ -2949,15 +2973,7 @@ export class BitbucketDataCenterService implements Omit<
                 `/projects/${repoConfig.workspaceId}/repos/${repoConfig.name}/pull-requests/${prNumber}/activities`,
             );
 
-            // Data Center nests a thread's replies under the root comment, a
-            // reply to a reply under its parent, and may also add each reply
-            // as its own activity, which names its parent.
-            const descendants = (comment: any): any[] =>
-                (comment?.comments ?? []).flatMap((reply: any) => [
-                    reply,
-                    ...descendants(reply),
-                ]);
-            const added = values
+            const added: DataCenterComment[] = values
                 .filter(
                     (activity: any) =>
                         activity?.action === 'COMMENTED' &&
@@ -2965,48 +2981,14 @@ export class BitbucketDataCenterService implements Omit<
                         activity?.comment,
                 )
                 .map((activity: any) => activity.comment);
+            const repliesByRoot = dataCenterRepliesByRoot(added);
 
-            const parentOf = new Map<string, string>();
-            added.forEach((comment: any) => {
-                if (comment?.parent?.id != null)
-                    parentOf.set(String(comment.id), String(comment.parent.id));
-                descendants(comment).forEach((reply: any) =>
-                    parentOf.set(
-                        String(reply.id),
-                        String(reply?.parent?.id ?? comment.id),
-                    ),
-                );
-            });
-            const rootOf = (id: string) => {
-                const seen = new Set<string>();
-                while (parentOf.has(id) && !seen.has(id)) {
-                    seen.add(id);
-                    id = parentOf.get(id);
-                }
-                return id;
-            };
-
-            const replies = new Map<string, Map<string, any>>();
-            const addReply = (reply: any) => {
-                const root = rootOf(String(reply.id));
-                if (root === String(reply.id)) return;
-                if (!replies.has(root)) replies.set(root, new Map());
-                replies.get(root).set(String(reply.id), reply);
-            };
-            added.forEach((comment: any) => {
-                addReply(comment);
-                descendants(comment).forEach(addReply);
-            });
-
-            return answeredThreadRootIds(
+            return answeredReviewThreads(
                 added
-                    .filter((comment: any) => comment?.parent?.id == null)
-                    .map((comment: any) => ({
+                    .filter((comment) => comment?.parent?.id == null)
+                    .map((comment) => ({
                         rootIds: [comment.id],
-                        replies: [
-                            ...(replies.get(String(comment.id))?.values() ??
-                                []),
-                        ].map((reply) => ({ body: reply?.text })),
+                        replies: this.threadReplies(comment.id, repliesByRoot),
                     })),
             );
         } catch (error) {
@@ -3023,6 +3005,31 @@ export class BitbucketDataCenterService implements Omit<
             });
             return null;
         }
+    }
+
+    private threadReplies(
+        rootId: DataCenterComment['id'],
+        repliesByRoot: Map<string, DataCenterComment[]>,
+    ) {
+        return (repliesByRoot.get(String(rootId)) ?? []).map((reply) => ({
+            body: reply?.text,
+            author: dataCenterPerson(reply?.author),
+        }));
+    }
+
+    /** Who replied in the thread, Kody left out, as the answered read says. */
+    private replyAuthors(
+        rootId: DataCenterComment['id'],
+        repliesByRoot: Map<string, DataCenterComment[]>,
+    ): ReviewThreadPerson[] {
+        return (
+            answeredReviewThreads([
+                {
+                    rootIds: [rootId],
+                    replies: this.threadReplies(rootId, repliesByRoot),
+                },
+            ]).get(String(rootId)) ?? []
+        );
     }
 
     async getAllCommentsInPullRequest(params: {

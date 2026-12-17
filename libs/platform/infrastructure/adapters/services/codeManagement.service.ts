@@ -49,6 +49,7 @@ import {
     PullRequestReviewComment,
     PullRequestReviewState,
     PullRequestsWithChangesRequested,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import { RepositoryFile } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositoryFile.type';
@@ -1578,14 +1579,15 @@ export class CodeManagementService implements ICodeManagementService {
         return codeManagementService.getPullRequestReviewThreads(params);
     }
 
-    async getAnsweredReviewThreadRootIds(
+    async getAnsweredReviewThreads(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
             repository: Partial<Repository>;
             prNumber: number;
+            withReplyAuthors?: boolean;
         },
         type?: PlatformType,
-    ): Promise<Set<string> | null> {
+    ): Promise<Map<string, ReviewThreadPerson[]> | null> {
         try {
             if (!type) {
                 type = await this.getTypeIntegration(
@@ -1597,11 +1599,11 @@ export class CodeManagementService implements ICodeManagementService {
             const codeManagementService =
                 this.platformIntegrationFactory.getCodeManagementService(type);
 
-            if (!codeManagementService.getAnsweredReviewThreadRootIds) {
+            if (!codeManagementService.getAnsweredReviewThreads) {
                 return null;
             }
 
-            return await codeManagementService.getAnsweredReviewThreadRootIds(
+            return await codeManagementService.getAnsweredReviewThreads(
                 params,
             );
         } catch (error) {
