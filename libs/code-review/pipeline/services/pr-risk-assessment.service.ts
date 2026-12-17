@@ -19,6 +19,7 @@ import {
 } from '@libs/code-review/domain/risk/assess-pr-risk';
 import {
     matchesRiskSnapshot,
+    RISK_NO_ACCESS_REASON,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
@@ -122,10 +123,7 @@ export class PrRiskAssessmentService {
                     throwOnLookupFailure: true,
                 }))
             ) {
-                return unavailable(
-                    'Risk assessment is unavailable for this organization.',
-                    true,
-                );
+                return unavailable(RISK_NO_ACCESS_REASON, true);
             }
             if (context.riskConfigurationUnavailable)
                 return unavailable(RISK_SETTINGS_UNRESOLVED_REASON);

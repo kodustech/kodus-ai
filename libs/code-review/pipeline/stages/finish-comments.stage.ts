@@ -57,6 +57,7 @@ import {
  * is trustworthy. #1844.
  */
 import { SUMMARY_GENERATION_FAILED_REASON } from '../constants/error-reasons';
+import { riskNoAccessLine } from '@libs/code-review/domain/risk/risk-assessment';
 import { prRiskDescriptionKey } from '@libs/code-review/domain/risk/risk-configuration';
 
 /** The steps of the PR summary: read the PR and its changes, ask the model, write it to the PR. */
@@ -543,7 +544,12 @@ export class UpdateCommentsAndGenerateSummaryStage extends BasePipelineStage<Cod
             ? KODY_RULES_REUSED_LINE
             : undefined;
         const extraLine =
-            [ultraInfoLine, kodyRulesReusedLine, summaryMissingLine]
+            [
+                ultraInfoLine,
+                kodyRulesReusedLine,
+                summaryMissingLine,
+                riskNoAccessLine(context.riskAssessment),
+            ]
                 .filter(Boolean)
                 .join('\n\n') || undefined;
 

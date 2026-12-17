@@ -109,6 +109,45 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         );
     });
 
+    it.each([
+        [
+            'no access',
+            {
+                status: 'unavailable',
+                reason: 'Risk assessment is unavailable for this organization.',
+                expected: true,
+            },
+            '> Risk assessment did not run: it is not available for this organization.',
+        ],
+        [
+            'a push during the diff read',
+            {
+                status: 'unavailable',
+                reason: 'The PR changed while Kody was reading its diff.',
+                expected: true,
+            },
+            undefined,
+        ],
+        ['risk turned off', { status: 'disabled' }, undefined],
+    ])(
+        'says in the final comment that risk did not run only for no access (%s)',
+        async (_, riskAssessment, line) => {
+            const { stage, commentManagerService } = makeStage();
+
+            const result = await (stage as any).executeStage(
+                baseContext({ riskAssessment }),
+            );
+
+            // args: (..., approvalDecision, extraLine, prLevelCommentResults, …)
+            const args =
+                commentManagerService.updateOverallComment.mock.calls[0];
+            expect(args[18]).toBe(line);
+            // A notice, not a partial review.
+            expect([args[10], args[12]]).toEqual([false, false]);
+            expect(result.errors).toEqual([]);
+        },
+    );
+
     // KRC-16 (#1826): a Kody Rule skipped for unsatisfied context is reported to
     // the PR through context.reviewWarnings. Verifier round 2 severed all three
     // passes of that argument and the whole suite stayed green — the wiring
