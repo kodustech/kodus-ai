@@ -272,6 +272,38 @@ describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataKey', () 
     });
 });
 
+describe('AutomationExecutionRepository.hasPullRequestExecutionWithDataValue', () => {
+    it('looks for the value under the key on any execution of that PR', async () => {
+        const { repository, queryBuilder } = makeRepository();
+
+        await repository.hasPullRequestExecutionWithDataValue({
+            teamAutomationId: 'ta-1',
+            repositoryId: 'repo-1',
+            pullRequestNumber: 42,
+            key: 'skipNoticeReason',
+            value: 'only_merge_commits',
+        });
+
+        expect(queryBuilder.where).toHaveBeenCalledWith(
+            'automation_execution.team_automation_id = :teamAutomationId',
+            { teamAutomationId: 'ta-1' },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            'automation_execution.repositoryId = :repositoryId',
+            { repositoryId: 'repo-1' },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            'automation_execution.pullRequestNumber = :pullRequestNumber',
+            { pullRequestNumber: 42 },
+        );
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+            '"automation_execution"."dataExecution"->>:key = :value',
+            { key: 'skipNoticeReason', value: 'only_merge_commits' },
+        );
+        expect(queryBuilder.getExists).toHaveBeenCalled();
+    });
+});
+
 describe('CLI history count', () => {
     it.each([
         [0, 0, 0, 0],

@@ -595,6 +595,24 @@ describe('AutomationCodeReviewService', () => {
                 'licenseNoticePostedAt',
             );
         });
+
+        it('records the skip notice the run posted, so a later push for that reason stays quiet (#2089)', () => {
+            const postedAt = '2026-12-17T12:00:00.000Z';
+            expect(
+                build({
+                    lastAnalyzedCommit: undefined,
+                    skipNotice: { reason: 'only_merge_commits', postedAt },
+                }),
+            ).toEqual(
+                expect.objectContaining({
+                    skipNoticeReason: 'only_merge_commits',
+                    skipNoticePostedAt: postedAt,
+                }),
+            );
+            const quiet = build({ lastAnalyzedCommit: undefined });
+            expect(quiet).not.toHaveProperty('skipNoticeReason');
+            expect(quiet).not.toHaveProperty('skipNoticePostedAt');
+        });
     });
 
     describe('when the review finishes', () => {
