@@ -89,11 +89,10 @@ beforeEach(() => {
 
 it('leaves out a rule for other authors, judged on the live PR author', async () => {
     await assess([{ ...payments, authors: ['alice'] }]);
-    expect(assessPrRisk).toHaveBeenCalledWith(
-        expect.objectContaining({
-            authorScope: { outOfScope: ['payments'], unverified: [] },
-        }),
-    );
+    expect(jest.mocked(assessPrRisk).mock.calls[0][0].authorScope).toEqual({
+        outOfScope: ['payments'],
+        unverified: [],
+    });
 });
 
 it('reads team membership through the provider, once per team', async () => {
@@ -109,11 +108,10 @@ it('reads team membership through the provider, once per team', async () => {
         team: 'acme/payments',
         author: 'bob',
     });
-    expect(assessPrRisk).toHaveBeenCalledWith(
-        expect.objectContaining({
-            authorScope: { outOfScope: [], unverified: [] },
-        }),
-    );
+    expect(jest.mocked(assessPrRisk).mock.calls[0][0].authorScope).toEqual({
+        outOfScope: [],
+        unverified: [],
+    });
 });
 
 it('logs which rules the author left out or could not verify, without the login', async () => {
@@ -125,15 +123,20 @@ it('logs which rules the author left out or could not verify, without the login'
     const line = logs.find(
         (entry) => entry.message === 'Risk rules scoped by PR author',
     );
-    expect(line).toMatchObject({
+    expect(line).toEqual({
         level: 'warn',
+        message: 'Risk rules scoped by PR author',
+        context: 'PrRiskAssessmentService',
         metadata: {
             organizationId: 'org',
+            teamId: 'team',
             repositoryId: 'repo',
             prNumber: 4,
+            origin: 'webhook',
             outOfScopeRuleIds: ['payments'],
             unverifiedRuleIds: ['refunds'],
             authorKnown: true,
+            teamLookups: 1,
         },
     });
     expect(JSON.stringify(logs)).not.toContain('bob');

@@ -8,7 +8,12 @@ export type ResolveTeamMembership = (
 /** `unknown` when a team the author may be in could not be read, or there is no author. */
 export type AuthorMatch = 'match' | 'no-match' | 'unknown';
 
-const normalize = (value: string) => value.trim().toLocaleLowerCase('en-US');
+// Invisible format characters (zero-width spaces, BOM) come from pasted text.
+const normalize = (value: string) =>
+    value
+        .replace(/\p{Cf}/gu, '')
+        .trim()
+        .toLocaleLowerCase('en-US');
 
 /**
  * Whether the PR opener is a listed login or a member of a listed team, as

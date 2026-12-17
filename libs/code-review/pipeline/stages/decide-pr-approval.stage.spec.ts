@@ -518,18 +518,61 @@ it('leaves out, on the legacy approval path, a rule the PR author is outside of'
             ],
         }),
     );
-    const ids = JSON.parse(
+    const ids: string[] = JSON.parse(
         (LLM.run as jest.Mock).mock.calls[0][0].user,
     ).riskRules.map((rule: { id: string }) => rule.id);
-    expect(ids).not.toContain('kodus-security');
-    expect(ids).toContain('tenant');
     expect(
-        (codeManagement as any).getApprovalTeamMembership,
-    ).toHaveBeenCalledWith(
-        expect.objectContaining({ team: 'acme/data', author: 'alice' }),
-    );
+        ids.filter((id) => id === 'kodus-security' || id === 'tenant'),
+    ).toEqual(['tenant']);
+    expect(
+        (codeManagement as any).getApprovalTeamMembership.mock.calls,
+    ).toEqual([
+        [
+            {
+                organizationAndTeamData: {
+                    organizationId: 'org-1',
+                    teamId: 'team-1',
+                },
+                repository: { id: 'repo-1', name: 'api' },
+                team: 'acme/data',
+                author: 'alice',
+            },
+        ],
+    ]);
     delete (codeManagement as any).getApprovalTeamMembership;
 });
+
+it.each([
+    ['excluded', ['alice'], undefined],
+    ['in scope', ['bob'], 'Payments need a second look.'],
+])(
+    'sends the old risk instruction on the legacy path only when its rule is in the author scope (%s)',
+    async (_case, excludedAuthors, expected) => {
+        (LLM.run as jest.Mock).mockResolvedValue({
+            matchedRules: [],
+            reason: 'Small isolated change.',
+        });
+        await stage.execute(
+            context({
+                approvalRiskActive: true,
+                approvalRiskInstructions: 'Payments need a second look.',
+                riskCriteria: [
+                    {
+                        id: 'legacy-risk',
+                        name: 'Team context',
+                        enabled: true,
+                        instructions: 'Payments need a second look.',
+                        excludedAuthors,
+                    },
+                ],
+            }),
+        );
+        expect(
+            JSON.parse((LLM.run as jest.Mock).mock.calls[0][0].user)
+                .teamRiskContext,
+        ).toBe(expected);
+    },
+);
 
 it('records that risk alone held a PR, so the cron can lift it after a low reassessment', async () => {
     (LLM.run as jest.Mock).mockResolvedValue({

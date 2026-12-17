@@ -92,7 +92,9 @@ describe('riskCriteriaProviderError', () => {
                     [{ ...rule, enabled: false, ...scope }],
                     provider,
                 ),
-            ).toContain('team conditions are unavailable');
+            ).toBe(
+                'Author team conditions are unavailable on this provider. Use provider usernames instead.',
+            );
         },
     );
     it('allows usernames on every host and needs no host for them', () => {
@@ -110,6 +112,6 @@ describe('riskCriteriaProviderError', () => {
                 [{ ...rule, authorTeams: ['backend'] }],
                 null,
             ),
-        ).toContain('Connect a code provider');
+        ).toBe('Connect a code provider before adding team conditions.');
     });
 });

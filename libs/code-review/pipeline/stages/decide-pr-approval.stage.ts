@@ -23,6 +23,7 @@ import {
 } from '@libs/code-review/domain/approval/approval-decision';
 import { assessApprovalRisk } from '@libs/code-review/domain/approval/assess-approval-risk';
 import {
+    LEGACY_RISK_CRITERION_ID,
     riskContextFor,
     riskRulesFor,
 } from '@libs/code-review/domain/risk/assess-pr-risk';
@@ -313,13 +314,16 @@ export class DecidePrApprovalStage extends BasePipelineStage<CodeReviewPipelineC
                 // The team's rules and its old free-text instruction as
                 // context, as the shared assessment sends them.
                 rules: riskRulesFor(config.riskCriteria, fullFiles, outOfScope),
-                teamContext:
-                    riskContextFor(
-                        config.riskCriteria,
-                        fullFiles,
-                        outOfScope,
-                    ) ??
-                    (policy.riskInstructions?.trim() || undefined),
+                // The old instruction is the legacy rule's own text, so a
+                // legacy rule left out of the author scope leaves it out too.
+                teamContext: outOfScope.includes(LEGACY_RISK_CRITERION_ID)
+                    ? undefined
+                    : (riskContextFor(
+                          config.riskCriteria,
+                          fullFiles,
+                          outOfScope,
+                      ) ??
+                      (policy.riskInstructions?.trim() || undefined)),
                 language: config.languageResultPrompt,
                 areaMap,
                 modelSlot: config.resolvedModelSlot,

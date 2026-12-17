@@ -388,15 +388,18 @@ describe('risk rules scoped by author team', () => {
     });
 
     it('saves usernames without resolving a provider', async () => {
-        const { runRisk, save, getTypeIntegration } = setup([]);
+        const { runRisk, save, resolved, getTypeIntegration } = setup([]);
         const rule = {
-            ...teamRule,
-            authorTeams: undefined,
+            id: 'payments',
+            name: 'Payments',
+            enabled: true,
+            instructions: 'Check charge changes.',
             authors: ['alice'],
             excludedAuthors: ['renovate[bot]'],
         };
         await runRisk([rule]);
         expect(getTypeIntegration).not.toHaveBeenCalled();
         expect(save).toHaveBeenCalledTimes(1);
+        expect(resolved().riskCriteria).toEqual([rule]);
     });
 });

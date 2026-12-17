@@ -69,11 +69,12 @@ export function riskRulesFor(
     files: FileChange[],
     outOfAuthorScope: readonly string[] = [],
 ): RiskRule[] {
+    const outOfScope = new Set(outOfAuthorScope);
     return applicableRiskCriteria(
         effectiveRiskCriteria(criteria).filter(
             (criterion) =>
                 criterion.id !== LEGACY_RISK_CRITERION_ID &&
-                !outOfAuthorScope.includes(criterion.id),
+                !outOfScope.has(criterion.id),
         ),
         files,
     ).map((criterion) => ({

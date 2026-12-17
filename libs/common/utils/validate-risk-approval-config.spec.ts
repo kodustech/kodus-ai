@@ -75,14 +75,23 @@ it('accepts author and team scopes on a team rule and on a Kodus rule in YAML', 
     expect(riskCriteriaInputSchema.parse(riskCriteria)).toEqual(riskCriteria);
 });
 it.each([
-    { authors: [''] },
-    { excludedAuthors: ['  '] },
-    { authorTeams: ['x'.repeat(201)] },
-    { excludedAuthorTeams: Array.from({ length: 51 }, (_, i) => `t${i}`) },
-])('rejects an invalid author scope on a risk rule: %j', (scope) => {
+    [{ authors: [''] }, '0.authors.0'],
+    [{ excludedAuthors: ['  '] }, '0.excludedAuthors.0'],
+    [{ authorTeams: ['x'.repeat(201)] }, '0.authorTeams.0'],
+    [
+        { excludedAuthorTeams: Array.from({ length: 51 }, (_, i) => `t${i}`) },
+        '0.excludedAuthorTeams',
+    ],
+])('rejects an invalid author scope on a risk rule: %j', (scope, path) => {
+    const riskCriteria = [{ ...criterion, ...scope }];
+    expect(check({ riskCriteria }).map((error) => error.instancePath)).toEqual([
+        '/riskCriteria',
+    ]);
     expect(
-        check({ riskCriteria: [{ ...criterion, ...scope }] }),
-    ).not.toHaveLength(0);
+        riskCriteriaInputSchema
+            .safeParse(riskCriteria)
+            .error?.issues.map((issue) => issue.path.join('.')),
+    ).toEqual([path]);
 });
 it('accepts a Kodus default rule turned off or edited by id in the YAML file', () => {
     const riskCriteria = [

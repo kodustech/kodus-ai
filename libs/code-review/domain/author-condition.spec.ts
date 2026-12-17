@@ -15,6 +15,16 @@ describe('matchAuthor', () => {
         expect(never).not.toHaveBeenCalled();
     });
 
+    it('ignores invisible format characters pasted into a login', async () => {
+        expect(
+            await matchAuthor(
+                { authors: ['​dependabot[bot]‍'] },
+                'dependabot[bot]﻿',
+                never,
+            ),
+        ).toBe('match');
+    });
+
     it('matches a member of a listed team and stops at the first member', async () => {
         const membership = jest
             .fn()
