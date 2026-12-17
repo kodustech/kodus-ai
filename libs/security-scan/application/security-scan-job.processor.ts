@@ -1,6 +1,6 @@
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
-import { reviewInstructions, reportSampleSize } from './instruction-review';
+import { reviewInstructions, reportSample } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
@@ -374,6 +374,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             if (!model.slot) throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
             const slot = model.slot;
             let review: Report['review'];
+            const failuresBefore = meter.providerFailures;
             try {
                 review = await runWithUsageMeter(
                     meter,
@@ -393,6 +394,11 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 );
             } catch (error) {
                 signal?.throwIfAborted();
+                if (meter.providerFailures > failuresBefore) {
+                    throw new ScanFailure(
+                        'The AI provider was unavailable or rate-limited during inventory review. The collected inventory is saved. Try again later.',
+                    );
+                }
                 if (!meter.isExhausted()) throw error;
                 await this.ownedUpdate(scan, jobId, {
                     status: SecurityScanStatus.STOPPED_BY_BUDGET,
@@ -657,7 +663,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // Whether this slice made (or grew) the plan: progress of its own.
         let planned = false;
         // Fingerprints already in the scan's reported list.
-        const reportSample = (scan.reported ?? []).slice(0, reportSampleSize);
+        let sampledFindings = scan.customInstructions
+            ? reportSample(scan.customInstructions, scan.reported ?? [])
+            : [];
         const onRecord = new Set(
             (scan.reported ?? [])
                 .map((r) => r.fingerprint)
@@ -879,12 +887,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     );
                 }
                 if (scan.customInstructions)
-                    reportSample.push(
-                        ...reported.slice(
-                            0,
-                            reportSampleSize - reportSample.length,
-                        ),
-                    );
+                    sampledFindings = reportSample(scan.customInstructions, [
+                        ...sampledFindings,
+                        ...reported,
+                    ]);
             },
         });
 
@@ -1089,7 +1095,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                   slot: model.slot,
                   meter: foldingMeter,
                   report: applicationReport ?? scan.applicationReport,
-                  findings: reportSample,
+                  findings: sampledFindings,
                   signal,
               });
         await this.ownedUpdate(scan, jobId, {

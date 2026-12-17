@@ -433,6 +433,7 @@ export class SecurityScansController {
             body.repositoryId,
             body.modelId,
             body.analyses?.includes('code') ?? true,
+            body.analyses?.filter((a) => a !== 'code').length ?? 0,
         );
     }
 

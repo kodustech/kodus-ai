@@ -86,6 +86,7 @@ export function inventory(
     }
     // Bound work even if a YAML alias repeats the same dependency map.
     let remaining = 10000;
+    let yamlEntries = 10000;
     for (const [path, body] of files) {
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
             source.partial = true;
@@ -219,17 +220,31 @@ export function inventory(
                     }
                 }
             } else if (/(^|\/)Dockerfile(\.|$)/.test(path)) {
+                const stages = new Set<string>();
                 for (const m of body.matchAll(
-                    /^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)/gim,
-                ))
-                    declare(path, 'image', m[1]);
+                    /^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim,
+                )) {
+                    if (!stages.has(m[1].toLowerCase()))
+                        declare(path, 'image', m[1]);
+                    if (m[2]) stages.add(m[2].toLowerCase());
+                }
             } else {
-                for (const doc of yaml.loadAll(body) as any[]) {
-                    if (doc?.apiVersion && doc.kind)
+                // Bound nested lists, including cyclic or repeated YAML aliases.
+                const visit = (doc: any, depth: number) => {
+                    if (--yamlEntries < 0 || depth > 16) throw Error();
+                    if (doc?.apiVersion === 'v1' && doc.kind === 'List') {
+                        if (!Array.isArray(doc.items)) {
+                            source.partial = true;
+                            return;
+                        }
+                        for (const item of doc.items) visit(item, depth + 1);
+                    } else if (doc?.apiVersion && doc.kind)
                         declare(path, doc.kind, doc.metadata?.name);
+                    else if (depth) source.partial = true;
                     else if (path.endsWith('Chart.yaml'))
                         declare(path, 'Helm', doc?.name);
-                }
+                };
+                for (const doc of yaml.loadAll(body)) visit(doc, 0);
             }
         } catch {
             if (path.endsWith('.tf')) source.terraformIncomplete = true;

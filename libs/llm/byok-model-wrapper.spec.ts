@@ -922,6 +922,20 @@ describe('wrapByokModel — spend cap admission (#2451)', () => {
         expect(settle).toHaveBeenCalledWith({});
     });
 
+    it.each([429, 503])('reports HTTP %i to the admission without changing settlement', async (statusCode) => {
+        const onProviderFailure = jest.fn();
+        const settle = jest.fn();
+        const model = answering({});
+        const err = Object.assign(new Error('unavailable'), { statusCode });
+        model.doGenerate.mockRejectedValue(err);
+        await expect(runWithUsageMeter(
+            { record: jest.fn(), admit: () => ({ settle, onProviderFailure }) },
+            async () => wrap(model).doGenerate({ prompt: PROMPT }),
+        )).rejects.toThrow('unavailable');
+        expect(onProviderFailure).toHaveBeenCalledTimes(1);
+        expect(settle).toHaveBeenCalledWith(statusCode === 429 ? undefined : {});
+    });
+
     it('settles a request the provider refused with an error status as unbilled, and one lost after it left as billed', async () => {
         const run = async (error: Error) => {
             const settle = jest.fn();

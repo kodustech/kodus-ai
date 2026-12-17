@@ -18,6 +18,8 @@ jest.mock(
 );
 
 import { SecurityScanEngine } from './security-scan-engine';
+import { admitRequest } from '@libs/llm/usage-meter';
+import { reportSample } from './instruction-review';
 import { LLM } from '@libs/llm/llm';
 import {
     ScanFailure,
@@ -63,11 +65,11 @@ const scanRecord = (overrides = {}) => ({
 
 const finding = {
     unitId: 'u1',
-    vulnerabilityClass: 'authz',
+    vulnerabilityClass: 'authz' as const,
     cwe: 'CWE-639',
     title: 'Any user reads any order',
     description: 'The id from the path loads any order.',
-    severity: 'high',
+    severity: 'high' as const,
     filePath: 'src/orders.controller.ts',
     startLine: 7,
     endLine: 7,
@@ -2172,4 +2174,50 @@ it('avoids custom report calls after a budget stop', async () => {
     } finally {
         run.mockRestore();
     }
+});
+
+it('keeps the provider failure visible when a retry cannot fit in the budget', async () => {
+    const { processor, scans } = setup(
+        {},
+        scanRecord({
+            analyses: ['supply'],
+            contextProfile: 'repository',
+            requestedBy: { userId: 'owner' },
+            budget: { maxTokens: 10000 },
+        }),
+    );
+    (scans as any).raiseCommittedSpend = jest.fn(async () => undefined);
+    const run = jest.spyOn(LLM, 'run').mockImplementation(async () => {
+        const request = () =>
+            admitRequest(() => ({ inputTokens: 1000, maxOutputTokens: 5000 }));
+        const first = await request();
+        first.onProviderFailure?.();
+        first.settle({});
+        await request();
+        throw Error('unexpected retry');
+    });
+    try {
+        await processor.process('job-1');
+        expect(lastUpdate(scans)).toMatchObject({
+            status: SecurityScanStatus.FAILED,
+            error: expect.stringContaining('provider was unavailable'),
+            spend: { requests: 1 },
+        });
+    } finally {
+        run.mockRestore();
+    }
+});
+
+it('promotes a late finding across batches, ignoring raw descriptions and preserving ties', () => {
+    const previous = Array.from({ length: 20 }, (_, i) => ({
+        ...finding,
+        title: 'Order ' + i,
+        description: 'Fila lilás',
+    }));
+    const late = { ...finding, title: 'Fila lilás sem métricas' };
+    const sample = reportSample('FILA LILAS', [
+        ...reportSample('FILA LILAS', previous),
+        late,
+    ]);
+    expect(sample).toEqual([late, ...previous.slice(0, 7)]);
 });

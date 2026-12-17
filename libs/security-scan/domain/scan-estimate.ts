@@ -68,6 +68,7 @@ export function estimateScan(
     coverage: CoverageEntry[],
     rates: ModelTokenRates | null,
     model = '',
+    inventorySections = 1,
 ) {
     const scenarios = workload(model);
     // Tiering is per request, before multiplying by turns or scaling a large plan.
@@ -92,14 +93,20 @@ export function estimateScan(
             : undefined;
         return { tokens, usd };
     }
+    // DeepSeek Flash, measured on small inventory and topic summaries.
+    // Keep the full output ceiling for larger samples and reasoning.
+    const flash = model === 'opencode_go/deepseek-v4.1-flash';
+    const extraSections = Math.max(0, Math.min(3, inventorySections) - 1);
     const inventory = range(
-        request(400, 768),
+        flash
+            ? request(340 + 90 * extraSections, 430 + 335 * extraSections)
+            : request(400, 768),
         request(300, 300),
         request(2048, 4096),
     );
     const instructions = range(
-        request(1800, 768),
-        request(400, 250),
+        flash ? request(420, 335) : request(1800, 768),
+        flash ? request(280, 150) : request(400, 250),
         request(6000, 4096),
     );
     if (!tree.length) return { inventory, instructions };
