@@ -292,8 +292,15 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 context.organizationAndTeamData,
             );
 
+            const triggersReview =
+                this.shouldTriggerCodeReviewForGitLab(payload);
+
             // A reopen starts no review, but the stored MR must open again.
-            if (payload?.object_attributes?.action === 'reopen') {
+            // When it also triggers one (new commits), that path saves it.
+            if (
+                !triggersReview &&
+                payload?.object_attributes?.action === 'reopen'
+            ) {
                 await this.savePullRequestUseCase.execute({
                     ...params,
                     organizationAndTeamData: context.organizationAndTeamData,
@@ -301,7 +308,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
             }
 
             // Check if we should trigger code review based on the MR action
-            if (this.shouldTriggerCodeReviewForGitLab(payload)) {
+            if (triggersReview) {
                 await this.savePullRequestUseCase.execute({
                     ...params,
                     organizationAndTeamData: context?.organizationAndTeamData,

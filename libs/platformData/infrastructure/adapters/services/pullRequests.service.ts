@@ -1073,7 +1073,6 @@ export class PullRequestsService implements IPullRequestsService {
                   repository,
                   platformType,
                   organizationAndTeamData,
-                  options,
               );
         const updatedPr = await this.update(existingPR, {
             ...lifecycle,
@@ -1281,14 +1280,13 @@ export class PullRequestsService implements IPullRequestsService {
         repository: any,
         platformType: PlatformType,
         organizationAndTeamData: OrganizationAndTeamData,
-        options?: SaveDataStructureOptions,
     ): Promise<Partial<IPullRequests>> {
         const incoming = {
             status: await this.identifyPullRequestStatus(pullRequest),
             merged: this.extractMergedStatus(pullRequest),
             closedAt: this.extractClosedAt(pullRequest),
         };
-        if (incoming.status !== PullRequestState.OPENED || options?.reopened) {
+        if (incoming.status !== PullRequestState.OPENED) {
             return incoming;
         }
 
@@ -1300,6 +1298,10 @@ export class PullRequestsService implements IPullRequestsService {
         if (!storedClosed) {
             return {};
         }
+
+        // An `open` over a stored close, a reopen event included: events
+        // arrive out of order (a `synchronize` or `reopened` sent before the
+        // merge can land after it), so only the provider says it is open now.
 
         return (await this.isOpenOnProvider(
             pullRequest?.number,
@@ -1328,6 +1330,7 @@ export class PullRequestsService implements IPullRequestsService {
                         fullName: repository?.fullName,
                     },
                     prNumber,
+                    stateOnly: true,
                 },
                 platformType,
             );

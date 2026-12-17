@@ -8,6 +8,7 @@ import {
 
 const NOW = new Date('2026-12-16T12:00:00.000Z');
 const ORG_TEAM = { organizationId: 'org-1', teamId: 'team-1' };
+const READ_AT = new Date('2026-12-16T11:00:00.000Z');
 
 describe('terminalStateOf', () => {
     it('reads a GitHub merge from merged_at (its state is only "closed")', () => {
@@ -67,7 +68,11 @@ describe('ReconcilePullRequestStateUseCase', () => {
     const build = (remote: Record<string, any>) => {
         const pullRequestsRepository = {
             findOpenPullRequestsToReconcile: jest.fn().mockResolvedValue([
-                { number: 1, repositoryId: 'repo-a' },
+                {
+                    number: 1,
+                    repositoryId: 'repo-a',
+                    observedUpdatedAt: READ_AT,
+                },
                 { number: 2, repositoryId: 'repo-a' },
                 { number: 3, repositoryId: 'repo-b' },
                 { number: 4, repositoryId: 'repo-b' },
@@ -127,6 +132,7 @@ describe('ReconcilePullRequestStateUseCase', () => {
             closed: 1,
             merged: 1,
             unreachable: 2,
+            unknown: 0,
         });
         expect(
             pullRequestsRepository.findOpenPullRequestsToReconcile,
@@ -141,6 +147,7 @@ describe('ReconcilePullRequestStateUseCase', () => {
             organizationAndTeamData: ORG_TEAM,
             repository: repositories[0],
             prNumber: 1,
+            stateOnly: true,
         });
         expect(
             pullRequestsRepository.closeReconciledPullRequest,
@@ -151,12 +158,22 @@ describe('ReconcilePullRequestStateUseCase', () => {
             merged: true,
             closedAt: '2026-12-09T13:00:00Z',
             checkedAt: NOW,
+            observedUpdatedAt: READ_AT,
         });
-        expect(
-            pullRequestsRepository.markPullRequestStateChecked.mock.calls,
-        ).toEqual([
+        // Provider calls run concurrently: the order inside a repository is
+        // not fixed, the set is.
+        const marked =
+            pullRequestsRepository.markPullRequestStateChecked.mock.calls.map(
+                ([org, repositoryId, numbers, at]) => [
+                    org,
+                    repositoryId,
+                    [...numbers].sort(),
+                    at,
+                ],
+            );
+        expect(marked).toEqual([
             ['org-1', 'repo-a', [2], NOW],
-            ['org-1', 'repo-b', expect.arrayContaining([3, 4]), NOW],
+            ['org-1', 'repo-b', [3, 4], NOW],
         ]);
     });
 
@@ -182,6 +199,35 @@ describe('ReconcilePullRequestStateUseCase', () => {
         });
 
         expect(outcome.closed).toBe(0);
+        expect(
+            pullRequestsRepository.markPullRequestStateChecked,
+        ).toHaveBeenCalledWith('org-1', 'repo-a', [1], NOW);
+    });
+
+    it('counts a state the adapter did not map apart, closes nothing and still records the check', async () => {
+        const { useCase, pullRequestsRepository } = build({
+            1: { state: PullRequestState.ALL, merged_at: '', closed_at: '' },
+        });
+        pullRequestsRepository.findOpenPullRequestsToReconcile.mockResolvedValue(
+            [{ number: 1, repositoryId: 'repo-a' }],
+        );
+
+        const outcome = await useCase.execute({
+            organizationAndTeamData: ORG_TEAM,
+            limit: 50,
+            now: NOW,
+        });
+
+        expect(outcome).toEqual({
+            checked: 1,
+            closed: 0,
+            merged: 0,
+            unreachable: 0,
+            unknown: 1,
+        });
+        expect(
+            pullRequestsRepository.closeReconciledPullRequest,
+        ).not.toHaveBeenCalled();
         expect(
             pullRequestsRepository.markPullRequestStateChecked,
         ).toHaveBeenCalledWith('org-1', 'repo-a', [1], NOW);

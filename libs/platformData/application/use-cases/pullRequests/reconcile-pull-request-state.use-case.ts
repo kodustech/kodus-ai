@@ -29,6 +29,8 @@ export type ReconcileOutcome = {
     closed: number;
     merged: number;
     unreachable: number;
+    /** The provider answered with a state the adapter did not map. */
+    unknown: number;
 };
 
 /**
@@ -90,6 +92,7 @@ export class ReconcilePullRequestStateUseCase {
             closed: 0,
             merged: 0,
             unreachable: 0,
+            unknown: 0,
         };
 
         const repositories =
@@ -178,6 +181,7 @@ export class ReconcilePullRequestStateUseCase {
                 organizationAndTeamData,
                 repository,
                 prNumber: candidate.number,
+                stateOnly: true,
             });
         } catch (error) {
             this.logger.warn({
@@ -199,6 +203,21 @@ export class ReconcilePullRequestStateUseCase {
 
         const terminal = terminalStateOf(remote, now);
         if (!terminal) {
+            if (remote.state !== PullRequestState.OPENED) {
+                // Not an open answer either: counted apart, never as open.
+                outcome.unknown += 1;
+                this.logger.warn({
+                    message:
+                        'Provider answered a pull request state that is not mapped',
+                    context: ReconcilePullRequestStateUseCase.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        repositoryId: candidate.repositoryId,
+                        prNumber: candidate.number,
+                        state: remote.state,
+                    },
+                });
+            }
             return false;
         }
 
@@ -207,10 +226,15 @@ export class ReconcilePullRequestStateUseCase {
                 organizationAndTeamData.organizationId,
                 candidate.repositoryId,
                 candidate.number,
-                { ...terminal, checkedAt: now },
+                {
+                    ...terminal,
+                    checkedAt: now,
+                    observedUpdatedAt: candidate.observedUpdatedAt,
+                },
             );
         if (!stored) {
-            // A webhook stored the close in between.
+            // A webhook stored a close, a reopen or another change in
+            // between: the next run reads it again.
             return false;
         }
 

@@ -31,6 +31,8 @@ import type {
 export interface OpenPullRequestToReconcile {
     number: number;
     repositoryId: string;
+    /** `updatedAt` when read: the close is stored only if it is unchanged. */
+    observedUpdatedAt?: Date;
 }
 
 export const PULL_REQUESTS_REPOSITORY_TOKEN = Symbol.for(
@@ -353,14 +355,20 @@ export interface IPullRequestsRepository {
         limit: number,
     ): Promise<OpenPullRequestToReconcile[]>;
     /**
-     * Stores the close the provider reported for a PR still stored open.
-     * Matches open only, so it never reopens nor downgrades a merge.
+     * Stores the close the provider reported for a PR still stored open and
+     * unchanged since it was read (`observedUpdatedAt`): a reopen or any other
+     * write stored after the provider was asked keeps the PR as it is.
      */
     closeReconciledPullRequest(
         organizationId: string,
         repositoryId: string,
         prNumber: number,
-        state: { merged: boolean; closedAt: string; checkedAt: Date },
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
     ): Promise<boolean>;
     /** Records that these PRs were checked, without touching `updatedAt`. */
     markPullRequestStateChecked(

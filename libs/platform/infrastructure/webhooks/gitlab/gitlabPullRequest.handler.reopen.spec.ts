@@ -53,9 +53,7 @@ describe('GitLabMergeRequestHandler: stored MR state', () => {
     it('saves a reopened MR without starting a review', async () => {
         const t = make();
 
-        await t.handler
-            .execute(mrHook({ action: 'reopen', state: 'opened' }))
-            .catch(() => undefined);
+        await t.handler.execute(mrHook({ action: 'reopen', state: 'opened' }));
 
         expect(t.save.execute).toHaveBeenCalledTimes(1);
         expect(t.save.execute.mock.calls[0][0]).toMatchObject({
@@ -68,10 +66,27 @@ describe('GitLabMergeRequestHandler: stored MR state', () => {
     it('still saves a merged MR once', async () => {
         const t = make();
 
-        await t.handler
-            .execute(mrHook({ action: 'merge', state: 'merged' }))
-            .catch(() => undefined);
+        await t.handler.execute(mrHook({ action: 'merge', state: 'merged' }));
 
         expect(t.save.execute).toHaveBeenCalledTimes(1);
+        expect(t.save.execute.mock.calls[0][0]).toMatchObject({
+            payload: { object_attributes: { action: 'merge' } },
+        });
+    });
+
+    it('saves a reopen that brings new commits once, through the review path', async () => {
+        const t = make();
+
+        await t.handler.execute(
+            mrHook({
+                action: 'reopen',
+                state: 'opened',
+                oldrev: 'aaaaaaa',
+                last_commit: { id: 'bbbbbbb' },
+            }),
+        );
+
+        expect(t.save.execute).toHaveBeenCalledTimes(1);
+        expect(t.enqueue.execute).toHaveBeenCalledTimes(1);
     });
 });

@@ -112,6 +112,7 @@ export class PullRequestStateReconciliationCronProvider {
             closed: 0,
             merged: 0,
             unreachable: 0,
+            unknown: 0,
             teamsFailed: 0,
         };
         const teamLimit = pLimit(TEAM_CONCURRENCY);
@@ -139,6 +140,7 @@ export class PullRequestStateReconciliationCronProvider {
                         total.closed += outcome.closed;
                         total.merged += outcome.merged;
                         total.unreachable += outcome.unreachable;
+                        total.unknown += outcome.unknown;
                     } catch (error) {
                         total.teamsFailed += 1;
                         this.logger.error({

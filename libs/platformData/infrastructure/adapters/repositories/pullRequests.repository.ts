@@ -410,7 +410,12 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             { stateCheckedAt: { $lt: checkedBefore } },
                         ],
                     },
-                    { '_id': 0, 'number': 1, 'repository.id': 1 },
+                    {
+                        '_id': 0,
+                        'number': 1,
+                        'repository.id': 1,
+                        'updatedAt': 1,
+                    },
                 )
                 .sort({ stateCheckedAt: 1 })
                 .limit(limit)
@@ -422,6 +427,9 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             .map((row: any) => ({
                 number: row.number as number,
                 repositoryId: String(row.repository.id),
+                ...(row.updatedAt instanceof Date && {
+                    observedUpdatedAt: row.updatedAt,
+                }),
             }));
     }
 
@@ -429,17 +437,26 @@ export class PullRequestsRepository implements IPullRequestsRepository {
         organizationId: string,
         repositoryId: string,
         prNumber: number,
-        state: { merged: boolean; closedAt: string; checkedAt: Date },
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
     ): Promise<boolean> {
-        // Matching open only: a close or merge a webhook stored meanwhile
-        // stays as it is. `updatedAt` moves, so readers that follow it (the
-        // analytics ingestion) see the close.
+        // Matching open and unchanged since read: a close a webhook stored
+        // meanwhile stays as it is, and so does a reopen stored after the
+        // provider answered. `updatedAt` moves, so readers that follow it
+        // (the analytics ingestion) see the close.
         const result = await this.pullRequestsModel.updateOne(
             {
                 organizationId,
                 'repository.id': repositoryId,
                 'number': prNumber,
                 ...OPEN_PULL_REQUEST_MATCH,
+                ...(state.observedUpdatedAt && {
+                    updatedAt: state.observedUpdatedAt,
+                }),
             },
             {
                 $set: {

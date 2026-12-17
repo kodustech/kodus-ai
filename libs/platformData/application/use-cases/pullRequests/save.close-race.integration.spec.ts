@@ -194,11 +194,25 @@ let available = false;
             await save(payload('closed', { state: 'closed' }));
             expect((await stored())?.status).toBe('closed');
 
+            providerState = 'open';
             await save(payload('reopened', { state: 'open' }));
 
             expect(await stored()).toMatchObject({
                 status: 'open',
                 merged: false,
+            });
+        });
+
+        it('keeps the merge when a reopen sent before it lands after it', async () => {
+            await save(payload('opened', { state: 'open' }));
+            await save(payload('closed', { state: 'closed', merged: true }));
+
+            providerState = 'merged';
+            await save(payload('reopened', { state: 'open' }));
+
+            expect(await stored()).toMatchObject({
+                status: 'closed',
+                merged: true,
             });
         });
 

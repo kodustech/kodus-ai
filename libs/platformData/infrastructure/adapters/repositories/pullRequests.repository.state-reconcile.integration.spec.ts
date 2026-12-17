@@ -101,8 +101,8 @@ let available = false;
             );
 
             expect(found).toEqual([
-                { number: 2, repositoryId: 'A' },
-                { number: 1, repositoryId: 'A' },
+                { number: 2, repositoryId: 'A', observedUpdatedAt: OLD },
+                { number: 1, repositoryId: 'A', observedUpdatedAt: OLD },
             ]);
             expect(
                 await repository.findOpenPullRequestsToReconcile(
@@ -111,7 +111,9 @@ let available = false;
                     cutoff,
                     1,
                 ),
-            ).toEqual([{ number: 2, repositoryId: 'A' }]);
+            ).toEqual([
+                { number: 2, repositoryId: 'A', observedUpdatedAt: OLD },
+            ]);
             expect(
                 await repository.findOpenPullRequestsToReconcile(
                     ORG,
@@ -122,8 +124,13 @@ let available = false;
             ).toEqual([]);
         });
 
-        it('stores the close of an open PR and moves updatedAt', async () => {
-            await model.collection.insertOne(pr('A', 1) as any);
+        it('stores the close of an open PR only, and moves its updatedAt', async () => {
+            await model.collection.insertMany([
+                pr('A', 1),
+                pr('A', 2),
+                pr('B', 1),
+                pr('A', 1, { organizationId: 'other-org' }),
+            ] as any[]);
             const checkedAt = new Date('2026-12-16T10:00:00.000Z');
 
             const stored = await repository.closeReconciledPullRequest(
@@ -134,6 +141,7 @@ let available = false;
                     merged: true,
                     closedAt: '2026-12-09T13:00:00Z',
                     checkedAt,
+                    observedUpdatedAt: OLD,
                 },
             );
 
@@ -146,6 +154,59 @@ let available = false;
                 stateCheckedAt: checkedAt,
             });
             expect(doc!.updatedAt.getTime()).toBeGreaterThan(OLD.getTime());
+
+            const untouched = await model.collection
+                .find({
+                    $or: [
+                        {
+                            'organizationId': ORG,
+                            'repository.id': 'A',
+                            'number': 2,
+                        },
+                        {
+                            'organizationId': ORG,
+                            'repository.id': 'B',
+                            'number': 1,
+                        },
+                        { organizationId: 'other-org' },
+                    ],
+                })
+                .toArray();
+            expect(untouched).toHaveLength(3);
+            for (const sibling of untouched) {
+                expect(sibling).toMatchObject({
+                    status: 'open',
+                    merged: false,
+                    updatedAt: OLD,
+                });
+                expect(sibling.stateCheckedAt).toBeUndefined();
+            }
+        });
+
+        it('leaves a PR changed after it was read as it is (a reopen stored meanwhile)', async () => {
+            const reopenedAt = new Date('2026-12-16T09:59:59.000Z');
+            await model.collection.insertOne(
+                pr('A', 1, { updatedAt: reopenedAt }) as any,
+            );
+
+            const stored = await repository.closeReconciledPullRequest(
+                ORG,
+                'A',
+                1,
+                {
+                    merged: false,
+                    closedAt: '2026-12-16T09:00:00Z',
+                    checkedAt: new Date('2026-12-16T10:00:00.000Z'),
+                    observedUpdatedAt: OLD,
+                },
+            );
+
+            expect(stored).toBe(false);
+            expect(await read('A', 1)).toMatchObject({
+                status: 'open',
+                merged: false,
+                updatedAt: reopenedAt,
+            });
         });
 
         it('never overwrites a close or merge already stored', async () => {
@@ -188,6 +249,7 @@ let available = false;
                 pr('A', 1),
                 pr('A', 2),
                 pr('B', 1),
+                pr('A', 1, { organizationId: 'other-org' }),
             ] as any[]);
             const checkedAt = new Date('2026-12-16T10:00:00.000Z');
 
@@ -204,6 +266,11 @@ let available = false;
             expect(checked!.status).toBe('open');
             expect((await read('A', 2))!.stateCheckedAt).toBeUndefined();
             expect((await read('B', 1))!.stateCheckedAt).toBeUndefined();
+            expect(
+                (await model.collection.findOne({
+                    organizationId: 'other-org',
+                }))!.stateCheckedAt,
+            ).toBeUndefined();
         });
     },
 );

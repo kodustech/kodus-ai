@@ -304,7 +304,7 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         expect(written).toHaveProperty('updatedAt');
     });
 
-    const saveState = (state: string, options?: Record<string, unknown>) =>
+    const saveState = (state: string) =>
         (service as any).aggregateAndSaveDataStructure(
             { number: 2, state, user: { username: 'someone' } },
             stubRepository,
@@ -313,9 +313,6 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
             [],
             PlatformType.GITHUB,
             stubOrg,
-            [],
-            undefined,
-            options,
         );
 
     it('writes the close a webhook carries over a stored open PR', async () => {
@@ -333,24 +330,6 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
         const written = (service as any).update.mock.calls[0][1];
         expect(written).toMatchObject({ status: 'closed' });
         expect(written).toHaveProperty('closedAt');
-    });
-
-    it('writes open over a stored close on a reopen', async () => {
-        pullRequestsRepository.findByNumberAndRepositoryId.mockResolvedValue({
-            uuid: 'reopened',
-            status: 'closed',
-        });
-        jest.spyOn(
-            service as any,
-            'handleExistingPullRequest',
-        ).mockResolvedValue(null);
-
-        await saveState('open', { reopened: true });
-
-        expect((service as any).update.mock.calls[0][1]).toMatchObject({
-            status: 'open',
-            merged: false,
-        });
     });
 
     // Webhook jobs run in parallel: a synchronize sent before the merge can
@@ -386,14 +365,18 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — existing-PR iden
             service as any,
             'handleExistingPullRequest',
         ).mockResolvedValue(null);
-        (service as any).codeManagement = {
-            getPullRequest: jest.fn().mockResolvedValue({ state: 'open' }),
-        };
+        const getPullRequest = jest.fn().mockResolvedValue({ state: 'open' });
+        (service as any).codeManagement = { getPullRequest };
 
         await saveState('open');
 
+        expect(getPullRequest).toHaveBeenCalledWith(
+            expect.objectContaining({ prNumber: 2, stateOnly: true }),
+            PlatformType.GITHUB,
+        );
         expect((service as any).update.mock.calls[0][1]).toMatchObject({
             status: 'open',
+            merged: false,
         });
     });
 

@@ -17,8 +17,6 @@ export type SaveDataStructureOptions = {
     /** The review's save: keep the stored status, merged and closedAt. */
     keepStoredState?: boolean;
     filesUnchanged?: boolean;
-    /** The event reopens the PR (GitHub/Forgejo `reopened`, GitLab `reopen`). */
-    reopened?: boolean;
     /** Told how many file writes the bulk write rejected; the save still
      *  returns the PR. */
     onWriteErrors?: (count: number) => void;
