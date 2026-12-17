@@ -1796,6 +1796,27 @@ export class CodeManagementService implements ICodeManagementService {
         return service.compareCommits(params);
     }
 
+    /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
+    async getSubmoduleAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string; fullName?: string };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getSubmoduleAtRef) {
+            return undefined;
+        }
+        return service.getSubmoduleAtRef(params);
+    }
+
     /** A file at an exact commit; `undefined` when the platform cannot read it here. */
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;

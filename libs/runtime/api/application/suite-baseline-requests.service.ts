@@ -130,7 +130,7 @@ export class RuntimeSuiteBaselineRequests {
                 // commit wants a full baseline (docs 7.2), and a lazy skip costs no host at all. Without them it lists on a template host.
                 const mainSpecs = await this.mainSpecsOf({ ...orgTeam, ...repo }, p.mainSha, suite!);
                 const tokens: string[] = [];
-                for (let i = 0; i <= shards; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue({ ...orgTeam, ...repo }), p.suiteRunId));
+                for (let i = 0; i <= shards; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [p.mainSha], setup } }), p.suiteRunId));
                 const bindings = (await this.bindings?.pin(env, p.suiteRunId, true, setup?.configurationRevision))?.suite;
                 await this.outbox.create(
                     runtimeCommandOutboxMessage(

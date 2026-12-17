@@ -14,6 +14,7 @@ import {
     RUNTIME_GIT_PORT,
     RUNTIME_REPO_TOKEN_ISSUER,
     type PullRequestDiff,
+    type RepoCheckout,
     type RuntimeApiConfig,
     type RuntimeEnvironmentSetupReader,
     type RuntimeGitPort,
@@ -151,10 +152,13 @@ export class RuntimeSuiteInputs {
         }
     }
 
-    /** One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. */
-    async tokensFor(repo: SuiteRepo, shards: number, sealTo: string): Promise<string[]> {
+    /**
+     * One sealed download token per claim of a suite with `shards` as its ceiling, bound to `sealTo`. With `checkout` (the commits the
+     * suite's claims fetch, and the setup whose recipe they boot) each also carries the recipe's submodules at those commits.
+     */
+    async tokensFor(repo: SuiteRepo, shards: number, sealTo: string, checkout?: RepoCheckout): Promise<string[]> {
         const tokens: string[] = [];
-        for (let i = 0; i < shards + SUITE_TOKENS_BESIDE_SHARDS; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue(repo), sealTo));
+        for (let i = 0; i < shards + SUITE_TOKENS_BESIDE_SHARDS; i++) tokens.push(sealForRuntime(this.config, await this.repoTokens.issue({ ...repo, ...(checkout ? { checkout } : {}) }), sealTo));
         return tokens;
     }
 
@@ -168,7 +172,7 @@ export class RuntimeSuiteInputs {
         if (!mainSha) return undefined;
         const suite = await suiteOfRecipeAt(this.git, input.repo, mainSha, setup);
         if (!suite) return undefined;
-        const [repoToken, ...moreRepoTokens] = await this.tokensFor(input.repo, suite.shards, input.runId);
+        const [repoToken, ...moreRepoTokens] = await this.tokensFor(input.repo, suite.shards, input.runId, { commits: [mainSha, input.headSha], setup });
         const changes = this.changesOf(input.diff);
         return {
             mainSha,

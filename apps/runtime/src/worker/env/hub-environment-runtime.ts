@@ -11,7 +11,7 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { CellFeature, ClaimRepo, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
@@ -31,6 +31,7 @@ import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store'
 import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { isSourceTicket } from '@libs/runtime/run/source-ticket';
+import { openRepoToken, submodulesAtCommit } from '@libs/runtime/contracts/repo-token-bundle';
 import { LINK_SOURCE_REFUSED, type RepoSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
 import type { SourceFailureSignature, SourceStager } from './source-stager';
 
@@ -498,7 +499,35 @@ const needsLinkSource = (f: ClaimFetch) => sourcesOf(f).some((s) => s.kind === '
 type RepoFetch = { repoToken: string } | { repoSource: RepoSource };
 /** A member repository as the hub's acquire route takes it. */
 type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource'> & RepoFetch;
-type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[] } & RepoFetch;
+type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[]; submodules?: ClaimSubmodule[] } & RepoFetch;
+
+/** The cell feature a claim needs when its recipe lists git submodules (claim.acquire submodules). */
+export const SUBMODULES_FEATURE: CellFeature = 'submodules';
+
+/**
+ * A recipe submodule the product resolved for other commits than the claim's: the cell would boot it empty, so nothing is sent.
+ * The setup or Run boots again with tokens minted for its commits.
+ */
+export function submoduleUnpinned(paths: readonly string[], sha: string): Blocked {
+    const blocker: Blocker = {
+        kind: 'platform',
+        signature: 'submodule_unavailable',
+        message: `the git submodules ${paths.join(', ')} were not resolved for the commit ${sha.slice(0, 12)}; the claim was not started`,
+    };
+    return { status: 'blocked', blockers: [blocker] };
+}
+
+/**
+ * The primary's opened token, without the submodules it carries, and the claim.acquire submodules of the claim's commit.
+ * Blocked when the token carries a submodule with no pin for that commit.
+ */
+function withSubmodules(opened: string, repo: RepoRef, sha: string): { token: string; submodules?: ClaimSubmodule[] } | Blocked {
+    const { token, submodules } = openRepoToken(opened);
+    if (!submodules.length) return { token };
+    const at = submodulesAtCommit(submodules, sha);
+    if (at.unpinned.length) return submoduleUnpinned(at.unpinned, sha);
+    return { token, submodules: at.fetch.map((s) => ({ path: s.path, repo: { ...repo, fullName: s.fullName }, sha: s.sha, repoToken: s.token })) };
+}
 
 /** The primary's alias is not the one the cell gives its directory: the members' `../<alias>` paths would not meet. */
 function workspacePrimaryAlias(alias: string, fullName: string): Blocked {
@@ -672,8 +701,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
             // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
-            ...(needsHubSource(fetch) || needsLinkSource(fetch)
-                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : [])] }
+            ...(needsHubSource(fetch) || needsLinkSource(fetch) || fetch.submodules?.length
+                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []), ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : [])] }
                 : {}),
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
@@ -749,23 +778,28 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         };
         if (!ws) {
             const sealed = req.ref?.side === 'pr' && this.run.sealedPrRepoToken ? this.run.sealedPrRepoToken : this.run.sealedRepoToken;
-            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref?.sha, () => ({ repositoryId: this.run.repositoryId, repositoryName: this.run.repo.fullName }), SOURCE_PRIMARY);
-            return 'status' in primary ? primary : { repo: this.run.repo, ...primary };
+            const opened = withSubmodules(this.secrets.open(sealed, this.run.tokenBinding), this.run.repo, req.ref?.sha);
+            if ('status' in opened) return opened;
+            const primary = await via(opened.token, req.ref?.sha, () => ({ repositoryId: this.run.repositoryId, repositoryName: this.run.repo.fullName }), SOURCE_PRIMARY);
+            return 'status' in primary ? primary : { repo: this.run.repo, ...primary, ...(opened.submodules ? { submodules: opened.submodules } : {}) };
         }
         const side = workspaceSideOf(req.ref.side);
         // The cell lays the primary out under the alias of its name (repositoryAliasOf), which the protocol does not carry.
         if (ws.members.length && repositoryAliasOf(ws.primary.fullName) !== ws.primary.alias) return workspacePrimaryAlias(ws.primary.alias, ws.primary.fullName);
         for (const r of [ws.primary, ...ws.members]) if (!r[side].sealedToken) return workspaceTokenMissing(r.alias, side);
         const open = (sealed: string | undefined) => this.secrets.open(sealed!, this.run.tokenBinding);
+        const primaryRepo = { ...this.run.repo, fullName: ws.primary.fullName };
+        const opened = withSubmodules(open(ws.primary[side].sealedToken), primaryRepo, ws.primary[side].sha);
+        if ('status' in opened) return opened;
         const [primary, ...members] = await Promise.all([
-            via(open(ws.primary[side].sealedToken), ws.primary[side].sha, () => ({ repositoryId: ws.primary.repositoryId, repositoryName: ws.primary.fullName }), SOURCE_PRIMARY),
+            via(opened.token, ws.primary[side].sha, () => ({ repositoryId: ws.primary.repositoryId, repositoryName: ws.primary.fullName }), SOURCE_PRIMARY),
             ...ws.members.map((m) => via(open(m[side].sealedToken), m[side].sha, () => ({ repositoryId: m.repositoryId, repositoryName: m.fullName }), m.alias, true)),
         ]);
         // The first that failed, in the workspace's order (the primary first).
         const blocked = [primary, ...members].find((f): f is Blocked => 'status' in f);
         if (blocked) return blocked;
         const repos = ws.members.map((m, i): AcquireRepo => ({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, ...(members[i] as RepoFetch) }));
-        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, ...(primary as RepoFetch), ...(repos.length ? { repos } : {}) };
+        return { repo: primaryRepo, ...(primary as RepoFetch), ...(repos.length ? { repos } : {}), ...(opened.submodules ? { submodules: opened.submodules } : {}) };
     }
 
     /**

@@ -5,6 +5,7 @@ import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 import { authoredFilesRule, bootTimeoutRule, buildOomRule, composeRefusedRule, composeUpOomRule, imageTooLargeRule, outOfMemoryRule, repoRefusedRule } from './rules/build';
 import {
     authoredFilesUnsupportedRule,
+    submodulesUnsupportedRule,
     backendUnavailableRule,
     hostUnavailableRule,
     diskCapacityRule,
@@ -205,6 +206,7 @@ export const BLOCKER_RULES: readonly BlockerRule[] = [
     hostUnavailableRule,
     diskCapacityRule,
     authoredFilesUnsupportedRule,
+    submodulesUnsupportedRule,
     authoredFilesRule,
     repoRefusedRule,
     credentialRule,

@@ -295,6 +295,13 @@ type ClaimAcquireBodyReposItem struct {
 	RepoSourceURL    *string                     `json:"repoSourceUrl,omitempty"`
 }
 
+type ClaimAcquireBodySubmodulesItem struct {
+	Path      string  `json:"path"`
+	Repo      RepoRef `json:"repo"`
+	Sha       string  `json:"sha"`
+	RepoToken string  `json:"repoToken"`
+}
+
 type ClaimAcquireBodyEnvironmentBindingsItemConsumer string
 
 const (
@@ -380,6 +387,7 @@ type ClaimAcquireBody struct {
 	Canaries            []ClaimAcquireBodyCanariesItem            `json:"canaries,omitempty"`
 	Identity            *ClaimAcquireBodyIdentity                 `json:"identity,omitempty"`
 	Repos               []ClaimAcquireBodyReposItem               `json:"repos,omitempty"`
+	Submodules          []ClaimAcquireBodySubmodulesItem          `json:"submodules,omitempty"`
 	EnvironmentBindings []ClaimAcquireBodyEnvironmentBindingsItem `json:"environmentBindings,omitempty"`
 	BindingToken        *string                                   `json:"bindingToken,omitempty"`
 	Secrets             []ClaimAcquireBodySecretsItem             `json:"secrets,omitempty"`
