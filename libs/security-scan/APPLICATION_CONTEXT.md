@@ -4,17 +4,17 @@ Select one or more analyses for a run or a repository’s schedule. All selectio
 
 Starts and schedule saves accept a nonempty, unique `analyses` array drawn from `code`, `supply`, `infrastructure` and `cloud`. A cloud selection requires one to three comma-separated connection IDs or one legacy AWS environment name in `contextProfile`. Each repository has one schedule with a shared cadence for the selected analyses. Legacy runs without `analyses` include code and retain the inventory implied by their profile. Open a report in Overview or the corresponding analysis view to see coverage and revisions.
 
-## Business policies and report focus
+## Business policies
 
-A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. Policies and report focus share one extra AI request within the same budget. The policy estimate scales with the number of rules and is provisional.
+A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. All policies share one extra AI request within the same budget. The policy estimate scales with the number of rules and is provisional.
 
 Each policy gets its own sample of up to eight recorded observations. This can include selected inventory labels, finding titles and, when linked repository review is enabled, existing RabbitMQ contract observations. The model sees source aliases. The server resolves numeric citations against that policy’s sample and attaches the recorded locations. The report shows the sources, limitations and evidence for each rule. No citation means inconclusive. A citation alone never establishes compliance. Linked repository review does not analyze arbitrary calls across services or test access between authenticated sessions.
 
-### Report focus
+### Existing report notes
 
-Add optional free text (up to 2,000 characters) to a run or schedule. A schedule copies its current text into each new run. To clear it, save an empty field. API clients can omit `customInstructions` to keep the existing schedule text. Leave out secrets and customer data. Schedule readers can see the text, and report readers with issue access can see the saved text and summary when the evidence is visible.
+New runs and schedules in the dashboard offer only business policies. The API still accepts legacy report notes (up to 2,000 characters). Existing schedules preserve their notes unless the editor selects the removal checkbox. A saved note shares the policy request. API clients can omit `customInstructions` to keep the existing schedule text. Leave out secrets and customer data. Schedule readers can see the text, and report readers with issue access can see the saved text and summary when the evidence is visible.
 
-With only report focus enabled, the model receives the topic, up to eight recorded finding titles, severities and locations, and the selected inventory samples and counts. To select the sample, the report prioritizes labels, titles and paths that share distinct words of three or more characters with the topic, ignoring case and accents. Ties retain their original order, with advisory examples first for packages. Synonyms and translations can still miss the cutoff. The summary and its limitations appear in Overview and history. If the model fails or the budget runs out, the original results remain available. Instructions do not change what gets scanned, trace data across services or test signed-in sessions.
+With only a legacy note, the model receives the topic, up to eight recorded finding titles, severities and locations, and the selected inventory samples and counts. To select the sample, the report prioritizes labels, titles and paths that share distinct words of three or more characters with the topic, ignoring case and accents. Ties retain their original order, with advisory examples first for packages. Synonyms and translations can still miss the cutoff. The summary and its limitations appear in Overview and history. If the model fails or the budget runs out, the original results remain available. Instructions do not change what gets scanned, trace data across services or test signed-in sessions.
 
 ## Coverage
 

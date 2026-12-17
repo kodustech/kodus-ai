@@ -65,7 +65,6 @@ import {
 import { ContextOptions, useAnalysisSelection } from "./application-context";
 import {
     BusinessPolicies,
-    CustomInstructions,
     policyError,
     policyLines,
 } from "./custom-instructions";
@@ -116,7 +115,7 @@ export const SchedulesButton = () => {
                 Schedules
             </Button>
             <Sheet open={open} onOpenChange={setOpen}>
-                <SheetContent className="w-full gap-0 py-0 sm:max-w-xl">
+                <SheetContent className="w-full gap-0 py-0 sm:max-w-2xl">
                     {open && <SchedulesPanel />}
                 </SheetContent>
             </Sheet>
@@ -444,9 +443,7 @@ const Composer = ({
         schedule?.businessPolicies?.join("\n") ?? "",
     );
     const businessPolicies = policyLines(policies);
-    const [customInstructions, setCustomInstructions] = useState(
-        schedule?.customInstructions ?? "",
-    );
+    const [clearLegacyNote, setClearLegacyNote] = useState(false);
     const [repositoryId, setRepositoryId] = useState(
         schedule?.repository.id ?? "",
     );
@@ -515,7 +512,7 @@ const Composer = ({
             await saveSecurityScanSchedule({
                 teamId: owner,
                 businessPolicies,
-                customInstructions: customInstructions.trim(),
+                ...(clearLegacyNote && { customInstructions: "" }),
                 repositoryId,
                 cadence,
                 analyses: choice.analyses,
@@ -568,7 +565,6 @@ const Composer = ({
                     onChange={(v) => {
                         choice.setEnvironment("");
                         setRepositoryId(v);
-                        setCustomInstructions("");
                         setPolicies("");
                     }}>
                     {repositories.map((repo) => (
@@ -620,15 +616,23 @@ const Composer = ({
                 />
             )}
 
+            {schedule?.customInstructions && (
+                <label className="text-text-secondary flex items-start gap-2 text-xs">
+                    <input
+                        type="checkbox"
+                        disabled={saving}
+                        checked={clearLegacyNote}
+                        onChange={(e) => setClearLegacyNote(e.target.checked)}
+                    />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                        Remove saved report note “{schedule.customInstructions}”
+                    </span>
+                </label>
+            )}
             <BusinessPolicies
                 value={policies}
                 onChange={setPolicies}
                 linked={choice.linked && includeLinkedRepositories}
-                disabled={saving}
-            />
-            <CustomInstructions
-                value={customInstructions}
-                onChange={setCustomInstructions}
                 disabled={saving}
             />
             <div className={line}>

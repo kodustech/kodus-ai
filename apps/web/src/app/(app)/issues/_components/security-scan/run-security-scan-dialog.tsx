@@ -49,7 +49,6 @@ import {
 } from "../../../deep-scan/_components/application-context";
 import {
     BusinessPolicies,
-    CustomInstructions,
     policyError,
     policyLines,
 } from "../../../deep-scan/_components/custom-instructions";
@@ -148,7 +147,6 @@ const RunSecurityScanDialog = ({
     const [maxTokens, setMaxTokens] = useState("");
     const [policies, setPolicies] = useState("");
     const businessPolicies = policyLines(policies);
-    const [customInstructions, setCustomInstructions] = useState("");
     const [apiError, setApiError] = useState<string>();
     const [submitting, setSubmitting] = useState(false);
 
@@ -206,9 +204,6 @@ const RunSecurityScanDialog = ({
         try {
             await startSecurityScan({
                 ...(businessPolicies.length && { businessPolicies }),
-                ...(customInstructions.trim() && {
-                    customInstructions: customInstructions.trim(),
-                }),
                 teamId,
                 repositoryId,
                 analyses: choice.analyses,
@@ -260,7 +255,7 @@ const RunSecurityScanDialog = ({
 
     return (
         <Dialog open onOpenChange={(next) => !next && onClose()}>
-            <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] max-w-xl gap-0 overflow-hidden p-0">
+            <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] max-w-3xl gap-0 overflow-hidden p-0">
                 <DialogHeader className="shrink-0 border-b px-6 py-4">
                     <DialogTitle className="flex items-center gap-2">
                         Run deep scan <Badge>Alpha</Badge>
@@ -295,7 +290,6 @@ const RunSecurityScanDialog = ({
                                 className="w-full"
                                 onChange={(v) => {
                                     setRepositoryId(v);
-                                    setCustomInstructions("");
                                     setPolicies("");
                                     choice.setEnvironment("");
                                     setApiError(undefined);
@@ -487,11 +481,6 @@ const RunSecurityScanDialog = ({
                         linked={choice.linked && includeLinkedRepositories}
                         disabled={submitting}
                     />
-                    <CustomInstructions
-                        value={customInstructions}
-                        onChange={setCustomInstructions}
-                        disabled={submitting}
-                    />
                     {apiError && (
                         <Alert variant="danger">
                             <XCircleIcon />
@@ -508,7 +497,6 @@ const RunSecurityScanDialog = ({
                         repositoryId && teamId && choice.valid
                             ? {
                                   businessPolicies,
-                                  customInstructions: customInstructions.trim(),
                                   repositoryId,
                                   teamId,
                                   mode: choice.code ? mode : "incremental",

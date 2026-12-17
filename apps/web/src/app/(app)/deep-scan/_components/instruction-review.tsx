@@ -94,7 +94,7 @@ export function InstructionReview({ scan }: { scan: SecurityScan }) {
                 {scan.customInstructions && (
                     <>
                         <strong className="text-text-primary block">
-                            Report focus
+                            Report note
                         </strong>
                         <p>{scan.customInstructions}</p>
                     </>

@@ -114,7 +114,7 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
             extra &&
                 (scope.businessPolicies?.length
                     ? "Policy review"
-                    : "Report focus"),
+                    : "Report note"),
             plan?.unknownSizes ? "Some sizes assumed" : undefined,
         ]
             .filter(Boolean)

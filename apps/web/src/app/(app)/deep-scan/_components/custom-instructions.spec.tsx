@@ -3,7 +3,7 @@ import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import {
-    CustomInstructions,
+    BusinessPolicies,
     policyError,
     policyLines,
 } from "./custom-instructions";
@@ -12,13 +12,20 @@ import { InstructionReview } from "./instruction-review";
 it("keeps instructions optional and allows clearing saved text", () => {
     const onChange = jest.fn();
     const { rerender } = render(
-        <CustomInstructions value="" disabled={false} onChange={onChange} />,
+        <BusinessPolicies
+            linked={false}
+            value=""
+            disabled={false}
+            onChange={onChange}
+        />,
     );
     expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button"));
-    expect(screen.getByRole("textbox").getAttribute("maxlength")).toBe("2000");
+    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.queryByText(/report focus/i)).toBeNull();
     rerender(
-        <CustomInstructions
+        <BusinessPolicies
+            linked={false}
             value="My policy"
             disabled={false}
             onChange={onChange}
