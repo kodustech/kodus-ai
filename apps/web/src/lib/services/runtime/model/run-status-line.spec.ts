@@ -59,6 +59,18 @@ describe("publicationWarnings", () => {
         );
         expect(w.fix).toContain("Commit statuses");
     });
+    it("warns about a comment the token could not write, and says which permission it needs", () => {
+        const [w] = publicationWarnings(
+            publication(
+                view("published"),
+                view("skipped", "comment_permission_missing"),
+            ),
+        );
+        expect(w.title).toBe(
+            "Comment not posted: the GitHub token can't write comments on this repository.",
+        );
+        expect(w.fix).toContain("Pull requests: Read and write");
+    });
     it("warns about a failed comment", () => {
         expect(
             publicationWarnings(publication(view("published"), view("failed"))),

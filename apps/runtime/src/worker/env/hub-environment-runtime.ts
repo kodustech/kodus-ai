@@ -16,10 +16,10 @@ import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
-import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
+import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
@@ -337,24 +337,23 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 return {
                     kind: 'resources',
                     signature: 'no_capacity',
-                    message: `a host of pool ${r.pool} is starting for this claim; the claim was not started yet`,
+                    message: 'a machine is starting for this; the claim was not started yet',
                 };
             }
             return {
                 kind: 'resources',
                 signature: 'no_capacity',
-                message: `every cell that may serve this organization is full${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'host' : 'hosts'})` : ''}${r.pool ? ` in pool ${r.pool}` : ''}; the claim was not started`,
+                message: `every machine that may serve this organization is busy${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'machine' : 'machines'})` : ''}; the claim was not started`,
             };
         case 'host_unavailable':
             return {
                 kind: 'capacity',
                 signature: 'host_unavailable',
+                // Plain words for the user, never the pool or the reason code (run/host-failure-words.ts); the card and the diagnosis read the reason back from them.
                 message:
                     r.reason === 'template_host_replaced'
                         ? 'a later template build holds this environment\'s setup host; this build\'s setup ends without a host'
-                        : r.reason === 'template_failed'
-                          ? `${SETUP_FAILED_PREFIX}: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again`
-                          : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
+                        : hostFailureMessage(r.reason),
             };
         case 'isolation_unavailable':
             return isolationUnavailable(r.isolation).blockers[0];
@@ -365,6 +364,13 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message: `the Run's other side ran on ${r.driver}${r.isolation ? ` (${r.isolation})` : ''}, and no connected cell that may serve this organization runs it now; both sides must run on one backend, so the claim was not started`,
             };
         case 'size_unavailable': {
+            if (r.unserved) {
+                return {
+                    kind: 'resources',
+                    signature: 'size_unavailable',
+                    message: `asked ${describeMachineSize(r.size)}, and no machine of that size serves this organization yet; the claim was not started`,
+                };
+            }
             const largest = r.largest ? `the largest any of them grants is ${describeMachineSize(r.largest)}` : 'none of them grants a machine size (a cell older than machine sizes grants none)';
             return {
                 kind: 'resources',
@@ -413,8 +419,10 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
 }
 
 /** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake'>): string | undefined {
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
+    // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
+    if (req.consumer === 'setup') return setupHostKey(req.organizationId, req.boundKey, req.setupKey) ?? undefined;
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
@@ -428,16 +436,16 @@ export function runSideOf(req: Pick<AcquireRequest, 'consumer' | 'runId' | 'ref'
 }
 
 /**
- * The size the claim asks. On a host bound to this claim alone the host is paid whole and nothing else runs there, so the
- * claim asks everything the cell grants (never less than it asked): a suite shard at the environment's size left the
- * app 4.6 GB of a 16 GB host, and the functions emulator of a large repository died of OOM halfway through the suite.
- * Anywhere else (a shared cell, both sides on one Run host) the asked size is kept.
+ * The size the claim asks. On a host bound to this claim alone (a Run's side, a suite shard, a setup, a template build) the
+ * environment's size IS that VM: placement chose the pool of its shape, the host is paid whole and nothing else runs there,
+ * so the claim asks exactly what the cell grants, never the preset's nominal number (a large claim asked 32768 MB of a 32 GB
+ * VM whose cell grants 29729 MB and was refused). Anywhere else (a shared cell) the asked size is kept.
  */
 export function sizeOnOwnHost(req: AcquireRequest, cell: Pick<CellLocation, 'boundKey' | 'maxClaimSize'>): MachineSize | undefined {
     const max = cell.maxClaimSize;
     const own = ownHostKey(req);
     if (!max || !own || cell.boundKey !== own) return req.size;
-    return { memoryMb: Math.max(req.size?.memoryMb ?? 0, max.memoryMb), cpus: Math.max(req.size?.cpus ?? 0, max.cpus) };
+    return { memoryMb: max.memoryMb, cpus: max.cpus };
 }
 
 /** A repository of the workspace has no download token for the side: nothing is sent, and the blocker names it. */

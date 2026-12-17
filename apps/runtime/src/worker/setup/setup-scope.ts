@@ -36,7 +36,7 @@ export interface SetupEnvFactory {
 export interface SetupExecutionOptions {
     admissionTicket?: PhysicalAdmissionTicket;
     noCapacityWait?: boolean;
-    admissionBlocker?: { kind: 'resources' | 'platform'; signature: string; message: string };
+    admissionBlocker?: { kind: 'resources' | 'platform' | 'capacity'; signature: string; message: string };
 }
 
 export interface SetupOptions {

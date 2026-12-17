@@ -1,4 +1,4 @@
-import { HubFleetClient } from './hub-fleet-client';
+import { BakeFailedError, HubFleetClient } from './hub-fleet-client';
 
 const client = (post: (url: string, body: string) => Promise<{ status: number; text: string }>) => new HubFleetClient('http://hub', post);
 const msg = async (p: Promise<unknown>) => (await p.then(() => null, (e: Error) => e.message));
@@ -18,6 +18,13 @@ describe('why a template host could not be sealed', () => {
         expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_failed_cleanup_pending"}' })).seal('h'))).toBe('bake_failed_cleanup_pending');
         // Any other cell word starting alike is not a bake word.
         expect(await msg(client(async () => ({ status: 409, text: '{"code":"refused","cellCode":"bake_failed"}' })).seal('h'))).toBe('seal_refused_409');
+    });
+    it("carries the failed bake's error text the hub relays (cellDetail), and none from a hub that does not", async () => {
+        const err = (text: string) => client(async () => ({ status: 409, text })).seal('h').then(() => null, (e: unknown) => e);
+        const withDetail = await err('{"code":"refused","cellCode":"bake_failed_error","cellDetail":"RUN npm ci: exit status 1"}');
+        expect(withDetail).toBeInstanceOf(BakeFailedError);
+        expect(withDetail).toMatchObject({ message: 'bake_failed_error', detail: 'RUN npm ci: exit status 1' });
+        expect(await err('{"code":"refused","cellCode":"bake_failed_error"}')).toMatchObject({ message: 'bake_failed_error', detail: undefined });
     });
     it('hands back what the cell\'s seal ack said about the baked images, and nothing from a hub or cell that does not say', async () => {
         expect(await client(async () => ({ status: 200, text: '{"cellId":"c1","bakeImagesKept":0,"bakeImagesWanted":2}' })).seal('h')).toEqual({ bakeImagesKept: 0, bakeImagesWanted: 2 });

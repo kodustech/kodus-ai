@@ -1,6 +1,8 @@
+import { LARGER_MACHINE_SIGNATURES } from '@libs/runtime/contracts/blocker-signatures';
 import type { BrowserRefusal } from '@libs/runtime/contracts/enums';
 
 import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
+import { DIAGNOSIS_HOST_FAILURES, HOST_FAILURE_WORDS, hostFailureOfText, UNKNOWN_HOST_FAILURE_WORDS } from './host-failure-words';
 import type { RunBuildCache } from './run-projection';
 import type { RunState } from './run-state';
 
@@ -8,9 +10,7 @@ import type { RunState } from './run-state';
 // derived from what the projection already records (no new measurement). One writer (the publish step), read by the
 // report, the `run.diagnosis` log line and the Run page. Plain words: a user or an operator reads these as they are.
 
-/** The reasons the fleet gives up on a per-run host (apps/runtime/src/fleet/fleet-store.ts HOST_FAILURES; its spec keeps this list whole). */
-export const DIAGNOSIS_HOST_FAILURES = ['pool_gone', 'template_missing', 'token_refused', 'provider_refused', 'provider_unavailable', 'registration_timeout', 'host_lost', 'template_failed', 'cell_crashloop'] as const;
-export type DiagnosisHostFailure = (typeof DIAGNOSIS_HOST_FAILURES)[number];
+export { DIAGNOSIS_HOST_FAILURES, type DiagnosisHostFailure } from './host-failure-words';
 
 const SETUP_FAILED = "the environment's setup failed";
 
@@ -30,6 +30,7 @@ export const DIAGNOSIS_CAUSES = [
     ...DIAGNOSIS_HOST_FAILURES.map((r) => `host_${r}` as const),
     'setup_failed',
     'boot_failed',
+    'out_of_memory',
     'needs_setup',
     'errored',
     'cancelled',
@@ -79,7 +80,8 @@ export interface RunDiagnosisInput {
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
     uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
-    bootFailure?: { signature: string; title: string; errorLine?: string };
+    /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
+    bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
     errorCause?: string;
     budgetCause?: string;
@@ -92,22 +94,7 @@ const minutes = (ms: number) => {
     return m < 1 ? `${Math.max(1, Math.round(ms / 1000))} seconds` : `${m} ${m === 1 ? 'minute' : 'minutes'}`;
 };
 
-const HOST_TEXT: Record<DiagnosisHostFailure, { cause: string; fix: string }> = {
-    pool_gone: { cause: 'the machine pool this Run was assigned to no longer exists', fix: 'Operator: restore or re-apply the pool, then run it again.' },
-    template_missing: { cause: 'the environment has no prepared machine image, so no host could start from it', fix: "Run the environment's setup again, then run this pull request again." },
-    token_refused: { cause: 'the new host could not enroll: the hub refused its enrollment token', fix: 'Operator: check the fleet and hub enrollment secrets match, then run it again.' },
-    provider_refused: { cause: 'the machine provider refused to create the host (account, quota, credit or credentials)', fix: "Operator: check the provider account's quota, credit and credentials, then run it again." },
-    provider_unavailable: { cause: 'the machine provider was unavailable when the host was requested', fix: 'Run it again; if it repeats, the operator should check the provider status.' },
-    registration_timeout: { cause: 'the host was created but never connected to the hub in time', fix: "Run it again; if it repeats, the operator should read the host's boot log and check the hub is reachable from the pool's network." },
-    host_lost: { cause: 'the host disappeared while the Run was using it', fix: 'Run it again; a new Run gets a new host.' },
-    template_failed: { cause: "the environment's setup ended failed, so there was no image to start the host from", fix: "Fix the setup (the environment's page shows why), run it again, then run this pull request again." },
-    cell_crashloop: { cause: 'the host enrolled, then its cell exited at start on every restart', fix: "Operator: read the cell's journal on the host (journalctl -u kodus-cell); a bad cell build or host image is the usual cause." },
-};
-
-const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>): DiagnosisHostFailure | undefined => {
-    const text = `${b.errorLine ?? ''} ${b.title}`;
-    return DIAGNOSIS_HOST_FAILURES.find((r) => new RegExp(`\\b${r}\\b`).test(text));
-};
+const hostReasonOf = (b: NonNullable<RunDiagnosisInput['bootFailure']>) => hostFailureOfText([b.errorLine ?? '', b.title, ...(b.logTail ?? [])].join(' '));
 
 const phasesOf = (i: RunDiagnosisInput): RunDiagnosisPhases => {
     const out: RunDiagnosisPhases = {};
@@ -141,13 +128,29 @@ const notesOf = (i: RunDiagnosisInput): RunDiagnosis['notes'] => {
             fix: "Check that the cell can reach the build cache registry and holds valid credentials (docs/runtime/build-cache.md, 'Signals'); the next build is cold until an export lands.",
         });
     }
-    if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: 'Check the cache registry is writable from the cell (docs/runtime/build-cache.md).' });
+    if (i.buildCache?.some((c) => c.exported === 'failed')) notes.push({ code: 'cache_export_failed', cause: 'a build could not export its cache, so the next build starts cold', fix: "Nothing to change on your side: the cache is Kodus's, and the next setup of the default branch saves it again." });
     if (i.coldBuild) notes.push({ code: 'cold_build_evicted', cause: "the cell had evicted the environment's build state to free disk, so a build ran with no cache", fix: "Run the environment's setup again to restore its build state." });
     if (!importErr && slowest.ms >= 300_000) notes.push({ code: 'slow_build', cause: `the ${sideName(slowest.s)} image build took ${minutes(slowest.ms)}`, fix: "Open the Run's build steps to see the slowest step; a cached or smaller layer is the usual fix." });
     return notes;
 };
 
+const HOST_VERDICT = 'Could not test: the machine did not start';
+
 type Core = Pick<RunDiagnosis, 'verdict' | 'cause' | 'causeText' | 'fix'>;
+
+/**
+ * A side killed for its memory (LARGER_MACHINE_SIGNATURES): the same code needs a larger machine, so running it again
+ * on this one fails the same way. The Run page and the environment's blocker card both offer the next size in one click.
+ */
+const outOfMemoryOf = (b: RunDiagnosisInput['bootFailure']): Pick<Core, 'cause' | 'causeText' | 'fix'> | undefined => {
+    if (!b || !LARGER_MACHINE_SIGNATURES.has(b.signature)) return undefined;
+    const who = b.side === 'pr' ? 'this pull request' : b.side === 'base' ? 'the base' : 'the app';
+    return {
+        cause: 'out_of_memory',
+        causeText: `${who} did not boot: ${b.title.charAt(0).toLowerCase()}${b.title.slice(1)}`,
+        fix: "Give the environment the next machine size (Run the setup on the next size, on this page or in the environment's Machine size), let its setup finish, then run again.",
+    };
+};
 
 const coreOf = (i: RunDiagnosisInput): Core => {
     switch (i.state) {
@@ -169,6 +172,8 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
                 return { verdict: 'Partly tested', cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
+            const oomPartly = outOfMemoryOf(i.bootFailure);
+            if (oomPartly) return { verdict: 'Partly tested', ...oomPartly };
             if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
             return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
@@ -176,23 +181,25 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             return { verdict: 'Nothing to test', cause: 'nothing_to_test', causeText: 'the pull request changes nothing that runs', fix: 'Nothing to fix.' };
         case 'could_not_boot': {
             const b = i.bootFailure;
-            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED)) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_TEXT.template_failed.cause, fix: HOST_TEXT.template_failed.fix };
+            if (b?.errorLine?.startsWith(SETUP_FAILED) || b?.title.startsWith(SETUP_FAILED) || b?.logTail?.some((l) => l.startsWith(SETUP_FAILED))) return { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: HOST_FAILURE_WORDS.template_failed.cause, fix: HOST_FAILURE_WORDS.template_failed.fix };
             if (b?.signature === 'host_unavailable') {
                 const r = hostReasonOf(b);
-                if (r) return { verdict: 'Could not test: the host did not start', cause: `host_${r}`, causeText: HOST_TEXT[r].cause, fix: HOST_TEXT[r].fix };
-                return { verdict: 'Could not test: the host did not start', cause: 'host_unavailable', causeText: 'the host this Run asked for did not start or did not connect in time', fix: 'Run it again: a new Run asks for a new host.' };
+                if (r) return { verdict: HOST_VERDICT, cause: `host_${r}`, causeText: HOST_FAILURE_WORDS[r].cause, fix: HOST_FAILURE_WORDS[r].fix };
+                return { verdict: HOST_VERDICT, cause: 'host_unavailable', causeText: UNKNOWN_HOST_FAILURE_WORDS.cause, fix: UNKNOWN_HOST_FAILURE_WORDS.fix };
             }
+            const oom = outOfMemoryOf(b);
+            if (oom) return { verdict: 'Could not test: the machine ran out of memory', ...oom };
             if (b?.signature === 'environment_not_prepared') return { verdict: 'Could not test: the environment is not prepared', cause: 'needs_setup', causeText: 'the cell holds no prepared image of the environment', fix: "Run the environment's setup, then run again." };
             return { verdict: 'Could not test: the app did not boot', cause: 'boot_failed', causeText: b ? `${b.title}${b.errorLine ? `: ${b.errorLine}` : ''}` : 'the app did not boot', fix: "Fix the boot failure the Run's blocker card names (it shows the line and the fix), then run again." };
         }
         case 'timed_out':
-            if (i.timeoutCause === 'capacity') return { verdict: 'Could not test: waited too long for a machine', cause: 'capacity_timeout', causeText: `no machine was free for ${i.capacityWaitMs !== undefined ? minutes(i.capacityWaitMs) : 'the whole wait limit'}`, fix: 'Run it again when fewer Runs are active; the operator can raise the pool size or the per-organization cap.' };
+            if (i.timeoutCause === 'capacity') return { verdict: 'Could not test: waited too long for a machine', cause: 'capacity_timeout', causeText: `no machine was free for ${i.capacityWaitMs !== undefined ? minutes(i.capacityWaitMs) : 'the whole wait limit'}`, fix: 'Nothing to change in the pull request: run it again in a few minutes, when fewer Runs are active.' };
             if (i.timeoutCause === 'approval_expired') return { verdict: 'Not tested: approval expired', cause: 'approval_expired', causeText: 'a maintainer did not approve the fork pull request in time', fix: 'A maintainer approves the Run, or ask Kody to run again.' };
             return { verdict: 'Could not finish: the Run ran too long', cause: 'ran_too_long', causeText: 'the Run exceeded its time limit', fix: 'Open the phase bar to see which phase took the time; a slow build or a long suite is the usual cause.' };
         case 'errored':
             if (i.providerQuota) return { verdict: 'Could not finish: the model provider is out of quota', cause: 'errored', causeText: `your model provider ran out of quota${i.providerQuota.resetsAt ? ` until ${i.providerQuota.resetsAt}` : ''}`, fix: 'Raise the provider quota or wait for it to reset, then run again.' };
             if (i.budgetCause) return { verdict: 'Could not finish: a budget was spent', cause: 'errored', causeText: `the ${i.budgetCause.replace(/_/g, ' ')} budget was spent`, fix: 'Raise the budget in the Runtime settings, then run again.' };
-            return { verdict: 'Could not finish: the Run errored', cause: 'errored', causeText: `the Run stopped on an internal error${i.errorCause ? ` (${i.errorCause.replace(/_/g, ' ')})` : ''}`, fix: 'Run it again; if it repeats, the operator should read the Run trace.' };
+            return { verdict: 'Could not finish: the Run errored', cause: 'errored', causeText: `the Run stopped on an internal error${i.errorCause ? ` (${i.errorCause.replace(/_/g, ' ')})` : ''}`, fix: 'Nothing to change on your side: run it again. If it stops the same way, tell Kodus support.' };
         case 'cancelled':
             return { verdict: 'Cancelled', cause: 'cancelled', causeText: 'the Run was cancelled before it finished', fix: 'Run it again if you still want the result.' };
         case 'superseded':

@@ -194,23 +194,40 @@ func TestBuildsOfAClaimAreBoundedByTheClaimAndByTheCell(t *testing.T) {
 }
 
 // A claim that asks for little runs fewer builds at once, not smaller
-// builders.
+// builders: with no claim cgroup parent each builder's part is a hard limit,
+// and no part goes under minSplitBuilderMB. It used to split an 8 GB claim
+// three or four ways (2730m, 2048m each), and a bundler's build was killed
+// for memory (prod 2026-12-16).
 func TestAClaimSmallerThanItsBuildsRunsFewerAtOnce(t *testing.T) {
-	d, g, ref := parallelDriver(t)
-	d.mu.Lock()
-	d.machineLocked(ref.MachineID).size = driver.ClaimSize{MemoryMB: 4096, CPUs: 2}
-	d.mu.Unlock()
-	g.barrier = 2
-	if _, _, err := d.build(context.Background(), ref, distinctBuilds(t, "api", "app", "e2e", "firebase"), "net", "resolv", bakeSubnet, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := g.peak(); got != 2 {
-		t.Fatalf("%d builds ran at once on 4 GB, want 2", got)
-	}
-	for _, r := range g.runs {
-		if r.MemLimit != "2048m" {
-			t.Fatalf("builder memory %s, want 2048m", r.MemLimit)
-		}
+	for _, tc := range []struct {
+		name     string
+		memoryMB int
+		builds   []string
+		peak     int
+		limit    string
+	}{
+		{"8 GB, three builds", 8192, []string{"api", "worker", "webhooks"}, 2, "4096m"},
+		{"8 GB, four builds", 8192, []string{"api", "app", "e2e", "firebase"}, 2, "4096m"},
+		{"4 GB builds one at a time", 4096, []string{"api", "app", "e2e"}, 1, "4096m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, g, ref := parallelDriver(t)
+			d.mu.Lock()
+			d.machineLocked(ref.MachineID).size = driver.ClaimSize{MemoryMB: tc.memoryMB, CPUs: 2}
+			d.mu.Unlock()
+			g.barrier = tc.peak
+			if _, _, err := d.build(context.Background(), ref, distinctBuilds(t, tc.builds...), "net", "resolv", bakeSubnet, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.peak(); got != tc.peak {
+				t.Fatalf("%d builds ran at once on %d MB, want %d", got, tc.memoryMB, tc.peak)
+			}
+			for _, r := range g.runs {
+				if r.MemLimit != tc.limit {
+					t.Fatalf("builder memory %s, want %s", r.MemLimit, tc.limit)
+				}
+			}
+		})
 	}
 }
 

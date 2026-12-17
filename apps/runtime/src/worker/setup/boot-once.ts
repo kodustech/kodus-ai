@@ -1,6 +1,6 @@
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { notReadyWaited } from '@libs/runtime/blockers/catalog';
-import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, CACHE_NOT_GRANTED_DETAIL, CACHE_NOT_SAVED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
+import { type BakeOutcome, type BakeRequest, type Blocked, type Claim, buildCacheLogFields, cacheNotSaved, cacheStoreSkipped, CACHE_NOT_GRANTED_DETAIL, CACHE_NOT_SAVED_DETAIL, CACHE_STORE_SKIPPED_DETAIL, EnvironmentRuntime, isBlocked, isCapacityWait, isEnvError, POOL_SIZE_UNSUPPORTED } from '@libs/runtime/environment';
 import { LATEST_IMAGE } from '@libs/runtime/gate';
 import { blockerAliasOf, type EnvironmentSetupBlocker, type EnvironmentSetupRecord, type EnvironmentSetupStep, type RecipeSummary, setupRefsDigest, withSetupBoot } from '@libs/runtime/run';
 import { isExpiredTokenDownload, setupRepoTokensRunOut } from '@libs/runtime/run/setup-repo-tokens';
@@ -283,10 +283,12 @@ async function recordBootedClaim(run: SetupRun, b: BootAttempt, claim: Claim): P
     // no store from a store whose grant failed (review of #2981), so the warning stays and the step names both.
     const keptInState = unsaved && !granted && (claim.timing?.buildSteps?.buildCache ?? []).some((e) => e?.input === 'state_seed');
     if (unsaved) setupLogger.warn({ msg: 'setup.build_cache_not_saved', environmentId: rec.environmentId, template: run.cmd.key.startsWith('template:'), cacheGranted: granted, keptInState, ...buildCacheLogFields(claim.timing?.buildSteps?.buildCache) });
+    // Granted, and no build used the store: the cell skipped a store it could not reach (said once here, not per service).
+    const storeSkipped = unsaved && granted && cacheStoreSkipped(claim.timing?.buildSteps?.buildCache);
     const note = keptInState
         ? `; the build cache is kept in the environment's build state only: ${CACHE_NOT_GRANTED_DETAIL}`
         : unsaved
-          ? `; ${CACHE_NOT_SAVED_DETAIL}${granted ? '' : `: ${CACHE_NOT_GRANTED_DETAIL}`}`
+          ? `; ${CACHE_NOT_SAVED_DETAIL}${granted ? (storeSkipped ? `: ${CACHE_STORE_SKIPPED_DETAIL}` : '') : `: ${CACHE_NOT_GRANTED_DETAIL}`}`
           : '';
     await run.journal.done(b.step, `cell ${claim.cellId}${note}`);
     rec.boots = withSetupBoot(rec.boots, b.step, 'ready');

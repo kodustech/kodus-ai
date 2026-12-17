@@ -1,4 +1,4 @@
-import { pairFitsHost, boundKeyOfRunSide, templateSetupKey, templateSetupHostOf, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, suiteKeyOf, type PoolView } from './candidate-pools';
+import { boundKeyOfRunSide, templateSetupKey, templateSetupHostOf, boundKeyOfRun, boundKeyOfSetup, boundKeyOfSuite, boundKeyOfTemplate, candidatePools, suiteKeyOf, type PoolView } from './candidate-pools';
 
 const pool = (over: Partial<PoolView> & Pick<PoolView, 'poolId'>): PoolView => ({
     scope: 'kodus',
@@ -22,7 +22,7 @@ describe('candidatePools', () => {
     });
 
     it('a perRun pool an org is admitted to comes first by weight, the static ones follow as the fallback, and the Run gets its bound key', () => {
-        expect(candidatePools([kodusStatic, agent37], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
+        expect(candidatePools([kodusStatic, agent37], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1', splitSides: true });
     });
 
     it('an org the pool does not admit never sees it, so its placement stays unrestricted', () => {
@@ -50,7 +50,7 @@ describe('candidatePools', () => {
     // (the fleet starts its host once the pool is scalable again) instead of finding no cell and failing at once.
     it('a pool that is only recovering (breaker open, start budget spent) is still a candidate, so the Run waits for its host', () => {
         const recovering = { ...agent37, scalable: false, recovering: true };
-        expect(candidatePools([kodusStatic, recovering], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
+        expect(candidatePools([kodusStatic, recovering], run)).toEqual({ pools: ['agent37-eu-perrun', 'kodus-static'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1', splitSides: true });
         expect(candidatePools([recovering], run)?.perRun).toEqual(['agent37-eu-perrun']);
         // Cordoned wins over recovering: an operator took the pool out.
         expect(candidatePools([kodusStatic, { ...recovering, cordoned: true }], run)).toBeNull();
@@ -139,88 +139,89 @@ describe('candidatePools', () => {
     });
 });
 
-describe('a Run whose two sides do not fit one host', () => {
-    const large = { memoryMb: 15_991, cpus: 8 };
-    const sized = (hostClass?: { memoryMb: number; cpus: number }) => pool({ ...agent37, hostClass });
-    const ask = (side: 'base' | 'pr', memoryMb: number, cpus = 4) => ({ ...run, side, sideSize: { memoryMb, cpus } });
+describe('the machine size is one VM of its shape', () => {
+    const shape = (poolId: string, serves: PoolView['serves'], over: Partial<PoolView> = {}) => pool({ ...agent37, poolId, serves, ...over });
+    const s = shape('a37-s', 'small');
+    const m = shape('a37-m', 'medium');
+    const l = shape('a37-l', 'large');
+    const xl = shape('a37-xl', 'xlarge');
+    const sized = (memoryMb: number, cpus: number, side: 'base' | 'pr' | 'cold' = 'pr') => ({ ...run, side, size: { memoryMb, cpus } });
 
-    // Behavior: two sides of 8192 MB (16384 MB together) cannot share a host that keeps 1024 MB for the cell and holds 15991 MB.
-    it('the pair does not fit when both sides together exceed the host memory less the cell reserve', () => {
-        expect(pairFitsHost({ memoryMb: 8192, cpus: 4 }, large)).toBe(false);
+    // Behavior (dev 2026-12-16): every Run landed on the one 4x32 pool whatever its size; each preset goes to the pool of its shape.
+    it('a sized Run goes only to the perRun pool whose shape is its preset, even when a heavier pool weighs more', () => {
+        const pools = [shape('a37-l', 'large', { weight: 900 }), s, m, xl, kodusStatic];
+        expect(candidatePools(pools, sized(8_192, 4))).toEqual({ pools: ['a37-s', 'kodus-static'], perRun: ['a37-s'], boundKey: 'run:kodus/r-1/pr', splitSides: true });
+        expect(candidatePools(pools, sized(16_384, 4))?.perRun).toEqual(['a37-m']);
+        expect(candidatePools(pools, sized(32_768, 4))?.perRun).toEqual(['a37-l']);
+        expect(candidatePools(pools, sized(65_536, 8))?.perRun).toEqual(['a37-xl']);
     });
 
-    // Behavior: two sides of 4096 MB fit the same host, so today's single host stays.
-    it('the pair fits when both sides together are within the host memory less the reserve', () => {
-        expect(pairFitsHost({ memoryMb: 4096, cpus: 2 }, large)).toBe(true);
+    // Behavior: a recipe size between two presets takes the smallest VM that holds it.
+    it('a size between presets takes the smallest shape that holds it', () => {
+        expect(candidatePools([s, m, l], sized(4_096, 2))?.perRun).toEqual(['a37-s']);
+        expect(candidatePools([s, m, l], sized(12_000, 4))?.perRun).toEqual(['a37-m']);
+        expect(candidatePools([s, m, l], sized(8_192, 8))?.perRun).toEqual([]);
     });
 
-    // Behavior: CPU is soft. Sides small in memory but together over the host CPUs still share one host (the cell clamps the CPUs).
-    it('the pair still fits when both sides together ask more CPUs than the host has', () => {
-        expect(pairFitsHost({ memoryMb: 1024, cpus: 5 }, large)).toBe(true);
-        expect(pairFitsHost({ memoryMb: 1024, cpus: 64 }, large)).toBe(true);
+    // Behavior: a setup and a suite shard of the environment also go to the pool of its shape.
+    it('a setup and a suite shard of a sized environment go to the pool of its shape', () => {
+        expect(candidatePools([s, l], { organizationId: 'kodus', consumer: 'setup', setupKey: 'k-1', size: { memoryMb: 32_768, cpus: 4 } })?.perRun).toEqual(['a37-l']);
+        expect(candidatePools([s, l], { organizationId: 'kodus', consumer: 'suite', suiteRunId: 'sr', shard: 0, size: { memoryMb: 8_192, cpus: 4 } })?.perRun).toEqual(['a37-s']);
     });
 
-    // Behavior (live case): agent37 4x32 (32768 MB, 4 vCPU), each side 14336 MB / 8 CPUs: memory 28672 <= 32768 - 1024, so one host.
-    it('14336 MB / 8 CPUs per side on a 32768 MB / 4 CPU host shares one host', () => {
-        const agent37x32 = { memoryMb: 32_768, cpus: 4 };
-        expect(pairFitsHost({ memoryMb: 14_336, cpus: 8 }, agent37x32)).toBe(true);
-        for (const side of ['base', 'pr'] as const) {
-            expect(candidatePools([sized(agent37x32)], ask(side, 14_336, 8))).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
-        }
+    // Behavior: no pool of the shape is a refusal said as such, never a host of another shape.
+    it('a size no pool serves is unserved, never placed on another shape', () => {
+        expect(candidatePools([s, m], sized(32_768, 4))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+        expect(candidatePools([s, m, l], sized(131_072, 16))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+        // A static pool still takes it, as when no perRun pool admits the claim.
+        expect(candidatePools([s, kodusStatic], sized(32_768, 4))).toBeNull();
+        // A pool of unknown shape (fake) takes any size, as before.
+        expect(candidatePools([s, shape('fake', undefined, { provider: 'fake' })], sized(32_768, 4))?.perRun).toEqual(['fake']);
+        // No size asked (a record from before sizes): the default preset S, the shape its template is on.
+        expect(candidatePools([s, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })?.perRun).toEqual(['a37-s']);
+        // With no S pool: the smallest larger shape, as the template trigger reads it (never every shape by weight).
+        expect(candidatePools([m, shape('a37-l', 'large', { weight: 900 })], { ...run, side: 'pr' })).toMatchObject({ perRun: ['a37-m'], upsized: { from: 'small', to: 'medium' } });
     });
 
-    // Behavior: memory is the hard limit; when the pair does not fit in memory it splits, however few CPUs it asks.
-    it('a pair whose memory does not fit still splits, whatever its CPUs', () => {
-        const agent37x32 = { memoryMb: 32_768, cpus: 4 };
-        expect(pairFitsHost({ memoryMb: 16_384, cpus: 1 }, agent37x32)).toBe(false);
-        expect(candidatePools([sized(agent37x32)], ask('pr', 16_384, 1))).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
-        // A side whose memory alone exceeds the host's cannot share it either.
-        expect(pairFitsHost({ memoryMb: 40_000, cpus: 1 }, agent37x32)).toBe(false);
+    // Behavior (rollout): prod had only a 4x32 pool while its environments were S, so every S and M Run was refused
+    // size_unavailable. Its own shape first; with none, the smallest larger one, said; refused only when nothing as large runs.
+    it('a size with no pool of its shape runs on the smallest larger shape, said as an upsize; never on a smaller one', () => {
+        expect(candidatePools([l], sized(8_192, 4))).toEqual({ pools: ['a37-l'], perRun: ['a37-l'], boundKey: 'run:kodus/r-1/pr', splitSides: true, upsized: { from: 'small', to: 'large' } });
+        expect(candidatePools([l, xl], sized(16_384, 4))).toMatchObject({ perRun: ['a37-l'], upsized: { from: 'medium', to: 'large' } });
+        // Its own shape, when a pool has it: no upsize.
+        expect(candidatePools([s, l], sized(8_192, 4))).not.toHaveProperty('upsized');
+        // A setup and a suite shard take the same shape as the Run, so the template is where the Runs boot.
+        expect(candidatePools([l], { organizationId: 'kodus', consumer: 'setup', setupKey: 'k-1', size: { memoryMb: 8_192, cpus: 4 } })?.perRun).toEqual(['a37-l']);
+        expect(candidatePools([l], { organizationId: 'kodus', consumer: 'suite', suiteRunId: 'sr', shard: 0, size: { memoryMb: 8_192, cpus: 4 } })?.perRun).toEqual(['a37-l']);
+        // Never down: XL with only L is refused.
+        expect(candidatePools([s, l], sized(65_536, 8))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
     });
 
-    // Behavior: with no host class known the pair is assumed to fit (never split on a guess).
-    it('an unknown host class keeps one host for the Run', () => {
-        expect(pairFitsHost({ memoryMb: 65_536, cpus: 32 }, undefined)).toBe(true);
+    // Behavior: the API offers a shape only when its account holds a Run's two VMs; placement reads the same rule, so it never
+    // takes a pool the screen said cannot run (dev 2026-12-17: a 40 GB account, L holds one VM, XL none).
+    it("a pool whose account cannot hold a Run's two VMs runs nothing: the next larger shape takes it, or it is refused", () => {
+        const l1 = shape('a37-l', 'large', { maxHosts: 1 });
+        const xl0 = shape('a37-xl', 'xlarge', { maxHosts: 0 });
+        expect(candidatePools([s, m, l1, xl0], sized(32_768, 4))).toEqual({ pools: [], perRun: [], sizeUnserved: true });
+        expect(candidatePools([shape('a37-m', 'medium', { maxHosts: 1 }), l], sized(16_384, 4))).toMatchObject({ perRun: ['a37-l'], upsized: { from: 'medium', to: 'large' } });
+        // A claim that names no size is refused too when nothing as large as S runs.
+        expect(candidatePools([shape('a37-s', 'small', { maxHosts: 1 })], { ...run, side: 'pr' })).toEqual({ pools: [], perRun: [], sizeUnserved: true });
     });
 
-    // Behavior: a pair that fits gets today's single run key whichever side asks.
-    it('when the pair fits, base and PR share the one key run:<org>/<run>', () => {
-        for (const side of ['base', 'pr'] as const) {
-            expect(candidatePools([sized(large)], ask(side, 4096, 2))).toEqual({ pools: ['agent37-eu-perrun'], perRun: ['agent37-eu-perrun'], boundKey: 'run:kodus/r-1' });
-        }
+    // Behavior: the shape is decided on the pools the org may use, so a breaker open on its own pool keeps the Run waiting
+    // for that pool's host instead of moving it to another shape (and away from its template).
+    it("a breaker open on the claim's own pool never moves it to a larger shape", () => {
+        expect(candidatePools([shape('a37-s', 'small', { scalable: false, recovering: true }), l], sized(8_192, 4))).toMatchObject({ perRun: ['a37-s'] });
+        // Not scalable for a reason that does not end by itself (base missing): no pool, as any unscalable pool, never L.
+        expect(candidatePools([shape('a37-s', 'small', { scalable: false }), l], sized(8_192, 4))).toBeNull();
     });
 
-    // Behavior: a pair that does not fit gets one key per side, so each side has its own perRun host.
-    it("when the pair does not fit, each side gets its own key (run:<org>/<run>/base and /pr)", () => {
-        const base = candidatePools([sized(large)], ask('base', 8192));
-        const pr = candidatePools([sized(large)], ask('pr', 8192));
-        expect(base?.boundKey).toBe('run:kodus/r-1/base');
-        expect(pr?.boundKey).toBe(boundKeyOfRunSide('kodus', 'r-1', 'pr'));
-        expect(base?.splitSides).toBe(true);
-    });
-
-    // Behavior: the base built cold (the fair comparison for a PR's boot failure) gets a host of its own when sides are split:
-    // the base's host is full with the base claim and the PR's may already be retiring.
-    it('a base built cold gets its own key beside the sides when the pair does not fit one host, and the Run key when it does', () => {
-        const cold = candidatePools([sized(large)], ask('cold', 8192));
-        expect(cold?.boundKey).toBe(boundKeyOfRunSide('kodus', 'r-1', 'cold'));
-        expect(cold?.boundKey).toBe('run:kodus/r-1/cold');
-        expect(candidatePools([sized(large)], ask('cold', 4096, 2))?.boundKey).toBe('run:kodus/r-1');
-    });
-
-    // Behavior: a pool that asks for it splits every pair, even one that fits and one whose size is unknown.
-    it('a pool with ownHostPerSide gives each side its own key whatever the size; a cold base too', () => {
-        const own = pool({ ...agent37, hostClass: large, ownHostPerSide: true });
-        expect(candidatePools([own], ask('base', 1024, 1))).toMatchObject({ boundKey: 'run:kodus/r-1/base', splitSides: true });
-        expect(candidatePools([own], { ...run, side: 'pr' })).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
-        expect(candidatePools([own], { ...run, side: 'cold' })?.boundKey).toBe('run:kodus/r-1/cold');
-        // Only the first perRun pool decides; a setup or a suite shard is never split.
-        expect(candidatePools([own], { organizationId: 'kodus', consumer: 'setup', setupKey: 's-1' })?.splitSides).toBeUndefined();
-    });
-
-    // Behavior: a pool with no recorded host class never splits, as before.
-    it('a pool without a host class keeps the single key even for a large size', () => {
-        expect(candidatePools([sized(undefined)], ask('pr', 8192))?.boundKey).toBe('run:kodus/r-1');
+    // Behavior: two sides never share a VM; each side, and a base built cold, has a key of its own.
+    it('every Run side on a perRun pool has its own key, whatever its size; a setup or a shard is never split', () => {
+        expect(candidatePools([s], sized(1_024, 1, 'base'))).toMatchObject({ boundKey: boundKeyOfRunSide('kodus', 'r-1', 'base'), splitSides: true });
+        expect(candidatePools([s], { ...run, side: 'pr' })).toMatchObject({ boundKey: 'run:kodus/r-1/pr', splitSides: true });
+        expect(candidatePools([s], sized(8_192, 4, 'cold'))?.boundKey).toBe('run:kodus/r-1/cold');
+        expect(candidatePools([s], { organizationId: 'kodus', consumer: 'setup', setupKey: 's-1' })?.splitSides).toBeUndefined();
     });
 });
 

@@ -174,3 +174,25 @@ FROM $BASE
 		t.Fatal("another registry was pinned")
 	}
 }
+
+// The "# syntax=" frontend used to pin nothing: the mirror answered 403 for
+// docker/dockerfile, the builder fell back to Docker Hub itself, and Docker
+// Hub's blob redirect to its S3 bucket was refused by the deny list.
+func TestDockerfilePinsTheSyntaxFrontend(t *testing.T) {
+	df := []byte("# syntax=docker/dockerfile:1.7\n# check=error=true\nFROM node:22\n")
+	got := DockerfilePins(df)
+	if !slices.Equal(got, []string{"docker/dockerfile:1.7", "library/node:22"}) {
+		t.Fatalf("pins %v", got)
+	}
+	// Another registry's frontend is not the mirror's.
+	if got := DockerfilePins([]byte("# syntax=ghcr.io/acme/frontend:1\nFROM node:22\n")); !slices.Equal(got, []string{"library/node:22"}) {
+		t.Fatalf("another registry's frontend: %v", got)
+	}
+	// A directive is only one before every other line: a later comment is a comment.
+	if got := DockerfilePins([]byte("FROM node:22\n# syntax=docker/dockerfile:1.7\n")); !slices.Equal(got, []string{"library/node:22"}) {
+		t.Fatalf("a comment after FROM was read as a directive: %v", got)
+	}
+	if got := DockerfilePins([]byte("# a comment\n# syntax=docker/dockerfile:1.7\nFROM node:22\n")); !slices.Equal(got, []string{"library/node:22"}) {
+		t.Fatalf("a directive after a comment was read: %v", got)
+	}
+}

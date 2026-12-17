@@ -142,7 +142,8 @@ anyway. A cell-local client certificate for the agent would remove that edge; it
   Admission counts memory only; CPU is bounded where it saturates first, the builds: `-gvisor-max-builds` (0: half
   the host's CPUs, at least one) is how many image builds the cell runs at once, and a build past it waits for a slot
   (`build.slot.waited` in the cell's log). `-gvisor-claim-builds` (0: 4, the most) is how many of one claim's builds
-  run at once under that bound; they share the claim's memory, each at least 2 GB.
+  run at once under that bound; they share the claim's memory, each at least 4 GB as its own limit, or, under
+  `-gvisor-claim-limits required`, each up to the claim's memory with the claim's cgroup bounding them together (at least 2 GB planned each).
   A claim's services keep the `mem_limit` they declare and share the rest by role (a small capped default for
   databases and caches, the rest for the app); declared limits over the claim are refused naming the services
   (`apps/runtime-cell/README.md`, memory of a claim's services).

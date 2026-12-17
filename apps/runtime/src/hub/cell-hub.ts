@@ -1,7 +1,8 @@
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BakeOutcome, BakeRequest, Blocked, Claim, Consumer, EnvError, ExecRequest, LeaseRenewal, ProbeOutcome, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
-import { cellProtocolOf, decodeFrame, Envelope, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { cellProtocolOf, decodeFrame, Envelope, MAX_BAKE_FAILURE_DETAIL, type EvidenceRequest, type ExercisedRequest, type ExercisedResult, helloVersionRefusal, HUB_CELL_PROTOCOLS, hubAccepts, type MachineSize, MessageBody, MessageType, MIN_CELL_PROTOCOL_VERSION, PROTOCOL_VERSION, SANDBOX_ENVIRONMENT_ID, SUPPORTED_VERSIONS, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { redactedOneLine } from '@libs/runtime/redaction';
 import type { RunStreamEvent, RunStreamStore } from '@libs/runtime/run';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
@@ -387,7 +388,9 @@ export class CellHub {
                 // A bake the hub accepted ended with no image: said at the hub, where the cell's own log is lost with its host.
                 const body = msg.body as MessageBody<'image.bake_failed'>;
                 const refused = this.images.recordBakeFailed({ cellId: conn.cred.cellId, owner: conn.cred.owner, orgId: conn.cred.orgId, features: conn.features }, body);
-                const fields = { cellId: conn.cred.cellId, orgId: body.orgId, environmentId: body.environmentId, sha: body.sha, reason: body.reason };
+                // detail (feature bakeFailureDetail): the bake's error text, redacted by the cell; redacted and folded again here.
+                const detail = redactedOneLine(body.detail, MAX_BAKE_FAILURE_DETAIL);
+                const fields = { cellId: conn.cred.cellId, orgId: body.orgId, environmentId: body.environmentId, sha: body.sha, reason: body.reason, ...(detail ? { detail } : {}) };
                 if (refused) {
                     this.log('warn', 'image.bake_failed.refused', { ...fields, code: refused.code });
                     return this.connections.nack(conn, msg.id, refused.code, refused.message);

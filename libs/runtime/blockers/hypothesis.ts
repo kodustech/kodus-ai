@@ -7,6 +7,7 @@ import { CONTROL_ENV, SECRET_NAME } from '@libs/runtime/run/recipe-inference';
 
 import { type ClassifiedBlocker, classifyBlocker, type FixAction, type RecipeChange, testValueFor } from './catalog';
 import type { Lesson } from './lessons';
+import { tailKeepingException } from './exception-line';
 import { applyRecipeChange } from './recipe-edit';
 import { UNTRUSTED_YAML } from '@libs/runtime/protocol/yaml-limits';
 
@@ -142,7 +143,7 @@ export function recipeFacts(text: string): LearnRecipeFacts | null {
 
 const logOf = (bundle: FailureBundle | undefined) => {
     const out: Array<{ service?: string; text: string }> = [];
-    for (const s of bundle?.services ?? []) for (const text of s.logTail.slice(-20)) out.push({ service: s.name, text: text.slice(0, MAX_LINE_CHARS) });
+    for (const s of bundle?.services ?? []) for (const text of tailKeepingException(s.logTail, 20)) out.push({ service: s.name, text: text.slice(0, MAX_LINE_CHARS) });
     return out.slice(-MAX_LOG_LINES);
 };
 

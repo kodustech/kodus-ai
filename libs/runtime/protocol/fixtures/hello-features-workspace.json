@@ -71,7 +71,8 @@
         "vaultRelay",
         "uploadForm",
         "hubSource",
-        "linkSource"
+        "linkSource",
+        "bakeFailureDetail"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

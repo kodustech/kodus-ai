@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 
-import { cellBaseOf, IMAGE_PROVIDERS, type HostPool } from '@libs/runtime/fleet/pool';
+import { cellBaseOf, IMAGE_PROVIDERS, presetOfPoolClass, type HostPool } from '@libs/runtime/fleet/pool';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor } from '@libs/runtime/contracts/machine-size';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
@@ -8,7 +9,7 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import { degrade } from '../../shared/observability/degrade';
 import type { AdoptionAnswer, SetupHostAdoption, TemplateResolver } from '../per-run-host';
-import { bakeFingerprintOf, templateSetupCommandKey } from './bake-probe';
+import { bakeFingerprintOf, setupAtOf, templateSetupCommandKey } from './bake-probe';
 import type { BuildTemplateRequest, BuildTemplateResult, SetupHostPort } from './build-template';
 import { refreshFingerprintOf } from './template-freshness';
 import type { FleetMetrics } from '../fleet-metrics';
@@ -33,14 +34,39 @@ export interface SuiteBaselineRequester {
     request(req: { organizationId: string; environmentId: string; repositoryId: string; mainSha: string; fingerprint: string }): Promise<void>;
 }
 
+/** An image pool as the template steps read it: its spec, and the hosts its account holds awake at once (status `maxHosts`). */
+export interface ImagePool {
+    poolId: string;
+    pool: HostPool;
+    maxHosts?: number | null;
+}
+
+/**
+ * The image pools whose hosts are the shape the environment runs on (the size IS the VM): a template lives on one pool, so a
+ * pool of another shape would pay a setup host for a template no Run of the environment boots from. The shape is placement's
+ * (candidate-pools.ts shapeOfAsk): the setup's size, or the default preset S when it names none, on its own pool, else on the
+ * smallest larger shape a pool runs (an upsize during a rollout); a pool of unknown shape is kept, as before. No pool of a known
+ * shape: every pool, as before shapes.
+ */
+export function shapedPools<P extends ImagePool>(rec: Pick<EnvironmentSetupRecord, 'machineSize'>, pools: readonly P[]): P[] {
+    const shaped = pools.map((p) => ({ p, serves: presetOfPoolClass(p.pool.hostClass) }));
+    if (!shaped.some((x) => x.serves !== undefined)) return [...pools];
+    const runsOn = shapeFor(rec.machineSize ? presetOfSize(rec.machineSize) : DEFAULT_MACHINE_SIZE_PRESET, runnableShapesOf(shaped.map((x) => ({ serves: x.serves, maxHosts: x.p.maxHosts }))));
+    return shaped.filter((x) => x.serves === undefined || x.serves === runsOn).map((x) => x.p);
+}
+
 export interface TemplateTriggerDeps {
-    store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'>;
+    // lastFailure: said on template.held, so a held build names why it failed. Optional: a store without it logs the hold alone.
+    store: Pick<TemplateStore, 'find' | 'readyName' | 'holds'> & Partial<Pick<TemplateStore, 'lastFailure'>>;
     /** The environment's own latest setup, by environment id (runtime_environment_setups); never a template build's setup record. */
     environmentSetups: { get(environmentId: string): Promise<EnvironmentSetupRecord | null> };
     /** The pool a Run's demand is on. */
     poolOf(poolId: string): Promise<{ poolId: string; pool: HostPool } | null>;
-    /** The perRun pools of the installation's image provider (IMAGE_PROVIDERS) that may build templates for the org. */
-    imagePoolsOf(organizationId: string): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /**
+     * The perRun pools of the installation's image provider (IMAGE_PROVIDERS) that may build templates for the org, with the hosts
+     * each one's account holds awake at once (its status `maxHosts`; absent or null: unknown), which the shape rule reads.
+     */
+    imagePoolsOf(organizationId: string): Promise<ImagePool[]>;
     build(req: BuildTemplateRequest): Promise<BuildTemplateResult>;
     /** Absent: no baseline is asked for when a template turns ready. */
     baselines?: SuiteBaselineRequester;
@@ -54,6 +80,11 @@ export interface TemplateTriggerDeps {
      * adopt it (§8.2.4). While it is, the rebuild pass leaves the setup alone instead of booting a second host. Absent: never deferred.
      */
     setupHostLive?(rec: EnvironmentSetupRecord): Promise<boolean>;
+    /**
+     * The provider's revision of the cell base now (null: unknown). A build that failed on an older revision of the same base never
+     * holds a new one back: the base rebuilt under its name may fix what failed. Absent: unknown, every failure backs off as before.
+     */
+    baseRevisionOf?(cellBase: string): Promise<string | null>;
 }
 
 /** The environment's own recipe declares a suite whose baseline is not turned off (`suite.baseline: false`); a recipe that does not parse declares none. */
@@ -161,9 +192,14 @@ export class TemplateBuildTrigger {
         }
     }
 
-    /** A build for the setup's environment on every admitted image pool (each start is its own guard: held key, ready template, failure backoff). */
+    /** A build for the setup's environment on every admitted image pool of its shape (each start is its own guard: held key, ready template, failure backoff). */
     private async startAll(rec: EnvironmentSetupRecord, refresh?: string, except?: string): Promise<void> {
-        for (const p of await this.d.imagePoolsOf(rec.organizationId)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
+        for (const p of await this.shapedPoolsOf(rec)) if (p.poolId !== except) await this.start(rec.organizationId, rec.environmentId, p.poolId, p.pool, refresh);
+    }
+
+    /** The admitted image pools of the shape the environment runs on (`shapedPools`). */
+    private async shapedPoolsOf(rec: EnvironmentSetupRecord): Promise<ImagePool[]> {
+        return shapedPools(rec, await this.d.imagePoolsOf(rec.organizationId));
     }
 
     /**
@@ -181,6 +217,17 @@ export class TemplateBuildTrigger {
             await this.startAll(rec);
         } catch (e) {
             this.d.log?.('template.trigger_failed', { environmentId: req.environmentId, error: (e as Error).message });
+        }
+    }
+
+    /** The base's revision now, or null when unknown (no name, no reader, a read that failed: every failure then backs off, as before). */
+    private async baseRevisionOf(cellBase: string): Promise<string | null> {
+        if (!cellBase || !this.d.baseRevisionOf) return null;
+        try {
+            return await this.d.baseRevisionOf(cellBase);
+        } catch (e) {
+            this.d.log?.('template.base_revision_unreadable', { cellBase, error: (e as Error).message });
+            return null;
         }
     }
 
@@ -233,7 +280,7 @@ export class TemplateBuildTrigger {
             const found = await this.d.store.find(req.organizationId, req.environmentId, req.poolId, inputKey);
             if (found?.state === 'ready' && found.cellBase === cellBase) return skipped('template_ready');
             const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase }, failedAfter)) return skipped('held');
+            if (await this.d.store.holds({ organizationId: req.organizationId, environmentId: req.environmentId, poolId: req.poolId, fingerprint: inputKey, cellBase, baseRevision: await this.baseRevisionOf(cellBase) }, failedAfter, setupAtOf(rec))) return skipped('held');
             let began: boolean | undefined;
             building = true;
             // The other admitted image pools build the old way once this one ends (the environment's key is one per process, so not before).
@@ -280,7 +327,7 @@ export class TemplateBuildTrigger {
         try {
             const inputKey = bakeFingerprintOf(rec);
             if (!inputKey || !rec.sha || !this.d.baselines || !wantsBaseline(rec)) return;
-            for (const p of await this.d.imagePoolsOf(rec.organizationId)) {
+            for (const p of await this.shapedPoolsOf(rec)) {
                 if (!(await this.d.store.readyName(rec.organizationId, rec.environmentId, p.poolId, cellBaseOf(p.pool.hostClass) ?? ''))) continue;
                 await this.requestBaseline({ organizationId: rec.organizationId, environmentId: rec.environmentId, repositoryId: rec.repositoryId, mainSha: rec.sha, fingerprint: inputKey });
                 return;
@@ -320,15 +367,21 @@ export class TemplateBuildTrigger {
             // A freshness rebuild of an unchanged key is a row of its own, so the ready template keeps serving while it builds.
             const fingerprint = refresh ? refreshFingerprintOf(inputKey, randomBytes(8).toString('hex')) : inputKey;
             const found = await this.d.store.find(organizationId, environmentId, poolId, fingerprint);
+            const cellBase = cellBaseOf(pool.hostClass) ?? '';
             // Ready on the pool's base now: nothing to build. Ready on another base holds the old cell, and is built again.
-            if (found?.state === 'ready' && found.cellBase === (cellBaseOf(pool.hostClass) ?? '')) return;
+            if (found?.state === 'ready' && found.cellBase === cellBase) return;
             // A Run's demand backs off a key whose build failed lately as the rebuild pass does (TemplateStore.holds): without it
             // every Run of an environment whose build keeps failing paid a setup host for the same failure. A refresh is the
             // rebuild pass's own decision, already taken against the same bound.
             if (!refresh) {
                 const failedAfter = new Date((this.d.now?.() ?? Date.now()) - TEMPLATE_FAILURE_BACKOFF_MS);
-                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase: cellBaseOf(pool.hostClass) ?? '' }, failedAfter)) {
-                    this.d.log?.('template.held', { environmentId, poolId });
+                if (await this.d.store.holds({ organizationId, environmentId, poolId, fingerprint: inputKey, cellBase, baseRevision: await this.baseRevisionOf(cellBase) }, failedAfter, setupAtOf(rec))) {
+                    const failure = await this.d.store.lastFailure?.(organizationId, environmentId, poolId, cellBase).catch((err: unknown) => {
+                        // The hold is still logged; only its cause could not be read.
+                        this.d.log?.('template.held_failure_unread', { environmentId, poolId, error: err instanceof Error ? err.message : String(err) });
+                        return null;
+                    });
+                    this.d.log?.('template.held', { environmentId, poolId, ...(failure ? { failure } : {}) });
                     return;
                 }
             }

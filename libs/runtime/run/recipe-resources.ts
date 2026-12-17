@@ -21,6 +21,8 @@ export type RecipeResourceResolution =
 export function resolveRecipeResources(input: {
     recipe?: RecipeSize;
     admin?: MachineSize;
+    /** The size when neither the admin nor the recipe names one (the product's default preset); absent: none, the cell's default. */
+    fallback?: MachineSize;
     ceiling: MachineSize;
 }): RecipeResourceResolution {
     if (input.recipe?.diskGb !== undefined)
@@ -34,7 +36,7 @@ export function resolveRecipeResources(input: {
         input.admin ??
         (input.recipe?.cpus !== undefined && input.recipe.memoryMb !== undefined
             ? { cpus: input.recipe.cpus, memoryMb: input.recipe.memoryMb }
-            : undefined);
+            : input.fallback);
     if (!size) return { ok: true };
     if (!MachineSizeSchema.safeParse(size).success)
         return {

@@ -124,6 +124,7 @@ import {
     RUNTIME_API_CONFIG,
     RUNTIME_CELL_READER,
     RUNTIME_SANDBOX_CELL_FACTS_READER,
+    RUNTIME_MACHINE_GRANT_READER,
     RUNTIME_CELL_TOKEN_READER,
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_READER,
@@ -190,7 +191,7 @@ import {
 } from './infrastructure/typeorm-runtime-product.stores';
 import { TypeOrmRuntimeLlmBudgetStore } from './infrastructure/typeorm-llm-budget.store';
 import { PgBuildStateEvictionReader, PgEnvironmentSetupReader, PgLessonReader, PgTemplateReader, ProjectionEnvironmentReader, ReadOnlyRunProjectionStore } from './infrastructure/pg-runtime-readers';
-import { PgRuntimeCellReader, PgRuntimeCellTokenReader, PgSandboxCellFactsReader } from './infrastructure/pg-runtime-cell.reader';
+import { PgRuntimeCellReader, PgRuntimeCellTokenReader, PgRuntimeMachineGrantReader, PgSandboxCellFactsReader } from './infrastructure/pg-runtime-cell.reader';
 import { loadDashboardUrl, loadPushSetupConfig, loadRuntimeApiConfig, loadWebhookReconcilerConfig } from './infrastructure/runtime-api.config';
 import { RuntimeReadDb } from './infrastructure/runtime-read-db';
 import { RuntimeProductRetentionCron } from './infrastructure/runtime-product-retention.cron';
@@ -208,6 +209,7 @@ import { DevStubRepoTokenIssuer, DevStubRuntimeGit, devGitStubFile } from './inf
 import { RUNTIME_PLATFORM_RESOLVER, RuntimeRunEnqueuer } from './application/runtime-run-enqueuer.service';
 import { RuntimeDefaultBranchPushSetup } from './application/default-branch-push-setup.service';
 import { RuntimeSetupRequester } from './application/runtime-setup-requester.service';
+import { RuntimeMachineCapacity } from './application/runtime-machine-capacity.service';
 import { RuntimeEnvToolsService } from './application/env-tools.service';
 import { ListRuntimeAuditUseCase } from './application/use-cases/env-audit.use-case';
 import { RUNTIME_ENV_AUDIT_STORE, RUNTIME_ENV_SESSION_PORT } from './domain/env-tools';
@@ -514,6 +516,12 @@ const useCases = [
             inject: [RuntimeReadDb],
             useFactory: (db: RuntimeReadDb) => new PgSandboxCellFactsReader(db),
         },
+        {
+            provide: RUNTIME_MACHINE_GRANT_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgRuntimeMachineGrantReader(db),
+        },
+        RuntimeMachineCapacity,
         {
             provide: RUNTIME_CELL_READER,
             inject: [RuntimeReadDb],

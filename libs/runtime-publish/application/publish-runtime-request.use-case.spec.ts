@@ -1,4 +1,5 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { CommentPermissionRefusedError } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import {
     CheckConclusion,
     CheckStatus,
@@ -154,7 +155,9 @@ const gate = (): { wait: Gate; release: () => void } => {
 class FakePullRequest implements CodeManagementPort {
     readonly comments = new Map<number, { target: Target; revisions: string[]; author: CommentAuthor }>();
     private nextId = 1000;
-    readonly createAnswers: Array<'no_id' | Gate> = [];
+    readonly createAnswers: Array<'no_id' | 'refused' | Gate> = [];
+    /** What the publisher asked of each create (`refusal`). */
+    readonly createRefusals: Array<string | undefined> = [];
     readonly updateAnswers: Array<Error | Gate | 'null'> = [];
     readonly listErrors: Error[] = [];
 
@@ -177,7 +180,9 @@ class FakePullRequest implements CodeManagementPort {
 
     async createIssueComment(params: Parameters<CodeManagementPort['createIssueComment']>[0], platform?: PlatformType) {
         const answer = this.createAnswers.shift();
+        this.createRefusals.push(params.refusal);
         if (answer === 'no_id') return null;
+        if (answer === 'refused') throw new CommentPermissionRefusedError();
         if (answer !== undefined) await answer;
         const id = ++this.nextId;
         const { organizationAndTeamData: o, repository, prNumber, body } = params;
@@ -613,6 +618,17 @@ describe('PublishRuntimeRequestUseCase', () => {
 
             expect(await t.useCase.execute(onTheWire(progress('booting')))).toMatchObject({ outcome: 'published', action: 'created' });
             expect(t.pr.comments.size).toBe(1);
+        });
+
+        // Dev stack 2026-12-17: a read-only token made every phase's comment fail and be retried, and the page said "Kodus gave up".
+        it('a token that cannot write comments skips the comment at once, with the reason the page explains, and never retries', async () => {
+            const t = await setup();
+            t.pr.createAnswers.push('refused');
+            expect(await t.useCase.execute(onTheWire(result()))).toEqual({ outcome: 'skipped', key: `${RUN_ID}:1:comment`, reason: 'comment_permission_missing' });
+            expect(t.pr.createRefusals).toEqual(['throw']);
+            expect(t.publications.rows.get(`${RUN_ID}:1:comment`)).toMatchObject({ status: 'skipped', reason: 'comment_permission_missing' });
+            expect([...t.slots.rows.values()][0].createPending).toBeFalsy();
+            expect(t.pr.comments.size).toBe(0);
         });
 
         // Behavior: a phase older than the one the comment shows leaves the comment as it is.

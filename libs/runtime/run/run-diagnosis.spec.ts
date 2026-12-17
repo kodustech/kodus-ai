@@ -1,4 +1,6 @@
 import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
+import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
+import { hostFailureMessage } from './host-failure-words';
 import { ReportDiagnosisSchema } from './run-report';
 
 const base = (over: Partial<RunDiagnosisInput>): RunDiagnosisInput => ({ state: 'no_regressions', requestedAt: '2026-01-01T00:00:00.000Z', ...over });
@@ -19,6 +21,21 @@ describe('diagnoseRun', () => {
         expect(d.phases.queueMs).toBe(33 * 60_000);
         // A Run that never booted keeps the wait it measured.
         expect(diagnoseRun(base({ capacityWaitMs: 90_000 })).phases.queueMs).toBe(90_000);
+    });
+
+    it('says a side killed for its memory needs the next machine size, never the uncovered list or a plain retry', () => {
+        const oom = { side: 'pr' as const, signature: 'build_out_of_memory', title: 'The build ran out of memory (5795 MB per build)' };
+        const partly = diagnoseRun(base({ state: 'partly_tested', bootFailure: oom }));
+        expect(partly).toMatchObject({ verdict: 'Partly tested', cause: 'out_of_memory', causeText: 'this pull request did not boot: the build ran out of memory (5795 MB per build)' });
+        expect(partly.fix).toBe("Give the environment the next machine size (Run the setup on the next size, on this page or in the environment's Machine size), let its setup finish, then run again.");
+        expect(ReportDiagnosisSchema.safeParse(partly).success).toBe(true);
+        for (const signature of ['out_of_memory', 'compose_up_oom']) {
+            const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { side: 'base', signature, title: 'A service ran out of memory' } }));
+            expect(d).toMatchObject({ verdict: 'Could not test: the machine ran out of memory', cause: 'out_of_memory' });
+            expect(d.causeText).toBe('the base did not boot: a service ran out of memory');
+        }
+        // Any other boot failure keeps its own words.
+        expect(diagnoseRun(base({ state: 'partly_tested', bootFailure: { side: 'pr', signature: 'compose_up', title: 'x' } })).cause).toBe('partly_tested');
     });
 
     it('explains a partly tested Run that lacked a login and says how to fix it', () => {
@@ -74,6 +91,31 @@ describe('diagnoseRun', () => {
         expect(d.fix.length).toBeGreaterThan(10);
     });
 
+    // Dev stack 2026-12-17: a provider account refusal (402) read as the operator's to check and named nobody's side.
+    it("says a provider refusal is Kodus's side, with nothing to change and when running it again helps", () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 't', errorLine: hostFailureMessage('provider_refused') } }));
+        expect(d.cause).toBe('host_provider_refused');
+        expect(d.causeText).toContain("Kodus's side");
+        expect(d.fix).toMatch(/^Nothing to change on your side/);
+        expect(d.fix).toContain('later');
+        expect(`${d.verdict} ${d.causeText} ${d.fix}`).not.toMatch(/operator|provider_refused|pool/);
+    });
+
+    it.each(DIAGNOSIS_HOST_FAILURES)('reads the host failure %s back from the message the worker writes', (reason) => {
+        expect(diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 't', errorLine: hostFailureMessage(reason) } })).cause).toBe(
+            reason === 'template_failed' ? 'setup_failed' : `host_${reason}`,
+        );
+    });
+
+    // The projection keeps a host failure's message in logTail, not errorLine (it has no "error" in it): before, every real
+    // host failure read as the generic one, whatever the fleet's reason.
+    it('reads the host failure from the log tail, where the projection keeps the message', () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 'The machine for this could not be started', logTail: [hostFailureMessage('account_too_small')] } }));
+        expect(d.cause).toBe('host_account_too_small');
+        const setup = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: "The environment's setup failed, so this Run had nothing to start from", logTail: [hostFailureMessage('template_failed')] } }));
+        expect(setup.cause).toBe('setup_failed');
+    });
+
     it('treats an unknown host reason as a generic host failure', () => {
         expect(diagnoseRun(host('something_new')).cause).toBe('host_unavailable');
     });
@@ -94,6 +136,22 @@ describe('diagnoseRun', () => {
         expect(d.cause).toBe('tested');
         expect(d.notes.map((n) => n.code)).toEqual(expect.arrayContaining(['cache_import_error']));
         expect(d.notes[0].cause).toMatch(/11 minutes/);
+    });
+
+    // The diagnosis of a capacity wait and of an internal error goes into the PR comment: it told the customer that "the operator
+    // can raise the pool size" and "should read the Run trace", words of Kodus's own operations, and no move of theirs.
+    it('never tells the customer about operators, pools or Run traces, and says when the move is not theirs', () => {
+        const ds = [
+            diagnoseRun(base({ state: 'timed_out', timeoutCause: 'capacity', capacityWaitMs: 1_800_000 })),
+            diagnoseRun(base({ state: 'errored', errorCause: 'worker_crashed' })),
+            diagnoseRun(base({ buildCache: [{ side: 'base', imported: 'hit', exported: 'failed' }] })),
+            ...DIAGNOSIS_HOST_FAILURES.map((r) => diagnoseRun(host(r))),
+        ];
+        const texts = [...ds.flatMap((d) => [d.causeText, d.fix, ...d.notes.flatMap((n) => [n.cause, n.fix])]), ...Object.values(BROWSER_REFUSAL_WORDS).map((w) => w.fix)];
+        for (const t of texts) expect(t).not.toMatch(/\boperator\b|\bpool\b|Run trace|cache registry|docs\/runtime/i);
+        expect(ds[0].fix).toMatch(/^Nothing to change in the pull request/);
+        expect(ds[1].fix).toMatch(/^Nothing to change on your side/);
+        expect(ds[2].notes.find((n) => n.code === 'cache_export_failed')?.fix).toMatch(/^Nothing to change on your side/);
     });
 
     it('explains a cancelled Run', () => {

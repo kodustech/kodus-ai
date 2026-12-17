@@ -1,3 +1,5 @@
+import { MACHINE_SIZE_PRESETS, MACHINE_SIZE_PRICING, MACHINE_SIZES } from '@libs/runtime/contracts/machine-size';
+
 import type { BlockerEvidence, BlockerFixView, BlockerInput, ClassifiedBlocker } from '../catalog';
 
 // The shape of one rule of the blocker classifier (catalog.ts BLOCKER_RULES)
@@ -55,6 +57,42 @@ export const retry: BlockerFixView = {
     detail: 'The failure was on the Kodus side, not in your repository. A new setup usually gets past it.',
 };
 
+/**
+ * A retry when the failure is not known to be Kodus's: a new setup with the same code and recipe usually fails the
+ * same way, and each one starts a machine, so the card never promises it gets past.
+ */
+export const retryIfTemporary: BlockerFixView = {
+    ...retry,
+    detail: 'Only if the failure looks temporary, like a download that timed out. The same code and recipe usually fail the same way, and each setup starts a machine.',
+};
+
+/**
+ * The failure is Kodus's and running it again fails the same way until Kodus fixes it: the card says so and offers
+ * no button, so nobody starts machines that cannot get past it.
+ */
+export const waitForKodus = (detail: string): BlockerFixView => ({
+    id: 'wait_for_kodus',
+    action: 'wait_for_kodus',
+    who: 'kodus',
+    label: 'Nothing to change on your side',
+    detail,
+});
+
+/** A retry after the Machine size setting changed: the next setup boots at the new size. */
+export const retryAfterResize: BlockerFixView = {
+    ...retry,
+    detail: 'Once a larger machine size is saved, run the setup again: it boots at the new size.',
+};
+
+/** The project's own build or start failed and no rule named why: the output the card quotes is the cause. */
+export const readBuildError: BlockerFixView = {
+    id: 'read_build_error',
+    action: 'fix_recipe',
+    who: 'dev',
+    label: 'Fix what the build stopped on',
+    detail: "Your project's build or start failed, and the lines shown are its own output. Fix that error in the repository or the recipe, then run the setup again.",
+};
+
 export const useOwnCell: BlockerFixView = {
     id: 'use_own_cell',
     action: 'use_own_cell',
@@ -71,6 +109,12 @@ export const largerMachine = (detail: string): BlockerFixView => ({
     label: 'Give the environment a larger machine',
     detail,
 });
+
+/** The machine sizes as a card names them: "S 8 GB, M 16 GB, L 32 GB, XL 64 GB". */
+export const MACHINE_SIZES_SAID = MACHINE_SIZE_PRESETS.map((p) => `${MACHINE_SIZE_PRICING[p].label} ${MACHINE_SIZES[p].memoryMb / 1_024} GB`).join(', ');
+
+/** The last line of a message with text on it (a build's output ends with the line that names the failure). */
+export const lastLineOf = (message: string) => message.split('\n').filter((l) => l.trim()).at(-1) ?? message;
 
 export const SELF_HOSTED_MEMORY =
     'On your own host, a claim gets at most -gvisor-mem-max and -gvisor-cpus-max, and -gvisor-mem-limit when it asks no size: raise them on a machine that has the memory.';

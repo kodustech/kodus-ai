@@ -1,5 +1,7 @@
+import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import type { FailureBundle } from '@libs/runtime/protocol';
 
+import { BUILD_OOM_SIGNATURE, LARGER_MACHINE_SIGNATURES } from '@libs/runtime/contracts/blocker-signatures';
 import { isolationUnavailable } from '@libs/runtime/environment/isolation-blocker';
 
 import { classifyBlocker, matchedBlockerLine, notReadyWaited } from '../catalog';
@@ -23,6 +25,12 @@ const composeUp = (b: FailureBundle) => ({
 });
 
 describe('classifyBlocker', () => {
+    it.each([...LARGER_MACHINE_SIGNATURES])('answers %s, a memory failure the Run page offers the next size for, with the larger machine first', (signature) => {
+        const c = classifyBlocker({ kind: 'resources', signature, message: `${signature}: build api passed 5795 MB, the memory each build got` });
+        expect(c.signature).toBe(signature);
+        expect(c.fixes[0].id).toBe('bump_machine');
+    });
+
     it('reads a missing env var from the logs and offers a test value through the recipe', () => {
         const c = classifyBlocker(composeUp(logs('api', 'booting', 'Error: Missing required environment variable: STRIPE_SECRET_KEY')));
         expect(c).toMatchObject({
@@ -348,9 +356,42 @@ describe("a Run whose host never started because the environment's setup failed"
         expect(r.fixes.map((f) => f.action)).toEqual(['retry_setup']);
         expect(r.fixes[0].detail).toMatch(/setup ended failed/);
     });
-    it('keeps the host card for a host that did not start', () => {
-        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p for this Run could not be started (registration_timeout); run it again' });
-        expect(r.title).toBe('The host for this Run could not be started');
+    it('keeps the host card for a host that did not start, with a retry, and shows no pool even for an old message', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p-perrun for this Run could not be started (registration_timeout); run it again' });
+        expect(r.title).toBe('The machine for this did not start in time');
+        expect(r.fixes.map((f) => [f.action, f.who])).toEqual([['retry_setup', 'one_click']]);
+        expect(r.evidence.lines.join(' ')).not.toMatch(/p-perrun|registration_timeout/);
+    });
+});
+
+// Dev stack 2026-12-17: agent37 answered 402 insufficient_balance; the card said "could not be started (provider_refused); run
+// it again", named an internal pool, blamed nobody and offered a retry that fails the same way until the account is fixed.
+describe("a machine Kodus's provider account refused to start", () => {
+    const refused = (reason: string) => classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: hostFailureMessage(reason) });
+
+    it.each(['provider_refused', 'token_refused', 'pool_gone', 'cell_crashloop'])("says %s is Kodus's side, that nothing is to change, and offers no retry", (reason) => {
+        const r = refused(reason);
+        expect(r.title).toContain("Kodus's side");
+        expect(r.fixes).toHaveLength(1);
+        expect(r.fixes[0]).toMatchObject({ action: 'wait_for_kodus', who: 'kodus', label: 'Nothing to change on your side' });
+        expect(r.fixes[0].detail).toMatch(/later/);
+        expect(r.fixes.some((f) => f.who === 'one_click')).toBe(false);
+        expect(JSON.stringify(r)).not.toContain(reason);
+    });
+
+    it('reads the message older Runs stored, with the pool and the code, the same way', () => {
+        const r = classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: 'the host of pool p-perrun for this Run could not be started (provider_refused); run it again' });
+        expect(r.fixes.map((f) => f.action)).toEqual(['wait_for_kodus']);
+        expect(r.evidence.lines.join(' ')).not.toMatch(/p-perrun|provider_refused/);
+    });
+
+    it.each(['provider_unavailable', 'registration_timeout', 'host_lost', 'something_new'])('offers a retry for %s, which is temporary', (reason) => {
+        expect(refused(reason).fixes.map((f) => f.action)).toEqual(['retry_setup']);
+    });
+
+    it('sends a size the account cannot hold awake to the machine size, never to a retry', () => {
+        const r = refused('account_too_small');
+        expect(r.fixes.map((f) => [f.id, f.action, f.label])).toEqual([['smaller_machine', 'bump_machine', 'Choose a smaller machine size']]);
     });
 });
 
@@ -405,7 +446,7 @@ describe('an entry the cell refuses to unpack', () => {
         expect(oom.fixes.map((f) => f.action)).toEqual(['bump_machine', 'fix_recipe', 'retry_setup']);
         expect(oom.fixes[0]).toMatchObject({ who: 'settings', label: 'Give the environment a larger machine' });
         expect(oom.fixes[0].detail).toContain('Machine size');
-        expect(oom.fixes[0].detail).toContain('Large 16 GB');
+        expect(oom.fixes[0].detail).toContain('M 16 GB');
         // A self-hosted cell's own bounds stay on the card.
         expect(oom.fixes[0].detail).toContain('-gvisor-mem-limit');
         expect(oom.fixes[0].detail).toContain('-gvisor-mem-max');
@@ -470,6 +511,8 @@ describe('an entry the cell refuses to unpack', () => {
         expect(routed).toMatchObject({ kind: 'resources', signature: 'size_unavailable', title: 'No host grants this machine size' });
         expect(routed.evidence?.lines?.join(' ')).toContain('the largest any of them grants is 8192 MB / 4 CPUs');
         expect(routed.fixes.map((f) => f.action)).toEqual(['bump_machine', 'use_own_cell']);
+        // The web's one-click resize moves up a size: it shows only on `bump_machine` ids, never on this card.
+        expect(routed.fixes[0].id).toBe('smaller_machine');
     });
 
     it("a Run side whose other side's backend no cell runs now is a capacity card that says to run it again, not to change the repository", () => {
@@ -617,5 +660,44 @@ describe('matchedBlockerLine', () => {
 
     it('is undefined when no rule reads any line', () => {
         expect(matchedBlockerLine({ message: 'compose up: exit 1\n#9 ERROR: exit code: 1' })).toBeUndefined();
+    });
+});
+
+describe('a build that failed in the project, not on Kodus', () => {
+    const KODUS_SIDE = /Kodus side|usually gets past/;
+    const advice = (r: ReturnType<typeof classifyBlocker>) => r.fixes.map((f) => f.detail).join(' ');
+
+    it('never tells a failed build that the failure was on the Kodus side', () => {
+        const r = classifyBlocker(composeUp(logs('boot output', '#12 [build 5/6] RUN npm run build', 'ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 2')));
+
+        expect(r.title).toBe('The project failed to build or start');
+        expect(r.fixes.map((f) => f.id)).toEqual(['read_build_error', 'retry_setup']);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+        expect(r.evidence.lines[0]).toContain('did not complete successfully');
+    });
+
+    it('reads a build step the system Killed as most often memory, with a larger machine first', () => {
+        const r = classifyBlocker(composeUp(logs('boot output', '#9 [build 4/6] RUN go build ./...', '#9 41.2 Killed', 'ERROR: failed to solve: exit code: 1')));
+
+        expect(r.kind).toBe('resources');
+        expect(r.title).toMatch(/most often for running out of memory/);
+        expect(r.fixes.map((f) => f.id)).toEqual(['bump_machine', 'fix_recipe', 'retry_setup']);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+        expect(r.evidence.lines).toEqual(['#9 41.2 Killed']);
+    });
+
+    it('names the memory one build had when the builder ran out of it', () => {
+        const r = classifyBlocker({ kind: 'resources', signature: BUILD_OOM_SIGNATURE, message: 'build api passed 3g, the memory each build got (Medium)' });
+
+        expect(r.signature).toBe('build_out_of_memory');
+        expect(r.title).toBe('The build ran out of memory (3072 MB per build)');
+        expect(r.fixes[0].detail).toMatch(/^The build ran out of memory \(3072 MB per build\)\. Use a larger machine size or build fewer images in parallel\./);
+        expect(advice(r)).not.toMatch(KODUS_SIDE);
+    });
+
+    it('keeps the retry for a failure the cell named as Kodus own', () => {
+        const r = classifyBlocker({ kind: 'platform', signature: 'claim_lost', message: 'the host stopped answering' });
+
+        expect(r.fixes.map((f) => f.detail)).toEqual([expect.stringMatching(KODUS_SIDE)]);
     });
 });

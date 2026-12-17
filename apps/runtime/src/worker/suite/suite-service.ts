@@ -77,7 +77,8 @@ export interface SelectionAlert {
 export interface SuiteServiceDeps {
     setups: Pick<EnvironmentSetupStore, 'get' | 'getRevision'>;
     environment(ctx: SuiteEnvironmentContext): SuiteEnvironment;
-    demand(scope: { organizationId: string; suiteRunId: string }): SuiteHostDemand;
+    /** `size`: the environment's machine size (its setup's), the shape the shards' hosts are. */
+    demand(scope: { organizationId: string; suiteRunId: string; size?: MachineSize }): SuiteHostDemand;
     /** The claims the hub holds for a suite run (`PgRunClaims`): what the run gives back when it ends, beyond the ones the engine knows. */
     claims?: Pick<RunClaims, 'forRun'>;
     runs: Pick<PgSuiteRuns, 'create' | 'get' | 'finish' | 'savePlan' | 'recordResults' | 'recordArtifacts' | 'latestForPr'> & Partial<Pick<PgSuiteRuns, 'markShard' | 'results' | 'recordShardDiagnostics' | 'recordShardBlocker'>>;
@@ -240,7 +241,7 @@ export class SuiteService {
             tokens,
             ...(cmd.bindings && !cmd.prAuthorIsBot ? { bindings: { suite: cmd.bindings.credentials, app: cmd.bindings.app, suiteService: s.suite.config.service } } : {}),
         }), { recipe: s.recipe, size: s.size });
-        const demand = this.d.demand({ organizationId: cmd.organizationId, suiteRunId: cmd.suiteRunId });
+        const demand = this.d.demand({ organizationId: cmd.organizationId, suiteRunId: cmd.suiteRunId, ...(s.size ? { size: s.size } : {}) });
         // The product read main's specs from the repository's tree: no listing host (on an environment with no ready template it
         // would build main cold only to list files). Without them, the listing host lists them.
         const listing: SpecListing = cmd.mainSpecs

@@ -1,3 +1,4 @@
+import { HOST_FAILURE_WORDS } from '@libs/runtime/run/host-failure-words';
 import { type ReportPath, type RuntimeRunReport, RuntimeRunReportSchema } from '@libs/runtime/run';
 
 import {
@@ -206,8 +207,9 @@ describe('renderProgressComment (screen 6)', () => {
         expect(body).toContain('- ◐ Writing the report');
     });
 
-    // A Run waits in the line before it boots: the PR says so at once instead of nothing.
-    it('a queued Run says it waits for a slot, with every step still to come', () => {
+    // A Run waits in the line before it boots: the PR says so at once instead of nothing. The comment is posted before
+    // admission, so it names the org's own Run limit and capacity, never machines alone (the org limit held it in prod).
+    it("a queued Run says it waits behind the organization's Runs or for capacity, with every step still to come", () => {
         const body = renderProgressComment({ phase: 'queued', requestedAt: at.requestedAt, startedAt: at.requestedAt, trigger: 'pull_request' }, links);
         expect(body).toBe(
             [
@@ -215,7 +217,7 @@ describe('renderProgressComment (screen 6)', () => {
                 '',
                 'Queued at 14:00 UTC because this pull request was opened or updated.',
                 '',
-                '- ◐ Waiting for a free machine slot',
+                "- ◐ Queued behind this organization's other Runs or waiting for capacity",
                 '- ○ Starting main and this pull request in isolated machines',
                 '- ○ Building and starting this pull request',
                 '- ○ Running checks',
@@ -229,7 +231,7 @@ describe('renderProgressComment (screen 6)', () => {
     it('once the Run left the queue, the comment is the running one, without a queued line', () => {
         const body = renderProgressComment({ phase: 'booting', ...at }, links);
         expect(body).toContain('### ⏳ Kody Proof · running');
-        expect(body).not.toContain('Waiting for a free machine slot');
+        expect(body).not.toContain('Queued behind this organization');
     });
 
     it('formats the start as UTC and estimates in whole minutes', () => {
@@ -1212,7 +1214,7 @@ describe('renderBareCheckOutput (a check without a report)', () => {
         });
         expect(renderBareCheckOutput({ status: 'queued' }, links)).toEqual({
             title: 'Queued',
-            summary: `Kody starts testing this pull request when a machine slot is free. · [View run](${links.run})`,
+            summary: `Kody starts testing this pull request once this organization's other Runs finish or capacity frees up. · [View run](${links.run})`,
         });
         expect(renderBareCheckOutput({ status: 'completed', conclusion: 'action_required' }, {}).title).toBe('Waiting for a maintainer');
         expect(renderBareCheckOutput({ status: 'completed', conclusion: 'action_required' }, {}).summary).not.toContain('@kody');
@@ -1705,6 +1707,55 @@ describe('what Kody understood and why it did not fully test', () => {
         expect(renderReportComment(timedOut, links)).toContain(
             '**Diagnosis:** the Run exceeded its time limit. Open the phase bar to see which phase took the time.',
         );
+    });
+
+    // Dev stack 2026-12-17: a Run whose machine the provider refused (402) read "Fails on main too: no cell gives the isolation it needs".
+    it("a Run whose machine could not be started never says main fails too, and the diagnosis says it is Kodus's side", () => {
+        const words = HOST_FAILURE_WORDS.provider_refused;
+        const noHost = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootFailure: { failsOnBase: true, kind: 'capacity' },
+            diagnosis: { verdict: 'Could not test: the machine did not start', cause: 'host_provider_refused', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
+        });
+        expect(RuntimeRunReportSchema.safeParse(noHost).success).toBe(true);
+        const body = renderReportComment(noHost, links);
+        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('isolation');
+        expect(body).toContain('Kody could not start a machine for this Run');
+        expect(body).toContain("Kodus's side");
+        expect(body).toContain('Nothing to change on your side');
+    });
+
+    it('a Run whose environment setup failed sends the reader to the setup, never "fails on main too"', () => {
+        const words = HOST_FAILURE_WORDS.template_failed;
+        const setupFailed = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootFailure: { failsOnBase: true, kind: 'capacity' },
+            diagnosis: { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
+        });
+        const body = renderReportComment(setupFailed, links);
+        expect(body).not.toContain('Fails on main too');
+        expect(body).toContain("The environment's setup failed, so this Run had nothing to start from");
+    });
+
+    // Dev stack 2026-12-17: a Run whose base came up with no prepared image read "Kody booted main and this PR in 7m".
+    it('a Run that could not boot never says Kody booted main and this PR', () => {
+        const notPrepared = report({
+            state: 'could_not_boot',
+            verdictState: 'could_not_boot',
+            paths: [],
+            uncovered: [],
+            bootMs: 7 * 60_000,
+            bootFailure: { failsOnBase: false, kind: 'platform', needsSetup: true },
+        });
+        expect(RuntimeRunReportSchema.safeParse(notPrepared).success).toBe(true);
+        expect(renderReportComment(notPrepared, links)).not.toContain('Kody booted');
     });
 
     it('a fully tested Run carries no diagnosis line', () => {

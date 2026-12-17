@@ -81,6 +81,23 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await store.promote(at)).toEqual([templateNameOf('org-f', 'env-f', fp, 'v1')]);
     });
 
+    it('a setup the product refused stops at once and holds every pool and base of the environment until a newer setup or a retry', async () => {
+        const store = new PgTemplateStore(pool);
+        const fp = '7'.repeat(64);
+        const at = { organizationId: 'org-sr', environmentId: 'env-sr', poolId: 'p1', fingerprint: fp };
+        await store.begin({ ...at, name: templateNameOf('org-sr', 'env-sr', fp, 'v1'), cellBase: 'v1' });
+        expect(await store.fail(at, 'setup_refused:setup:token_unavailable: no token')).toEqual({ stopped: 1 });
+        const elsewhere = { organizationId: 'org-sr', environmentId: 'env-sr', poolId: 'p2', fingerprint: '8'.repeat(64), cellBase: 'v2' };
+        const longAgo = new Date(Date.now() - 86_400_000);
+        expect(await store.holds(elsewhere, new Date())).toBe(true);
+        expect(await store.holds(elsewhere, new Date(), longAgo)).toBe(true);
+        expect(await store.holds(elsewhere, new Date(), new Date(Date.now() + 60_000))).toBe(false);
+        expect(await store.holds({ ...elsewhere, environmentId: 'env-other' }, new Date())).toBe(false);
+        expect(await new PgTemplateReader(pool).stoppedFor('org-sr', 'env-sr')).toMatchObject({ failures: 1, reason: 'setup_refused:setup:token_unavailable: no token' });
+        await new PgCommandStore(pool).releaseStoppedTemplates({ organizationId: 'org-sr', environmentId: 'env-sr' });
+        expect(await store.holds(elsewhere, new Date(), longAgo)).toBe(false);
+    });
+
     it('the setup request marks only the building row of that environment', async () => {
         const store = new PgTemplateStore(pool);
         const fp = 'd'.repeat(64);
@@ -233,6 +250,23 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         await store.begin({ ...at, name: 'n', cellBase: 'v29', setupHostId: 'tpl-2' });
         await store.fail(at, 'bake_failed');
         expect(await store.holds({ ...at, cellBase: 'v29' }, recent)).toBe(true);
+    });
+
+    // dev 2026-12-17: the cell base rebuilt under its name with a bake fix; the failure on the old revision kept every Run cold.
+    it('a failure on an older revision of the same cell base backs nothing off; one on the revision now, or of unknown revision, still does', async () => {
+        const store = new PgTemplateStore(pool);
+        const at = { organizationId: 'org-rev', environmentId: 'env-rev', poolId: 'p', fingerprint: 'f'.repeat(64) };
+        const recent = new Date(Date.now() - 1_800_000);
+        await store.begin({ ...at, name: 'n', cellBase: 'kodus-cell', baseRevision: '3', setupHostId: 'tpl-1' });
+        await store.fail(at, 'bake_failed:error: bake volume logs_data');
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell', baseRevision: '4' }, recent)).toBe(false);
+        expect(await store.refreshInFlight({ ...at, cellBase: 'kodus-cell', inputKey: at.fingerprint, baseRevision: '4' }, recent)).toBe(false);
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell', baseRevision: '3' }, recent)).toBe(true);
+        expect(await store.holds({ ...at, cellBase: 'kodus-cell' }, recent)).toBe(true);
+        // The build on the new revision starts its own count of failures.
+        expect(await store.begin({ ...at, name: 'n', cellBase: 'kodus-cell', baseRevision: '4', setupHostId: 'tpl-2' })).toBe(true);
+        const n = await pool.query(`SELECT consecutive_failures FROM runtime.runtime_env_templates WHERE org_id = $1 AND environment_id = $2`, [at.organizationId, at.environmentId]);
+        expect(Number(n.rows[0].consecutive_failures)).toBe(0);
     });
 
     // docs/runtime/host-providers.md §8.2.2.

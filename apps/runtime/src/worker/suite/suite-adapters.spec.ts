@@ -5,7 +5,7 @@ import { mainHistoryOf, PlacementSuiteDemand } from './suite-adapters';
 
 const pool = (over: Partial<PoolView>): PoolView => ({ poolId: 'agent37-1', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', weight: 1, labels: {}, cordoned: false, scalable: true, ...over });
 
-function world(pools: PoolView[], status: SuiteShardHost[] = [], load = { otherOrgs: 0, ownElsewhere: 0 }) {
+function world(pools: PoolView[], status: SuiteShardHost[] = [], load = { otherOrgs: 0, ownElsewhere: 0 }, size?: { memoryMb: number; cpus: number }) {
     const requests: Array<Record<string, unknown>> = [];
     const ended: string[] = [];
     const loads: unknown[][] = [];
@@ -19,7 +19,7 @@ function world(pools: PoolView[], status: SuiteShardHost[] = [], load = { otherO
             return load;
         },
     };
-    const adapter = new PlacementSuiteDemand(demand as never, { list: async () => pools }, { organizationId: 'org-a', suiteRunId: 'run-1' });
+    const adapter = new PlacementSuiteDemand(demand as never, { list: async () => pools }, { organizationId: 'org-a', suiteRunId: 'run-1', ...(size ? { size } : {}) });
     return { adapter, requests, ended, loads, demand };
 }
 const ask = { organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-1', shards: [0, 1] };
@@ -29,6 +29,20 @@ describe('the host demand of a suite run', () => {
         const w = world([pool({ poolId: 'static-1', provider: 'static', lifecycle: 'pooled' }), pool({ poolId: 'agent37-1' })]);
         await w.adapter.request(ask);
         expect(w.requests).toEqual([{ poolId: 'agent37-1', organizationId: 'org-a', environmentId: 'env-1', suiteRunId: 'run-1', shards: [0, 1] }]);
+    });
+
+    // Behavior: the demand went to the default shape's pool (S) while the shard's claim, which asks the environment's size,
+    // was reserved on its own shape's pool (M): the fleet made a host nobody used and the claim waited for another.
+    it("writes the demand on the pool of the environment's shape, the one the shard's sized claim is reserved on", async () => {
+        const shapes = [pool({ poolId: 'a37-s', serves: 'small', weight: 9 }), pool({ poolId: 'a37-m', serves: 'medium', maxHosts: 4 })];
+        const w = world(shapes, [], { otherOrgs: 0, ownElsewhere: 0 }, { memoryMb: 16_384, cpus: 4 });
+        await w.adapter.request(ask);
+        expect(w.requests).toEqual([expect.objectContaining({ poolId: 'a37-m' })]);
+        expect(await w.adapter.maxHosts()).toBe(4);
+        // With no size (a record from before sizes): the default shape, as placement reads it.
+        const unsized = world(shapes);
+        await unsized.adapter.request(ask);
+        expect(unsized.requests).toEqual([expect.objectContaining({ poolId: 'a37-s' })]);
     });
 
     it('ends a shard again if it retired during a refresh and omits it from subsequent refreshes', async () => {

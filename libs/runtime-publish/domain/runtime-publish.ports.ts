@@ -70,6 +70,8 @@ interface CommentTarget {
     repository: { name: string; id: string };
     prNumber: number;
     body: string;
+    /** 'throw': a token that may not write comments throws CommentPermissionRefusedError instead of answering null. */
+    refusal?: 'throw';
 }
 
 /**
