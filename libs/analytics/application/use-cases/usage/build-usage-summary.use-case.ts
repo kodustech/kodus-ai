@@ -129,7 +129,7 @@ export class BuildUsageSummaryUseCase {
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview:legacy-facets',
+            'usage:overview:historical-facets',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),

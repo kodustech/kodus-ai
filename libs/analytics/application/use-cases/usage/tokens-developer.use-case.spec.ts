@@ -60,3 +60,28 @@ it('sums all PR debits by developer separately from customer-key usage', async (
     expect(result[0].kodusCacheSavings).toBeCloseTo(0.3);
     expect(rows[0].kodusCost.total).toBe(0.5);
 });
+
+it('reuses a developer report only for the same set of gateway credentials', async () => {
+    const cache = new Map<string, unknown>();
+    const getUsageByPr = jest.fn().mockResolvedValue([]);
+    const service = new TokensByDeveloperUseCase(
+        { getUsageByPr } as any,
+        {} as any,
+        {
+            getFromCache: async (key: string) => cache.get(key),
+            addToCache: async (key: string, value: unknown) =>
+                cache.set(key, value),
+        } as any,
+    );
+    const query = {
+        organizationId: 'org',
+        start: new Date(0),
+        end: new Date(1000),
+        byok: true,
+    };
+    for (const gatewayIds of [['a', 'b'], ['b', 'a'], ['b'], []])
+        await service.execute({ ...query, gatewayIds }, false);
+    expect(getUsageByPr.mock.calls).toEqual(
+        [['a', 'b'], ['b'], []].map((gatewayIds) => [{ ...query, gatewayIds }]),
+    );
+});

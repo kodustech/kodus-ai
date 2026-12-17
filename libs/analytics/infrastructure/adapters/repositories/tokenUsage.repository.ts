@@ -40,6 +40,7 @@ type RawAggRow = {
     };
     billed?: number;
     legacyMicros?: number;
+    previousCatalog?: boolean;
     credentialId?: string;
     model: string;
     /** Bracket index: 0 = default band, k = above the k-th input threshold. */
@@ -385,6 +386,9 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         maxRows = 0,
     ): Promise<RawAggRow[]> {
         const distinct = this._distinctThresholds(thresholds);
+        const priceLegacy =
+            query.byok &&
+            (query.splitCredentials || query.gatewayIds !== undefined);
         const pipeline: Record<string, any>[] = [
             { $match: { ...this._tuMatch(query, prOnly), ...extraMatch } },
             {
@@ -407,13 +411,16 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         // Input bracket, mapped to the per-model tier below
                         // (derived from the catalog thresholds, not baked).
                         tier: this._bracketExpr(distinct),
+                        ...(priceLegacy && {
+                            credentialId: '$attributes.tu.credentialId',
+                            previousCatalog: previousCatalogExpr,
+                        }),
                         ...groupById,
                     },
                     billed: { $sum: '$attributes.kodusAmountUsd' },
-                    ...(query.byok &&
-                        query.splitCredentials && {
-                            legacyMicros: { $sum: legacyMicrosExpr() },
-                        }),
+                    ...(priceLegacy && {
+                        legacyMicros: { $sum: legacyMicrosExpr() },
+                    }),
                     input: { $sum: '$attributes.tu.input' },
                     output: { $sum: '$attributes.tu.output' },
                     total: { $sum: '$attributes.tu.total' },
@@ -425,6 +432,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             },
             {
                 $project: {
+                    ...(priceLegacy && {
+                        credentialId: '$_id.credentialId',
+                        previousCatalog: '$_id.previousCatalog',
+                    }),
                     ...projectExtras,
                     _id: 0,
                     model: '$_id.model',
@@ -491,8 +502,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             // Token usage screens and spend: seconds behind is fine.
             .read(ANALYTICS_READ_PREFERENCE)
             .exec();
-        if (query.byok && query.splitCredentials) {
+        if (priceLegacy) {
             applyLegacyQuotes(rows, gatewayCredentials(rows, query));
+            if (!query.splitCredentials || !groupById.credentialId)
+                for (const row of rows) delete row.credentialId;
         }
         return this._withTiers(rows, thresholds, distinct);
     }
@@ -889,7 +902,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 ...(split && { credentialId: '$attributes.tu.credentialId' }),
                 quote: '$attributes.kodusReceipt.pricing',
                 billed: '$attributes.kodusAmountUsd',
-                ...(split && { legacyMicros: legacyMicrosExpr() }),
+                ...(split && {
+                    legacyMicros: legacyMicrosExpr(),
+                    previousCatalog: previousCatalogExpr,
+                }),
                 pr: '$attributes.prNumber',
                 area: { $ifNull: ['$attributes.tu.area', AREA_FALLBACK] },
                 task: taskExpr({
@@ -939,7 +955,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                                 '$input',
                             ],
                         },
-                        ...(split && { credentialId: '$credentialId' }),
+                        ...(split && {
+                            credentialId: '$credentialId',
+                            previousCatalog: '$previousCatalog',
+                        }),
                         ...groupById,
                     },
                     billed: { $sum: '$billed' },
@@ -949,7 +968,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             },
             {
                 $project: {
-                    ...(split && { credentialId: '$_id.credentialId' }),
+                    ...(split && {
+                        credentialId: '$_id.credentialId',
+                        previousCatalog: '$_id.previousCatalog',
+                    }),
                     ...projectExtras,
                     _id: 0,
                     model: '$_id.model',
@@ -1197,6 +1219,26 @@ function servingCost(row: RawAggRow): CostBreakdown | undefined {
     };
 }
 
+// Fireworks catalog at 1cd0754c0, before f1762dd7a retired three models.
+// A span without a receipt can only be estimated by its event timestamp.
+const previousCatalogExpr = {
+    $lt: ['$timestamp', new Date('2026-11-06T18:30:06Z')],
+};
+const previousRates = new Map<string, NonNullable<RawAggRow['quote']>>();
+for (const [suffix, inputPerMillion, outputPerMillion, cacheReadPerMillion] of [
+    ['deepseek-v4-flash-0731', 0.22, 0.66, 0.007],
+    ['deepseek-v4p1-flash', 0.22, 0.66, 0.007],
+    ['deepseek-v4-pro-0813', 1.32, 3.96, 0.044],
+    ['kimi-k2p7-code', 0.95, 4, 0.19],
+    ['glm-5p2', 1.4, 4.4, 0.14],
+] as const) {
+    previousRates.set('fireworks/accounts/fireworks/models/' + suffix, {
+        inputPerMillion,
+        outputPerMillion,
+        cacheReadPerMillion,
+    });
+}
+
 // Compute a candidate debit before grouping. Only a matching credential
 // (possibly proven by a later receipt in the same window) may use it.
 function legacyMicrosExpr() {
@@ -1215,8 +1257,26 @@ function legacyMicrosExpr() {
     };
     return {
         $switch: {
-            branches: KODUS_CATALOG.map(({ id, pricing }) => {
-                const p = pricing!;
+            branches: [
+                ...Array.from(previousRates, ([id, p]) => ({
+                    p,
+                    condition: {
+                        $and: [
+                            previousCatalogExpr,
+                            { $eq: ['$attributes.tu.model', id] },
+                        ],
+                    },
+                })),
+                ...KODUS_CATALOG.map(({ id, pricing }) => ({
+                    p: pricing!,
+                    condition: {
+                        $in: [
+                            '$attributes.tu.model',
+                            [id, ...(aliases.get(id) ?? [])],
+                        ],
+                    },
+                })),
+            ].map(({ p, condition }) => {
                 // Preserve the summation order in kodusUsageCostUsd at half ties.
                 const micros = {
                     $add: [
@@ -1242,12 +1302,7 @@ function legacyMicrosExpr() {
                     $multiply: [{ $divide: [micros, 1e6] }, 1e6],
                 };
                 return {
-                    case: {
-                        $in: [
-                            '$attributes.tu.model',
-                            [id, ...(aliases.get(id) ?? [])],
-                        ],
-                    },
+                    case: condition,
                     then: { $floor: { $add: [walletMicros, 0.5] } },
                 };
             }),
@@ -1272,7 +1327,9 @@ function applyLegacyQuotes(rows: RawAggRow[], gateway: Set<string>) {
             !row.model.startsWith('fireworks/accounts/fireworks/models/')
         )
             continue;
-        const pricing = kodusModelPricing(row.model);
+        const pricing =
+            (row.previousCatalog ? previousRates.get(row.model) : undefined) ??
+            kodusModelPricing(row.model);
         if (!pricing) continue;
         row.quote = pricing;
         if (row.legacyMicros !== undefined) row.billed = row.legacyMicros / 1e6;

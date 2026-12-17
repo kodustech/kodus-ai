@@ -173,6 +173,80 @@ let available = false;
             }
         });
 
+        it.each([
+            ['deepseek-v4-pro-0813', 0.9504, 0.2436],
+            ['deepseek-v4p1-flash', 0.1582, 0.2436],
+            ['deepseek-v4-flash-0731', 0.1582, 0.2436],
+            ['glm-5p2', 1.084, 1.156],
+            ['kimi-k2p7-code', 0.894, 1.156],
+        ] as const)(
+            'prices %s across the catalog change before merging a review',
+            async (suffix, before, after) => {
+                const id = 'fireworks/accounts/fireworks/models/' + suffix;
+                const org = 'history-' + suffix;
+                const docs = ['2026-10-10', '2026-11-10'].map((day) => {
+                    const doc = span(
+                        {
+                            model: id,
+                            credentialId: 'gateway',
+                            isByok: true,
+                            input: 1000000,
+                            output: 100000,
+                            total: 1100000,
+                            cacheRead: 600000,
+                            cacheWrite: 0,
+                            reasoning: 0,
+                        },
+                        day + 'T12:00:00Z',
+                    );
+                    return {
+                        ...doc,
+                        attributes: {
+                            ...doc.attributes,
+                            organizationId: org,
+                            prNumber: 42,
+                        },
+                    };
+                });
+                await model.collection.insertMany(docs as any[]);
+                const repo = new TokenUsageRepository(model, {
+                    tieredInputThresholds: async () => new Map(),
+                } as any);
+                const query = {
+                    organizationId: org,
+                    start: new Date('2026-10-01'),
+                    end,
+                    byok: true,
+                    models: id,
+                    splitCredentials: true,
+                    gatewayIds: ['gateway'],
+                };
+                const overview = await repo.getUsageOverview(query);
+                for (const rows of [
+                    overview.daily,
+                    await repo.getDailyUsageByPr(query),
+                    await repo.getDailyUsage(query),
+                ])
+                    expect(rows.map((r) => r.kodusCost?.total)).toEqual([
+                        before,
+                        after,
+                    ]);
+                for (const rows of [
+                    overview.byPr,
+                    overview.byArea,
+                    overview.byTaskArea,
+                    overview.byModel,
+                    await repo.getUsageByReview(query),
+                    await repo.getUsageByPr(query),
+                    await repo.getSummaryByModel(query),
+                ]) {
+                    expect(rows).toHaveLength(1);
+                    expect(rows[0].kodusCost?.total).toBe(before + after);
+                    expect(rows[0].kodusRates).toHaveLength(2);
+                }
+            },
+        );
+
         it('prices each legacy gateway call before merging cache buckets across overview facets', async () => {
             const id = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
             const docs = ['gateway', 'gateway', 'gateway', 'own'].map(
@@ -218,6 +292,9 @@ let available = false;
                 overview.byModel,
                 await repo.getSummaryByModel(query),
                 await repo.getDailyUsage(query),
+                await repo.getUsageByPr(query),
+                await repo.getDailyUsageByPr(query),
+                await repo.getUsageByReview(query),
             ]) {
                 expect(rows).toHaveLength(2);
                 expect(rows.find((r) => r.kodusCost)?.kodusCost).toEqual({
@@ -234,6 +311,9 @@ let available = false;
                 overview.byPr,
                 overview.byArea,
                 overview.byTaskArea,
+                await repo.getUsageByPr(query),
+                await repo.getDailyUsageByPr(query),
+                await repo.getUsageByReview(query),
             ]) {
                 for (const row of rows)
                     expect(row).not.toHaveProperty('credentialId');
@@ -262,11 +342,15 @@ let available = false;
                     },
                     '2026-11-11T12:00:00Z',
                 );
+                const prDoc = {
+                    ...doc,
+                    attributes: { ...doc.attributes, prNumber: 45 },
+                };
                 const receipt = {
                     ...doc,
                     timestamp: new Date('2026-11-12T12:00:00Z'),
                     attributes: {
-                        ...doc.attributes,
+                        ...prDoc.attributes,
                         kodusReceipt: {
                             pricing: {
                                 inputPerMillion: 7,
@@ -276,7 +360,7 @@ let available = false;
                         kodusAmountUsd: 7,
                     },
                 };
-                await model.collection.insertMany([doc, receipt] as any[]);
+                await model.collection.insertMany([prDoc, receipt] as any[]);
                 const repo = new TokenUsageRepository(model, {
                     tieredInputThresholds: async () => new Map(),
                 } as any);
@@ -295,6 +379,28 @@ let available = false;
                     7,
                 ]);
                 expect(overview.byModel[0].kodusCost?.total).toBe(7 + expected);
+                const report = { ...query, splitCredentials: undefined };
+                for (const rows of [
+                    await repo.getUsageByPr(report),
+                    await repo.getUsageByReview(report),
+                    await repo.getUsageByArea(report),
+                ]) {
+                    expect(rows.map((r) => r.kodusCost?.total)).toEqual([
+                        7 + expected,
+                    ]);
+                    expect(rows[0]).not.toHaveProperty('credentialId');
+                }
+                for (const rows of [
+                    await repo.getDailyUsageByPr(report),
+                    await repo.getDailyUsage(report),
+                ]) {
+                    expect(rows.map((r) => r.kodusCost?.total)).toEqual([
+                        expected,
+                        7,
+                    ]);
+                    for (const row of rows)
+                        expect(row).not.toHaveProperty('credentialId');
+                }
             },
         );
 

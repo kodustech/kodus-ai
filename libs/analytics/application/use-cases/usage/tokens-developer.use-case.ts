@@ -63,7 +63,8 @@ export class TokensByDeveloperUseCase {
         // EVERY load — so without this it costs ~4s each time. Key + TTL mirror
         // the overview cache (past window immutable → 6h, current → 2min).
         const cacheKey = [
-            'usage:by-dev:v2',
+            'usage:by-dev:v3',
+            JSON.stringify(query.gatewayIds?.slice().sort() ?? null),
             daily ? 'daily' : 'agg',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
