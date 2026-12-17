@@ -1,4 +1,5 @@
 import { classifyBlocker } from '@libs/runtime/blockers/catalog';
+import { BUILD_OOM_SIGNATURE } from '@libs/runtime/contracts/blocker-signatures';
 import type { RecipeAuthorLast } from '@libs/runtime/contracts/recipe-author';
 import { type EnvironmentSetupBlocker, type EnvironmentSetupRecord, isRecipeFailureBlocker } from '@libs/runtime/run';
 
@@ -63,12 +64,12 @@ function withBuildTimeout(rec: EnvironmentSetupRecord, failed: ReturnType<typeof
 
 /**
  * Failures a rewrite of the recipe does not fix, though they go back to Kody
- * on the next setup: the boot outlived the machine's memory (a machine size),
+ * on the next setup: the boot or one build outlived the machine's memory (a machine size),
  * and an outbound host an admin approves. A boot that outlived the setup's
  * ceiling only when its time went to the recipe's build (withBuildTimeout),
  * and once per setup: each try costs a whole ceiling.
  */
-const NOT_REPAIRABLE_SIGNATURES: ReadonlySet<string> = new Set(['boot_timeout', 'out_of_memory']);
+const NOT_REPAIRABLE_SIGNATURES: ReadonlySet<string> = new Set(['boot_timeout', 'out_of_memory', BUILD_OOM_SIGNATURE]);
 
 /**
  * The failure a repair inside this setup sends back to Kody, or undefined
