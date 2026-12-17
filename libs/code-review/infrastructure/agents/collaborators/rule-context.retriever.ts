@@ -225,7 +225,10 @@ const extensionOf = (filePath: string): string => {
 const isTestLikePath = (filePath: string): boolean =>
     /(^|\/)__tests__\//.test(filePath) ||
     /\.(spec|test)\.[^./]+$/.test(filePath) ||
-    /_test\.[^./]+$/.test(filePath);
+    /_test\.[^./]+$/.test(filePath) ||
+    // pytest layouts: test_<module>.py, and the shared conftest.py
+    /(^|\/)test_[^/]*\.py$/.test(filePath) ||
+    /(^|\/)conftest\.py$/.test(filePath);
 
 /**
  * The RAW unified diff, not `patchWithLinesStr`. The line-numbered variant
@@ -405,12 +408,31 @@ function siblingCandidates(filename: string): string[] {
     const dir = slash < 0 ? '' : filename.slice(0, slash + 1);
     const base = filename.slice(slash + 1, filename.length - ext.length);
 
-    return [
+    const candidates = [
         `${dir}${base}.spec${ext}`,
         `${dir}${base}.test${ext}`,
         `${dir}${base}_test${ext}`,
         `${dir}__tests__/${base}${ext}`,
     ];
+
+    // pytest keeps a module's test beside it as test_<name>.py, in a tests/
+    // directory next to the package, or in a root tests/ directory that is
+    // flat or mirrors the source tree. A Python repository can use any of
+    // these, and a companion-test rule must see the one that exists (#2313).
+    if (ext === '.py' && !/(^|\/)tests\//.test(filename)) {
+        const bareDir = dir.replace(/^\/+/, '');
+        // Azure paths keep a leading slash; the root candidates must keep it
+        // too or `changedFilenames` never matches them (#2313).
+        const root = dir.startsWith('/') ? '/' : '';
+        candidates.push(
+            `${dir}test_${base}.py`,
+            `${dir}tests/test_${base}.py`,
+            `${root}tests/${bareDir}test_${base}.py`,
+            `${root}tests/test_${base}.py`,
+        );
+    }
+
+    return [...new Set(candidates)];
 }
 
 /**
