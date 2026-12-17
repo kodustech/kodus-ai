@@ -23,7 +23,10 @@ import {
 } from '@libs/code-review/domain/risk/risk-assessment';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
-import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
+import {
+    PermissionValidationService,
+    ValidationErrorType,
+} from '@libs/ee/shared/services/permissionValidation.service';
 import { createLogger } from '@libs/core/log/logger';
 import type {
     CodeReviewConfig,
@@ -59,6 +62,15 @@ export interface PrRiskAssessmentResponse {
     assessment: RiskAssessmentResult;
     fullPrFiles?: FileChange[];
 }
+
+const RISK_NO_ACCESS_REASON =
+    'Risk assessment is unavailable for this organization.';
+const RISK_PREVIEW_TRIAL_LIMIT_REASON =
+    'The trial PR reviews are used up, so Kody cannot preview risk. Connect your own model key or subscribe to keep previewing.';
+const RISK_PREVIEW_CREDITS_REASON =
+    'Kody cannot preview risk: the organization has no Kodus credits left.';
+const RISK_PREVIEW_BYOK_REASON =
+    'Kody cannot preview risk: this plan needs your own model key.';
 
 @Injectable()
 export class PrRiskAssessmentService {
@@ -118,9 +130,18 @@ export class PrRiskAssessmentService {
             const { organizationAndTeamData, repository, pullRequest } =
                 context;
             if (!(await this.access.isEnabled(organizationAndTeamData))) {
-                return unavailable(
-                    'Risk assessment is unavailable for this organization.',
+                return unavailable(RISK_NO_ACCESS_REASON);
+            }
+            // A review reaches this stage only after its prerequisites checked
+            // the license, the trial's review credits and BYOK. A preview runs
+            // from the settings page or the CLI with none of that in front of
+            // it, so it checks the same rules here: a trial with its reviews
+            // used up must not keep calling a Kodus-paid model.
+            if (context.origin === 'preview') {
+                const blocked = await this.previewBlockedReason(
+                    organizationAndTeamData,
                 );
+                if (blocked) return unavailable(blocked, true);
             }
             const organizationId = organizationAndTeamData.organizationId;
             const headSha = pullRequest.head?.sha;
@@ -243,6 +264,36 @@ export class PrRiskAssessmentService {
                 },
                 fullPrFiles,
             };
+        }
+    }
+
+    /**
+     * Why a preview may not call a model, or undefined when it may. Same
+     * gate as a review, on the risk task's model, without a PR author's
+     * seat (a preview has none) and without spending a trial review credit.
+     * A license read that failed throws, and the preview reports a failure.
+     */
+    private async previewBlockedReason(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string | undefined> {
+        const gate = await this.permissions.validateExecutionPermissions(
+            organizationAndTeamData,
+            undefined,
+            this.stageName,
+            { task: LLM_TASK.riskAssessment, requireUserSeat: false },
+        );
+        if (gate.allowed) return undefined;
+        switch (gate.errorType) {
+            case ValidationErrorType.LICENSE_UNAVAILABLE:
+                throw new Error('The license service did not answer.');
+            case ValidationErrorType.PLAN_LIMIT_EXCEEDED:
+                return RISK_PREVIEW_TRIAL_LIMIT_REASON;
+            case ValidationErrorType.CREDITS_EXHAUSTED:
+                return RISK_PREVIEW_CREDITS_REASON;
+            case ValidationErrorType.BYOK_REQUIRED:
+                return RISK_PREVIEW_BYOK_REASON;
+            default:
+                return RISK_NO_ACCESS_REASON;
         }
     }
 }

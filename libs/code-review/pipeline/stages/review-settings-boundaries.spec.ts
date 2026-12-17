@@ -107,6 +107,7 @@ function setup(
     const permissions = {
         shouldLimitResources: async () => false,
         gateKodusCreditsForSlot: async () => null,
+        validateExecutionPermissions: async () => ({ allowed: true }),
     };
     const config = new CodeBaseConfigService(
         {} as any,
