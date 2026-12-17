@@ -54,6 +54,7 @@ export class GithubController {
             'issue_comment',
             'pull_request_review_comment',
             'pull_request_review',
+            'pull_request_review_thread',
             'push',
         ];
         // Only a configured source can admit another branch. Check it after
@@ -70,6 +71,9 @@ export class GithubController {
             !isNewRepositoryEvent(event, payload) &&
             (!supportedEvents.includes(event) ||
                 (event === 'pull_request_review' && !isCurrentApproval(payload)) ||
+                // A resolved thread can be what an approval waits for.
+                (event === 'pull_request_review_thread' &&
+                    payload?.action !== 'resolved') ||
                 (candidate && !branch))
         ) {
             return res
@@ -85,6 +89,9 @@ export class GithubController {
                 'closed',
                 'reopened',
                 'ready_for_review',
+                // Label conditions of auto-approval.
+                'labeled',
+                'unlabeled',
             ];
             // A review request is worth a job only when it names an
             // account: the worker then checks whether that account is Kody.

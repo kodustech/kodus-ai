@@ -5,6 +5,7 @@ import { PullRequestReviewState } from '@libs/platform/domain/platformIntegratio
 import { EnqueueCodeReviewJobUseCase } from '@libs/core/workflow/application/use-cases/enqueue-code-review-job.use-case';
 import { OUTBOX_MESSAGE_REPOSITORY_TOKEN } from '@libs/core/workflow/domain/contracts/outbox-message.repository.contract';
 import { RUNTIME_PULL_REQUEST_GATE_TOKEN } from '@libs/runtime-publish/domain/pull-request-observation-gate';
+import { APPROVAL_RECHECK_TOKEN } from '@libs/code-review/domain/approval/approval-recheck.contract';
 import { GenerateIssuesFromPrClosedUseCase } from '@libs/issues/application/use-cases/generate-issues-from-pr-closed.use-case';
 import { WebhookContextService } from '@libs/platform/application/services/webhook-context.service';
 import { ChatWithKodyFromGitUseCase } from '@libs/platform/application/use-cases/codeManagement/chatWithKodyFromGit.use-case';
@@ -39,6 +40,7 @@ describe('GitHubPullRequestHandler', () => {
     let chatWithKodyFromGitUseCase: { execute: jest.Mock };
     let carryReviewCheckToMergeQueueUseCase: { execute: jest.Mock };
     let syncAllRepositoriesUseCase: { syncInstallation: jest.Mock };
+    let approvalRecheck: { recheck: jest.Mock };
 
     const organizationAndTeamData = {
         organizationId: 'org-1',
@@ -114,6 +116,9 @@ describe('GitHubPullRequestHandler', () => {
         syncAllRepositoriesUseCase = {
             syncInstallation: jest.fn().mockResolvedValue(undefined),
         };
+        approvalRecheck = {
+            recheck: jest.fn().mockResolvedValue({ outcome: 'approved' }),
+        };
 
         const module: TestingModule = await Test.createTestingModule({
             providers: [
@@ -169,6 +174,10 @@ describe('GitHubPullRequestHandler', () => {
                 {
                     provide: SyncAllRepositoriesUseCase,
                     useValue: syncAllRepositoriesUseCase,
+                },
+                {
+                    provide: APPROVAL_RECHECK_TOKEN,
+                    useValue: approvalRecheck,
                 },
             ],
         }).compile();
@@ -873,6 +882,196 @@ describe('GitHubPullRequestHandler', () => {
                     reviewRequested({ requested_reviewer: kody }) as any,
                 ),
             ).rejects.toBe(failed);
+        });
+    });
+
+    describe('approval re-check', () => {
+        const kody = {
+            login: 'kody-ai[bot]',
+            node_id: 'BOT_kody',
+            type: 'Bot',
+        };
+        const person = { login: 'alice', node_id: 'U_alice', type: 'User' };
+        const repository = {
+            id: 12345,
+            name: 'test-repo',
+            full_name: 'org/test-repo',
+        };
+        const pullRequest = { number: 42, state: 'open' };
+
+        const threadEvent = (
+            action: string,
+            extra: Record<string, unknown> = {},
+        ) => ({
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request_review_thread',
+            correlationId: 'corr-1',
+            payload: {
+                action,
+                pull_request: pullRequest,
+                repository,
+                sender: person,
+                thread: {
+                    node_id: 'PRRT_1',
+                    comments: [{ id: 987, node_id: 'PRRC_1' }, { id: 988 }],
+                },
+                ...extra,
+            },
+        });
+
+        const labelEvent = (
+            action: string,
+            extra: Record<string, unknown> = {},
+        ) => ({
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request',
+            correlationId: 'corr-1',
+            payload: {
+                action,
+                number: 42,
+                pull_request: pullRequest,
+                repository,
+                sender: person,
+                label: { name: 'safe-to-approve' },
+                ...extra,
+            },
+        });
+
+        it('re-checks the PR when one of its threads is resolved', async () => {
+            const params = threadEvent('resolved');
+
+            expect(handler.canHandle(params as any)).toBe(true);
+            await handler.execute(params as any);
+
+            expect(approvalRecheck.recheck).toHaveBeenCalledWith({
+                platformType: PlatformType.GITHUB,
+                organizationAndTeamData,
+                teamAutomationId: 'ta-1',
+                repository: { id: '12345', name: 'test-repo' },
+                prNumber: 42,
+                // The thread's first comment is the one Kody posted, when
+                // the thread is Kody's.
+                trigger: { kind: 'thread_resolved', commentId: '987' },
+                correlationId: 'corr-1',
+            });
+        });
+
+        it('ignores a thread being unresolved', () => {
+            expect(handler.canHandle(threadEvent('unresolved') as any)).toBe(
+                false,
+            );
+        });
+
+        it.each(['labeled', 'unlabeled'])(
+            're-checks the PR when a person %s it, without starting a review',
+            async (action) => {
+                const params = labelEvent(action);
+
+                expect(handler.canHandle(params as any)).toBe(true);
+                await handler.execute(params as any);
+
+                expect(codeManagementService.isOwnAccount).toHaveBeenCalledWith(
+                    { organizationAndTeamData, account: person },
+                    PlatformType.GITHUB,
+                );
+                expect(approvalRecheck.recheck).toHaveBeenCalledWith({
+                    platformType: PlatformType.GITHUB,
+                    organizationAndTeamData,
+                    teamAutomationId: 'ta-1',
+                    repository: { id: '12345', name: 'test-repo' },
+                    prNumber: 42,
+                    trigger: { kind: 'labels_changed' },
+                    correlationId: 'corr-1',
+                });
+                expect(savePullRequestUseCase.execute).not.toHaveBeenCalled();
+                expect(
+                    enqueueCodeReviewJobUseCase.execute,
+                ).not.toHaveBeenCalled();
+            },
+        );
+
+        // Kody manages the human-review label itself; its own changes never
+        // move the approval.
+        it('does not re-check a label change Kody made', async () => {
+            codeManagementService.isOwnAccount.mockResolvedValue(true);
+
+            await handler.execute(
+                labelEvent('labeled', { sender: kody }) as any,
+            );
+
+            expect(approvalRecheck.recheck).not.toHaveBeenCalled();
+        });
+
+        it('re-checks when it cannot tell who changed the label', async () => {
+            codeManagementService.isOwnAccount.mockRejectedValue(
+                new Error('bad credentials'),
+            );
+
+            await handler.execute(labelEvent('labeled') as any);
+
+            expect(approvalRecheck.recheck).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+            [
+                'a thread',
+                threadEvent('resolved', {
+                    pull_request: { number: 42, state: 'closed' },
+                }),
+            ],
+            [
+                'a label',
+                labelEvent('labeled', {
+                    pull_request: { number: 42, state: 'closed' },
+                }),
+            ],
+        ])(
+            'does not re-check a closed PR when %s changes',
+            async (_, params) => {
+                await handler.execute(params as any);
+
+                expect(approvalRecheck.recheck).not.toHaveBeenCalled();
+            },
+        );
+
+        it('does not re-check a repository Kody does not review', async () => {
+            webhookContextService.getContext.mockResolvedValue(null);
+
+            await handler.execute(threadEvent('resolved') as any);
+            await handler.execute(labelEvent('labeled') as any);
+
+            expect(approvalRecheck.recheck).not.toHaveBeenCalled();
+            expect(codeManagementService.isOwnAccount).not.toHaveBeenCalled();
+        });
+
+        it('leaves these events to the cron where the re-check is not provided', async () => {
+            const module = await Test.createTestingModule({
+                providers: [
+                    GitHubPullRequestHandler,
+                    ...[
+                        SavePullRequestUseCase,
+                        WebhookContextService,
+                        ChatWithKodyFromGitUseCase,
+                        CodeManagementService,
+                        GenerateIssuesFromPrClosedUseCase,
+                        EventEmitter2,
+                        EnqueueCodeReviewJobUseCase,
+                        EnqueueImplementationCheckUseCase,
+                        CarryReviewCheckToMergeQueueUseCase,
+                        SyncAllRepositoriesUseCase,
+                        HumanReviewReconciliationService,
+                    ].map((provide) => ({ provide, useValue: {} })),
+                    { provide: OUTBOX_MESSAGE_REPOSITORY_TOKEN, useValue: {} },
+                ],
+            }).compile();
+            const withoutRecheck = module.get(GitHubPullRequestHandler);
+
+            expect(
+                withoutRecheck.canHandle(threadEvent('resolved') as any),
+            ).toBe(false);
+            expect(withoutRecheck.canHandle(labelEvent('labeled') as any)).toBe(
+                false,
+            );
         });
     });
 });

@@ -60,6 +60,14 @@ import { isCurrentApproval, requestedReviewerOf } from './review-request';
 import type { HostAccount } from '@libs/platform/domain/platformIntegrations/interfaces/code-management.interface';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
+import {
+    APPROVAL_RECHECK_TOKEN,
+    type ApprovalRecheckTrigger,
+    type IApprovalRecheck,
+} from '@libs/code-review/domain/approval/approval-recheck.contract';
+
+const LABEL_ACTIONS = ['labeled', 'unlabeled'];
+
 /**
  * Handler for GitHub webhook events.
  * Processes both pull request and comment events.
@@ -88,6 +96,11 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         @Optional()
         @Inject(RUNTIME_PULL_REQUEST_GATE_TOKEN)
         private readonly runtimeGate?: RuntimePullRequestGate,
+        // Provided where the webhook jobs run (the code-review worker);
+        // elsewhere the approval cron picks these changes up.
+        @Optional()
+        @Inject(APPROVAL_RECHECK_TOKEN)
+        private readonly approvalRecheck?: IApprovalRecheck,
     ) {}
 
     public canHandle(params: IWebhookEventParams): boolean {
@@ -114,6 +127,17 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         // Verify if the event is one of the supported events
         if (params.event === 'pull_request_review') {
             return isCurrentApproval(params.payload);
+        }
+        if (params.event === 'pull_request_review_thread') {
+            return (
+                !!this.approvalRecheck && params.payload?.action === 'resolved'
+            );
+        }
+        if (
+            params.event === 'pull_request' &&
+            LABEL_ACTIONS.includes(params.payload?.action)
+        ) {
+            return !!this.approvalRecheck;
         }
         const supportedEvents = [
             'pull_request',
@@ -205,7 +229,19 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 });
                 return;
             }
+            case 'pull_request_review_thread':
+                await this.recheckApproval(params, {
+                    kind: 'thread_resolved',
+                    commentId: firstThreadCommentId(params.payload),
+                });
+                break;
             case 'pull_request': {
+                if (LABEL_ACTIONS.includes(params.payload?.action)) {
+                    await this.recheckApproval(params, {
+                        kind: 'labels_changed',
+                    });
+                    break;
+                }
                 const requestedReviewer = requestedReviewerOf(
                     event,
                     params.payload,
@@ -336,6 +372,73 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                 'Code review job enqueued from a review re-request for asynchronous processing',
             context: GitHubPullRequestHandler.name,
             metadata: { ...metadata, jobId },
+        });
+    }
+
+    /**
+     * A resolved thread or a label change can be what an approval was
+     * waiting for: the PR is decided again now instead of at the next cron
+     * pass. Kody's own label changes (the human-review label) are skipped.
+     */
+    private async recheckApproval(
+        params: IWebhookEventParams,
+        trigger: ApprovalRecheckTrigger,
+    ): Promise<void> {
+        const { payload } = params;
+        const pullRequest = payload?.pull_request;
+        if (!this.approvalRecheck || !pullRequest?.number) return;
+        if (pullRequest.state && pullRequest.state !== 'open') return;
+        const repository = {
+            id: String(payload?.repository?.id),
+            name: payload?.repository?.name,
+        };
+        const metadata = {
+            prNumber: pullRequest.number,
+            repositoryId: repository.id,
+            trigger: trigger.kind,
+            action: payload?.action,
+        };
+        const context = await this.webhookContextService.getContext(
+            PlatformType.GITHUB,
+            repository.id,
+            githubWebhookSource(payload),
+        );
+        if (!context?.organizationAndTeamData) return;
+        const { organizationAndTeamData } = context;
+
+        if (trigger.kind === 'labels_changed' && payload?.sender) {
+            try {
+                const byKody = await this.codeManagement.isOwnAccount(
+                    { organizationAndTeamData, account: payload.sender },
+                    PlatformType.GITHUB,
+                );
+                if (byKody) {
+                    this.logger.debug({
+                        message: `Label change on PR#${pullRequest.number} made by Kody, approval not re-checked`,
+                        context: GitHubPullRequestHandler.name,
+                        metadata,
+                    });
+                    return;
+                }
+            } catch (error) {
+                // A wasted re-check is cheap; a missed one waits for the cron.
+                this.logger.warn({
+                    message: `Could not tell who changed the labels on PR#${pullRequest.number}, re-checking its approval anyway`,
+                    context: GitHubPullRequestHandler.name,
+                    error,
+                    metadata,
+                });
+            }
+        }
+
+        await this.approvalRecheck.recheck({
+            platformType: PlatformType.GITHUB,
+            organizationAndTeamData,
+            teamAutomationId: context.teamAutomationId,
+            repository,
+            prNumber: pullRequest.number,
+            trigger,
+            correlationId: params.correlationId,
         });
     }
 
@@ -1025,4 +1128,12 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             correlationId: input.correlationId,
         });
     }
+}
+
+/** The REST id of a review thread's first comment: Kody's, on Kody's threads. */
+function firstThreadCommentId(payload: {
+    thread?: { comments?: Array<{ id?: number | string }> };
+}): string | undefined {
+    const id = payload?.thread?.comments?.[0]?.id;
+    return id == null ? undefined : String(id);
 }
