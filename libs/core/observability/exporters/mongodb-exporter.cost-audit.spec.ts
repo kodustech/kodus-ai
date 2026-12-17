@@ -173,6 +173,20 @@ describe('a billing span reaches observability_telemetry exactly once', () => {
     }, 60_000);
 });
 
+it('flags a replay beyond the automatic billing window for manual reconciliation', async () => {
+    const collection = telemetryCollection();
+    const e = exporter(collection);
+    const span = billingSpan('delayed');
+    e.exportTelemetry({...span, attributes: {...span.attributes, 'gen_ai.response.model': 'kodus:example'}});
+    await untilWalHas(1);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(span.startTime + 26 * 3600000);
+    try {
+        await e.flushTelemetry();
+        expect(e.logger.warn).toHaveBeenCalledWith(expect.objectContaining({metadata: { delayed: 1 }}));
+        expect(collection.docs).toHaveLength(1);
+    } finally { now.mockRestore(); }
+});
+
 it('refreshes the Kodus publication time after a buffered insert fails', async () => {
     const collection = telemetryCollection();
     const e = exporter(collection);

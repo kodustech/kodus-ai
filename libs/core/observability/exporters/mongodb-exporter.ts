@@ -211,11 +211,26 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     // retention unchanged while recording the latest insert attempt.
     private stampKodusPublication(batch: MongoDBTelemetryItem[]): void {
         const kodusPublishedAt = new Date(Date.now());
+        let delayed = 0;
         for (const item of batch) {
             if (isKodusUsage(item.attributes)) {
                 Object.assign(item, { kodusPublishedAt });
+                if (
+                    kodusPublishedAt.getTime() - item.timestamp.getTime() >
+                    86_400_000
+                )
+                    delayed++;
             }
         }
+        // The billing window intentionally excludes old history. Alert on
+        // replay instead of silently extending the customer debit window.
+        if (delayed)
+            this.logger.warn({
+                message:
+                    'Kodus spans delayed over 24h: reconcile against the journal before any manual charge',
+                context: this.constructor.name,
+                metadata: { delayed },
+            });
     }
 
     /**
