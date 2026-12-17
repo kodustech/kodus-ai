@@ -295,6 +295,14 @@ describe('a reply from someone who cannot dismiss the finding', () => {
         expect(prompt).toMatch(/never say the finding is dismissed/i);
     });
 
+    it('tells the agent not to try a memory or rule change even when asked', () => {
+        const prompt = unlisted({ standing: 'not-allowed' });
+
+        expect(prompt).toMatch(
+            /do not offer or attempt a memory or a Kody Rule change[^\n]*even when they ask/i,
+        );
+    });
+
     it('does not offer what relaxes the review, and keeps the other offers', () => {
         const prompt = unlisted({ standing: 'not-allowed' });
         const offers = prompt.slice(prompt.indexOf('PROACTIVE ACTIONS:'));

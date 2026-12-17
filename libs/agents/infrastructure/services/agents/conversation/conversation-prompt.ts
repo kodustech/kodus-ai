@@ -349,7 +349,7 @@ export function buildFindingDismissalBlock(
         '- You may agree with them on the facts, explain your reasoning, or say the finding was mistaken.',
         '- Never say the finding is dismissed, withdrawn, dropped, settled or no longer needed, and never tell them to resolve or ignore the thread: their reply does not close it.',
         `- Say once, briefly, what does close it: a code change that addresses it, or someone on the list${teams.length ? ` (members of ${teams.join(', ')})` : ''} resolving the thread.`,
-        '- Do not offer to save a memory or change a Kody Rule from this thread: both are refused for them.',
+        '- Do not offer or attempt a memory or a Kody Rule change from this thread, even when they ask for one: both are refused for them. Say so instead.',
     ].join('\n');
 }
 
