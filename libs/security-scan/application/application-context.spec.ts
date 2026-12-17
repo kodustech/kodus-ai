@@ -118,7 +118,12 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
             'node_modules/lib': { version: '1.0.0' },
         },
     });
-    const blobs = [lock, 'FROM node:24', 'name: ci'];
+    const blobs = [
+        lock,
+        'FROM node:24',
+        'name: ci',
+        JSON.stringify({ mcpServers: { a: { command: 'npx', args: ['a'] } } }),
+    ];
     const entry = (path: string, i: number) =>
         '100644 blob ' +
         String(i).repeat(40) +
@@ -132,7 +137,8 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
             entry('.github/workflows/' + i + '.yaml', 2),
         ).join('') +
         entry('docker/Dockerfile', 1) +
-        entry('package-lock.json', 0);
+        entry('package-lock.json', 0) +
+        entry('.mcp.json', 3);
     const run = jest.fn(async (cmd: string) => ({
         exitCode: 0,
         stdout: cmd.includes('rev-parse')
@@ -162,7 +168,10 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
     expect(output.packages[0]?.name).toBe('lib');
     expect(output.resources[0]?.name).toBe('node:24');
     expect(output.partial).toBe(true);
-    expect(run).toHaveBeenCalledTimes(7);
+    // Agent files have their own budget: the CI directory does not push the
+    // MCP config out of the read.
+    expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
+    expect(run).toHaveBeenCalledTimes(6);
 });
 it.each(['yarn.lock', 'chart/templates/helper.tpl'])(
     'marks uncovered input %s partial',

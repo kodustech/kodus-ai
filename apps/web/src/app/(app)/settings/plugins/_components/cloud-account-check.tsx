@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
+import { agentPrompt } from "@services/security-scans/agent-prompt";
 import {
     cloudRequest,
     type AccountCheck,
@@ -546,6 +547,22 @@ export function IssueRow({
                             </a>
                         )}
                     </div>
+                    {issue.kind !== "cost" && issue.kind !== "account" && (
+                        <Button
+                            size="xs"
+                            variant="cancel"
+                            leftIcon={<Copy />}
+                            onClick={() => {
+                                ClipboardHelpers.copyTextToClipboard(
+                                    agentPrompt(issue),
+                                );
+                                setCopied("prompt");
+                            }}>
+                            {copied === "prompt"
+                                ? "Copied"
+                                : "Copy prompt for your agent"}
+                        </Button>
+                    )}
                     <div className="space-y-1">
                         <p className="font-medium">
                             Affected{" "}
@@ -562,6 +579,11 @@ export function IssueRow({
                                         <code className="block truncate">
                                             {r.id}
                                         </code>
+                                        {r.note && (
+                                            <span className="text-text-secondary block truncate">
+                                                {r.note}
+                                            </span>
+                                        )}
                                         {r.code && (
                                             <span className="text-text-secondary block truncate">
                                                 {r.code.repository} ·{" "}

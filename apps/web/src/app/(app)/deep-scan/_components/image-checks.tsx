@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { agentIssues } from "@services/security-scans/agent-issues";
+import type { Issue } from "@services/security-scans/cloud-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
 import {
@@ -11,19 +13,21 @@ import {
 
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
-/**
- * What to act on in the repository's infrastructure: base images that are not
- * pinned to a digest, moving ones first, each with the lines that use it and
- * how to pin it. Read from the inventory only; no registry is called.
- */
-export function ImageChecks({ sources }: { sources: Sources }) {
-    const issues = imageIssues(sources);
+/** A list of issues with what to fix first, as the cloud check shows them. */
+function ChecksSection({
+    title,
+    why,
+    count,
+    clean,
+    issues,
+}: {
+    title: string;
+    why: string;
+    count: string;
+    clean: string;
+    issues: Issue[];
+}) {
     const [open, setOpen] = useState<string[]>([]);
-    const images = sources.reduce(
-        (n, s) => n + s.resources.filter((r) => r.kind === "image").length,
-        0,
-    );
-    if (!images) return null;
     const show = (key: string) => {
         setOpen((o) => (o.includes(key) ? o : [...o, key]));
         requestAnimationFrame(() =>
@@ -33,24 +37,20 @@ export function ImageChecks({ sources }: { sources: Sources }) {
         );
     };
     return (
-        <section aria-label="Base images" className="space-y-3">
+        <section aria-label={title} className="space-y-3">
             <header>
                 <h4 className="flex items-center justify-between font-medium">
-                    Base images
+                    {title}
                     <span className="text-text-secondary text-xs font-normal">
-                        {issues.length
-                            ? issues.length + " not pinned to a digest"
-                            : "All pinned to a digest"}
+                        {issues.length ? count : clean}
                     </span>
                 </h4>
-                <p className="text-text-secondary text-xs">
-                    An image not pinned to a digest can change under your build
-                    without a commit: the same Dockerfile builds something else,
-                    and a compromised tag reaches production.
-                </p>
+                <p className="text-text-secondary text-xs">{why}</p>
             </header>
             <FixFirst
-                issues={issues.filter((i) => i.severity === "high")}
+                issues={issues.filter(
+                    (i) => i.severity === "critical" || i.severity === "high",
+                )}
                 onShow={show}
             />
             {issues.length > 0 && (
@@ -72,5 +72,48 @@ export function ImageChecks({ sources }: { sources: Sources }) {
                 </ul>
             )}
         </section>
+    );
+}
+
+/**
+ * Base images that are not pinned to a digest, moving ones first, each with
+ * the lines that use it and how to pin it. Read from the inventory only; no
+ * registry is called.
+ */
+export function ImageChecks({ sources }: { sources: Sources }) {
+    const images = sources.reduce(
+        (n, s) => n + s.resources.filter((r) => r.kind === "image").length,
+        0,
+    );
+    if (!images) return null;
+    const issues = imageIssues(sources);
+    return (
+        <ChecksSection
+            title="Base images"
+            why="An image not pinned to a digest can change under your build without a commit: the same Dockerfile builds something else, and a compromised tag reaches production."
+            count={issues.length + " not pinned to a digest"}
+            clean="All pinned to a digest"
+            issues={issues}
+        />
+    );
+}
+
+/**
+ * What the repository lets its AI agents do: CI jobs that hand text anyone
+ * can write to an agent, hooks, MCP servers and hidden instructions. Shown
+ * only when the scan found something: a clean result proves little, since
+ * only the files it knows are read.
+ */
+export function AgentChecks({ sources }: { sources: Sources }) {
+    const issues = agentIssues(sources);
+    if (!issues.length) return null;
+    return (
+        <ChecksSection
+            title="AI agents"
+            why="Files that tell an AI agent what to run and what to trust. Anyone who can write them, or a comment the agent reads, can steer it. Kodus reads these files and never runs them."
+            count={issues.length + (issues.length === 1 ? " issue" : " issues")}
+            clean=""
+            issues={issues}
+        />
     );
 }

@@ -61,6 +61,8 @@ export type Issue = {
         id: string;
         command?: string;
         title: string;
+        /** What was found there, in our words (agent checks). */
+        note?: string;
         code?: AccountFinding["code"];
     }[];
 };

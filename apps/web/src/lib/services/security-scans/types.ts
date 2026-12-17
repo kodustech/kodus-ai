@@ -145,6 +145,15 @@ export type SecurityScan = {
                 line?: number;
                 versioning?: string;
             }[];
+            /** What the repository lets its AI agents do. */
+            agentRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
         }[];
     };
     contractReport?: {

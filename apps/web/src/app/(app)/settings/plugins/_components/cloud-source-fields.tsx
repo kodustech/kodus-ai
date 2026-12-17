@@ -128,12 +128,12 @@ export function IacFields({
                         [
                             "none",
                             "Console or another tool",
-                            "Findings come without a code location; fixes come as CLI steps.",
+                            "Findings point to the resource in AWS; fixes come as console or CLI steps.",
                         ],
                         [
                             "terraform",
                             "Terraform",
-                            "Findings point to the file and line, and fixes come as pull requests.",
+                            "Findings point to the Terraform file and line, so you fix them in code and apply through your pipeline.",
                         ],
                     ] as const
                 ).map(([value, label, hint]) => (

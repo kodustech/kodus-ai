@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 
 import { DependencyAdvisories } from "./dependency-advisories";
-import { ImageChecks } from "./image-checks";
+import { AgentChecks, ImageChecks } from "./image-checks";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 const icons = {
@@ -511,7 +511,12 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             ])}
                         />
                     )}
-                    {infrastructure && <ImageChecks sources={report.sources} />}
+                    {infrastructure && (
+                        <>
+                            <AgentChecks sources={report.sources} />
+                            <ImageChecks sources={report.sources} />
+                        </>
+                    )}
                     {view !== "cloud" &&
                         report.sources.map((s) => (
                             <section

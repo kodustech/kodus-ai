@@ -9,6 +9,7 @@ import {
     type Source,
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/rabbit-contract';
+import { isAgentFile } from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import {
@@ -82,6 +83,7 @@ export async function readContext(
             path: string;
             rank: number;
         }[] = [];
+        const agentCandidates: typeof candidates = [];
         for (const line of entries) {
             const match =
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
@@ -91,6 +93,21 @@ export async function readContext(
                 continue;
             }
             const [, hash, size, path] = match;
+            // Agent files have their own budget: a repository's dozens of CI
+            // workflows must not push its MCP config out of the read.
+            if (
+                (!analyses || analyses.includes('infrastructure')) &&
+                isAgentFile(path)
+            ) {
+                agentCandidates.push({
+                    hash,
+                    size: Number(size),
+                    path,
+                    // Few config files, maybe many workflows: configs first.
+                    rank: path.startsWith('.github/workflows/') ? 1 : 0,
+                });
+                continue;
+            }
             if (
                 (!analyses || analyses.includes('supply')) &&
                 /(^|\/)(yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock|go\.sum|packages\.lock\.json)$/.test(
@@ -137,6 +154,23 @@ export async function readContext(
                 continue;
             }
             remaining -= size;
+            selected.push(candidate);
+        }
+        let agentBytes = 1024 * 1024,
+            agentFiles = 40;
+        agentCandidates.sort((a, b) => a.rank - b.rank);
+        for (const candidate of agentCandidates) {
+            if (
+                agentFiles <= 0 ||
+                candidate.path.length > 200 ||
+                candidate.size > 256 * 1024 ||
+                candidate.size > agentBytes
+            ) {
+                partial = true;
+                continue;
+            }
+            agentBytes -= candidate.size;
+            agentFiles--;
             selected.push(candidate);
         }
         for (const group of blobGroups(selected)) {

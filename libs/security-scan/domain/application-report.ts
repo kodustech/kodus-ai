@@ -1,6 +1,7 @@
 import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
 import type { ContractRepository } from './rabbit-contract';
+import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 
 type Component = {
     name: string;
@@ -23,6 +24,8 @@ export type Source = {
     resources: Declaration[];
     partial: boolean;
     terraformIncomplete?: boolean;
+    /** What the repository lets its AI agents do; see agent-surface.ts. */
+    agentRisks?: AgentRisk[];
 };
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
@@ -97,6 +100,16 @@ export function inventory(
     let remaining = 10000;
     let yamlEntries = 10000;
     for (const [path, body] of files) {
+        if (isAgentFile(path)) {
+            const risks = agentRisks(path, body);
+            if (risks.length) {
+                source.agentRisks ??= [];
+                source.agentRisks.push(
+                    ...risks.slice(0, 100 - source.agentRisks.length),
+                );
+            }
+            if (!/\.ya?ml$/.test(path)) continue;
+        }
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
             source.partial = true;
             continue;
