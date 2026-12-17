@@ -35,7 +35,7 @@ const PROBE_RECHECK_MS = 20_000;
 type Probe = { expires: number };
 const probes = new Map<Route, Probe>();
 // Once a short probe timed out with no alternate, give one replacement
-// the ordinary generation deadline. Otherwise a healthy 200s model can
+// twice the idle budget. Otherwise a healthy 200s model can
 // never close its circuit. The first request is never replayed.
 const extendedRecovery = new WeakSet<Route>();
 const circuits = new Map<
@@ -46,6 +46,24 @@ const catalogs = new Map<
     Vendor,
     { until: number; prices: Promise<Map<string, number[]>> }
 >();
+
+// Silence is a routing hint for new spans only. Never cancel or replay
+// slow generations, and don't penalize a route still serving other calls.
+const inflight = new WeakMap<Route, { count: number; lastActivity: number }>();
+function preferAlternate(route: Route) {
+    const active = inflight.get(route);
+    if (active && Date.now() - active.lastActivity >= MIN_TIMEOUT_SILENCE_MS)
+        return true;
+    // After a failed recovery probe, reduce exposure to a prolonged outage.
+    // Pinned calls and callers without a usable alternate retain normal recovery.
+    const circuit = circuits.get(route);
+    return (
+        !!circuit &&
+        circuit.failures > 5 &&
+        !circuit.rateLimited &&
+        circuit.retryAt > Date.now() - 240_000
+    );
+}
 
 function rates({ pricing: p }: Route) {
     return [
@@ -263,8 +281,9 @@ export function gatewayFetch(
         if (
             !pinned &&
             candidates.length === 2 &&
-            degraded(candidates[0]) &&
-            !degraded(candidates[1])
+            (degraded(candidates[0]) || preferAlternate(candidates[0])) &&
+            !degraded(candidates[1]) &&
+            !preferAlternate(candidates[1])
         )
             candidates.reverse();
         const attempt = kodusAttempt.getStore();
@@ -314,8 +333,25 @@ export function gatewayFetch(
             signal?.throwIfAborted();
             const streamed = deferred<Response>();
             const queuedAt = Date.now();
+            const next = candidates[1];
+            const canSwitch =
+                !pinned &&
+                route === candidates[0] &&
+                next &&
+                withinCap(offering.routes[0], next) &&
+                keyFor(next.upstream) &&
+                !probes.has(next) &&
+                (circuits.get(next)?.retryAt ?? 0) <= queuedAt;
+            // Without an explicit deadline, avoid parking new work behind
+            // saturated permits when another supplier can take the call.
+            const maxQueueWait =
+                queueBudget || (canSwitch ? PROBE_RECHECK_MS : undefined);
+            let activity: { count: number; lastActivity: number } | undefined;
+            const heartbeat = () => {
+                if (activity) activity.lastActivity = Date.now();
+            };
             const limited = runWithKodusPlatformLimiter(
-                { upstream, abortSignal: signal, queueTimeoutMs: queueBudget },
+                { upstream, abortSignal: signal, queueTimeoutMs: maxQueueWait },
                 async () => {
                     if (queueBudget && queueBudget > 0)
                         queueBudget = Math.max(
@@ -414,6 +450,12 @@ export function gatewayFetch(
                             : LLM_CALL_TIMEOUT_MS,
                     );
                     const started = Date.now();
+                    activity = inflight.get(route) ?? {
+                        count: 0,
+                        lastActivity: started,
+                    };
+                    activity.count++;
+                    inflight.set(route, activity);
                     let reply: Response;
                     try {
                         const pending = fetch(
@@ -443,6 +485,7 @@ export function gatewayFetch(
                     // A connection refusal can fall through to a cooling
                     // alternate without ever reaching a provider.
                     if (attempt) attempt.dispatched = true;
+                    heartbeat();
                     let lastActivity = Date.now();
                     // Ordinary JSON keeps the original wall-clock deadline through EOF.
                     if (probe || body.stream)
@@ -486,6 +529,7 @@ export function gatewayFetch(
                                 new TransformStream<Uint8Array, Uint8Array>({
                                     transform(chunk, controller) {
                                         if (chunk.byteLength) {
+                                            heartbeat();
                                             lastActivity = Date.now();
                                             if (probe)
                                                 progress(
@@ -556,6 +600,7 @@ export function gatewayFetch(
                             cancel(): void;
                         } = {
                             transform(chunk, controller) {
+                                heartbeat();
                                 progress();
                                 controller.enqueue(chunk);
                             },
@@ -609,10 +654,12 @@ export function gatewayFetch(
                     if (!(error instanceof BYOKQueueTimeout)) throw error;
                     // A saturated route never dispatched. Let an idle alternate
                     // start immediately without spending a second queue budget.
-                    queueBudget = 1;
+                    if (queueBudget) queueBudget = 1;
                     return null;
                 })
                 .finally(() => {
+                    if (activity && --activity.count === 0)
+                        inflight.delete(route);
                     if (deadline) clearTimeout(deadline);
                     if (probe && current()) probes.delete(route);
                 });

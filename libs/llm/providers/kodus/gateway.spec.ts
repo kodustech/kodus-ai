@@ -1329,6 +1329,40 @@ it('does not mark dispatch on a refused connection followed by a cooling alterna
     expect(attempt.dispatched).toBe(false);
 });
 
+it.each([1, 32])(
+    'moves new spans off a silent primary without replaying the original (cap %i)',
+    async (cap) => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = String(cap);
+        const calls = mockProvider(200);
+        const fetcher = global.fetch;
+        const release = Promise.withResolvers<void>();
+        let silk = 0;
+        global.fetch = async (url, init) => {
+            if (
+                String(url).includes('silkcompute') &&
+                !String(url).endsWith('/models')
+            ) {
+                silk++;
+                await release.promise;
+            }
+            return fetcher(url, init);
+        };
+        const request = isolatedRequest();
+        const first = request('', payload);
+        await jest.advanceTimersByTimeAsync(cap === 1 ? 1000 : 60000);
+        const second = request('', payload);
+        await jest.advanceTimersByTimeAsync(20000);
+        expect(calls().map(([url]) => url)).toEqual([
+            'https://api.refuseless.com/v1/chat/completions',
+        ]);
+        expect((await second).status).toBe(200);
+        release.resolve();
+        expect((await first).status).toBe(200);
+        expect((await request('', payload)).status).toBe(200);
+        expect(silk).toBe(2);
+    },
+);
+
 it('opens a silent primary without replaying stalled calls or relying on caller deadlines', async () => {
     mockProvider(200);
     const transport = global.fetch;
