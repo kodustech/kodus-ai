@@ -155,6 +155,16 @@ if [[ -z "$IMAGE_STORE" && $NO_IMAGE_STORE -eq 0 && $DRY -eq 0 ]]; then
     step "db_postgres is not running: the applied pool's image store cannot be read; pass --image-store to keep one"
   fi
 fi
+# The store by name: a seeding setup's builder reaches it through the cell's egress proxy, which refuses an IP address,
+# so an IP endpoint never gets the build cache (each export spent minutes and failed unseen). Checked after the keep
+# above, so a kept IP endpoint is caught too.
+if [[ -n "$IMAGE_STORE" ]]; then
+  STORE_NAME="${IMAGE_STORE#https://}"; STORE_NAME="${STORE_NAME%%/*}"
+  STORE_ADDR="${STORE_NAME%%:*}"
+  if [[ "$STORE_ADDR" =~ ^[0-9]+(\.[0-9]+){3}$ || "$STORE_NAME" == \[* ]]; then
+    die "--image-store must name its host, not an IP (for example https://store.${STORE_ADDR//./-}.sslip.io behind the same registry): the builder reaches the store through the cell egress proxy, which refuses IP addresses"
+  fi
+fi
 IMAGE_STORE_BLOCK=""
 if [[ -n "$IMAGE_STORE" ]]; then
   IMAGE_STORE_BLOCK="imageStore:
@@ -183,6 +193,12 @@ if [[ -n "$IMAGE_STORE" ]]; then
   [[ -n "$STORE_HOST" ]] || die "--image-store has no host"
   IMAGE_STORE_ALLOW="      # The image store (--image-store): the cell pulls and pushes the build cache there.
       - $STORE_HOST"
+  # Its address too, as for the hub above (agent37's fence matches it), unless the hub's entries already hold it.
+  STORE_IP="$(getent ahostsv4 "$STORE_HOST" 2>/dev/null | awk 'NR==1{print $1}')"
+  if [[ "$STORE_IP" =~ ^[0-9]+(\.[0-9]+){3}$ && "$STORE_IP" != "$HUB_HOST" && "      - $STORE_IP" != "$HUB_IP_ALLOW" ]]; then
+    IMAGE_STORE_ALLOW="$IMAGE_STORE_ALLOW
+      - $STORE_IP"
+  fi
 fi
 
 # 2. Dry run: render to a temp dir and stop ------------------------------------------------------

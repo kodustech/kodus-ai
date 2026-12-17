@@ -598,7 +598,7 @@ Applied with `runtime-fleet apply -f <file|dir> [-f ...] [--dry-run]` (`apps/run
 | `health.maxConsecutiveFailures` | `pool.ts:108` | int 1..100, 3 | failures before a host is marked unhealthy | no |
 | `capacity.min / max / warm / stopped` | `pool.ts:74,110` | ints; max <= 1000; min <= max; warm, stopped default 0 | pooled pool size; required for a pooled non-static pool | yes if pooled controlled |
 | `imageStore.provider` | `libs/runtime/fleet/image-store.ts:22,33` | `oci-registry` or `fake` | shared image store of the pool; absent: claims build cold, no PR image or cache sharing. Not in the spec hash | YES for the build cache path (needs RUNTIME_IMAGE_STORE_SIGNING_KEY on the hub) |
-| `imageStore.endpoint` | `image-store.ts:25` | https URL (http only for loopback) | the registry hosts reach | with oci-registry |
+| `imageStore.endpoint` | `image-store.ts:25` | https URL (http only for loopback) | the registry hosts reach; name its host, not an IP: a seeding setup's builder exports the build cache through the cell egress proxy, which refuses IP addresses, so with an IP every export fails (`build.cache.export.missing`) while PR images still push. `dev-up.sh` refuses an IP | with oci-registry |
 | `imageStore.prefix` | `image-store.ts:27` | repo prefix, `kodus-ci` | first segments of every repository | no |
 | `imageStore.service` | `image-store.ts:29` | string, `kodus-image-store` | registry `auth.token.service`, token audience | no |
 | `imageStore.tokenTtlSeconds` | `image-store.ts:31` | int 60..900, 600 | credential life; expiry is the revocation | no |
