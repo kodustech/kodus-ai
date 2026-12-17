@@ -193,11 +193,20 @@ const TEST_DB = 'kodus_credits_ledger_it';
                     'tu': { total: 1 },
                 },
             });
+            const replay = row(240, 1);
             const old = row(85, 84);
             const long = { ...row(80, 1), createdAt: ago(26) };
             const legacy = row(70);
             const recent = row(10, 9);
-            await telemetry.collection.insertMany([old, long, legacy, recent]);
+            await telemetry.collection.insertMany([
+                replay,
+                row(1600, 1),
+                row(240, 220),
+                old,
+                long,
+                legacy,
+                recent,
+            ]);
             const aggregate = jest.spyOn(telemetry.collection, 'aggregate');
             const spans = await repo.findKodusRoutedSpans({
                 organizationId: 'org-1',
@@ -212,7 +221,21 @@ const TEST_DB = 'kodus_credits_ledger_it';
                         {
                             $match: {
                                 'attributes.organizationId': 'org-1',
-                                'timestamp': { $gt: ago(90), $lte: settledAt },
+                                '$or': [
+                                    {
+                                        timestamp: {
+                                            $gt: ago(90),
+                                            $lte: settledAt,
+                                        },
+                                    },
+                                    {
+                                        kodusPublishedAt: { $gt: ago(15) },
+                                        timestamp: {
+                                            $gt: ago(1455),
+                                            $lte: ago(90),
+                                        },
+                                    },
+                                ],
                                 'attributes.tu.total': { $gt: 0 },
                                 '$expr': {
                                     $regexMatch: {
@@ -270,6 +293,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
             ]);
             aggregate.mockRestore();
             expect(spans.map((s) => s._id)).toEqual([
+                replay._id,
                 long._id,
                 legacy._id,
                 recent._id,

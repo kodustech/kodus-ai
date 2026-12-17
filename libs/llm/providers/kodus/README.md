@@ -27,6 +27,10 @@ Run `pnpm run test --testPathPatterns='providers/kodus/|kodus-credits-metering.s
 
 Add `--matrix` for a buggy and clean synthetic example on every route, including forced secondary dispatch. Restrict reruns with `--models=qwen4-35b-a3b,qwen4-35b-a3b-abliterated`. Each invocation reserves at most USD 0.09 at the reviewed rates. These probes cannot establish review accuracy on real repositories.
 
+After five failures the circuit pauses for a minute. Recovery probes expire after 180 seconds of silence. When no alternate can serve and a JSON probe expires, the next independent JSON call gets the ordinary generation deadline. Unconfirmed calls never replay automatically.
+
+Costs uses the receipt first, then the organization's charge journal. For identifiable historical Fireworks usage without either, the report estimates the tariff from the event date. Missing rates are flagged even if the debit is zero. The sweep also considers recently published delayed exports up to 24 hours before its publication cutoff. Older exports need manual reconciliation.
+
 The credits sweep checks enabled directories without inference. Logs and Sentry report drift, missing redundancy and sustained slow replies, deduplicated for 15 minutes per process. Three consecutive qualifying samples less than five minutes apart below 50 effective tokens/s (128+ output tokens) or above 5 seconds to first streamed content favor a healthy alternate for one minute. These are initial thresholds. Check traffic before tuning. Only streams with usage provide both metrics.
 
 ## Billing checks

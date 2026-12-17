@@ -107,7 +107,37 @@ export class KodusCreditsLedgerRepository implements IKodusCreditsLedgerReposito
                 {
                     $match: {
                         'attributes.organizationId': params.organizationId,
-                        'timestamp': { $gt: params.after, $lte: params.upTo },
+                        // Keep the ordinary event-time scan narrow. A WAL replay
+                        // can publish an older call after that cursor has passed.
+                        ...(params.publishedAfter
+                            ? {
+                                  $or: [
+                                      {
+                                          timestamp: {
+                                              $gt: params.after,
+                                              $lte: params.upTo,
+                                          },
+                                      },
+                                      {
+                                          kodusPublishedAt: {
+                                              $gt: params.publishedAfter,
+                                          },
+                                          timestamp: {
+                                              $gt: new Date(
+                                                  params.publishedAfter.getTime() -
+                                                      24 * 60 * 60 * 1000,
+                                              ),
+                                              $lte: params.after,
+                                          },
+                                      },
+                                  ],
+                              }
+                            : {
+                                  timestamp: {
+                                      $gt: params.after,
+                                      $lte: params.upTo,
+                                  },
+                              }),
                         'attributes.tu.total': { $gt: 0 },
                         '$expr': KODUS_ROUTED_SPAN_EXPR,
                     },

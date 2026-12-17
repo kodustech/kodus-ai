@@ -38,6 +38,8 @@ export interface BaseUsageContract {
     credentialId?: string;
     /** Actual serving quotes for gateway calls, including fallback. */
     kodusCost?: CostBreakdown;
+    /** At least one gateway call had no known unit price. Its debit may still be known. */
+    kodusPricingMissing?: boolean;
     kodusRates?: Array<{
         inputPerMillion: number;
         outputPerMillion: number;

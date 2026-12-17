@@ -1,5 +1,6 @@
 import {
     KodusRouteCooling,
+    KodusRouteNotStarted,
     KodusRouteUnavailable,
 } from './providers/kodus/route-error';
 jest.mock('@libs/llm/model-invocation', () => ({
@@ -217,8 +218,10 @@ it('returns the Runtime reservation for each cooling wait before retrying the sa
     expect(outcomes).toEqual(['not_started', 'not_started', 'completed']);
 });
 
-it('keeps the reservation for an ambiguous gateway failure', async () => {
-    const failure = new KodusRouteUnavailable('Unconfirmed Kodus completion');
+it.each([
+    [new KodusRouteUnavailable('Unconfirmed Kodus completion'), 'failed'],
+    [new KodusRouteNotStarted('No verified price'), 'not_started'],
+] as const)('finishes a gateway failure %s as %s', async (failure, outcome) => {
     scripted().mockRejectedValueOnce(failure);
     const finish = jest.fn();
     await expect(
@@ -234,5 +237,5 @@ it('keeps the reservation for an ambiguous gateway failure', async () => {
             },
         } as any),
     ).rejects.toThrow(failure);
-    expect(finish.mock.calls).toEqual([[{ outcome: 'failed' }]]);
+    expect(finish.mock.calls).toEqual([[{ outcome }]]);
 });

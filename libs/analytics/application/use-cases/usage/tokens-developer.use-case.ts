@@ -197,6 +197,8 @@ export class TokensByDeveloperUseCase {
                 existing.cacheWrite =
                     (existing.cacheWrite ?? 0) + (rest.cacheWrite ?? 0);
                 if (rest.kodusCost && existing.kodusCost) {
+                    if (rest.kodusPricingMissing)
+                        existing.kodusPricingMissing = true;
                     for (const k of [
                         'input',
                         'output',

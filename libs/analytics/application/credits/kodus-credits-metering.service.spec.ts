@@ -63,7 +63,8 @@ function harness(opts: {
     const charges: Charge[] = opts.charges ?? [];
     const telemetryModel = {
         aggregate: jest.fn((pipeline: any[]) => {
-            const { $gt, $lte } = pipeline[0].$match.timestamp;
+            const match = pipeline[0].$match;
+            const { $gt, $lte } = match.timestamp ?? match.$or[0].timestamp;
             return chain((opts.spans ?? []).filter(
                 (row) => row.timestamp > $gt && row.timestamp <= $lte,
             ));
@@ -319,7 +320,7 @@ describe('sweepOrganization — journaling', () => {
         await service.sweepOrganization('org-1', NOW);
 
         const filter = (telemetryModel.aggregate.mock.calls[0] as any[])[0][0].$match;
-        expect(filter.timestamp.$gt.getTime()).toBe(cursor.getTime() - SWEEP_OVERLAP_MS);
+        expect(filter.$or[0].timestamp.$gt.getTime()).toBe(cursor.getTime() - SWEEP_OVERLAP_MS);
         expect(sweepState.cursor!.getTime()).toBe(NOW.getTime() - SWEEP_SETTLE_MS);
     });
 

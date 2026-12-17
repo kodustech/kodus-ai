@@ -2,6 +2,7 @@ import { LLM_CALL_TIMEOUT_MS } from '../../llm-call';
 import {
     kodusAttempt,
     KodusRouteCooling,
+    KodusRouteNotStarted,
     KodusRouteUnavailable,
 } from './route-error';
 import {
@@ -29,6 +30,10 @@ const MIN_TIMEOUT_SILENCE_MS = 60_000;
 const PROBE_RECHECK_MS = 20_000;
 type Probe = { expires: number };
 const probes = new Map<Route, Probe>();
+// Once a short probe timed out with no alternate, give one replacement
+// the ordinary generation deadline. Otherwise a healthy 200s model can
+// never close its circuit. The first request is never replayed.
+const extendedRecovery = new WeakSet<Route>();
 const circuits = new Map<
     Route,
     { failures: number; retryAt: number; rateLimited: boolean }
@@ -347,26 +352,35 @@ export function gatewayFetch(
                                       keyFor(other.upstream),
                               )
                             : [];
+                    const alternateReady = () =>
+                        alternatives.some(
+                            (other) =>
+                                !probes.has(other) &&
+                                (circuits.get(other)?.retryAt ?? 0) <=
+                                    Date.now(),
+                        );
+                    const extended =
+                        !!probe &&
+                        !body.stream &&
+                        extendedRecovery.delete(route) &&
+                        !alternateReady();
                     const progress = (timeoutMs = UPSTREAM_IDLE_MS) => {
                         if (!current() || signal?.aborted) return;
-                        if (probe)
-                            probe.expires = Date.now() + UPSTREAM_IDLE_MS;
+                        if (probe) probe.expires = Date.now() + timeoutMs;
                         if (deadline) clearTimeout(deadline);
                         deadline = setTimeout(() => {
                             if (current() && !signal?.aborted) {
                                 if (probe) {
                                     // Yield to a ready alternate. A sole route can retry immediately.
-                                    const ready = alternatives.some(
-                                        (other) =>
-                                            !probes.has(other) &&
-                                            (circuits.get(other)?.retryAt ??
-                                                0) <= Date.now(),
-                                    );
+                                    const ready = alternateReady();
                                     failed(
                                         route,
                                         'transport',
                                         ready ? undefined : 0,
                                     );
+                                    if (!ready && !body.stream && !extended)
+                                        extendedRecovery.add(route);
+                                    else extendedRecovery.delete(route);
                                     probes.delete(route);
                                 } else fail('transport');
                             }
@@ -381,7 +395,11 @@ export function gatewayFetch(
                     };
                     // Generation can delay headers even when streaming.
                     // Only recovery probes have a shorter initial lease.
-                    progress(probe ? UPSTREAM_IDLE_MS : LLM_CALL_TIMEOUT_MS);
+                    progress(
+                        probe && !extended
+                            ? UPSTREAM_IDLE_MS
+                            : LLM_CALL_TIMEOUT_MS,
+                    );
                     const started = Date.now();
                     let reply: Response;
                     try {
@@ -414,7 +432,7 @@ export function gatewayFetch(
                     if (attempt) attempt.dispatched = true;
                     let lastActivity = Date.now();
                     // Ordinary JSON keeps the original wall-clock deadline through EOF.
-                    if (probe || body.stream) progress();
+                    if ((probe && !extended) || body.stream) progress();
                     if (reply.status === 429) {
                         fail('rate limited');
                         void throttled?.body?.cancel().catch(() => undefined);
@@ -453,7 +471,7 @@ export function gatewayFetch(
                                     transform(chunk, controller) {
                                         if (chunk.byteLength) {
                                             lastActivity = Date.now();
-                                            if (probe) progress();
+                                            if (probe && !extended) progress();
                                         }
                                         controller.enqueue(chunk);
                                     },
@@ -558,7 +576,10 @@ export function gatewayFetch(
                             signal?.removeEventListener('abort', stop);
                         }
                     }
-                    if (reply.ok && current()) circuits.delete(route);
+                    if (reply.ok && current()) {
+                        circuits.delete(route);
+                        extendedRecovery.delete(route);
+                    }
                     return reply;
                 },
                 'kodus-gateway',
@@ -599,7 +620,7 @@ export function gatewayFetch(
             );
         if (Number.isFinite(resumeAt))
             throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));
-        throw new KodusRouteUnavailable(
+        throw new KodusRouteNotStarted(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,
         );
@@ -651,7 +672,7 @@ export async function inspectRoutes(keyFor: (vendor: Vendor) => string) {
                     }),
                 );
                 const available = healthy.filter(Boolean).length;
-                if (available < 2)
+                if (available < Math.min(2, o.routes.length))
                     alertRoute(
                         o.routes[0],
                         available

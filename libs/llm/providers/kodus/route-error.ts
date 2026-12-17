@@ -12,8 +12,11 @@ export class KodusRouteUnavailable extends Error {
     readonly name = 'KodusRouteUnavailable';
 }
 
+// A route rejected the call before any billable completion could start.
+export class KodusRouteNotStarted extends KodusRouteUnavailable {}
+
 /** A cooling route rejected this step before sending any completion. */
-export class KodusRouteCooling extends KodusRouteUnavailable {
+export class KodusRouteCooling extends KodusRouteNotStarted {
     constructor(
         readonly retryAfterMs: number,
         readonly activeProbe?: { readonly expires: number },

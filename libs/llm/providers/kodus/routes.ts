@@ -45,7 +45,7 @@ export const offerings: Offering[] = [
     },
     {
         id: 'glm-5.3-flash',
-        name: 'GLM 5.3 Flash',
+        name: 'GLM 5.3 Flash · Wafer',
         routes: [route('wafer', 'GLM-5.3-Flash', 0.05, 0.2, 0.03)],
     },
     {

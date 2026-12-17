@@ -60,6 +60,44 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
         );
     };
 
+    it('keeps a missing rate visible alongside a known debit for the same model', async () => {
+        const row = {
+            ...tier(),
+            model: 'glm',
+            kodusCost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+            },
+            kodusPricingMissing: true,
+        };
+        const paid = {
+            ...tier(),
+            model: 'glm',
+            kodusCost: { ...row.kodusCost, input: 2, total: 2 },
+        };
+        for (const rows of [
+            [row, paid],
+            [paid, row],
+        ]) {
+            const result = await makeUseCase(rows, {}).execute({
+                organizationId: 'org',
+                start: new Date(0),
+                end: new Date(1),
+                byok: true,
+            });
+            expect(
+                result.byModel.map((r) => [
+                    r.pricingSource,
+                    r.cost.total,
+                    r.kodusPricingMissing,
+                ]),
+            ).toEqual([['missing', 2, true]]);
+        }
+    });
+
     it.each([
         'fireworks/accounts/fireworks/models/glm-5p3-flash',
         'glm-5.3-flash',

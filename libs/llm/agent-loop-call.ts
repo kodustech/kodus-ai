@@ -1,4 +1,4 @@
-import { kodusAttempt, KodusRouteCooling, KodusWaitBudget } from './providers/kodus/route-error';
+import { kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -400,7 +400,7 @@ export async function runAgentLoopCall(
                     // still retain the reservation for possible provider work.
                     await lease.finish({
                         outcome: !attempt.dispatched &&
-                            (e instanceof KodusRouteCooling || attempt.localThrottle)
+                            (e instanceof KodusRouteNotStarted || attempt.localThrottle)
                             ? 'not_started' : 'failed',
                     });
                     throw e;

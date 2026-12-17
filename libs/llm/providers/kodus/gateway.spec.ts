@@ -80,7 +80,7 @@ beforeEach(() => {
         doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
     });
     jest.setSystemTime(Date.now() + offset);
-    offset += 600000;
+    offset += 1800000;
     process.env = {
         ...original,
         API_KODUS_PROVIDER_MODELS: offer.id,
@@ -1102,7 +1102,7 @@ it.each([false, true])(
                 }),
             ),
         );
-        await jest.advanceTimersByTimeAsync(598000);
+        await jest.advanceTimersByTimeAsync(1438000);
         const results = await runs;
         const answers = results.flatMap((r) =>
             r.status === 'fulfilled' ? [r.value.text] : [],
@@ -1116,7 +1116,7 @@ it.each([false, true])(
                 ? [
                       'Kodus recovery probe expired',
                       'Kodus recovery probe expired',
-                      'Kodus recovery probe expired',
+                      'Kodus route cooling down',
                       'Kodus route cooling down',
                       'Kodus route cooling down',
                   ]
@@ -1124,7 +1124,7 @@ it.each([false, true])(
         );
         expect(sent).toEqual(
             alwaysStalled
-                ? [57000, 237000, 417000]
+                ? [57000, 237000]
                 : [57000, 237000, 257000, 257000, 257000],
         );
     },
@@ -1393,4 +1393,65 @@ it('counts delayed headers as activity without extending the caller deadline', a
     }
     expect((await request('', payload)).status).toBe(200);
     expect(sent).toEqual(Array(6).fill('api.silkcompute.com'));
+});
+
+it.each([true, false])(
+    'allows a sole route to recover after 200s of JSON generation (early headers %s)',
+    async (early) => {
+        const request = gatewayFetch(
+            { ...offer, routes: [{ ...primary }] },
+            () => 'k',
+        );
+        mockProvider(503);
+        for (let i = 0; i < 5; i++)
+            await expect(request('', payload)).rejects.toThrow(
+                new Error('Unconfirmed Kodus completion HTTP 503'),
+            );
+        await jest.advanceTimersByTimeAsync(61000);
+        mockProvider(200);
+        const provider = global.fetch;
+        let calls = 0;
+        global.fetch = async (url, init) => {
+            if (String(url).endsWith('/models')) return provider(url, init);
+            calls++;
+            if (early)
+                return new Response(
+                    new ReadableStream({
+                        start(controller) {
+                            setTimeout(() => {
+                                if (init?.signal?.aborted) return;
+                                controller.enqueue(
+                                    new TextEncoder().encode('{"ok":true}'),
+                                );
+                                controller.close();
+                            }, 200000);
+                        },
+                    }),
+                );
+            await new Promise((resolve) => setTimeout(resolve, 200000));
+            return Response.json({ ok: true });
+        };
+        const first = expect(request('', payload)).rejects.toThrow(
+            new Error('Kodus recovery probe expired'),
+        );
+        await jest.advanceTimersByTimeAsync(180001);
+        await first;
+        for (let i = 0; i < 2; i++) {
+            const result = request('', payload).then((r) => r.json());
+            await jest.advanceTimersByTimeAsync(200001);
+            expect(await result).toEqual({ ok: true });
+        }
+        expect(calls).toBe(3);
+    },
+);
+
+it('preserves an explicit cache write tariff in a receipt', () => {
+    const receipt = {
+        ...primary,
+        selection: offer.id,
+        verifiedAt: new Date().toISOString(),
+        fallback: false,
+        pricing: { ...primary.pricing, cacheWritePerMillion: 0.4 },
+    };
+    expect(readReceipt(receipt, offer.id)).toEqual(receipt);
 });

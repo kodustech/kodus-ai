@@ -1,3 +1,4 @@
+import { reportMessageToSentry } from '@libs/core/infrastructure/config/log/sentry';
 import { inspectRoutes } from '@libs/llm/providers/kodus/gateway';
 import { kodusUpstreamKey } from '@libs/llm/providers/kodus';
 import pLimit from 'p-limit';
@@ -128,6 +129,10 @@ export class KodusCreditsSweepCronProvider {
                 },
             });
             if (failed.length > 0) {
+                // One alert per tick even when a missing unique index halts every org.
+                void reportMessageToSentry('Kodus credits sweeps failed', {
+                    extra: { failed: failed.length, total: orgs.length },
+                }).catch(() => undefined);
                 this.logger.error({
                     message: 'Some Kodus credits sweeps failed',
                     context: KodusCreditsSweepCronProvider.name,

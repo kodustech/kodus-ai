@@ -6,6 +6,8 @@
  *
  * Runs against a REAL MongoDB in a throwaway database.
  */
+import { MONGO_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
+import { ANALYTICS_READ_PREFERENCE } from '@libs/core/infrastructure/database/mongo/read-preference';
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { ensureTokenUsageIndexes } from '@libs/core/infrastructure/database/mongo/token-usage/ensure-indexes';
@@ -134,6 +136,14 @@ let available = false;
                         prNumber: 42,
                     },
                 } as any);
+                await connection!
+                    .collection('kodus_credit_charges')
+                    .insertOne({
+                        spanId: 'coverage-' + org,
+                        organizationId: org,
+                        spanAt: doc.timestamp,
+                        amountUsd: 1,
+                    });
                 const repo = new TokenUsageRepository(model, {
                     tieredInputThresholds: async () => new Map(),
                 } as any);
@@ -145,7 +155,54 @@ let available = false;
                     gatewayIds: [],
                 });
                 const pipeline = aggregate.mock.calls[0][0] as any[];
+                const options = aggregate.mock.results[0].value.options;
                 aggregate.mockRestore();
+                const review = method === 'getUsageByReview';
+                expect(options).toEqual({
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    readPreference: ANALYTICS_READ_PREFERENCE,
+                    ...(review && { allowDiskUse: true }),
+                });
+                expect(pipeline.map((stage) => Object.keys(stage))).toEqual(
+                    [
+                        '$match',
+                        '$project',
+                        '$set',
+                        '$lookup',
+                        '$set',
+                        '$set',
+                        ...(review
+                            ? [
+                                  '$group',
+                                  '$group',
+                                  '$setWindowFields',
+                                  '$match',
+                                  '$unwind',
+                                  '$replaceRoot',
+                                  '$project',
+                              ]
+                            : ['$project', '$facet']),
+                    ].map((stage) => [stage]),
+                );
+                expect(pipeline[0]).toEqual({
+                    $match: {
+                        'attributes.organizationId': org,
+                        'timestamp': { $gte: start, $lte: end },
+                        'attributes.tu.isByok': true,
+                        ...(review && {
+                            'attributes.prNumber': { $type: 'number' },
+                            'correlationId': { $gt: '' },
+                        }),
+                    },
+                });
+                expect(pipeline[3]).toEqual({
+                    $lookup: {
+                        from: 'kodus_credit_charges',
+                        localField: 'legacySpanId',
+                        foreignField: 'spanId',
+                        as: 'debits',
+                    },
+                });
                 const explained: any = await model.collection
                     .aggregate(pipeline)
                     .explain('executionStats');
@@ -157,6 +214,31 @@ let available = false;
                 expect(JSON.stringify(explained)).toContain('tu_cover_byok_v6');
             },
         );
+
+        it('avoids per-span journal lookups for an own-key organization', async () => {
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const aggregate = jest.spyOn(model, 'aggregate');
+            try {
+                await repo.getUsageOverview({
+                    ...query,
+                    splitCredentials: true,
+                    gatewayIds: [],
+                });
+                await repo.getDailyUsage({ ...query, gatewayIds: [] });
+                expect(
+                    aggregate.mock.calls.map(([stages]) =>
+                        stages?.map((stage) => Object.keys(stage)[0]),
+                    ),
+                ).toEqual([
+                    ['$match', '$project', '$facet'],
+                    ['$match', '$group', '$project'],
+                ]);
+            } finally {
+                aggregate.mockRestore();
+            }
+        });
 
         it('keeps same-day spend on each stamped key, even after rotation', async () => {
             const id = 'fireworks/accounts/fireworks/models/glm-5p3';
@@ -286,10 +368,68 @@ let available = false;
                 ]) {
                     expect(rows).toHaveLength(1);
                     expect(rows[0].kodusCost?.total).toBe(before + after);
-                    expect(rows[0].kodusRates).toHaveLength(2);
+                    const old =
+                        suffix === 'deepseek-v4-pro-0813'
+                            ? [1.32, 3.96, 0.044]
+                            : suffix === 'glm-5p2'
+                              ? [1.4, 4.4, 0.14]
+                              : suffix === 'kimi-k2p7-code'
+                                ? [0.95, 4, 0.19]
+                                : [0.22, 0.66, 0.007];
+                    const current = suffix.startsWith('deepseek')
+                        ? [0.3, 1.2, 0.006]
+                        : [1.4, 4.4, 0.26];
+                    expect(
+                        rows[0].kodusRates
+                            ?.map((rate) => [
+                                rate.inputPerMillion,
+                                rate.outputPerMillion,
+                                rate.cacheReadPerMillion,
+                            ])
+                            .sort(),
+                    ).toEqual([old, current].sort());
                 }
             },
         );
+
+        it('keeps a confirmed gateway model with no historical rate out of customer costs', async () => {
+            const org = 'unknown-history';
+            const doc = span(
+                {
+                    model: 'fireworks/accounts/fireworks/models/glm-5p3',
+                    credentialId: 'gw',
+                    isByok: true,
+                    input: 1000000,
+                    total: 1000000,
+                },
+                '2026-10-10T00:00:00Z',
+            );
+            await model.collection.insertOne({
+                ...doc,
+                attributes: {
+                    ...doc.attributes,
+                    organizationId: org,
+                    prNumber: 42,
+                },
+            } as any);
+            const repo = new TokenUsageRepository(model, {
+                tieredInputThresholds: async () => new Map(),
+            } as any);
+            const rows = await repo.getUsageByReview({
+                organizationId: org,
+                byok: true,
+                start: new Date('2026-10-01'),
+                end,
+                gatewayIds: ['gw'],
+            });
+            expect(
+                rows.map((r) => [
+                    r.kodusPricingMissing,
+                    r.kodusRates,
+                    r.kodusCost?.total,
+                ]),
+            ).toEqual([[true, [], 0]]);
+        });
 
         it('uses the journal for removed keys and delayed sweeps without crossing tenants or overriding receipts', async () => {
             const id =
@@ -343,6 +483,7 @@ let available = false;
             await journal.insertMany(
                 docs.map((_, i) => ({
                     spanId: String(insertedIds[i]),
+                    spanAt: docs[i].timestamp,
                     organizationId: i === 2 ? 'unrelated' : org,
                     amountUsd: [0.31, 0, 90, 100, 1.32][i],
                     status: i === 1 ? 'unpriced' : 'debited',
@@ -377,6 +518,7 @@ let available = false;
                     1.32,
                 ]);
                 expect(rows[1].kodusRates).toEqual([]);
+                expect(rows[1].kodusPricingMissing).toBe(true);
                 expect(
                     rows[4].kodusRates?.map((p) => p.inputPerMillion),
                 ).toEqual([1.32]);

@@ -32,6 +32,7 @@ const schema = z.object({
         inputPerMillion: rate,
         outputPerMillion: rate,
         cacheReadPerMillion: rate,
+        cacheWritePerMillion: rate.optional(),
     }),
 });
 export function readReceipt(raw: unknown, model: string): Receipt | undefined {

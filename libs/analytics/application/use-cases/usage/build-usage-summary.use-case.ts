@@ -202,7 +202,11 @@ export class BuildUsageSummaryUseCase {
         overrides?: ManualPricingOverrides,
     ): Promise<EnrichedModelUsage> {
         if (row.kodusCost)
-            return { ...row, cost: row.kodusCost, pricingSource: 'catalog' };
+            return {
+                ...row,
+                cost: row.kodusCost,
+                pricingSource: row.kodusPricingMissing ? 'missing' : 'catalog',
+            };
         const resolved = await this.pricingResolver.resolve(
             row.model,
             overrides,
@@ -301,6 +305,9 @@ function mergePricedRows(
         }
         merged.set(row.model, {
             model: row.model,
+            ...((previous.kodusPricingMissing || row.kodusPricingMissing) && {
+                kodusPricingMissing: true,
+            }),
             input: previous.input + row.input,
             output: previous.output + row.output,
             total: previous.total + row.total,

@@ -277,6 +277,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     }),
                     ...(cost && {
                         kodusCost: cost,
+                        ...(!row.quote && { kodusPricingMissing: true }),
                         kodusCacheSavings,
                         kodusRates: row.quote ? [row.quote] : [],
                     }),
@@ -299,6 +300,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 grouped.set(key, finalize(base, row));
             } else {
                 if (cost && existing.kodusCost) {
+                    if (!row.quote) existing.kodusPricingMissing = true;
                     if (newRate && row.quote)
                         existing.kodusRates?.push(row.quote);
                     existing.kodusCacheSavings =
@@ -368,6 +370,32 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         if (query.models)
             match['attributes.tu.model'] = { $in: query.models.split(',') };
         return match;
+    }
+
+    // A single indexed existence check avoids joining every customer-key span
+    // for organizations without any journal entries in this reporting window.
+    private async journalStages(query: TokenUsageQueryContract) {
+        if (
+            query.models &&
+            !query.models
+                .split(',')
+                .some((id) => id.startsWith(fireworksPrefix))
+        )
+            return [];
+        const charge = await this.observabilityTelemetryModel.db
+            .collection('kodus_credit_charges')
+            .findOne(
+                {
+                    organizationId: query.organizationId,
+                    spanAt: { $gte: query.start, $lte: query.end },
+                },
+                {
+                    projection: { _id: 0, spanAt: 1 },
+                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
+                    readPreference: ANALYTICS_READ_PREFERENCE,
+                },
+            );
+        return charge ? journalStages(query) : [];
     }
 
     private async _tuRows(
@@ -489,7 +517,8 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 { $replaceRoot: { newRoot: '$rows' } },
             );
         }
-        if (priceLegacy) pipeline.splice(1, 0, ...journalStages(query));
+        if (priceLegacy)
+            pipeline.splice(1, 0, ...(await this.journalStages(query)));
         const rows = await this.observabilityTelemetryModel
             .aggregate<RawAggRow>(pipeline as any)
             // The $group stages hold one entry per (model, bracket, keys)
@@ -990,7 +1019,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
 
         const pipeline = [
             { $match: this._tuMatch(query) },
-            ...(split ? journalStages(query) : []),
+            ...(split ? await this.journalStages(query) : []),
             projectTu,
             {
                 $facet: {
@@ -1232,11 +1261,6 @@ const fireworksPrefix = 'fireworks/accounts/fireworks/models/';
 // removed key and can reflect a different tariff if the sweep ran late.
 // Never replace a receipt, or use another tenant's debit.
 function journalStages(query: TokenUsageQueryContract) {
-    if (
-        query.models &&
-        !query.models.split(',').some((id) => id.startsWith(fireworksPrefix))
-    )
-        return [];
     const hasReceipt = { $ifNull: ['$attributes.kodusReceipt.pricing', false] };
     const isFireworks = {
         $eq: [{ $indexOfBytes: ['$attributes.tu.model', fireworksPrefix] }, 0],
@@ -1474,7 +1498,12 @@ function applyLegacyQuotes(rows: RawAggRow[], gateway: Set<string>) {
         const pricing = row.catalogVersion
             ? journalRates.get(row.catalogVersion)?.get(row.model)
             : kodusModelPricing(row.model);
-        if (!pricing) continue;
+        if (!pricing) {
+            // A confirmed gateway call with no tariff must never be repriced
+            // as a customer key. Retain its known debit and flag the gap.
+            row.billed ??= 0;
+            continue;
+        }
         row.quote = pricing;
         if (row.legacyMicros !== undefined)
             row.billed ??= row.legacyMicros / 1e6;

@@ -31,6 +31,29 @@ describe('GetOrgByokModelsUseCase', () => {
         );
     });
 
+    it('retains a saved gateway tariff when operations disable dispatch', async () => {
+        const config = v2(['glm-5.3-flash']);
+        config.credentials[0].provider = 'kodus';
+        orgParams.findByKey.mockResolvedValue({ configValue: config });
+        const original = process.env.API_KODUS_PROVIDER_MODELS;
+        try {
+            process.env.API_KODUS_PROVIDER_MODELS = '';
+            const result = await useCase.pricingScope(ORG);
+            expect(result.editable).toEqual([]);
+            expect(
+                result.kodus.map((m) => [
+                    m.model,
+                    m.priced,
+                    m.rates.input.default,
+                ]),
+            ).toEqual([['glm-5.3-flash', true, 0.05 / 1e6]]);
+        } finally {
+            if (original === undefined)
+                delete process.env.API_KODUS_PROVIDER_MODELS;
+            else process.env.API_KODUS_PROVIDER_MODELS = original;
+        }
+    });
+
     it('keeps customer pricing independent of a matching gateway model', async () => {
         const id = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
         const config = v2([id]);

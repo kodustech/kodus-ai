@@ -1,4 +1,5 @@
 import { isByokConfig } from '@libs/llm/byok-config';
+import { offerings } from '@libs/llm/providers/kodus/routes';
 import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
 import { Inject, Injectable } from '@nestjs/common';
 
@@ -79,7 +80,10 @@ export class GetOrgByokModelsUseCase {
         // Only a Kodus credential makes a price read-only. A matching name on
         // a customer key must keep its own editable price.
         const kodus = [...gateway].map((model) => {
-            const price = kodusModelPricing(model);
+            // An ops rollout switch disables dispatch, not budget edits on a saved slot.
+            const price =
+                kodusModelPricing(model) ??
+                offerings.find((o) => o.id === model)?.routes[0].pricing;
             const input = price?.inputPerMillion ?? 0;
             return {
                 model,

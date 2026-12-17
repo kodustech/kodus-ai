@@ -123,6 +123,7 @@ describe('token-usage migration (integration)', () => {
         const names = (await c.indexes()).map((i) => i.name);
         expect(names).not.toContain('tu_cover_byok_v5');
         expect(names).toContain('tu_cover_byok_v6');
+        expect(names).toContain('kodus_publication_v1');
         expect(names).toContain('tu_cover_sys_v4');
         expect(names).not.toContain('attributes.organizationId_1_createdAt_-1');
 

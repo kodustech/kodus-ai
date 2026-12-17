@@ -65,6 +65,20 @@ export async function ensureTokenUsageIndexes(
             collection: COLLECTION,
             key: {
                 'attributes.organizationId': 1,
+                'kodusPublishedAt': 1,
+                'timestamp': 1,
+            },
+            options: {
+                name: 'kodus_publication_v1',
+                partialFilterExpression: {
+                    kodusPublishedAt: { $exists: true },
+                },
+            },
+        },
+        {
+            collection: COLLECTION,
+            key: {
+                'attributes.organizationId': 1,
                 'attributes.tu.isByok': 1,
                 'timestamp': 1,
                 'attributes.tu.model': 1,
@@ -144,6 +158,7 @@ export async function dropTokenUsageIndexes(
 ): Promise<void> {
     const c = db.collection(COLLECTION);
     for (const name of [
+        'kodus_publication_v1',
         'tu_cover_byok_v6',
         'tu_cover_sys_v4',
         'tu_cred_byok_v1',
