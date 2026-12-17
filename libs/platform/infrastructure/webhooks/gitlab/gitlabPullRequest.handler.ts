@@ -341,19 +341,6 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                 context.organizationAndTeamData,
             );
 
-            const recheckTrigger = gitlabApprovalRecheckTriggerOf(payload);
-            if (recheckTrigger && this.approvalRecheck) {
-                await this.approvalRecheck.recheck({
-                    platformType: PlatformType.GITLAB,
-                    organizationAndTeamData: context.organizationAndTeamData,
-                    teamAutomationId: context.teamAutomationId,
-                    repository: { id: repository.id, name: repository.name },
-                    prNumber: mrNumber,
-                    trigger: recheckTrigger,
-                    correlationId: params.correlationId,
-                });
-            }
-
             // Check if we should trigger code review based on the MR action
             if (this.shouldTriggerCodeReviewForGitLab(payload)) {
                 await this.savePullRequestUseCase.execute({
@@ -628,6 +615,25 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                     ...params,
                     organizationAndTeamData: context?.organizationAndTeamData,
                 });
+
+                // After the save: the re-check may wait for a check already
+                // running on the MR.
+                const recheckTrigger = gitlabApprovalRecheckTriggerOf(payload);
+                if (recheckTrigger && this.approvalRecheck) {
+                    await this.approvalRecheck.recheck({
+                        platformType: PlatformType.GITLAB,
+                        organizationAndTeamData:
+                            context.organizationAndTeamData,
+                        teamAutomationId: context.teamAutomationId,
+                        repository: {
+                            id: repository.id,
+                            name: repository.name,
+                        },
+                        prNumber: mrNumber,
+                        trigger: recheckTrigger,
+                        correlationId: params.correlationId,
+                    });
+                }
 
                 if (payload?.object_attributes?.action === 'merge') {
                     this.generateIssuesFromPrClosedUseCase

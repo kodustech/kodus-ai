@@ -140,8 +140,12 @@ describe('GitLabMergeRequestHandler approval re-check', () => {
             trigger: { kind: 'threads_resolved' },
             correlationId: 'corr-1',
         });
-        // An update is saved as before: the stored MR keeps its labels.
+        // An update is saved as before: the stored MR keeps its labels. The
+        // re-check comes after, as it may wait for a check already running.
         expect(save.execute).toHaveBeenCalledTimes(1);
+        expect(save.execute.mock.invocationCallOrder[0]).toBeLessThan(
+            approvalRecheck.recheck.mock.invocationCallOrder[0],
+        );
         expect(enqueue.execute).not.toHaveBeenCalled();
     });
 
@@ -157,9 +161,15 @@ describe('GitLabMergeRequestHandler approval re-check', () => {
             ) as any,
         );
 
-        expect(approvalRecheck.recheck).toHaveBeenCalledWith(
-            expect.objectContaining({ trigger: { kind: 'labels_changed' } }),
-        );
+        expect(approvalRecheck.recheck).toHaveBeenCalledWith({
+            platformType: PlatformType.GITLAB,
+            organizationAndTeamData,
+            teamAutomationId: 'ta-1',
+            repository: { id: '77', name: 'repo' },
+            prNumber: 42,
+            trigger: { kind: 'labels_changed' },
+            correlationId: 'corr-1',
+        });
     });
 
     it('starts a review, not a re-check, on a new commit', async () => {

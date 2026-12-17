@@ -378,7 +378,8 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
     /**
      * A resolved thread or a label change can be what an approval was
      * waiting for: the PR is decided again now instead of at the next cron
-     * pass. Kody's own label changes (the human-review label) are skipped.
+     * pass. Every label change counts, whoever made it: a check never changes
+     * labels, so one made by Kody's account cannot start a loop.
      */
     private async recheckApproval(
         params: IWebhookEventParams,
@@ -392,12 +393,6 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             id: String(payload?.repository?.id),
             name: payload?.repository?.name,
         };
-        const metadata = {
-            prNumber: pullRequest.number,
-            repositoryId: repository.id,
-            trigger: trigger.kind,
-            action: payload?.action,
-        };
         const context = await this.webhookContextService.getContext(
             PlatformType.GITHUB,
             repository.id,
@@ -405,31 +400,6 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         );
         if (!context?.organizationAndTeamData) return;
         const { organizationAndTeamData } = context;
-
-        if (trigger.kind === 'labels_changed' && payload?.sender) {
-            try {
-                const byKody = await this.codeManagement.isOwnAccount(
-                    { organizationAndTeamData, account: payload.sender },
-                    PlatformType.GITHUB,
-                );
-                if (byKody) {
-                    this.logger.debug({
-                        message: `Label change on PR#${pullRequest.number} made by Kody, approval not re-checked`,
-                        context: GitHubPullRequestHandler.name,
-                        metadata,
-                    });
-                    return;
-                }
-            } catch (error) {
-                // A wasted re-check is cheap; a missed one waits for the cron.
-                this.logger.warn({
-                    message: `Could not tell who changed the labels on PR#${pullRequest.number}, re-checking its approval anyway`,
-                    context: GitHubPullRequestHandler.name,
-                    error,
-                    metadata,
-                });
-            }
-        }
 
         await this.approvalRecheck.recheck({
             platformType: PlatformType.GITHUB,

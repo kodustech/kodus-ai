@@ -970,10 +970,9 @@ describe('GitHubPullRequestHandler', () => {
                 expect(handler.canHandle(params as any)).toBe(true);
                 await handler.execute(params as any);
 
-                expect(codeManagementService.isOwnAccount).toHaveBeenCalledWith(
-                    { organizationAndTeamData, account: person },
-                    PlatformType.GITHUB,
-                );
+                expect(
+                    codeManagementService.isOwnAccount,
+                ).not.toHaveBeenCalled();
                 expect(approvalRecheck.recheck).toHaveBeenCalledWith({
                     platformType: PlatformType.GITHUB,
                     organizationAndTeamData,
@@ -990,26 +989,26 @@ describe('GitHubPullRequestHandler', () => {
             },
         );
 
-        // Kody manages the human-review label itself; its own changes never
-        // move the approval.
-        it('does not re-check a label change Kody made', async () => {
+        // A token integration's account can be a person's, or another
+        // automation's. A check never changes labels, so re-checking after
+        // Kody's own label change cannot loop.
+        it('re-checks a label change made by the integration account too', async () => {
             codeManagementService.isOwnAccount.mockResolvedValue(true);
 
             await handler.execute(
                 labelEvent('labeled', { sender: kody }) as any,
             );
 
-            expect(approvalRecheck.recheck).not.toHaveBeenCalled();
-        });
-
-        it('re-checks when it cannot tell who changed the label', async () => {
-            codeManagementService.isOwnAccount.mockRejectedValue(
-                new Error('bad credentials'),
-            );
-
-            await handler.execute(labelEvent('labeled') as any);
-
             expect(approvalRecheck.recheck).toHaveBeenCalledTimes(1);
+            expect(approvalRecheck.recheck).toHaveBeenCalledWith({
+                platformType: PlatformType.GITHUB,
+                organizationAndTeamData,
+                teamAutomationId: 'ta-1',
+                repository: { id: '12345', name: 'test-repo' },
+                prNumber: 42,
+                trigger: { kind: 'labels_changed' },
+                correlationId: 'corr-1',
+            });
         });
 
         it.each([
