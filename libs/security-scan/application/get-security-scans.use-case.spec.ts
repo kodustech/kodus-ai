@@ -252,3 +252,27 @@ it('protects instructions and derived text on both list and detail without issue
         repository,
     });
 });
+
+it('hides linked policy summaries and citations on list and detail after access narrows', async () => {
+    const { useCase, scans } = setup();
+    const record = {
+        organizationId: 'org',
+        repository,
+        includeLinkedRepositories: true,
+        businessPolicies: ['Retention'],
+        instructionReview: {
+            summary: 'Private',
+            limitations: 'Partial',
+            sources: ['private/repo'],
+        },
+    };
+    scans.findRecent.mockResolvedValue([record] as never);
+    scans.findById.mockResolvedValue(record);
+    for (const value of [
+        ...(await useCase.list('org', undefined, 20, ['123'])),
+        await useCase.get('org', id, ['123'], null),
+    ]) {
+        expect(value.instructionReview).toBeUndefined();
+        expect(value.businessPolicies).toBeUndefined();
+    }
+});

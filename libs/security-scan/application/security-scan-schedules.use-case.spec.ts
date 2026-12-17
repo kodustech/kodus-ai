@@ -102,6 +102,7 @@ describe('SecurityScanSchedulesUseCase', () => {
                 includeLinkedRepositories: true,
                 createdBy,
                 customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
             }),
         ]);
         expect(await useCase.runDue(now)).toBe(1);
@@ -110,6 +111,7 @@ describe('SecurityScanSchedulesUseCase', () => {
                 includeLinkedRepositories: true,
                 requestedBy: createdBy,
                 customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
             }),
         );
     });

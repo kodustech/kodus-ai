@@ -91,8 +91,20 @@ export type SecurityScan = {
     modelId?: string;
     includeLinkedRepositories?: boolean;
     instructionReview?:
-        | { summary: string; limitations: string }
+        | {
+              summary: string;
+              limitations: string;
+              policies?: {
+                  index: number;
+                  summary: string;
+                  limitations: string;
+                  evidence: { label: string; source: string }[];
+              }[];
+              sources?: string[];
+              partial?: boolean;
+          }
         | { skipped: "budget" | "unavailable" };
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
@@ -158,6 +170,7 @@ export type StartSecurityScanPayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
@@ -174,6 +187,7 @@ export type SecurityScanSchedule = {
     mode: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
@@ -191,6 +205,7 @@ export type SaveScanSchedulePayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
@@ -205,6 +220,7 @@ type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
 export type ScanEstimate = {
     inventory: UsageEstimate;
     instructions?: UsageEstimate;
+    policyReviews?: UsageEstimate[];
 } & Partial<
     Record<
         SecurityScanMode,

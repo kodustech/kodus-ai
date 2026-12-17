@@ -227,6 +227,53 @@ describe('SecurityScanJobProcessor', () => {
         );
         scans.findById.mockImplementation(async () => record);
     }
+    it('reviews policies without report focus and keeps unsupported claims out of the per-policy summary', async () => {
+        const { processor, scans } = setup(
+            {},
+            scanRecord({
+                analyses: ['supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+                businessPolicies: ['Retain backups'],
+            }),
+        );
+        await trackRecord(scans);
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValueOnce({ supply: 'No inventory.' } as never)
+            .mockResolvedValueOnce({
+                summary: 'Insufficient data',
+                limitations: 'No backup data',
+                policies: [
+                    {
+                        index: 0,
+                        citations: [],
+                        summary: 'Unsupported claim',
+                        limitations: 'No backup records',
+                    },
+                ],
+            } as never);
+        try {
+            await processor.process('job-1');
+            expect(run).toHaveBeenCalledTimes(2);
+            expect(run.mock.calls[1][0].user).toContain('Retain backups');
+            expect(await scans.findById()).toMatchObject({
+                status: SecurityScanStatus.COMPLETED,
+                instructionReview: {
+                    policies: [
+                        {
+                            summary: '',
+                            evidence: [],
+                            limitations: 'No backup records',
+                        },
+                    ],
+                },
+            });
+        } finally {
+            run.mockRestore();
+        }
+    });
+
     it('adds a single optional report to an inventory run without changing inventory', async () => {
         const { processor, scans } = setup(
             {},

@@ -1,6 +1,6 @@
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
-import { reviewInstructions, reportSample } from './instruction-review';
+import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
@@ -663,9 +663,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // Whether this slice made (or grew) the plan: progress of its own.
         let planned = false;
         // Fingerprints already in the scan's reported list.
-        let sampledFindings = scan.customInstructions
-            ? reportSample(scan.customInstructions, scan.reported ?? [])
-            : [];
+        let sampledFindings = sampleForReport(scan, scan.reported ?? []);
         const onRecord = new Set(
             (scan.reported ?? [])
                 .map((r) => r.fingerprint)
@@ -886,8 +884,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         `Security scan ${scan.uuid} is no longer run by job ${jobId}`,
                     );
                 }
-                if (scan.customInstructions)
-                    sampledFindings = reportSample(scan.customInstructions, [
+                if (scan.customInstructions || scan.businessPolicies?.length)
+                    sampledFindings = sampleForReport(scan, [
                         ...sampledFindings,
                         ...reported,
                     ]);
@@ -1096,6 +1094,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                   meter: foldingMeter,
                   report: applicationReport ?? scan.applicationReport,
                   findings: sampledFindings,
+                  contracts: contractReport ?? scan.contractReport,
                   signal,
               });
         await this.ownedUpdate(scan, jobId, {

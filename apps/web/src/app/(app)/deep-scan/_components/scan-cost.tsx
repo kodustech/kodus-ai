@@ -17,6 +17,7 @@ type Scope = {
     contextProfile: string;
     linked: boolean;
     customInstructions?: string;
+    businessPolicies?: string[];
 };
 
 const sorted = (values: string[]) => [...values].sort().join(",");
@@ -42,6 +43,8 @@ export function estimateCost(history: SecurityScan[], scope: Scope) {
             s.repository.id === scope.repositoryId &&
             (s.mode ?? "incremental") === scope.mode &&
             s.modelId === scope.modelId &&
+            JSON.stringify(s.businessPolicies ?? []) ===
+                JSON.stringify(scope.businessPolicies ?? []) &&
             (s.customInstructions ?? "") ===
                 (scope.customInstructions?.trim() ?? "") &&
             !(s.instructionReview && "skipped" in s.instructionReview) &&
@@ -86,10 +89,14 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
     const inventory = scope.analyses.some((a) => a !== "code");
     const plan = code ? quote[scope.mode] : undefined;
     if (code && !plan) return;
-    const extra = scope.customInstructions?.trim()
-        ? quote.instructions
-        : undefined;
-    if (scope.customInstructions?.trim() && !extra) return;
+    const wantsReview =
+        scope.customInstructions?.trim() || scope.businessPolicies?.length;
+    const extra = scope.businessPolicies?.length
+        ? quote.policyReviews?.[scope.businessPolicies.length - 1]
+        : wantsReview
+          ? quote.instructions
+          : undefined;
+    if (wantsReview && !extra) return;
     const parts = [
         ...(extra ? [extra] : []),
         ...(plan ? [plan] : []),
@@ -104,7 +111,10 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
                 plan.files.toLocaleString("en-US") +
                     (plan.files === 1 ? " file" : " files"),
             inventory && "Inventory review",
-            extra && "Custom report",
+            extra &&
+                (scope.businessPolicies?.length
+                    ? "Policy review"
+                    : "Report focus"),
             plan?.unknownSizes ? "Some sizes assumed" : undefined,
         ]
             .filter(Boolean)

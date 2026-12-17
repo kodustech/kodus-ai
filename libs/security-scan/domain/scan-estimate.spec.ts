@@ -137,3 +137,12 @@ it('scales Flash inventory by selected sections, with one topic summary and no c
     expect(all.instructions).toEqual(one.instructions);
     expect(all.instructions.tokens).toBe(755);
 });
+
+it('accounts for per-policy samples in one capped answer', () => {
+    const q = estimateScan([], [], rates, 'opencode_go/deepseek-v4.1-flash');
+    expect(q.policyReviews).toHaveLength(3);
+    expect(q.policyReviews[2].tokens).toBeGreaterThan(
+        q.policyReviews[0].tokens,
+    );
+    expect(q.policyReviews[2].high.tokens).toBe(7800 + 4096);
+});

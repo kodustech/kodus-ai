@@ -560,6 +560,9 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.scheduleId ? { scheduleId: o.scheduleId } : {}),
         ...(o.includeLinkedRepositories && { includeLinkedRepositories: true }),
         ...(o.analyses?.length && { analyses: o.analyses }),
+        ...(o.businessPolicies?.length && {
+            businessPolicies: o.businessPolicies,
+        }),
         ...(o.customInstructions && {
             customInstructions: o.customInstructions,
         }),

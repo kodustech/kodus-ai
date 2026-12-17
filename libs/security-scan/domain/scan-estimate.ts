@@ -109,7 +109,18 @@ export function estimateScan(
         flash ? request(280, 150) : request(400, 250),
         request(6000, 4096),
     );
-    if (!tree.length) return { inventory, instructions };
+    // Policies share a single request and answer ceiling. These scenarios
+    // allow for a separate evidence sample and explanation per rule.
+    const policyReviews = [1, 2, 3].map((n) =>
+        range(
+            flash
+                ? request(420 + 100 * n, 335 + 285 * n)
+                : request(1800 + 200 * n, 768 + 300 * n),
+            request(300 + 40 * n, 150 + 75 * n),
+            request(1800 + 2000 * n, 4096),
+        ),
+    );
+    if (!tree.length) return { inventory, instructions, policyReviews };
     const blobs = new Map<string, string>();
     const sources = new Map<string, number | undefined>();
     for (const item of tree) {
@@ -188,6 +199,7 @@ export function estimateScan(
     return {
         inventory,
         instructions,
+        policyReviews,
         full: code(false),
         incremental: code(true),
     };

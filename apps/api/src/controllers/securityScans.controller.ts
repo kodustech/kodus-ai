@@ -35,6 +35,7 @@ import {
     IsPositive,
     IsString,
     Matches,
+    ArrayMaxSize,
     IsArray,
     ArrayNotEmpty,
     ArrayUnique,
@@ -140,6 +141,26 @@ export class StartSecurityScanDto {
         message: 'Custom instructions must fit within 2,000 characters.',
     })
     customInstructions?: string;
+
+    @ApiPropertyOptional({
+        type: [String],
+        maxItems: 3,
+        description:
+            'Business policies to compare with recorded evidence. Send [] to clear a schedule.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(3)
+    @ArrayUnique((p: unknown) =>
+        typeof p === 'string' ? p.trim().toLowerCase() : p,
+    )
+    @IsString({ each: true })
+    @Matches(/^(?=.*\S)[^\r\n]{1,400}$/, {
+        each: true,
+        message:
+            'Each policy must be a single nonblank line of at most 400 characters.',
+    })
+    businessPolicies?: string[];
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -211,6 +232,26 @@ export class SaveSecurityScanScheduleDto {
         message: 'Custom instructions must fit within 2,000 characters.',
     })
     customInstructions?: string;
+
+    @ApiPropertyOptional({
+        type: [String],
+        maxItems: 3,
+        description:
+            'Business policies to compare with recorded evidence. Send [] to clear a schedule.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(3)
+    @ArrayUnique((p: unknown) =>
+        typeof p === 'string' ? p.trim().toLowerCase() : p,
+    )
+    @IsString({ each: true })
+    @Matches(/^(?=.*\S)[^\r\n]{1,400}$/, {
+        each: true,
+        message:
+            'Each policy must be a single nonblank line of at most 400 characters.',
+    })
+    businessPolicies?: string[];
 
     @ApiPropertyOptional({
         description:
@@ -474,6 +515,9 @@ export class SecurityScansController {
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
             analyses: body.analyses,
+            ...(body.businessPolicies && {
+                businessPolicies: body.businessPolicies,
+            }),
             ...(body.customInstructions != null && {
                 customInstructions: body.customInstructions,
             }),
@@ -549,6 +593,9 @@ export class SecurityScansController {
             includeLinkedRepositories: body.includeLinkedRepositories,
             contextProfile: body.contextProfile,
             analyses: body.analyses,
+            ...(body.businessPolicies && {
+                businessPolicies: body.businessPolicies,
+            }),
             ...(body.customInstructions != null && {
                 customInstructions: body.customInstructions,
             }),

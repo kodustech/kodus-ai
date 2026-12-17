@@ -2,7 +2,11 @@
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { CustomInstructions } from "./custom-instructions";
+import {
+    CustomInstructions,
+    policyError,
+    policyLines,
+} from "./custom-instructions";
 import { InstructionReview } from "./instruction-review";
 
 it("keeps instructions optional and allows clearing saved text", () => {
@@ -38,4 +42,45 @@ it("renders model output as plain text with limitations and explains budget skip
         />,
     );
     expect(screen.getByText(/spending limit/)).toBeTruthy();
+});
+
+it("shows the evidence and distinguishes missing policy coverage", () => {
+    const scan = {
+        repository: { fullName: "demo" },
+        businessPolicies: ["Runtime version", "Retention"],
+        instructionReview: {
+            summary: "Two versions",
+            limitations: "Partial",
+            policies: [
+                {
+                    index: 0,
+                    summary: "Different",
+                    limitations: "Only declarations",
+                    evidence: [
+                        {
+                            label: "image node:22",
+                            source: "app · Dockerfile:1",
+                        },
+                    ],
+                },
+                {
+                    index: 1,
+                    summary: "",
+                    limitations: "No backup records",
+                    evidence: [],
+                },
+            ],
+        },
+    } as SecurityScan;
+    render(<InstructionReview scan={scan} />);
+    expect(screen.getByText("app · Dockerfile:1")).toBeTruthy();
+    expect(screen.getByText(/Inconclusive/)).toBeTruthy();
+    expect(screen.getByText("No backup records")).toBeTruthy();
+});
+
+it("keeps separate rules and rejects duplicates before submission", () => {
+    expect(policyLines("  First  \n\nSecond")).toEqual(["First", "Second"]);
+    expect(policyError(["First", "first"])).toBeTruthy();
+    expect(policyError(["a", "b", "c", "d"])).toBeTruthy();
+    expect(policyError(["a", "b", "c"])).toBeUndefined();
 });

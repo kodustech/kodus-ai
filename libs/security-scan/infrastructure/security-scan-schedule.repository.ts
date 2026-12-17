@@ -18,6 +18,7 @@ export type SecurityScanScheduleSettings = Pick<
     | 'modelId'
     | 'teamId'
     | 'contextProfile'
+    | 'businessPolicies'
     | 'customInstructions'
     | 'analyses'
     | 'includeLinkedRepositories'
@@ -119,6 +120,9 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             teamId: settings.teamId,
                             ...(settings.analyses && {
                                 analyses: settings.analyses,
+                            }),
+                            ...(settings.businessPolicies && {
+                                businessPolicies: settings.businessPolicies,
                             }),
                             ...(settings.customInstructions && {
                                 customInstructions: settings.customInstructions,
@@ -304,6 +308,9 @@ function toSchedule(doc: any): SecurityScanSchedule {
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
         ...(doc.analyses?.length && { analyses: doc.analyses }),
+        ...(doc.businessPolicies?.length && {
+            businessPolicies: doc.businessPolicies,
+        }),
         ...(doc.customInstructions && {
             customInstructions: doc.customInstructions,
         }),

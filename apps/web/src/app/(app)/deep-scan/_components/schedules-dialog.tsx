@@ -63,7 +63,12 @@ import {
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
 import { ContextOptions, useAnalysisSelection } from "./application-context";
-import { CustomInstructions } from "./custom-instructions";
+import {
+    BusinessPolicies,
+    CustomInstructions,
+    policyError,
+    policyLines,
+} from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
@@ -435,6 +440,10 @@ const Composer = ({
     onCancel: () => void;
     onSaved: () => Promise<void>;
 }) => {
+    const [policies, setPolicies] = useState(
+        schedule?.businessPolicies?.join("\n") ?? "",
+    );
+    const businessPolicies = policyLines(policies);
     const [customInstructions, setCustomInstructions] = useState(
         schedule?.customInstructions ?? "",
     );
@@ -491,6 +500,7 @@ const Composer = ({
     const firstRun = nextRunAt(cadence, openedAt);
     const owner = schedule?.teamId ?? teamId;
     const ready =
+        !policyError(businessPolicies) &&
         !!owner &&
         !!repositoryId &&
         choice.valid &&
@@ -504,6 +514,7 @@ const Composer = ({
         try {
             await saveSecurityScanSchedule({
                 teamId: owner,
+                businessPolicies,
                 customInstructions: customInstructions.trim(),
                 repositoryId,
                 cadence,
@@ -558,6 +569,7 @@ const Composer = ({
                         choice.setEnvironment("");
                         setRepositoryId(v);
                         setCustomInstructions("");
+                        setPolicies("");
                     }}>
                     {repositories.map((repo) => (
                         <SelectItem key={repo.id} value={String(repo.id)}>
@@ -608,6 +620,12 @@ const Composer = ({
                 />
             )}
 
+            <BusinessPolicies
+                value={policies}
+                onChange={setPolicies}
+                linked={choice.linked && includeLinkedRepositories}
+                disabled={saving}
+            />
             <CustomInstructions
                 value={customInstructions}
                 onChange={setCustomInstructions}

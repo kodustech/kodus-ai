@@ -91,6 +91,7 @@ export class GetSecurityScansUseCase {
                 (r) =>
                     r.contractReport ||
                     r.applicationReport ||
+                    r.businessPolicies?.length ||
                     r.customInstructions ||
                     r.instructionReview,
             )
@@ -128,6 +129,7 @@ export class GetSecurityScansUseCase {
             !scan.contractReport &&
             !scan.applicationReport &&
             !scan.instructionReview &&
+            !scan.businessPolicies?.length &&
             !scan.customInstructions
         )
             return scan;
@@ -163,6 +165,7 @@ export class GetSecurityScansUseCase {
                 allowedSets.length)
         ) {
             const {
+                businessPolicies: _policies,
                 customInstructions: _instructions,
                 instructionReview: _review,
                 ...rest

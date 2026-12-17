@@ -94,6 +94,8 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: String, maxlength: 2000 })
     public customInstructions?: string;
+    @Prop({ type: [String], default: undefined })
+    public businessPolicies?: string[];
 
     @Prop({ type: Object })
     public instructionReview?: import('../domain/security-scan.types').SecurityScanRecord['instructionReview'];

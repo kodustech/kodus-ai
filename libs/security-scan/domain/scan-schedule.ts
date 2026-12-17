@@ -20,6 +20,7 @@ export interface SecurityScanSchedule {
     /** The model the scheduled scans run on; the routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];

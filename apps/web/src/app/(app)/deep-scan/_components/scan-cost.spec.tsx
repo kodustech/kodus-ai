@@ -164,3 +164,19 @@ it("charges one extra report only for nonblank instructions", () => {
         }),
     ).toBeUndefined();
 });
+
+it("uses the policy count once even with report focus", () => {
+    const quote = {
+        inventory: { tokens: 100 },
+        instructions: { tokens: 50 },
+        policyReviews: [{ tokens: 80 }, { tokens: 120 }],
+    };
+    expect(
+        fileEstimate(quote, {
+            ...scope,
+            analyses: ["supply"],
+            businessPolicies: ["A", "B"],
+            customInstructions: "Summarize",
+        })?.tokens,
+    ).toBe(220);
+});

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { z } from 'zod';
+import {policyReviewSchema} from '@libs/security-scan/application/policy-evidence';
 import { instructionReviewSchema } from '@libs/security-scan/application/instruction-review';
 import { inventoryReviewSchema } from '@libs/security-scan/application/inventory-review';
 import { zodToStrictWireSchema } from '@libs/llm/strict-wire-schema';
@@ -99,6 +100,7 @@ describe('zodToStrictWireSchema', () => {
     // which degrades to the raw zod schema and 400s OpenAI-strict) fails here
     // BEFORE it 400s a BYOK-OpenAI customer's shards.
     const realSchemas: Array<[string, z.ZodType]> = [
+        ['business policies',policyReviewSchema],
         ['instruction summary', instructionReviewSchema],
         ['inventory supply', inventoryReviewSchema(['supply'])],
         ['inventory infrastructure', inventoryReviewSchema(['infrastructure'])],

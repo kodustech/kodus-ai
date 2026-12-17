@@ -405,3 +405,24 @@ it('checks the Terraform repositories and plugin permission before editing a con
         config,
     );
 });
+
+it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
+    'accepts up to three distinct policies on %p',
+    (Dto) => {
+        const errors = (businessPolicies: unknown) =>
+            validateSync(Object.assign(new Dto(), { businessPolicies })).filter(
+                (e) => e.property === 'businessPolicies',
+            );
+        expect(errors([])).toHaveLength(0);
+        expect(errors(['Retention', 'Release', 'Orders'])).toHaveLength(0);
+        for (const invalid of [
+            [' '],
+            ['a', 'A '],
+            ['a', 'b', 'c', 'd'],
+            ['a'.repeat(401)],
+            [42],
+            ['a\nb'],
+        ])
+            expect(errors(invalid)).toHaveLength(1);
+    },
+);

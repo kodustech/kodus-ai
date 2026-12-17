@@ -47,7 +47,12 @@ import {
     ContextOptions,
     useAnalysisSelection,
 } from "../../../deep-scan/_components/application-context";
-import { CustomInstructions } from "../../../deep-scan/_components/custom-instructions";
+import {
+    BusinessPolicies,
+    CustomInstructions,
+    policyError,
+    policyLines,
+} from "../../../deep-scan/_components/custom-instructions";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
 import { ScanCost } from "../../../deep-scan/_components/scan-cost";
@@ -141,6 +146,8 @@ const RunSecurityScanDialog = ({
     // Both optional: left empty, the scan covers the whole repository.
     const [maxUsd, setMaxUsd] = useState("");
     const [maxTokens, setMaxTokens] = useState("");
+    const [policies, setPolicies] = useState("");
+    const businessPolicies = policyLines(policies);
     const [customInstructions, setCustomInstructions] = useState("");
     const [apiError, setApiError] = useState<string>();
     const [submitting, setSubmitting] = useState(false);
@@ -182,6 +189,7 @@ const RunSecurityScanDialog = ({
     });
 
     const canSubmit =
+        !policyError(businessPolicies) &&
         !!teamId &&
         !!repositoryId &&
         choice.valid &&
@@ -197,6 +205,7 @@ const RunSecurityScanDialog = ({
 
         try {
             await startSecurityScan({
+                ...(businessPolicies.length && { businessPolicies }),
                 ...(customInstructions.trim() && {
                     customInstructions: customInstructions.trim(),
                 }),
@@ -287,6 +296,7 @@ const RunSecurityScanDialog = ({
                                 onChange={(v) => {
                                     setRepositoryId(v);
                                     setCustomInstructions("");
+                                    setPolicies("");
                                     choice.setEnvironment("");
                                     setApiError(undefined);
                                 }}
@@ -471,6 +481,12 @@ const RunSecurityScanDialog = ({
                             </FormControl.Root>
                         )}
                     </div>
+                    <BusinessPolicies
+                        value={policies}
+                        onChange={setPolicies}
+                        linked={choice.linked && includeLinkedRepositories}
+                        disabled={submitting}
+                    />
                     <CustomInstructions
                         value={customInstructions}
                         onChange={setCustomInstructions}
@@ -491,6 +507,7 @@ const RunSecurityScanDialog = ({
                     scope={
                         repositoryId && teamId && choice.valid
                             ? {
+                                  businessPolicies,
                                   customInstructions: customInstructions.trim(),
                                   repositoryId,
                                   teamId,

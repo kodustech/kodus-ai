@@ -74,6 +74,7 @@ export interface SaveScheduleInput {
     /** Omitted: the schedule keeps its state (a new one starts enabled). */
     enabled?: boolean;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
@@ -201,6 +202,11 @@ export class SecurityScanSchedulesUseCase {
                 mode: input.mode ?? 'incremental',
                 modelId: input.modelId,
                 ...(input.analyses && { analyses: input.analyses }),
+                ...(input.businessPolicies && {
+                    businessPolicies: input.businessPolicies.map((p) =>
+                        p.trim(),
+                    ),
+                }),
                 ...(input.customInstructions !== undefined && {
                     customInstructions: input.customInstructions.trim(),
                 }),
@@ -334,6 +340,9 @@ export class SecurityScanSchedulesUseCase {
                     mode: schedule.mode,
                     modelId: schedule.modelId,
                     scheduleId: schedule.uuid,
+                    ...(schedule.businessPolicies?.length && {
+                        businessPolicies: schedule.businessPolicies,
+                    }),
                     ...(schedule.customInstructions && {
                         customInstructions: schedule.customInstructions,
                     }),

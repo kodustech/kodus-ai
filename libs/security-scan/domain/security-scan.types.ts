@@ -181,8 +181,20 @@ export interface SecurityScanRecord {
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
     instructionReview?:
-        | { summary: string; limitations: string }
+        | {
+              summary: string;
+              limitations: string;
+              policies?: {
+                  index: number;
+                  summary: string;
+                  limitations: string;
+                  evidence: { label: string; source: string }[];
+              }[];
+              sources?: string[];
+              partial?: boolean;
+          }
         | { skipped: 'budget' | 'unavailable' };
+    businessPolicies?: string[];
     customInstructions?: string;
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
