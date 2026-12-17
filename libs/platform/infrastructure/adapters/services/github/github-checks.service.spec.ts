@@ -30,6 +30,7 @@ describe('GithubChecksService', () => {
                 create: jest.fn(),
                 update: jest.fn(),
                 listForRef: jest.fn(),
+                get: jest.fn(),
             },
             repos: {
                 createCommitStatus: jest.fn().mockResolvedValue({ data: { id: 1 } }),
@@ -118,6 +119,46 @@ describe('GithubChecksService', () => {
             const result = await service.findCheckRun(findParams);
 
             expect(result).toBeNull();
+        });
+    });
+
+    describe('isCheckRunOpen', () => {
+        const params = {
+            organizationAndTeamData: mockOrganizationAndTeamData,
+            repository: mockRepository,
+            checkRunId: '100',
+        };
+
+        it.each([
+            ['queued', true],
+            ['in_progress', true],
+            ['completed', false],
+        ])('reads a %s check run as open: %s', async (status, open) => {
+            mockOctokit.checks.get.mockResolvedValue({
+                data: { id: 100, status },
+            });
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBe(open);
+            expect(mockOctokit.checks.get).toHaveBeenCalledWith({
+                owner: 'kodus-ai',
+                repo: 'kodus',
+                check_run_id: 100,
+            });
+        });
+
+        it('cannot tell under PAT auth, which has no Checks API', async () => {
+            mockGithubService.getGithubAuthDetails.mockResolvedValue({
+                authMode: AuthMode.TOKEN,
+            } as any);
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
+            expect(mockOctokit.checks.get).not.toHaveBeenCalled();
+        });
+
+        it('cannot tell when GitHub does not answer, rather than calling the check closed', async () => {
+            mockOctokit.checks.get.mockRejectedValue(new Error('502'));
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
         });
     });
 

@@ -42,4 +42,5 @@ export const APP_LINKS = {
     cockpit: '/cockpit',
     sso: '/organization/sso',
     organizationMembers: '/organization/general',
+    gitSettings: '/settings/git',
 } as const;

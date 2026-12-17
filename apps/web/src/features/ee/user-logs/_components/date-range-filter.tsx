@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Calendar } from "@components/ui/calendar";
 import {
@@ -9,8 +9,8 @@ import {
     PopoverTrigger,
 } from "@components/ui/popover";
 import { Separator } from "@components/ui/separator";
-import { formatDate, isEqual, parseISO, subMonths, subWeeks } from "date-fns";
-import { enUS, ptBR } from "date-fns/locale";
+import { formatDate, isSameDay, parseISO, subMonths, subWeeks } from "date-fns";
+import { enUS } from "date-fns/locale";
 import { CalendarIcon } from "lucide-react";
 import { type PropsRange } from "react-day-picker";
 
@@ -24,53 +24,19 @@ type DateRangeString = { from: string; to: string };
 const dateToString = (date: Date) => formatDate(date, "yyyy-MM-dd");
 const stringToDate = (date: string) => new Date(parseISO(date));
 
-const today = new Date();
+const presets = [
+    { label: "Today", from: (today: Date) => today },
+    { label: "Last week", from: (today: Date) => subWeeks(today, 1) },
+    { label: "Last 2 weeks", from: (today: Date) => subWeeks(today, 2) },
+    { label: "Last month", from: (today: Date) => subMonths(today, 1) },
+    { label: "Last 3 months", from: (today: Date) => subMonths(today, 3) },
+];
+type Preset = (typeof presets)[number];
 
-const ranges = [
-    {
-        label: "Today",
-        range: {
-            from: dateToString(today),
-            to: dateToString(today),
-        },
-    },
-    {
-        label: "Last week",
-        range: {
-            from: dateToString(subWeeks(today, 1)),
-            to: dateToString(today),
-        },
-    },
-    {
-        label: "Last 2 weeks",
-        range: {
-            from: dateToString(subWeeks(today, 2)),
-            to: dateToString(today),
-        },
-    },
-    {
-        label: "Last month",
-        range: {
-            from: dateToString(subMonths(today, 1)),
-            to: dateToString(today),
-        },
-    },
-    {
-        label: "Last 3 months",
-        range: {
-            from: dateToString(subMonths(today, 3)),
-            to: dateToString(today),
-        },
-    },
-] satisfies Array<{
-    label: string;
-    range: {
-        from: string | undefined;
-        to: string | undefined;
-    };
-}>;
-
-const defaultItem = ranges[0];
+const presetRange = (preset: Preset, today: Date): DateRangeString => ({
+    from: dateToString(preset.from(today)),
+    to: dateToString(today),
+});
 
 export const DateRangeFilter = ({
     onDateRangeChange,
@@ -86,13 +52,34 @@ export const DateRangeFilter = ({
         },
     );
 
-    const label = selectedRange
-        ? ranges.find(
-              (r) =>
-                  isEqual(selectedRange.from!, r.range.from) &&
-                  isEqual(selectedRange.to!, r.range.to),
-          )?.label
-        : undefined;
+    // State, not `new Date()` in the render: the React Compiler would keep the
+    // first value, and the tab may stay open past midnight.
+    const [today, setToday] = useState(() => new Date());
+
+    // The applied range keeps its dates after midnight, so its label has to stop
+    // saying "Today". The interval covers a tab that never leaves the screen.
+    useEffect(() => {
+        const refresh = () => {
+            const now = new Date();
+            setToday((current) => (isSameDay(current, now) ? current : now));
+        };
+        const interval = setInterval(refresh, 60_000);
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", refresh);
+        return () => {
+            clearInterval(interval);
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", refresh);
+        };
+    }, []);
+
+    const isSelected = (preset: Preset) => {
+        const range = presetRange(preset, today);
+        return (
+            selectedRange?.from === range.from && selectedRange.to === range.to
+        );
+    };
+    const label = presets.find(isSelected)?.label;
 
     const from = selectedRange
         ? formatDate(parseISO(selectedRange.from), "dd/LLL/y", {
@@ -111,7 +98,7 @@ export const DateRangeFilter = ({
     };
 
     return (
-        <Popover>
+        <Popover onOpenChange={(open) => open && setToday(new Date())}>
             <PopoverTrigger asChild>
                 <Button
                     size="md"
@@ -146,11 +133,11 @@ export const DateRangeFilter = ({
 
             <PopoverContent
                 align="end"
-                className="flex w-68 flex-col items-center px-0 py-0">
+                className="flex max-h-[var(--radix-popover-content-available-height)] w-68 flex-col items-center px-0 py-0">
                 <Calendar
                     {...props}
                     mode="range"
-                    locale={ptBR}
+                    required
                     disabled={{ after: today }}
                     selected={{
                         from: selectedRange?.from
@@ -161,44 +148,32 @@ export const DateRangeFilter = ({
                             : undefined,
                     }}
                     max={31 * 3} // 3 months max range (considering 31 days per month)
-                    onSelect={(d) => {
-                        const range = {
-                            from: d?.from
-                                ? dateToString(d?.from)
-                                : defaultItem.range.from,
-                            to: d?.to
-                                ? dateToString(d?.to)
-                                : d?.from
-                                  ? dateToString(d.from)
-                                  : defaultItem.range.to,
-                        };
-
-                        handleRangeChange(range);
+                    onSelect={({ from, to = from }) => {
+                        if (!from || !to) return;
+                        handleRangeChange({
+                            from: dateToString(from),
+                            to: dateToString(to),
+                        });
                     }}
                 />
 
                 <Separator className="mb-3" />
 
                 <div className="grid grid-cols-2 gap-1 px-3 pb-4">
-                    {ranges.map((r) => (
+                    {presets.map((preset) => (
                         <Button
-                            key={r.label}
+                            key={preset.label}
                             size="xs"
                             className="w-full"
                             variant={
-                                selectedRange &&
-                                isEqual(selectedRange.from!, r.range.from) &&
-                                isEqual(selectedRange.to!, r.range.to)
-                                    ? "primary-dark"
-                                    : "helper"
+                                isSelected(preset) ? "primary-dark" : "helper"
                             }
                             onClick={() => {
-                                handleRangeChange({
-                                    from: r.range.from,
-                                    to: r.range.to,
-                                });
+                                const now = new Date();
+                                setToday(now);
+                                handleRangeChange(presetRange(preset, now));
                             }}>
-                            {r.label}
+                            {preset.label}
                         </Button>
                     ))}
                 </div>

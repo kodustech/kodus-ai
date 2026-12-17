@@ -12,26 +12,39 @@ import {
 } from "@components/ui/card";
 import { Spinner } from "@components/ui/spinner";
 import { toast } from "@components/ui/toaster/use-toast";
-import { ORGANIZATIONS_PATHS } from "@services/organizations";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
+import { ORGANIZATIONS_PATHS } from "@services/organizations";
+import { startGithubInstallationAuthorization } from "@services/setup/github-installation-authorization";
 import { useGetGithubIntegrationByInstallId } from "@services/setup/hooks";
 import { InstallationStatus } from "@services/setup/types";
-import { getCookie, deleteCookie } from "cookies-next/client";
+import { deleteCookie, getCookie } from "cookies-next/client";
 import { CopyIcon } from "lucide-react";
-import { startGithubInstallationAuthorization } from "@services/setup/github-installation-authorization";
 import {
     GITHUB_CODE_PARAM,
     GITHUB_ERROR_PARAM,
     GITHUB_STATE_PARAM,
     githubAuthorizationErrorMessage,
 } from "src/core/integrations/github-installation-authorization";
+import {
+    githubIntegrationReturnPath,
+    keepPendingGithubInstallation,
+} from "src/core/integrations/pending-github-installation";
 import { PlatformType } from "src/core/types";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { axiosAuthorized } from "src/core/utils/axios";
 
-type Step = "checking" | "creating" | "success" | "needs-login" | "failed";
+type Step = "checking" | "creating" | "success" | "needs-account" | "failed";
 
-export default function GithubIntegrationClient() {
+export type IntegrationTeam = { uuid: string; name?: string };
+
+export default function GithubIntegrationClient({
+    signedIn = false,
+    defaultTeam = null,
+}: {
+    signedIn?: boolean;
+    /** The signed-in user's team, for an install no team in settings started. */
+    defaultTeam?: IntegrationTeam | null;
+}) {
     const router = useRouter();
     const searchParams = useSearchParams();
     const installationId = searchParams.get("installation_id");
@@ -46,18 +59,18 @@ export default function GithubIntegrationClient() {
     );
 
     const [step, setStep] = useState<Step>("checking");
-    const [organizationName, setOrganizationName] = useState<string | undefined>();
+    const [organizationName, setOrganizationName] = useState<
+        string | undefined
+    >();
     const [failureMessage, setFailureMessage] = useState<string | undefined>();
     const creatingRef = useRef(false);
 
-    function loginToDoIntegration() {
-        router.push(`/setup/github?installation_id=${installationId}`);
-    }
+    const returnPath = installationId
+        ? githubIntegrationReturnPath(installationId)
+        : "/";
 
     function copyLink() {
-        navigator.clipboard.writeText(
-            `${window.location.origin}/setup/github?installation_id=${installationId}`,
-        );
+        navigator.clipboard.writeText(`${window.location.origin}${returnPath}`);
 
         toast({
             title: "Copied to clipboard",
@@ -66,6 +79,18 @@ export default function GithubIntegrationClient() {
     }
 
     useEffect(() => {
+        // No team to link to: keep the installation for the onboarding's Git
+        // step. A signed-in user without a workspace goes there now; a
+        // visitor creates an account or logs in first.
+        const deferToOnboarding = (): void => {
+            keepPendingGithubInstallation(installationId!);
+            if (signedIn) {
+                router.replace("/setup");
+                return;
+            }
+            setStep("needs-account");
+        };
+
         if (githubError) {
             setFailureMessage(githubAuthorizationErrorMessage(githubError));
             setStep("failed");
@@ -91,19 +116,28 @@ export default function GithubIntegrationClient() {
         if (creatingRef.current) return;
 
         const teamCookie = getCookie("selectedTeam");
-        const team = (() => {
+        const pickedTeam = (() => {
             if (!teamCookie || typeof teamCookie !== "string") return null;
             try {
-                return JSON.parse(teamCookie) as { uuid?: string; name?: string };
+                return JSON.parse(teamCookie) as {
+                    uuid?: string;
+                    name?: string;
+                };
             } catch {
                 return null;
             }
         })();
-
         // An install started from the onboarding never lands here: proxy.ts
-        // leaves it on the setup page.
+        // leaves it on the setup page. Without a team picked in settings, a
+        // signed-in user links to their own team.
+        const team = pickedTeam?.uuid
+            ? pickedTeam
+            : signedIn
+              ? defaultTeam
+              : null;
+
         if (!team?.uuid) {
-            setStep("needs-login");
+            deferToOnboarding();
             return;
         }
 
@@ -134,8 +168,8 @@ export default function GithubIntegrationClient() {
                         : ((orgIdResp as { data?: string })?.data ?? "");
 
                 if (!organizationId) {
-                    setStep("needs-login");
                     creatingRef.current = false;
+                    deferToOnboarding();
                     return;
                 }
 
@@ -205,9 +239,15 @@ export default function GithubIntegrationClient() {
         githubCode,
         githubState,
         githubError,
+        signedIn,
+        defaultTeam,
     ]);
 
-    if (step === "checking" || step === "creating" || (isLoading && !githubError)) {
+    if (
+        step === "checking" ||
+        step === "creating" ||
+        (isLoading && !githubError)
+    ) {
         return (
             <div className="flex h-full w-full items-center justify-center">
                 <Spinner />
@@ -270,16 +310,17 @@ export default function GithubIntegrationClient() {
         <div className="flex h-full w-full items-center justify-center">
             <Card className="w-lg">
                 <CardHeader>
-                    <CardTitle>
-                        The automatic integration could not be completed.
-                    </CardTitle>
+                    <CardTitle>Kody is installed on GitHub</CardTitle>
                 </CardHeader>
 
-                <CardContent>
+                <CardContent className="flex flex-col gap-3">
                     <p className="text-text-secondary text-sm">
-                        Click the button below to log in with the account that
-                        requested the integration, or copy the link and send it
-                        to the person responsible for the account.
+                        Create your Kodus account to finish the setup. This
+                        installation is connected for you at the Git step.
+                    </p>
+                    <p className="text-text-secondary text-sm">
+                        Someone else manages Kodus for your team? Send them this
+                        link.
                     </p>
                 </CardContent>
 
@@ -293,12 +334,24 @@ export default function GithubIntegrationClient() {
                         Copy link
                     </Button>
 
-                    <Button
-                        size="md"
-                        variant="primary"
-                        onClick={loginToDoIntegration}>
-                        Login
-                    </Button>
+                    <div className="flex gap-2">
+                        <Button
+                            size="md"
+                            variant="helper"
+                            onClick={() =>
+                                router.push(
+                                    `/sign-in?callbackUrl=${encodeURIComponent(returnPath)}`,
+                                )
+                            }>
+                            Log in
+                        </Button>
+                        <Button
+                            size="md"
+                            variant="primary"
+                            onClick={() => router.push("/sign-up")}>
+                            Create account
+                        </Button>
+                    </div>
                 </CardFooter>
             </Card>
         </div>
