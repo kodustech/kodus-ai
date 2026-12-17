@@ -118,6 +118,28 @@ it("opens how to fix from Fix first, with the console link and each resource's c
     );
 });
 
+it("labels a link as the AWS console only when its host is the console", async () => {
+    const data = report.report as Record<string, any>;
+    for (const finding of data.findings.slice(0, 2)) {
+        finding.fix = {
+            ...finding.fix,
+            url: "https://example.com/?next=console.aws.amazon.com",
+        };
+    }
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    expect(
+        within(exposed).queryByRole("link", {
+            name: /Open in the AWS console/,
+        }),
+    ).toBeNull();
+    expect(
+        within(exposed).getByRole("link", { name: /Read the guidance/ }),
+    ).toBeTruthy();
+});
+
 it("shows where a resource is declared in Terraform and says to fix it there", async () => {
     const data = report.report as Record<string, any>;
     data.findings[0] = {

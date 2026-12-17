@@ -63,6 +63,13 @@ const plural = (n: number, one: string, many = one + "s") =>
     n + " " + (n === 1 ? one : many);
 /** Provider links are kept only on AWS or NVD by the API; checked again here. */
 const safe = (url?: string) => (url?.startsWith("https://") ? url : undefined);
+const awsConsole = (url: string) => {
+    const host = URL.canParse(url) ? new URL(url).hostname : "";
+    return (
+        host === "console.aws.amazon.com" ||
+        host.endsWith(".console.aws.amazon.com")
+    );
+};
 export const anchor = (key: string) =>
     "issue-" + key.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 80);
 
@@ -543,7 +550,7 @@ export function IssueRow({
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-primary-light inline-flex items-center gap-1 font-medium hover:underline">
-                                {url.includes("console.aws.amazon.com")
+                                {awsConsole(url)
                                     ? "Open in the AWS console"
                                     : "Read the guidance"}
                                 <ExternalLink className="size-3" />
