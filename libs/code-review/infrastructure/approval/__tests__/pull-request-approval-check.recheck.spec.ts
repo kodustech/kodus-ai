@@ -464,6 +464,33 @@ describe('PullRequestApprovalCheckService.recheck', () => {
             expect(check).toHaveBeenCalledTimes(1);
         });
 
+        // The wait is not the check's own time: its deadline for hold
+        // reasons and reassessments counts from when it holds the PR.
+        it('counts its deadline from when it holds the PR, not from the event', async () => {
+            jest.useFakeTimers();
+            const { service, deps, claim } = makeService();
+            let taken = true;
+            deps.distributedLockService.claim.mockImplementation(async () =>
+                taken ? null : claim,
+            );
+            let msLeft: number | undefined;
+            jest.spyOn(service as any, 'checkPullRequest').mockImplementation(
+                async () => {
+                    msLeft =
+                        (service as any).pass.reasonWriteDeadline - Date.now();
+                    return false;
+                },
+            );
+
+            const pending = service.recheck(request());
+            await jest.advanceTimersByTimeAsync(182_000);
+            taken = false;
+            await jest.advanceTimersByTimeAsync(1_000);
+
+            await expect(pending).resolves.toEqual({ outcome: 'not-approved' });
+            expect(msLeft).toBe(3 * 60 * 1000);
+        });
+
         // The claim lapses by itself after three minutes; past that, still
         // taken means a re-check that started after this event holds it.
         it('leaves the PR to the check that took it after this event', async () => {

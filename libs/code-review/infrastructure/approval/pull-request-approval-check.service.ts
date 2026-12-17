@@ -195,10 +195,15 @@ const SHARED_RISK_STALE_REASON =
 // hold-reason deadline; the rest wait for the next run.
 const MAX_RISK_REASSESSMENTS_PER_RUN = 30;
 const MAX_RISK_REASSESSMENTS_PER_ORG = 5;
-// Re-checks run one pass each, many at once across workers: together they
-// start at most MAX_RISK_REASSESSMENTS_PER_ORG per organization in this window,
-// apart from the cron's own.
-const RECHECK_REASSESSMENT_WINDOW_MS = 10 * 60 * 1000;
+// Re-checks run one pass each, many at once across workers: together they run
+// at most MAX_RISK_REASSESSMENTS_PER_ORG reassessments per organization at a
+// time, apart from the cron's own. Each is one call for a PR whose text or
+// settings changed, stored for the next check. A slot is held while its call
+// runs and lapses by itself if the worker dies. A re-check waits a while for
+// one: a review older than the cron's window has no other run to wait for.
+const RECHECK_REASSESSMENT_HOLD_MS = 5 * 60 * 1000;
+const RECHECK_REASSESSMENT_SLOT_WAIT_MS = 2 * 60 * 1000;
+const RECHECK_REASSESSMENT_RETRY_MS = 5_000;
 // A failure that may pass (rate limit, timeout, provider or credits) is retried
 // with backoff; after the last attempt it stands until the text, the settings
 // or the commit change.
@@ -479,28 +484,40 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
                 Date.now() >= this.pass.reasonWriteDeadline
             )
                 return { deferred: true };
-            if (
-                this.pass.sharesOrgBudget &&
-                !(await this.takeRecheckReassessmentSlot(orgId, input.prNumber))
-            )
-                return { deferred: true };
+            let slot: Claim | null = null;
+            if (this.pass.sharesOrgBudget) {
+                slot = await this.takeRecheckReassessmentSlot(
+                    orgId,
+                    input.prNumber,
+                );
+                if (!slot) return { deferred: true };
+            }
             this.pass.riskReassessments.total += 1;
             this.pass.riskReassessments.byOrg.set(orgId, orgCount + 1);
-            const { assessment } = await this.prRiskAssessment.assess({
-                organizationAndTeamData: input.organizationAndTeamData,
-                repository: input.repository,
-                pullRequest: {
-                    number: input.prNumber,
-                    title: live.title,
-                    body: live.body,
-                    head: { sha: live.head.sha },
-                    base: { sha: live.base?.sha },
-                    changedFilesCount: (live as { changedFilesCount?: number })
-                        .changedFilesCount,
-                },
-                codeReviewConfig: input.config,
-                origin: 'approval-cron',
-            });
+            let assessed: Awaited<
+                ReturnType<PrRiskAssessmentService['assess']>
+            >;
+            try {
+                assessed = await this.prRiskAssessment.assess({
+                    organizationAndTeamData: input.organizationAndTeamData,
+                    repository: input.repository,
+                    pullRequest: {
+                        number: input.prNumber,
+                        title: live.title,
+                        body: live.body,
+                        head: { sha: live.head.sha },
+                        base: { sha: live.base?.sha },
+                        changedFilesCount: (
+                            live as { changedFilesCount?: number }
+                        ).changedFilesCount,
+                    },
+                    codeReviewConfig: input.config,
+                    origin: 'approval-cron',
+                });
+            } finally {
+                await slot?.release().catch(() => undefined);
+            }
+            const { assessment } = assessed;
             if (assessment.status === 'disabled') return {};
             // Keyed to this text and these settings even when it failed, so the
             // next pass reuses it instead of assessing again.
@@ -572,36 +589,48 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
     }
 
     /**
-     * One of the organization's slots for a re-check's reassessment, held
-     * until the window lapses. None free, or none readable: the cron
-     * reassesses the PR instead.
+     * One of the organization's slots for a re-check's reassessment, waiting
+     * for one another re-check hands back until the pass's deadline or the
+     * slot wait ends. Null when none frees, or the slots cannot be read.
      */
     private async takeRecheckReassessmentSlot(
         organizationId: string,
         prNumber: number,
-    ): Promise<boolean> {
+    ): Promise<Claim | null> {
+        const until = Math.min(
+            this.pass.reasonWriteDeadline,
+            Date.now() + RECHECK_REASSESSMENT_SLOT_WAIT_MS,
+        );
         try {
-            for (let slot = 0; slot < MAX_RISK_REASSESSMENTS_PER_ORG; slot++) {
-                const claim = await this.distributedLockService.claim(
-                    `APPROVAL_RISK_REASSESSMENT:${organizationId}:${slot}`,
-                    RECHECK_REASSESSMENT_WINDOW_MS,
-                );
-                if (claim) return true;
+            for (;;) {
+                for (
+                    let slot = 0;
+                    slot < MAX_RISK_REASSESSMENTS_PER_ORG;
+                    slot++
+                ) {
+                    const claim = await this.distributedLockService.claim(
+                        `APPROVAL_RISK_REASSESSMENT:${organizationId}:${slot}`,
+                        RECHECK_REASSESSMENT_HOLD_MS,
+                    );
+                    if (claim) return claim;
+                }
+                if (Date.now() + RECHECK_REASSESSMENT_RETRY_MS >= until) break;
+                await sleep(RECHECK_REASSESSMENT_RETRY_MS);
             }
-            this.logger.log({
-                message: `Risk reassessment for PR#${prNumber} left to the cron: re-checks used the organization's reassessments for now`,
+            this.logger.warn({
+                message: `Risk reassessment for PR#${prNumber} not started: every slot of the organization stayed taken by other re-checks`,
                 context: PullRequestApprovalCheckService.name,
                 metadata: { organizationId, prNumber },
             });
         } catch (error) {
             this.logger.warn({
-                message: `Could not take a risk reassessment slot for PR#${prNumber}, leaving it to the cron`,
+                message: `Could not take a risk reassessment slot for PR#${prNumber}`,
                 context: PullRequestApprovalCheckService.name,
                 error,
                 metadata: { organizationId, prNumber },
             });
         }
-        return false;
+        return null;
     }
 
     /** One pass over every eligible open PR of every team (the API cron). */
@@ -1040,8 +1069,9 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         };
         let result: ApprovalRecheckOutcome;
         try {
+            // The deadline is set once the PR is held (recheckPullRequest).
             result = await this.passes.run(
-                newPass(Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS, true),
+                newPass(Number.POSITIVE_INFINITY, true),
                 () => this.recheckPullRequest(request),
             );
         } catch (error) {
@@ -1114,6 +1144,9 @@ export class PullRequestApprovalCheckService implements IApprovalRecheck {
         if (!claim) {
             return skipped('busy');
         }
+        // Counted from here: the wait for the claim is not this check's time.
+        this.pass.reasonWriteDeadline =
+            Date.now() + APPROVAL_REASON_WRITE_DEADLINE_MS;
         try {
             const ref =
                 await this.automationExecutionService.findEligiblePullRequestRefForApproval(

@@ -17,6 +17,12 @@ import {
 } from '@libs/code-review/domain/risk/risk-configuration';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
 
+// The wait for a reassessment slot follows Jest's clock, like `Date.now`.
+jest.mock('node:timers/promises', () => ({
+    setTimeout: (ms: number) =>
+        new Promise((resolve) => globalThis.setTimeout(resolve, ms)),
+}));
+
 jest.mock('@libs/core/log/logger', () => ({
     createLogger: () => ({
         log: jest.fn(),
@@ -1846,16 +1852,21 @@ describe('PullRequestApprovalCheckService', () => {
         });
 
         describe('in an approval re-check', () => {
-            const SHARED_WINDOW_MS = 10 * 60 * 1000;
+            const SLOT_HOLD_MS = 5 * 60 * 1000;
+            const slotKey = (slot: number) =>
+                `APPROVAL_RISK_REASSESSMENT:org-1:${slot}`;
             // Each re-check runs its own pass, many at once across workers.
-            const recheckPass = () => ({
-                reasonWriteDeadline: Number.POSITIVE_INFINITY,
+            const recheckPass = (reasonWriteDeadline: number) => ({
+                reasonWriteDeadline,
                 riskReassessments: { total: 0, byOrg: new Map() },
                 pullRequestMessages: new Map(),
                 sharesOrgBudget: true,
             });
-            const lookUp = (cron: any) =>
-                cron.passes.run(recheckPass(), () =>
+            const lookUp = (
+                cron: any,
+                reasonWriteDeadline = Date.now() + 3 * 60 * 1000,
+            ) =>
+                cron.passes.run(recheckPass(reasonWriteDeadline), () =>
                     cron.currentSharedRisk({
                         organizationAndTeamData: {
                             organizationId: 'org-1',
@@ -1874,12 +1885,14 @@ describe('PullRequestApprovalCheckService', () => {
                     }),
                 );
 
-            it("takes one of the organization's five shared slots", async () => {
+            afterEach(() => jest.useRealTimers());
+
+            it("holds one of the organization's five slots while the reassessment runs, then hands it back", async () => {
                 const { cron, deps } = makeCron();
                 deps.prRiskAssessment.assess.mockResolvedValue({
                     assessment: fresh(false),
                 });
-                const slot = { release: jest.fn() };
+                const slot = { release: jest.fn().mockResolvedValue(true) };
                 deps.distributedLockService.claim
                     .mockResolvedValueOnce(null)
                     .mockResolvedValueOnce(null)
@@ -1890,26 +1903,99 @@ describe('PullRequestApprovalCheckService', () => {
                 expect(lookup.reassessed).toBe(true);
                 expect(deps.prRiskAssessment.assess).toHaveBeenCalledTimes(1);
                 expect(deps.distributedLockService.claim.mock.calls).toEqual([
-                    ['APPROVAL_RISK_REASSESSMENT:org-1:0', SHARED_WINDOW_MS],
-                    ['APPROVAL_RISK_REASSESSMENT:org-1:1', SHARED_WINDOW_MS],
-                    ['APPROVAL_RISK_REASSESSMENT:org-1:2', SHARED_WINDOW_MS],
+                    [slotKey(0), SLOT_HOLD_MS],
+                    [slotKey(1), SLOT_HOLD_MS],
+                    [slotKey(2), SLOT_HOLD_MS],
                 ]);
-                // The slot lapses with its window; it is not handed back.
-                expect(slot.release).not.toHaveBeenCalled();
+                expect(slot.release).toHaveBeenCalledTimes(1);
+                expect(
+                    deps.prRiskAssessment.assess.mock.invocationCallOrder[0],
+                ).toBeLessThan(slot.release.mock.invocationCallOrder[0]);
             });
 
-            it('leaves the reassessment to the cron when every slot is taken', async () => {
+            it('hands the slot back when the reassessment fails', async () => {
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockRejectedValue(
+                    new Error('provider down'),
+                );
+                const slot = { release: jest.fn().mockResolvedValue(true) };
+                deps.distributedLockService.claim.mockResolvedValue(slot);
+
+                await expect(lookUp(cron)).resolves.toEqual({});
+                expect(slot.release).toHaveBeenCalledTimes(1);
+            });
+
+            // A PR reviewed more than seven days ago has no cron run to
+            // fall back on: a burst on other PRs delays it, it does not drop it.
+            it('waits for a slot another re-check hands back', async () => {
+                jest.useFakeTimers();
+                const { cron, deps } = makeCron();
+                deps.prRiskAssessment.assess.mockResolvedValue({
+                    assessment: fresh(false),
+                });
+                const slot = { release: jest.fn().mockResolvedValue(true) };
+                let busy = true;
+                deps.distributedLockService.claim.mockImplementation(
+                    async () => (busy ? null : slot),
+                );
+
+                const pending = lookUp(cron);
+                await jest.advanceTimersByTimeAsync(4_000);
+                expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+                busy = false;
+                await jest.advanceTimersByTimeAsync(1_000);
+
+                await expect(pending).resolves.toMatchObject({
+                    reassessed: true,
+                });
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    6,
+                );
+                expect(
+                    deps.distributedLockService.claim,
+                ).toHaveBeenLastCalledWith(slotKey(0), SLOT_HOLD_MS);
+                expect(slot.release).toHaveBeenCalledTimes(1);
+            });
+
+            it('leaves the reassessment when no slot frees before its deadline', async () => {
+                jest.useFakeTimers();
                 const { cron, deps } = makeCron();
                 deps.distributedLockService.claim.mockResolvedValue(null);
 
-                await expect(lookUp(cron)).resolves.toEqual({ deferred: true });
+                const pending = lookUp(cron, Date.now() + 20_000);
+                await jest.advanceTimersByTimeAsync(20_000);
+
+                await expect(pending).resolves.toEqual({ deferred: true });
                 expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
+                // Sweeps at 0, 5, 10 and 15 seconds; the next would end past
+                // the deadline.
                 expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
-                    5,
+                    20,
+                );
+                expect((cron as any).logger.warn).toHaveBeenCalledWith({
+                    message:
+                        'Risk reassessment for PR#77 not started: every slot of the organization stayed taken by other re-checks',
+                    context: 'PullRequestApprovalCheckService',
+                    metadata: { organizationId: 'org-1', prNumber: 77 },
+                });
+            });
+
+            it('waits at most two minutes for a slot', async () => {
+                jest.useFakeTimers();
+                const { cron, deps } = makeCron();
+                deps.distributedLockService.claim.mockResolvedValue(null);
+
+                const pending = lookUp(cron);
+                await jest.advanceTimersByTimeAsync(2 * 60 * 1000);
+
+                await expect(pending).resolves.toEqual({ deferred: true });
+                // 24 sweeps, the last at 115 seconds.
+                expect(deps.distributedLockService.claim).toHaveBeenCalledTimes(
+                    24 * 5,
                 );
             });
 
-            it('leaves the reassessment to the cron when the slots cannot be read', async () => {
+            it('defers the reassessment when the slots cannot be read', async () => {
                 const { cron, deps } = makeCron();
                 deps.distributedLockService.claim.mockRejectedValue(
                     new Error('connection refused'),
