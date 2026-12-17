@@ -7,12 +7,13 @@ import {
 import { PlatformType } from '@libs/core/domain/enums';
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
 
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { getMappedPlatform } from '@libs/common/utils/webhooks';
 import { createLogger } from '@libs/core/log/logger';
 import { EnqueueCodeReviewJobInput } from '@libs/core/workflow/application/use-cases/enqueue-code-review-job.use-case';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { isPrReviewInProgressError } from '@libs/code-review/domain/errors/pr-review-in-progress.error';
+import { RepositoryWebhookUpgradeService } from '@libs/platform/application/services/repository-webhook-upgrade.service';
 
 @Injectable()
 export class RunCodeReviewAutomationUseCase implements IUseCase {
@@ -23,6 +24,9 @@ export class RunCodeReviewAutomationUseCase implements IUseCase {
         private readonly executeAutomation: IExecuteAutomationService,
 
         private readonly codeManagementService: CodeManagementService,
+
+        @Optional()
+        private readonly webhookUpgrade?: RepositoryWebhookUpgradeService,
     ) {}
 
     async execute(params: EnqueueCodeReviewJobInput, signal?: AbortSignal) {
@@ -67,6 +71,13 @@ export class RunCodeReviewAutomationUseCase implements IUseCase {
             if (!repository) {
                 return;
             }
+
+            // Not awaited: the review never waits on the host's hook API.
+            void this.webhookUpgrade?.upgradeOnce({
+                organizationAndTeamData,
+                platformType,
+                repositoryId: String(repository.id),
+            });
 
             let mappedUsers = mappedPlatform.mapUsers({
                 payload: sanitizedPayload,
