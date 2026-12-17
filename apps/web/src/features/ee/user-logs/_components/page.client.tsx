@@ -1,118 +1,67 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { DataTable } from "@components/ui/data-table";
+import { ErrorCard } from "@components/ui/error-card";
 import { Input } from "@components/ui/input";
 import { Page } from "@components/ui/page";
+import { useDebouncedCallback } from "@hooks/use-debounced-callback";
+import { USER_LOGS_PATHS } from "@services/userLogs";
 import { getUserLogs } from "@services/userLogs/fetch";
+import { hashKey, useQuery } from "@tanstack/react-query";
+import { endOfDay, parseISO, startOfDay } from "date-fns";
 import { SearchIcon } from "lucide-react";
-import type { AwaitedReturnType } from "src/core/types";
 
 import { columns } from "./columns";
 import { DateRangeFilter } from "./date-range-filter";
 
+const PAGE_SIZE = 100;
+const firstPage = { pageIndex: 0, pageSize: PAGE_SIZE };
+
 export const UserLogsPageClient = () => {
     const [query, setQuery] = useState("");
-    const [logsData, setLogsData] =
-        useState<AwaitedReturnType<typeof getUserLogs>>();
-    const [loading, setLoading] = useState(false);
+    const [search, setSearch] = useState("");
     const [dateRange, setDateRange] = useState<{
         from: string;
         to: string;
     } | null>(null);
-    const [selectedAction, setSelectedAction] = useState<
-        "all" | "add" | "create" | "edit" | "delete" | "clone"
-    >("all");
-    const [selectedLevel, setSelectedLevel] = useState<
-        "all" | "main" | "global" | "repository"
-    >("all");
-    const [userEmailFilter, setUserEmailFilter] = useState("");
+    const [pagination, setPagination] = useState(firstPage);
 
-    const fetchLogs = useCallback(() => {
-        setLoading(true);
+    const applySearch = useDebouncedCallback((value: string) => {
+        setSearch(value);
+        setPagination(firstPage);
+    }, 400);
 
-        const params: any = {};
+    const filters = {
+        ...(search && { search }),
+        ...(dateRange && {
+            startDate: startOfDay(parseISO(dateRange.from)).toISOString(),
+            endDate: endOfDay(parseISO(dateRange.to)).toISOString(),
+        }),
+    };
+    const params = {
+        page: pagination.pageIndex + 1,
+        limit: PAGE_SIZE,
+        ...filters,
+    };
 
-        if (selectedAction && selectedAction !== "all") {
-            params.action = selectedAction;
-        }
-
-        if (selectedLevel && selectedLevel !== "all") {
-            params.configLevel = selectedLevel;
-        }
-
-        if (userEmailFilter && userEmailFilter.trim()) {
-            params.userEmail = userEmailFilter.trim();
-        }
-
-        getUserLogs(params)
-            .then((newData) => {
-                setLogsData(newData);
-            })
-            .catch((error) => {
-                console.error("Error fetching logs:", error);
-            })
-            .finally(() => {
-                setLoading(false);
-            });
-    }, [selectedAction, selectedLevel, userEmailFilter]);
+    const { data, isPending, isPlaceholderData, isError, refetch } = useQuery({
+        queryKey: [USER_LOGS_PATHS.GET_LOGS, filters, pagination.pageIndex],
+        queryFn: () => getUserLogs(params),
+        // Keeps the page count on screen while another page loads. The count of
+        // other filters would offer pages the new result may not have.
+        placeholderData: (previous, previousQuery) =>
+            previousQuery &&
+            hashKey([previousQuery.queryKey[1]]) === hashKey([filters])
+                ? previous
+                : undefined,
+        staleTime: 0,
+    });
 
     const handleDateRangeChange = (range: { from: string; to: string }) => {
         setDateRange(range);
+        setPagination(firstPage);
     };
-
-    const handleActionChange = (
-        action: "all" | "add" | "create" | "edit" | "delete" | "clone",
-    ) => {
-        setSelectedAction(action);
-    };
-
-    const handleLevelChange = (
-        level: "all" | "main" | "global" | "repository",
-    ) => {
-        setSelectedLevel(level);
-    };
-
-    const handleUserEmailChange = (email: string) => {
-        setUserEmailFilter(email);
-    };
-
-    // Effect para buscar logs quando filtros mudam (exceto email que tem debounce)
-    useEffect(() => {
-        fetchLogs();
-    }, [selectedAction, selectedLevel, userEmailFilter]);
-
-    const filteredLogs = logsData?.logs.filter((log) => {
-        // Filtro de texto
-        if (query) {
-            const searchText = query.toLowerCase();
-            const matchesText =
-                log._userInfo.userEmail.toLowerCase().includes(searchText) ||
-                log._changedData.some(
-                    (change) =>
-                        change.description.toLowerCase().includes(searchText) ||
-                        change.actionDescription
-                            .toLowerCase()
-                            .includes(searchText),
-                );
-            if (!matchesText) return false;
-        }
-
-        // Filtro de data
-        if (dateRange) {
-            const logDate = new Date(log._createdAt);
-
-            // Criar datas UTC para comparação consistente
-            const fromDate = new Date(dateRange.from + "T00:00:00.000Z");
-            const toDate = new Date(dateRange.to + "T23:59:59.999Z");
-
-            if (logDate < fromDate || logDate > toDate) {
-                return false;
-            }
-        }
-
-        return true;
-    });
 
     return (
         <Page.Root className="overflow-hidden pb-0">
@@ -137,17 +86,32 @@ export const UserLogsPageClient = () => {
                         className="w-64"
                         leftIcon={<SearchIcon />}
                         placeholder="Search logs..."
-                        onChange={(e) => setQuery(e.target.value)}
+                        onChange={(e) => {
+                            setQuery(e.target.value);
+                            applySearch(e.target.value);
+                        }}
                     />
                 </Page.HeaderActions>
             </Page.Header>
 
-            <Page.Content className="overflow-auto px-0">
-                <DataTable
-                    columns={columns}
-                    data={filteredLogs ?? []}
-                    loading={loading}
-                />
+            <Page.Content className="overflow-auto px-0 [&_[data-slot=pagination]]:px-5 [&_[data-slot=pagination]]:pb-3">
+                {isError ? (
+                    <ErrorCard
+                        message="Could not load the activity logs."
+                        onRetry={() => refetch()}
+                    />
+                ) : (
+                    <DataTable
+                        columns={columns}
+                        data={data?.logs ?? []}
+                        loading={isPending || isPlaceholderData}
+                        pageSize={PAGE_SIZE}
+                        manualPagination
+                        rowCount={data?.total ?? 0}
+                        state={{ pagination }}
+                        onPaginationChange={setPagination}
+                    />
+                )}
             </Page.Content>
         </Page.Root>
     );
