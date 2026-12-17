@@ -188,25 +188,38 @@ describe('MessageTemplateProcessor', () => {
                 platformType: PlatformType.GITHUB,
                 ...over,
             });
-        const listed = (body: string) => body.match(/file-\d+\.ts\]/g)?.length;
+        /** Per table: the files it lists, and how many it says it left out. */
+        const tables = (body: string) =>
+            [...body.matchAll(/<details>.*?<\/details>/gs)]
+                .map(([table]) => ({
+                    files: [...table.matchAll(/file-(\d+)\.ts\]/g)].map(
+                        ([, i]) => Number(i),
+                    ),
+                    omitted: Number(table.match(/\| … \+(\d+) \|/)?.[1] ?? 0),
+                }))
+                .filter(({ files }) => files.length);
+        const firstFiles = (count: number) =>
+            Array.from({ length: count }, (_, i) => i);
 
         it('keeps the start comment of a 2,000-file PR under the GitHub limit', async () => {
             const body = await render('@changedFiles\n\n@changeSummary', 2000);
 
             expect(body.length).toBeLessThan(GITHUB_LIMIT);
             // Whole rows only, and the rest is counted.
-            expect(listed(body)).toBeGreaterThan(100);
-            expect(body).toContain(`| … +${2000 - listed(body)} |`);
+            expect(tables(body)).toEqual([
+                { files: firstFiles(249), omitted: 1751 },
+            ]);
             expect(body.match(/<\/details>/g)).toHaveLength(2);
             // The totals still cover every file.
-            expect(body).toContain('2000');
+            expect(body).toContain('**Total Files**: 2000');
         });
 
         it('lists every file when the table fits', async () => {
             const body = await render('@changedFiles', 100);
 
-            expect(listed(body)).toBe(100);
-            expect(body).not.toContain('… +');
+            expect(tables(body)).toEqual([
+                { files: firstFiles(100), omitted: 0 },
+            ]);
         });
 
         it('leaves room for @agentPrompt in the same comment', async () => {
@@ -221,13 +234,110 @@ describe('MessageTemplateProcessor', () => {
             });
 
             expect(body.length).toBeLessThan(GITHUB_LIMIT);
-            expect(listed(body)).toBeGreaterThan(10);
+            expect(tables(body)).toEqual([
+                { files: firstFiles(50), omitted: 1950 },
+            ]);
+            expect(body).toContain('x'.repeat(2_000));
         });
 
         it('splits the budget when the template repeats the table', async () => {
             const body = await render('@changedFiles\n\n@changedFiles', 2000);
 
             expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            const half = { files: firstFiles(125), omitted: 1875 };
+            expect(tables(body)).toEqual([half, half]);
+        });
+    });
+
+    describe('@changedFiles names', () => {
+        const row = async (
+            filename: string,
+            blob_url: string | null = null,
+        ) => {
+            const body = await processor.processTemplate('@changedFiles', {
+                changedFiles: [
+                    {
+                        filename,
+                        blob_url,
+                        status: 'added',
+                        additions: 1,
+                        deletions: 0,
+                        changes: 1,
+                    } as any,
+                ],
+                language: 'en-US',
+            });
+            return body
+                .split('\n')
+                .find((line) => line.endsWith('| added | 1 | 0 | 1 |'))
+                ?.replace(/^\| (.*) \| added \| 1 \| 0 \| 1 \|$/, '$1');
+        };
+        const url = 'https://github.com/x/y/blob/main/f';
+
+        it.each([
+            'src/user_service/my-file.spec.ts',
+            'app/(group)/page.tsx',
+            'docs/Read me & more.md',
+            'assets/icon@2x.png',
+            'routes/$id.tsx',
+        ])('leaves %s as it is, linked or not', async (name) => {
+            expect(await row(name)).toBe(name);
+            expect(await row(name, url)).toBe(`[${name}](${url})`);
+        });
+
+        it.each([
+            ['a|b.ts', 'a&#124;b.ts'],
+            ['`a`.ts', '&#96;a&#96;.ts'],
+            ['app/[id].tsx', 'app/&#91;id&#93;.tsx'],
+            ['x](//evil).ts', 'x&#93;(//evil).ts'],
+            ['<b>*a*~.ts', '&#60;b&#62;&#42;a&#42;&#126;.ts'],
+            ['a/__tests__/b.ts', 'a/&#95;&#95;tests&#95;&#95;/b.ts'],
+            ['a\\b&lt;.ts', 'a&#92;b&amp;lt;.ts'],
+            ['a\nb.ts', 'a b.ts'],
+        ])('keeps the markup in %j inert', async (name, escaped) => {
+            expect(await row(name)).toBe(escaped);
+            expect(await row(name, url)).toBe(`[${escaped}](${url})`);
+        });
+
+        // Hosts read no mention or reference inside a link.
+        it('breaks mentions and references where the name has no link', async () => {
+            expect(await row('packages/@acme/ui/#12.ts')).toBe(
+                'packages/@&#8203;acme/ui/#&#8203;12.ts',
+            );
+            expect(await row('packages/@acme/ui.ts', url)).toBe(
+                `[packages/@acme/ui.ts](${url})`,
+            );
+        });
+
+        it('keeps the URL inside its link and its cell', async () => {
+            expect(await row('a.ts', `${url}/(a) |b`)).toBe(
+                `[a.ts](${url}/%28a%29%20%7Cb)`,
+            );
+        });
+
+        it('does not fill a placeholder or a $ pattern that a name spells', async () => {
+            const names = ['@changeSummary/a.ts', "b$'$&.ts"];
+            const body = await processor.processTemplate(
+                '@changedFiles\n@changeSummary\nend',
+                {
+                    changedFiles: names.map(
+                        (filename) =>
+                            ({
+                                filename,
+                                blob_url: url,
+                                status: 'added',
+                                additions: 1,
+                                deletions: 0,
+                                changes: 1,
+                            }) as any,
+                    ),
+                    language: 'en-US',
+                },
+            );
+            for (const name of names) expect(body).toContain(`[${name}](`);
+            expect(body.match(/Total Files/g)).toHaveLength(1);
+            expect(body.match(/end$/g)).toHaveLength(1);
+            expect(body.split('\nend')).toHaveLength(2);
         });
     });
 

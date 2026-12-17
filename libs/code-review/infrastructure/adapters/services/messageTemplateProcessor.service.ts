@@ -45,6 +45,32 @@ const commentBodyLimit = (platformType?: PlatformType): number =>
     COMMENT_BODY_LIMITS[platformType] ??
     COMMENT_BODY_LIMITS[PlatformType.GITHUB];
 
+/**
+ * A repository path as inert text in a markdown table cell. Entities, not
+ * backslashes: every host decodes them, and none reads one as markup. Names
+ * without markup come out unchanged.
+ */
+const escapePath = (path: string): string =>
+    path
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/&(?=#?\w+;)/g, '&amp;')
+        .replace(
+            /[\\`*[\]<>|~]|(?<![a-z0-9])_|_(?![a-z0-9])/gi,
+            (char) => `&#${char.charCodeAt(0)};`,
+        );
+
+/** Same, where nothing links the name: `@group` or `#12` would notify or link. */
+const escapeUnlinkedPath = (path: string): string =>
+    escapePath(path).replace(/(?<![\w&])([@#!])(?=[\w{&])/g, '$1&#8203;');
+
+/** The host already encodes the URL; this keeps it inside `(…)` and the cell. */
+const escapeUrl = (url: string): string =>
+    url.replace(
+        /[\s()<>|\\]/g,
+        (char) =>
+            `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    );
+
 export interface PlaceholderContext {
     changedFiles?: FileChange[];
     codeReviewConfig?: CodeReviewConfig;
@@ -132,8 +158,6 @@ export class MessageTemplateProcessor {
         template: string,
         context: PlaceholderContext,
     ): Promise<string> {
-        let processedContent = template;
-
         const placeholderRegex = /@(\w+)/g;
         const matches = [...template.matchAll(placeholderRegex)];
         const names = matches.map(([, name]) => this.aliases.get(name) ?? name);
@@ -150,6 +174,10 @@ export class MessageTemplateProcessor {
             ),
         };
 
+        // Built from the template's own positions: what a handler returns is
+        // never searched for placeholders, nor read as a `$` pattern.
+        let processedContent = '';
+        let copiedUpTo = 0;
         for (const match of matches) {
             const placeholder = match[1];
             const aliasTarget = this.aliases.get(placeholder);
@@ -159,14 +187,13 @@ export class MessageTemplateProcessor {
 
             if (handler) {
                 const replacement = await handler(handlerContext);
-                processedContent = processedContent.replace(
-                    match[0],
-                    replacement,
-                );
+                processedContent +=
+                    template.slice(copiedUpTo, match.index) + replacement;
+                copiedUpTo = match.index + match[0].length;
             }
         }
 
-        return processedContent;
+        return processedContent + template.slice(copiedUpTo);
     }
 
     // Registra novos handlers dinamicamente
@@ -197,8 +224,8 @@ export class MessageTemplateProcessor {
         // alone instead of linking to "undefined".
         const rows = context.changedFiles.map((file) => {
             const name = file.blob_url
-                ? `[${file.filename}](${file.blob_url})`
-                : file.filename;
+                ? `[${escapePath(file.filename)}](${escapeUrl(file.blob_url)})`
+                : escapeUnlinkedPath(file.filename);
             return `| ${name} | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`;
         });
         const filesTable = this.fitRows(rows, context).join('\n');
