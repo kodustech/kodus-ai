@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import {
@@ -28,7 +29,6 @@ import {
 } from "lucide-react";
 import { apiErrorMessage } from "src/core/utils/api-error";
 
-import { AccountCheckPanel } from "./cloud-account-check";
 import { CloudAuthorization, type Setup } from "./cloud-authorization";
 import {
     awsRegions,
@@ -557,18 +557,18 @@ export function SetupSheet({
                                     ))}
                                 </ul>
                             )}
-                            {connected &&
-                                connection &&
-                                !editing &&
-                                !waiting.length && (
-                                    <div className="border-t pt-5">
-                                        <AccountCheckPanel
-                                            variant="summary"
-                                            teamId={teamId}
-                                            connection={connection}
-                                        />
-                                    </div>
-                                )}
+                            {connected && !editing && !waiting.length && (
+                                <p className="text-text-secondary border-t pt-5 text-xs leading-5">
+                                    Each deep scan with Cloud Environment reads
+                                    this account. What it finds shows in{" "}
+                                    <Link
+                                        href="/deep-scan?view=cloud"
+                                        className="text-primary-light font-medium hover:underline">
+                                        Deep scan, Cloud Environment
+                                    </Link>
+                                    .
+                                </p>
+                            )}
                             {connection && (
                                 <section className="space-y-3 border-t pt-5">
                                     {editing ? (

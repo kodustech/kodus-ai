@@ -34,11 +34,36 @@ export type Source = {
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
 };
+/**
+ * One cloud account the scan read, as the account check reads it, capped.
+ * Account data: shown only to who manages plugin settings.
+ */
+export type AccountSummary = {
+    connectionId: string;
+    name: string;
+    /** read: every module answered; partial: the cloud refused some; failed: nothing read. */
+    status: 'read' | 'partial' | 'failed';
+    total: number;
+    findings: {
+        severity: 'critical' | 'high' | 'medium' | 'low';
+        kind?: string;
+        title: string;
+        resource: string;
+        source: string;
+        code?: {
+            repository: string;
+            file: string;
+            line: number;
+            address: string;
+        };
+    }[];
+};
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
     sources: Source[];
     partial: boolean;
     catalog: boolean;
+    accounts?: AccountSummary[];
     buckets: {
         name: string;
         provider?: string;

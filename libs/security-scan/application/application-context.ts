@@ -18,6 +18,9 @@ import {
     storageName,
 } from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
+import type { AccountReport } from './cloud-account';
+import type { AccountSummary } from '../domain/application-report';
+import type { CloudConnection } from '../domain/cloud-connection';
 
 // Local exact-version index. No network calls for advisory lookup.
 function catalog(): Catalog {
@@ -321,6 +324,18 @@ export async function buildReport(
         store,
     );
     const compare = !scan.analyses || scan.analyses.includes('infrastructure');
+    // The full account read (S3 posture, Security Hub, GuardDuty) of each
+    // connection made in Plugins, beside the storage comparison below.
+    const accounts = Promise.all(
+        profiles
+            .filter((p) => p.provider === 'aws' && p.id !== 'legacy' && store)
+            .map(async (profile) =>
+                accountSummary(
+                    profile,
+                    await store!.readAccountForScan(scan, profile, signal),
+                ),
+            ),
+    );
     const groups = await Promise.all(
         profiles.map(async (profile) => {
             const observations = await readStorage(
@@ -351,6 +366,7 @@ export async function buildReport(
             return items;
         }),
     );
+    const read = await accounts;
     signal?.throwIfAborted();
     // Interleave connections so a large environment cannot crowd others out of the AI sample.
     const buckets: ApplicationReport['buckets'] = [];
@@ -361,9 +377,44 @@ export async function buildReport(
         sources,
         buckets,
         catalog: catalog().size > 0,
+        ...(read.length ? { accounts: read } : {}),
         partial:
             partial ||
             sources.some((s) => s.partial) ||
-            buckets.some((b) => b.status === 'unknown'),
+            buckets.some((b) => b.status === 'unknown') ||
+            read.some((a) => a.status !== 'read'),
+    };
+}
+
+/** Findings kept per connection on the scan: the rest stay in the account check. */
+export const ACCOUNT_FINDINGS_LIMIT = 50;
+/**
+ * What the scan keeps of one account read: worst first and capped, without
+ * fix text, links or commands. A read that failed, or that the cloud refused
+ * in part, says so and is never clean.
+ */
+function accountSummary(
+    profile: CloudConnection,
+    report: AccountReport | undefined,
+): AccountSummary {
+    const base = { connectionId: profile.id, name: profile.name ?? profile.id };
+    if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
+    const refused =
+        !!report.signIn ||
+        Object.values(report.modules).some((m) => m === 'denied');
+    return {
+        ...base,
+        status: refused ? 'partial' : 'read',
+        total: report.findings.length,
+        findings: report.findings
+            .slice(0, ACCOUNT_FINDINGS_LIMIT)
+            .map(({ severity, kind, title, resource, source, code }) => ({
+                severity,
+                ...(kind ? { kind } : {}),
+                title,
+                resource,
+                source,
+                ...(code ? { code } : {}),
+            })),
     };
 }

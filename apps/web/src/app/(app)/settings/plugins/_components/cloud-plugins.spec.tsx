@@ -469,68 +469,9 @@ it("opens a connection with a change still waiting on the stack update, and can 
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
 
-it("checks a connected account from the sheet and points to Deep scan for what to fix", async () => {
+it("leaves the account read to the deep scan and points there", async () => {
     const id = "c_" + "c".repeat(32);
-    let checked = false;
     mockSave.mockReset();
-    mockSave.mockImplementation(
-        async (_team: string, { operation }: { operation: string }) => {
-            if (operation === "check") {
-                checked = true;
-                return { status: "running" };
-            }
-            if (operation === "report")
-                return checked
-                    ? {
-                          status: "done",
-                          startedAt: new Date().toISOString(),
-                          report: {
-                              checkedAt: new Date().toISOString(),
-                              modules: {
-                                  posture: "read",
-                                  threats: "denied",
-                                  // Stored before the cost module was removed: not shown.
-                                  cost: "denied",
-                              },
-                              posture: {
-                                  buckets: 3,
-                                  checked: 3,
-                                  truncated: false,
-                              },
-                              cost: {
-                                  start: "2026-11-17",
-                                  end: "2026-12-17",
-                                  unit: "USD",
-                                  total: 123.56,
-                                  credits: -100,
-                                  billed: 23.56,
-                                  services: [
-                                      { name: "Amazon EC2", amount: 120.46 },
-                                  ],
-                                  anomalies: 0,
-                              },
-                              findings: [
-                                  {
-                                      module: "posture",
-                                      severity: "critical",
-                                      title: "Bucket is public",
-                                      resource: "open-assets",
-                                      source: "S3",
-                                  },
-                              ],
-                          },
-                          ignored: [
-                              {
-                                  key: "cost:Cost anomaly: Amazon EC2",
-                                  reason: "Expected",
-                                  at: new Date().toISOString(),
-                              },
-                          ],
-                      }
-                    : { status: "none" };
-            throw new Error("unexpected " + operation);
-        },
-    );
     mockConnections.mockReturnValue({
         data: [
             {
@@ -546,56 +487,13 @@ it("checks a connected account from the sheet and points to Deep scan for what t
     });
     render(<CloudPlugins />);
     fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
+    const link = await screen.findByRole("link", {
+        name: /Deep scan, Cloud Environment/,
+    });
+    expect(link.getAttribute("href")).toBe("/deep-scan?view=cloud");
+    expect(screen.queryByRole("button", { name: /Check now/ })).toBeNull();
     expect(screen.queryByText(/Cost Explorer/)).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: /Check now/ }));
-    await screen.findByText("Exposed to anyone");
-    expect(mockSave).toHaveBeenCalledWith("team", { operation: "check", id });
-    expect(screen.getByText(/3 of 3 buckets/)).toBeTruthy();
-    expect(screen.getByText(/AWS refused the Threats read/)).toBeTruthy();
-    expect(screen.queryByText(/Cost/)).toBeNull();
-    expect(screen.queryByText(/Not acted on/)).toBeNull();
-    expect(
-        screen
-            .getByRole("link", { name: /See what to fix first in Deep scan/ })
-            .getAttribute("href"),
-    ).toBe("/deep-scan?view=cloud");
-    // The list itself lives in Deep scan, not in the sheet.
-    expect(screen.queryByText("open-assets")).toBeNull();
+    // The sheet neither starts a read nor shows its findings.
+    expect(mockSave).not.toHaveBeenCalled();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
-    mockSave.mockReset();
-});
-
-it("says AWS refused the sign-in instead of blaming each module", async () => {
-    const id = "c_" + "c".repeat(32);
-    mockSave.mockReset();
-    mockSave.mockImplementation(async () => ({
-        status: "done",
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        report: {
-            checkedAt: new Date().toISOString(),
-            modules: {},
-            findings: [],
-            signIn: { error: "InvalidIdentityToken" },
-        },
-    }));
-    mockConnections.mockReturnValue({
-        data: [
-            {
-                id,
-                provider: "aws",
-                name: "Prod",
-                count: 0,
-                verified: true,
-                modules: ["posture", "threats"],
-            },
-        ],
-        refetch: jest.fn(),
-    });
-    render(<CloudPlugins />);
-    fireEvent.click(screen.getByRole("button", { name: /Manage/ }));
-    await screen.findByText(/refused Kodus’s sign-in \(InvalidIdentityToken\)/);
-    expect(screen.queryByText(/AWS refused the read/)).toBeNull();
-    mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
-    mockSave.mockReset();
 });

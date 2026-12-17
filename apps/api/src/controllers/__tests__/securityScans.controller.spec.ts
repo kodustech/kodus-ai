@@ -239,6 +239,33 @@ describe('SecurityScansController — reads by a member granted some Git connect
     });
 });
 
+it.each([true, false])(
+    'reads a scan with its cloud account findings only for plugin managers (%s)',
+    async (manager) => {
+        const get = jest.fn(async () => ({}));
+        const check = jest.fn(async () => manager);
+        const controller = new SecurityScansController(
+            { user: { uuid: 'u-1', organization: { uuid: 'org-1' } } } as any,
+            {} as any,
+            { get } as any,
+            {} as any,
+            { getRepositoryScope: jest.fn(async () => null), check } as any,
+            { isEnabledFor: jest.fn(async () => true) } as any,
+            {} as any,
+        );
+        await controller.get('scan-1');
+        expect(check).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+        expect(get).toHaveBeenCalledWith('org-1', 'scan-1', undefined, null, {
+            cloudAccounts: manager,
+        });
+    },
+);
+
 it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
     'requires plugin management before %s',
     async (operation) => {

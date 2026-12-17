@@ -1,6 +1,10 @@
 import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
-import { readContext, buildReport } from './application-context';
+import {
+    readContext,
+    buildReport,
+    ACCOUNT_FINDINGS_LIMIT,
+} from './application-context';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
@@ -307,4 +311,77 @@ it('splits oversized frames and bounds output including base64 expansion', async
     expect(source.resources.map((r) => r.name)).toEqual(['node:24']);
     expect(offset).toBe(frame.length);
     expect(run).toHaveBeenCalledTimes(4);
+});
+
+describe('the account read of a scan with Cloud Environment', () => {
+    const connection = 'c_' + 'a'.repeat(32);
+    const setup = (account: unknown) => {
+        // No bucket named or declared: the storage comparison reads nothing.
+        const store = {
+            resolve: jest.fn(async (_org: unknown, id: string) => ({
+                id,
+                provider: 'aws',
+                name: 'Prod',
+                roleArn: 'arn:aws:iam::123456789012:role/kodus',
+                region: 'us-east-1',
+                buckets: [],
+            })),
+            readAccountForScan: jest.fn(async () => account),
+        };
+        return {
+            store,
+            run: () =>
+                buildReport(
+                    { ...scan, contextProfile: connection },
+                    [],
+                    false,
+                    undefined,
+                    store as any,
+                ),
+        };
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('keeps the worst findings first, capped and without fixes, and says what the cloud refused', async () => {
+        const findings = Array.from({ length: 60 }, (_, n) => ({
+            module: 'posture',
+            severity: n ? 'low' : 'critical',
+            kind: n ? 'hygiene' : 'exposure',
+            title: n ? 'Access logging is off' : 'Bucket is public',
+            resource: 'bucket-' + n,
+            source: 'S3',
+            fix: { command: 'aws s3api put-public-access-block' },
+        }));
+        const { store, run } = setup({
+            checkedAt: new Date().toISOString(),
+            modules: { posture: 'read', threats: 'denied' },
+            findings,
+        });
+        const result = await run();
+        expect(store.readAccountForScan).toHaveBeenCalledWith(
+            expect.objectContaining({ organizationId: 'org', teamId: 'team' }),
+            expect.objectContaining({ id: connection }),
+            undefined,
+        );
+        const [account] = result.accounts!;
+        expect(account).toMatchObject({
+            connectionId: connection,
+            name: 'Prod',
+            status: 'partial',
+            total: 60,
+        });
+        expect(account.findings).toHaveLength(ACCOUNT_FINDINGS_LIMIT);
+        expect(account.findings[0].title).toBe('Bucket is public');
+        expect(JSON.stringify(account)).not.toContain('put-public-access');
+        expect(result.partial).toBe(true);
+    });
+
+    it('never calls an account it could not read clean', async () => {
+        const { run } = setup(undefined);
+        const result = await run();
+        expect(result.accounts).toEqual([
+            expect.objectContaining({ status: 'failed', findings: [] }),
+        ]);
+        expect(result.partial).toBe(true);
+    });
 });

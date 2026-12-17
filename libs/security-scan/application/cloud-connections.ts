@@ -67,8 +67,6 @@ type ReportEntry = Binding & {
 };
 type Ignored = { key: string; reason: string; by?: string; at: Date };
 const MAX_IGNORED = 500;
-/** A check left running this long (a restarted API) can be started again. */
-const CHECK_STALE_MS = 5 * 60 * 1000;
 /** Where a connection points, so the screen can name the account it reads. */
 function target(config: CloudConfig) {
     if (config.provider === 'aws')
@@ -139,79 +137,53 @@ export class CloudConnections {
     }
     private reportIndex?: Promise<unknown>;
     /**
-     * Starts reading the account with the modules the cloud has proven, in
-     * the background, and returns at once; the screen polls report(). One
-     * check runs per connection at a time.
+     * Reads the account of a connection a deep scan uses, with the modules
+     * the cloud has proven, traces the findings to the connection's
+     * Terraform, and keeps the result as the connection's account check: the
+     * Deep scan Cloud tab reads it from there, under the plugin settings
+     * permission. A failed read is kept as failed and returns undefined, so
+     * the scan goes on without it.
      */
-    async check(org: Scope, id: string) {
+    async readAccountForScan(
+        org: Scope,
+        profile: CloudConnection,
+        signal?: AbortSignal,
+    ): Promise<AccountReport | undefined> {
         const binding = bind(org);
-        const entry = await this.lookup(org, id);
-        if (!entry.identity || !entry.verified)
-            throw new ForbiddenException(
-                'Verify the cloud connection in Plugins first.',
-            );
+        const filter = { ...binding, connectionId: profile.id };
         this.reportIndex ??= this.reports
             .createIndex({ connectionId: 1 }, { unique: true })
             .catch(() => (this.reportIndex = undefined));
         await this.reportIndex;
-        const now = new Date();
-        await this.reports
-            .updateOne(
-                { ...binding, connectionId: id },
-                {
-                    $setOnInsert: {
-                        ...binding,
-                        connectionId: id,
-                        status: 'failed',
-                        startedAt: new Date(0),
-                    },
-                },
-                { upsert: true },
-            )
-            .catch(() => undefined);
-        const claimed = await this.reports.findOneAndUpdate(
-            {
-                ...binding,
-                connectionId: id,
-                $or: [
-                    { status: { $ne: 'running' } },
-                    {
-                        startedAt: {
-                            $lt: new Date(now.getTime() - CHECK_STALE_MS),
-                        },
-                    },
-                ],
-            },
-            { $set: { status: 'running', startedAt: now } },
-        );
-        if (!claimed) return { status: 'running' as const };
-        void this.runCheck(binding, entry);
-        return { status: 'running' as const };
-    }
-    private async runCheck(binding: Binding, entry: Entry) {
-        const filter = { ...binding, connectionId: entry.id };
         try {
-            const report = await readAccount(this.profile(entry));
+            await this.reports.updateOne(
+                filter,
+                { $set: { status: 'running', startedAt: new Date() } },
+                { upsert: true },
+            );
+            const report = await readAccount(profile, { signal });
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
-                ?.read(binding, entry.config.iac ?? { kind: 'none' })
+                ?.read(binding, profile.iac ?? { kind: 'none' })
                 .catch(() => ({ declarations: [], files: 0, partial: true }));
             if (code && !report.signIn) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
             });
+            return report;
         } catch (error) {
             this.logger.error({
                 message: 'deep_scan.cloud_check.failed',
                 context: CloudConnections.name,
                 error,
-                metadata: { connectionId: entry.id },
+                metadata: { connectionId: profile.id },
             });
             await this.reports
                 .updateOne(filter, {
                     $set: { status: 'failed', finishedAt: new Date() },
                 })
                 .catch(() => undefined);
+            return undefined;
         }
     }
     /** The connection's last account check, or none. */
@@ -293,7 +265,7 @@ export class CloudConnections {
             );
             if (!result.matchedCount)
                 throw new BadRequestException(
-                    'Run an account check first, or undo older ignored issues.',
+                    'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
                 );
         }
         return { ignored: !undo };

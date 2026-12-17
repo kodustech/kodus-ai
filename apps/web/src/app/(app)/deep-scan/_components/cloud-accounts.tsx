@@ -10,9 +10,9 @@ import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { AccountCheckPanel } from "../../settings/plugins/_components/cloud-account-check";
 
 /**
- * The team's connected cloud accounts and their account checks: direct reads
- * of the account (no LLM), so this works without an AI provider. Reading and
- * running checks need the same permission as managing the connections.
+ * The team's connected cloud accounts, as the last deep scan with Cloud
+ * Environment read them. Seeing them needs the same permission as managing
+ * the connections.
  */
 export function CloudAccounts() {
     const { teamId } = useSelectedTeamId();

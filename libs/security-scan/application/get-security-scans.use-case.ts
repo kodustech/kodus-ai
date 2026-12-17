@@ -130,6 +130,7 @@ export class GetSecurityScansUseCase {
         scanId: string,
         repositoryIds: string[] | undefined,
         issueRepositoryIds: string[] | null = [],
+        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
     ): Promise<SecurityScanRecord> {
         // Not an id a scan could have: as unknown as one that does not exist.
         const scan = isValidObjectId(scanId)
@@ -156,7 +157,7 @@ export class GetSecurityScansUseCase {
             organizationId,
             issueRepositoryIds ?? undefined,
         );
-        return this.visibleReport(scan, scope, issues);
+        return this.visibleReport(scan, scope, issues, cloudAccounts);
     }
 
     /**
@@ -233,8 +234,26 @@ export class GetSecurityScansUseCase {
         scan: SecurityScanRecord,
         scope: ScanRepositoryKey[] | undefined,
         issues: ScanRepositoryKey[] | undefined,
+        cloudAccounts = false,
     ) {
         const report = scan.contractReport;
+        // What the scan read of a cloud account, and the review written from
+        // it, are shown only to who may see the account check itself.
+        if (scan.applicationReport?.accounts && !cloudAccounts) {
+            const {
+                accounts: _accounts,
+                review,
+                ...application
+            } = scan.applicationReport;
+            const { cloud: _cloud, ...kept } = review ?? {};
+            scan = {
+                ...scan,
+                applicationReport: {
+                    ...application,
+                    ...(review ? { review: kept } : {}),
+                },
+            };
+        }
 
         // Each scope as a set of identities: one lookup per finding side.
         const keyOf = (r: { id: string; platform: string; host: string }) =>

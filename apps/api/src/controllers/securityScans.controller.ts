@@ -274,7 +274,6 @@ export class CloudPluginDto {
         'setup',
         'prepare',
         'update',
-        'check',
         'report',
         'ignore',
     ])
@@ -285,7 +284,6 @@ export class CloudPluginDto {
         | 'setup'
         | 'prepare'
         | 'update'
-        | 'check'
         | 'report'
         | 'ignore';
     @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
@@ -450,8 +448,6 @@ export class SecurityScansController {
             return this.cloudConnections.test(scope, body.id, body.clientId);
         if (body.operation === 'disconnect')
             return this.cloudConnections.disconnect(scope, body.id);
-        if (body.operation === 'check')
-            return this.cloudConnections.check(scope, body.id);
         if (body.operation === 'report')
             return this.cloudConnections.report(scope, body.id);
         if (body.operation === 'ignore')
@@ -779,6 +775,14 @@ export class SecurityScansController {
             id,
             (await this.visibleRepositories()) ?? undefined,
             await this.issueRepositories(),
+            {
+                // Account findings: the same grant as the account check.
+                cloudAccounts: await this.authorizationService.check({
+                    user: this.request.user,
+                    action: Action.Manage,
+                    resource: ResourceType.PluginSettings,
+                }),
+            },
         );
         if (
             scan.applicationReport &&

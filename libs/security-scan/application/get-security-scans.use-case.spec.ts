@@ -395,3 +395,52 @@ describe('repository checks', () => {
         expect(only.issues).toHaveLength(2);
     });
 });
+
+describe('cloud account findings on a scan', () => {
+    const scanWithAccount = () => ({
+        organizationId: 'org',
+        repository,
+        contextProfile: 'c_' + 'a'.repeat(32),
+        applicationReport: {
+            sources: [],
+            buckets: [],
+            partial: false,
+            catalog: false,
+            review: { cloud: 'The uploads bucket is public', supply: 'ok' },
+            accounts: [
+                {
+                    connectionId: 'c_' + 'a'.repeat(32),
+                    name: 'Prod',
+                    status: 'read',
+                    total: 1,
+                    findings: [
+                        {
+                            severity: 'critical',
+                            title: 'Bucket is public',
+                            resource: 'uploads',
+                            source: 'S3',
+                        },
+                    ],
+                },
+            ],
+        },
+    });
+
+    it('are left out, with the review written from them, for a reader who cannot see the account check', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(scanWithAccount() as never);
+        const scan = await useCase.get('org', id, undefined, null);
+        expect(scan.applicationReport?.accounts).toBeUndefined();
+        expect(scan.applicationReport?.review).toEqual({ supply: 'ok' });
+    });
+
+    it('are shown to who may see the account check', async () => {
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(scanWithAccount() as never);
+        const scan = await useCase.get('org', id, undefined, null, {
+            cloudAccounts: true,
+        });
+        expect(scan.applicationReport?.accounts?.[0].findings).toHaveLength(1);
+        expect(scan.applicationReport?.review?.cloud).toMatch(/public/);
+    });
+});

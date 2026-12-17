@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type CSSProperties } from "react";
-import Link from "next/link";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
@@ -22,14 +21,7 @@ import {
     type Kind,
 } from "@services/security-scans/cloud-issues";
 import { useQuery } from "@tanstack/react-query";
-import {
-    ArrowRight,
-    ChevronRight,
-    CircleAlert,
-    Copy,
-    ExternalLink,
-    RefreshCw,
-} from "lucide-react";
+import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
 import { severityColorVar } from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
@@ -74,21 +66,18 @@ export const anchor = (key: string) =>
     "issue-" + key.replace(/[^a-zA-Z0-9]+/g, "-").slice(0, 80);
 
 /**
- * Reads the account with the modules the cloud has proven and says what to
- * act on first and how. `summary` (the connection sheet) counts and points to
- * the Deep scan tab, where the full list lives.
+ * The connection's account, as the last deep scan with Cloud Environment read
+ * it, and what to act on first and how. The scan reads it: there is no
+ * separate check to run here.
  */
 export function AccountCheckPanel({
     teamId,
     connection,
-    variant = "full",
 }: {
     teamId: string;
     connection: Pick<Connection, "id" | "modules">;
-    variant?: "full" | "summary";
 }) {
     const [error, setError] = useState("");
-    const [starting, setStarting] = useState(false);
     const [now] = useState(Date.now);
     const [open, setOpen] = useState<string[]>([]);
     const query = useQuery({
@@ -102,7 +91,7 @@ export function AccountCheckPanel({
             q.state.data?.status === "running" ? 2000 : false,
     });
     const check = query.data;
-    const running = starting || check?.status === "running";
+    const running = check?.status === "running";
     const report = check && "report" in check ? check.report : undefined;
     // Cost issues ignored before the cost module was removed are not shown.
     const ignored = (
@@ -119,23 +108,6 @@ export function AccountCheckPanel({
           )
         : [];
     const hub = report?.threats?.source !== "none";
-    async function start() {
-        setStarting(true);
-        setError("");
-        try {
-            await cloudRequest(teamId, {
-                operation: "check",
-                id: connection.id,
-            });
-            await query.refetch();
-        } catch (err) {
-            setError(
-                apiErrorMessage(err) ?? "Could not start the account check.",
-            );
-        } finally {
-            setStarting(false);
-        }
-    }
     async function ignore(key: string, reason?: string) {
         setError("");
         try {
@@ -165,45 +137,37 @@ export function AccountCheckPanel({
                 <div>
                     <h3 className="font-medium">Account check</h3>
                     <p className="text-text-secondary text-xs leading-5">
-                        {report
-                            ? [
-                                  "Checked " + ago(report.checkedAt, now),
-                                  report.posture &&
-                                      report.posture.checked +
-                                          " of " +
-                                          plural(
-                                              report.posture.buckets,
-                                              "bucket",
-                                          ),
-                                  report.threats &&
-                                      report.threats.source !== "none" &&
-                                      "findings from " + report.threats.source,
-                                  report.code &&
-                                      plural(report.code.mapped, "finding") +
-                                          " traced to Terraform",
-                              ]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                            : "Reads the account with what this connection may read. Read-only, no AI model, no tokens."}
+                        {running
+                            ? "Reading the account during the deep scan…"
+                            : report
+                              ? [
+                                    "Read by the deep scan " +
+                                        ago(report.checkedAt, now),
+                                    report.posture &&
+                                        report.posture.checked +
+                                            " of " +
+                                            plural(
+                                                report.posture.buckets,
+                                                "bucket",
+                                            ),
+                                    report.threats &&
+                                        report.threats.source !== "none" &&
+                                        "findings from " +
+                                            report.threats.source,
+                                    report.code &&
+                                        plural(report.code.mapped, "finding") +
+                                            " traced to Terraform",
+                                ]
+                                    .filter(Boolean)
+                                    .join(" · ")
+                              : "Run a deep scan with Cloud Environment to read this account. The read is read-only and spends no tokens."}
                     </p>
                 </div>
-                <Button
-                    size="sm"
-                    variant="helper"
-                    loading={running}
-                    disabled={running}
-                    leftIcon={<RefreshCw />}
-                    onClick={start}>
-                    {running
-                        ? "Checking…"
-                        : report
-                          ? "Check again"
-                          : "Check now"}
-                </Button>
             </div>
             {(error || check?.status === "failed") && (
                 <p role="alert" className="text-danger text-xs">
-                    {error || "The last check failed. Try again."}
+                    {error ||
+                        "The last read of this account failed. Run the deep scan again."}
                 </p>
             )}
             {report?.signIn && (
@@ -239,14 +203,11 @@ export function AccountCheckPanel({
             )}
             {report?.posture?.truncated && (
                 <p className="text-text-secondary text-xs">
-                    The account has {report.posture.buckets} buckets; this check
-                    covers the first {report.posture.checked}.
+                    The account has {report.posture.buckets} buckets; the scan
+                    read the first {report.posture.checked}.
                 </p>
             )}
-            {report && !report.signIn && variant === "summary" && (
-                <Summary issues={issues} />
-            )}
-            {report && !report.signIn && variant === "full" && (
+            {report && !report.signIn && (
                 <>
                     <FixFirst issues={fixFirst(issues)} onShow={show} />
                     {kinds
@@ -326,39 +287,6 @@ function Dot({ severity }: { severity: Issue["severity"] }) {
             style={{ "--tier": severityColorVar[severity] } as CSSProperties}
             aria-label={severity}
         />
-    );
-}
-
-/** The connection sheet: counts, and the way to the list. */
-function Summary({ issues }: { issues: Issue[] }) {
-    const counts = kinds
-        .map((k) => [k, issues.filter((i) => i.kind === k).length] as const)
-        .filter(([, n]) => n > 0);
-    return (
-        <div className="space-y-3 rounded-lg border p-3">
-            {counts.length ? (
-                <ul className="space-y-1 text-xs">
-                    {counts.map(([k, n]) => (
-                        <li key={k} className="flex justify-between gap-3">
-                            <span>{kindCopy[k].title}</span>
-                            <span className="tabular-nums">
-                                {plural(n, "issue")}
-                            </span>
-                        </li>
-                    ))}
-                </ul>
-            ) : (
-                <p className="text-text-secondary text-xs">
-                    Nothing to act on.
-                </p>
-            )}
-            <Link
-                href="/deep-scan?view=cloud"
-                className="text-primary-light inline-flex items-center gap-1 text-xs font-medium hover:underline">
-                See what to fix first in Deep scan
-                <ArrowRight className="size-3.5" />
-            </Link>
-        </div>
     );
 }
 

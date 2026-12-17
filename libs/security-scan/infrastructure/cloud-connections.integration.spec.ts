@@ -499,7 +499,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 buckets: [],
                 iac,
             });
-            await expect(store.check(scope, id)).rejects.toThrow(/Verify/);
+            await expect(store.resolve(scope, id)).rejects.toThrow(/Verify/);
             await db
                 .collection('deep_scan_cloud_connections')
                 .updateOne({ id }, { $set: { verified: true } });
@@ -512,14 +512,10 @@ const gate = resolveMongoTestGate('kodus_test', false);
                     },
                 }),
             );
-            let release: () => void = () => undefined;
-            const gate = new Promise<void>((r) => (release = r));
             jest.spyOn(S3Client.prototype, 'send').mockImplementation(
                 (async (command: { constructor: { name: string } }) => {
-                    if (command.constructor.name === 'ListBucketsCommand') {
-                        await gate;
+                    if (command.constructor.name === 'ListBucketsCommand')
                         return { Buckets: [{ Name: 'open' }] };
-                    }
                     if (
                         command.constructor.name ===
                         'GetBucketPolicyStatusCommand'
@@ -537,17 +533,13 @@ const gate = resolveMongoTestGate('kodus_test', false);
             );
             expect(await store.report(scope, id)).toEqual({ status: 'none' });
             await expect(
-                store.check({ ...scope, teamId: 'two' }, id),
+                store.resolve({ ...scope, teamId: 'two' }, id),
             ).rejects.toThrow(/unavailable/);
-            expect(await store.check(scope, id)).toEqual({ status: 'running' });
-            expect(await store.check(scope, id)).toEqual({ status: 'running' });
-            expect((await store.report(scope, id)).status).toBe('running');
-            release();
-            let result = await store.report(scope, id);
-            for (let i = 0; i < 50 && result.status === 'running'; i++) {
-                await new Promise((r) => setTimeout(r, 50));
-                result = await store.report(scope, id);
-            }
+            // The scan reads the account and keeps it as the account check.
+            const profile = await store.resolve(scope, id);
+            const read = await store.readAccountForScan(scope, profile);
+            expect(read?.findings).toHaveLength(1);
+            const result = await store.report(scope, id);
             expect(result).toMatchObject({
                 status: 'done',
                 report: {
@@ -573,17 +565,11 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 { organizationId: scope.organizationId, teamId: 'one' },
                 iac,
             );
-            // One run despite two clicks: the bucket list was read once.
-            expect(
-                (S3Client.prototype.send as jest.Mock).mock.calls.filter(
-                    ([c]) => c.constructor.name === 'ListBucketsCommand',
-                ),
-            ).toHaveLength(1);
             await expect(
                 store.report({ ...scope, teamId: 'two' }, id),
             ).rejects.toThrow(/unavailable/);
             // Not acting on an issue needs a reason, stays for the team only,
-            // and survives the next check.
+            // and survives the next scan's read.
             const key = 'exposure:Bucket is public';
             await expect(
                 store.ignore(scope, id, { key }, 'a@x.io'),
@@ -618,12 +604,8 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 { key, reason: 'public website' },
                 'a@x.io',
             );
-            expect(await store.check(scope, id)).toEqual({ status: 'running' });
-            let again = await store.report(scope, id);
-            for (let i = 0; i < 50 && again.status === 'running'; i++) {
-                await new Promise((r) => setTimeout(r, 50));
-                again = await store.report(scope, id);
-            }
+            await store.readAccountForScan(scope, profile);
+            const again = await store.report(scope, id);
             expect(again).toMatchObject({
                 status: 'done',
                 ignored: [{ key, reason: 'public website', by: 'a@x.io' }],

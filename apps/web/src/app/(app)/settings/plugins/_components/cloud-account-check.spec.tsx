@@ -218,3 +218,39 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
         config: { key: "exposure:Bucket is public", undo: true },
     });
 });
+
+it("asks for a deep scan when the account was never read, with nothing to start here", async () => {
+    mockRequest.mockImplementation(async () => ({ status: "none" }));
+    renderPanel();
+    expect(
+        await screen.findByText(/Run a deep scan with Cloud Environment/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Check/ })).toBeNull();
+    expect(mockRequest).not.toHaveBeenCalledWith(
+        "team",
+        expect.objectContaining({ operation: "check" }),
+    );
+});
+
+it("names what the cloud refused, and never a removed module", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", threats: "denied", cost: "denied" };
+    renderPanel();
+    expect(
+        await screen.findByText(/AWS refused the Threats read/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Cost/)).toBeNull();
+    expect(screen.getByText(/Read by the deep scan/)).toBeTruthy();
+});
+
+it("says AWS refused the sign-in instead of blaming each module", async () => {
+    report.report = {
+        checkedAt: new Date().toISOString(),
+        modules: {},
+        findings: [],
+        signIn: { error: "InvalidIdentityToken" },
+    };
+    renderPanel();
+    await screen.findByText(/refused Kodus’s sign-in \(InvalidIdentityToken\)/);
+    expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
+});
