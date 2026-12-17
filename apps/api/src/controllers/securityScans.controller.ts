@@ -552,6 +552,34 @@ export class SecurityScansController {
         );
     }
 
+    @Get('checks')
+    @ApiOperation({
+        summary: 'Repository checks',
+        description:
+            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys).",
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canReadScans)
+    async checks(
+        @Query('repository') repository?: string,
+        @Query('keys') keys?: string,
+    ) {
+        return this.getSecurityScans.checks(
+            await this.organizationId(),
+            (await this.visibleRepositories()) ?? undefined,
+            await this.issueRepositories(),
+            {
+                repository: repository?.slice(0, 200),
+                keys: keys
+                    ?.split(',')
+                    .map((k) => k.trim())
+                    .filter(Boolean)
+                    .slice(0, 100),
+            },
+        );
+    }
+
     @Get('schedules')
     @ApiOperation({
         summary: 'List deep scan schedules',

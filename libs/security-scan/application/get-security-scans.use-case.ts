@@ -7,7 +7,15 @@ import {
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { isValidObjectId } from 'mongoose';
 
-import { SecurityScanRecord } from '../domain/security-scan.types';
+import {
+    fixPrompt,
+    repositoryChecks,
+    type CheckIssue,
+} from '../domain/repository-checks';
+import {
+    SecurityScanRecord,
+    SecurityScanStatus,
+} from '../domain/security-scan.types';
 import {
     ISecurityScanRepository,
     SECURITY_SCAN_REPOSITORY_TOKEN,
@@ -24,6 +32,17 @@ import {
 export const STALE_SCAN_AFTER: StaleScanWindows = {
     runningMs: 60 * 60 * 1000,
     queuedMs: 24 * 60 * 60 * 1000,
+};
+
+export type RepositoryChecks = {
+    repository: { id: string; name: string; fullName: string };
+    scanId: string;
+    finishedAt?: string;
+    /** The scan could not read every file it knows: fewer checks ran. */
+    partial: boolean;
+    issues: CheckIssue[];
+    /** Empty when there is nothing to fix. */
+    prompt: string;
 };
 
 @Injectable()
@@ -138,6 +157,72 @@ export class GetSecurityScansUseCase {
             issueRepositoryIds ?? undefined,
         );
         return this.visibleReport(scan, scope, issues);
+    }
+
+    /**
+     * The deterministic checks of each repository's latest finished scan the
+     * caller may read, with a prompt for the developer's own coding agent.
+     * `repository` narrows to one (id, name or owner/name); `keys` to some
+     * issues. Read through `get`, so a report is shown under the same rules.
+     */
+    async checks(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        filter: { repository?: string; keys?: string[] } = {},
+    ): Promise<RepositoryChecks[]> {
+        const wanted = filter.repository?.trim().toLowerCase();
+        const latest = new Map<string, SecurityScanRecord>();
+        for (const scan of await this.list(
+            organizationId,
+            repositoryIds,
+            100,
+            issueRepositoryIds,
+        )) {
+            if (
+                scan.status !== SecurityScanStatus.COMPLETED &&
+                scan.status !== SecurityScanStatus.STOPPED_BY_BUDGET
+            )
+                continue;
+            const { id, name, fullName, platform, host } = scan.repository;
+            if (
+                wanted &&
+                ![id, name, fullName].some(
+                    (v) => String(v ?? '').toLowerCase() === wanted,
+                )
+            )
+                continue;
+            const key = JSON.stringify([platform, host, id]);
+            if (!latest.has(key)) latest.set(key, scan);
+        }
+        const keys = filter.keys?.length ? new Set(filter.keys) : undefined;
+        const out: RepositoryChecks[] = [];
+        for (const scan of [...latest.values()].slice(0, 20)) {
+            const full = await this.get(
+                organizationId,
+                scan.uuid,
+                repositoryIds,
+                issueRepositoryIds,
+            );
+            const sources = full.applicationReport?.sources;
+            if (!sources?.length) continue;
+            const issues = repositoryChecks(sources).filter(
+                (i) => !keys || keys.has(i.key),
+            );
+            out.push({
+                repository: {
+                    id: scan.repository.id,
+                    name: scan.repository.name,
+                    fullName: scan.repository.fullName,
+                },
+                scanId: scan.uuid,
+                finishedAt: scan.finishedAt,
+                partial: !!full.applicationReport?.partial,
+                issues,
+                prompt: issues.length ? fixPrompt(issues) : '',
+            });
+        }
+        return out;
     }
 
     private visibleReport(

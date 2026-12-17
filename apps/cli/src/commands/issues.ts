@@ -4,7 +4,11 @@ import {
     FIX_PROMPT_MAX_ISSUES,
     issuesService,
 } from '../services/issues.service.js';
-import type { IssueListItem, IssueStatus } from '../types/issues.js';
+import type {
+    IssueListItem,
+    IssueStatus,
+    RepositoryChecks,
+} from '../types/issues.js';
 import { exitWithCode } from '../utils/cli-exit.js';
 import {
     CommandError,
@@ -19,6 +23,27 @@ export type IssuesListOptions = {
     json?: boolean;
     promptOnly?: boolean;
 };
+
+export type IssuesChecksOptions = {
+    repo?: string;
+    key?: string[];
+    json?: boolean;
+    promptOnly?: boolean;
+};
+
+/**
+ * A value from a scan for the terminal: paths and names come from the
+ * repository, so control characters (escape sequences) and characters that
+ * reorder or hide text are dropped before they reach it.
+ */
+export const plain = (value: string, max = 200) =>
+    String(value)
+        .replace(
+            // oxlint-disable-next-line no-control-regex -- removing them is the point
+            /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu,
+            '',
+        )
+        .slice(0, max);
 
 export type IssuesShowOptions = {
     json?: boolean;
@@ -139,6 +164,85 @@ export async function issuesShowAction(
     }
 }
 
+function printChecks(repo: RepositoryChecks): void {
+    cliInfo(
+        chalk.bold(plain(repo.repository.fullName)) +
+            chalk.dim(
+                ` · scan ${plain(repo.scanId, 40)}${repo.finishedAt ? ' · ' + plain(repo.finishedAt, 40) : ''}${repo.partial ? ' · partial' : ''}`,
+            ),
+    );
+    if (!repo.issues.length) {
+        cliInfo(chalk.green('  Nothing to fix in the files the scan read.'));
+        return;
+    }
+    for (const issue of repo.issues) {
+        const severity = (SEVERITY_COLOR[issue.severity] ?? chalk.white)(
+            plain(issue.severity, 10).toUpperCase().padEnd(8),
+        );
+        cliInfo(
+            `${severity} ${plain(issue.title)}  ${chalk.dim(plain(issue.key))}`,
+        );
+        for (const r of issue.resources.slice(0, 5)) {
+            cliInfo(
+                chalk.dim(
+                    `         ${plain(r.id)}${r.note ? ' · ' + plain(r.note) : ''}`,
+                ),
+            );
+        }
+        if (issue.resources.length > 5) {
+            cliInfo(
+                chalk.dim(`         and ${issue.resources.length - 5} more`),
+            );
+        }
+    }
+}
+
+export async function issuesChecksAction(
+    options: IssuesChecksOptions,
+): Promise<void> {
+    try {
+        const repos = await issuesService.checks({
+            repo: options.repo,
+            keys: options.key,
+        });
+        if (options.json) {
+            cliInfo(JSON.stringify(repos, null, 2));
+            return;
+        }
+        if (options.promptOnly) {
+            const withPrompt = repos.filter((r) => r.prompt);
+            if (withPrompt.length !== 1) {
+                throw new CommandError(
+                    'INVALID_INPUT',
+                    withPrompt.length
+                        ? 'Several repositories have checks: pick one with --repo <owner/name>.'
+                        : 'Nothing to fix: no check of the latest deep scan found a problem.',
+                );
+            }
+            process.stdout.write(`${withPrompt[0].prompt}\n`);
+            return;
+        }
+        if (!repos.length) {
+            cliInfo(
+                chalk.yellow(
+                    'No finished deep scan of this repository that you can read. Run one with Infrastructure selected in the Kodus app.',
+                ),
+            );
+            return;
+        }
+        repos.forEach(printChecks);
+        cliInfo(
+            chalk.dim(
+                '\nkodus issues checks --prompt-only prints a fix prompt for your coding agent; --key <key> narrows it.',
+            ),
+        );
+    } catch (error) {
+        const normalized = normalizeCommandError(error);
+        cliError(chalk.red(normalized.message));
+        exitWithCode(normalized.exitCode);
+    }
+}
+
 export const issuesCommand = new Command('issues')
     .description(
         'List Kody issues and deep-scan findings, and hand them to your coding agent to fix (requires kodus auth login)',
@@ -167,3 +271,20 @@ issuesCommand
     .option('--json', 'Output the prompt and which issues it carries as JSON')
     .option('--prompt-only', 'Print only the prompt, for piping to an agent')
     .action(issuesShowAction);
+
+issuesCommand
+    .command('checks')
+    .description(
+        'Checks of the latest deep scan: AI agent files (MCP, hooks, skills, workflows), containers and images, with a fix prompt for your coding agent (deep scan private alpha)',
+    )
+    .option(
+        '--repo <repo>',
+        'Repository (owner/name, name or id); default: the origin of this directory; all: every one you can read',
+    )
+    .option('--key <keys...>', 'Only these issues (keys from the list)')
+    .option('--json', 'Output the checks as JSON')
+    .option(
+        '--prompt-only',
+        'Print only the fix prompt, for piping to an agent',
+    )
+    .action(issuesChecksAction);

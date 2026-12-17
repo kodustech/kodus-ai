@@ -30,3 +30,23 @@ export type IssuesFixPrompt = {
 export type IssuesFixPromptAvailability = {
     enabled: boolean;
 };
+
+/** One issue of GET /security-scans/checks: our words, a rule key, places. */
+export type CheckIssue = {
+    key: string;
+    title: string;
+    severity: IssueSeverity;
+    source: string;
+    fix: { text: string; command?: string };
+    resources: { id: string; title: string; note?: string; command?: string }[];
+};
+
+/** GET /security-scans/checks: per repository, its latest finished scan. */
+export type RepositoryChecks = {
+    repository: { id: string; name: string; fullName: string };
+    scanId: string;
+    finishedAt?: string;
+    partial: boolean;
+    issues: CheckIssue[];
+    prompt: string;
+};

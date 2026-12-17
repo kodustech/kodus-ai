@@ -283,3 +283,93 @@ it('hides linked policy summaries and citations on list and detail after access 
         expect(value.businessPolicies).toBeUndefined();
     }
 });
+
+describe('repository checks', () => {
+    const scan = (uuid: string, status: string, repo = repository) => ({
+        uuid,
+        status,
+        organizationId: 'org',
+        repository: { ...repo, name: 'repo', fullName: 'acme/repo' },
+        contextProfile: 'repository',
+    });
+    const report = {
+        partial: false,
+        sources: [
+            {
+                repository: { fullName: 'acme/repo' },
+                packages: [],
+                resources: [
+                    {
+                        kind: 'image',
+                        name: 'node',
+                        path: 'Dockerfile',
+                        line: 1,
+                    },
+                ],
+                agentRisks: [
+                    {
+                        rule: 'mcp-unpinned',
+                        severity: 'medium',
+                        path: '.mcp.json',
+                        line: 2,
+                    },
+                ],
+            },
+        ],
+    };
+
+    it("reads the latest finished scan of each repository, through get's rules", async () => {
+        const { scans, useCase } = setup();
+        const finished = '507f1f77bcf86cd799439012';
+        scans.findRecent.mockResolvedValue([
+            scan('507f1f77bcf86cd799439013', 'running'),
+            scan(finished, 'completed'),
+            scan('507f1f77bcf86cd799439014', 'completed'),
+        ] as any);
+        (scans.findById as jest.Mock).mockImplementation(
+            async (uuid: string) =>
+                ({
+                    ...scan(uuid, 'completed'),
+                    applicationReport: report,
+                }) as any,
+        );
+        const [only, ...rest] = await useCase.checks('org', undefined, null);
+        expect(rest).toEqual([]);
+        expect(scans.findById).toHaveBeenCalledWith(finished);
+        expect(only.issues.map((i) => i.key)).toEqual([
+            'image:node',
+            'agent:mcp-unpinned',
+        ]);
+        expect(only.prompt).toMatch(/^Fix these 2 security issues/);
+    });
+
+    it('narrows to one repository and to the keys asked', async () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue([scan(id, 'completed')] as any);
+        scans.findById.mockResolvedValue({
+            ...scan(id, 'completed'),
+            applicationReport: report,
+        } as any);
+        expect(
+            await useCase.checks('org', undefined, null, {
+                repository: 'acme/other',
+            }),
+        ).toEqual([]);
+        const [one] = await useCase.checks('org', undefined, null, {
+            repository: 'ACME/repo',
+            keys: ['agent:mcp-unpinned'],
+        });
+        expect(one.issues.map((i) => i.key)).toEqual(['agent:mcp-unpinned']);
+    });
+
+    it('shows nothing of a report the caller may not read', async () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue([scan(id, 'completed')] as any);
+        scans.findById.mockResolvedValue({
+            ...scan(id, 'completed'),
+            contextProfile: 'organization',
+            applicationReport: report,
+        } as any);
+        expect(await useCase.checks('org', ['123'], null)).toEqual([]);
+    });
+});
