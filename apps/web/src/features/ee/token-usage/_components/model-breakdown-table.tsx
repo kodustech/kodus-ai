@@ -225,9 +225,8 @@ function MissingPricingBadge() {
                 </span>
             </TooltipTrigger>
             <TooltipContent side="right" className="max-w-xs text-xs">
-                We couldn't find pricing for this model in the catalog. The
-                cost shown is zero and this row is excluded from the totals
-                above.
+                Some calls have no known price. Totals include any recorded
+                charges and other calls with known pricing.
             </TooltipContent>
         </Tooltip>
     );
@@ -293,7 +292,9 @@ function ModelBlock({
                             )}
                         </div>
                         <p className="text-text-primary text-lg font-semibold tabular-nums">
-                            {formatUsd(row.cost.total)}
+                            {row.kodusPricingMissing && row.cost.total === 0
+                                ? "—"
+                                : formatUsd(row.cost.total)}
                         </p>
                     </div>
                 </AccordionTrigger>

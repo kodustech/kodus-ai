@@ -205,8 +205,13 @@ export class TokensByDeveloperUseCase {
                         'cacheRead',
                         'cacheWrite',
                         'total',
-                    ] as const)
+                    ] as const) {
                         existing.kodusCost[k] += rest.kodusCost[k];
+                        rest.costByTier?.forEach((tier, i) => {
+                            const target = existing.costByTier?.[i];
+                            if (target) target[k] += tier[k];
+                        });
+                    }
                     existing.kodusCacheSavings =
                         (existing.kodusCacheSavings ?? 0) +
                         (rest.kodusCacheSavings ?? 0);

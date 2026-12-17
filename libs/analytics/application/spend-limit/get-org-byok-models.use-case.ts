@@ -79,11 +79,12 @@ export class GetOrgByokModelsUseCase {
         );
         // Only a Kodus credential makes a price read-only. A matching name on
         // a customer key must keep its own editable price.
+        const listedRates = new Map(
+            offerings.map((o) => [o.id, o.routes[0].pricing]),
+        );
         const kodus = [...gateway].map((model) => {
             // An ops rollout switch disables dispatch, not budget edits on a saved slot.
-            const price =
-                kodusModelPricing(model) ??
-                offerings.find((o) => o.id === model)?.routes[0].pricing;
+            const price = kodusModelPricing(model) ?? listedRates.get(model);
             const input = price?.inputPerMillion ?? 0;
             return {
                 model,

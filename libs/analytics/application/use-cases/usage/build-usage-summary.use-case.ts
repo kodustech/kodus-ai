@@ -315,10 +315,12 @@ function mergePricedRows(
             cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
             cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
             cost: addCost(previous.cost, row.cost),
-            ...(previous.kodusCost &&
-                row.kodusCost && {
-                    kodusCost: addCost(previous.kodusCost, row.kodusCost),
-                }),
+            ...((previous.kodusCost || row.kodusCost) && {
+                kodusCost: addCost(
+                    previous.kodusCost ?? zeroCost(),
+                    row.kodusCost ?? zeroCost(),
+                ),
+            }),
             ...(previous.byTier &&
                 row.byTier &&
                 previous.costByTier &&
@@ -360,14 +362,15 @@ function mergePricedRows(
                 previous.pricingSource === 'missing' ||
                 row.pricingSource === 'missing'
                     ? 'missing'
-                    : previous.kodusCost
-                      ? row.pricingSource
-                      : previous.pricingSource,
+                    : previous.pricingSource === 'manual' ||
+                        row.pricingSource === 'manual'
+                      ? 'manual'
+                      : 'catalog',
         });
     }
     for (const [model, seen] of rates) {
         const row = merged.get(model)!;
-        if (seen.size) row.kodusRates = [...seen.values()];
+        row.kodusRates = [...seen.values()];
         row.ownKeyCostUsd = own.get(model);
     }
     return Array.from(merged.values());

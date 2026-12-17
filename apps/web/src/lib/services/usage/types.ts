@@ -21,6 +21,7 @@ export interface TierUsage {
 export interface BaseUsageContract {
     /** Actual serving quotes for gateway calls, including fallback. */
     kodusCost?: CostBreakdown;
+    kodusPricingMissing?: boolean;
     kodusRates?: Array<{
         inputPerMillion: number;
         outputPerMillion: number;

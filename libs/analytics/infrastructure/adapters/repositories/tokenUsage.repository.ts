@@ -39,6 +39,7 @@ type RawAggRow = {
         cacheWritePerMillion?: number;
     };
     billed?: number;
+    missingTariff?: boolean;
     legacyMicros?: number;
     catalogVersion?: string;
     credentialId?: string;
@@ -296,7 +297,21 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                           }
                         : {}),
                 };
-                if (base.byTier) addTier(base.byTier[row.tier], tierBucket);
+                if (base.byTier) {
+                    addTier(base.byTier[row.tier], tierBucket);
+                    if (cost)
+                        base.costByTier = base.byTier.map((_, i) =>
+                            i === row.tier
+                                ? { ...cost }
+                                : {
+                                      input: 0,
+                                      output: 0,
+                                      cacheRead: 0,
+                                      cacheWrite: 0,
+                                      total: 0,
+                                  },
+                        );
+                }
                 grouped.set(key, finalize(base, row));
             } else {
                 if (cost && existing.kodusCost) {
@@ -309,6 +324,9 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                         cost,
                     ) as (keyof CostBreakdown)[]) {
                         existing.kodusCost[component] += cost[component];
+                        if (existing.costByTier)
+                            existing.costByTier[row.tier][component] +=
+                                cost[component];
                     }
                 }
                 existing.input += row.input;
@@ -370,32 +388,6 @@ export class TokenUsageRepository implements ITokenUsageRepository {
         if (query.models)
             match['attributes.tu.model'] = { $in: query.models.split(',') };
         return match;
-    }
-
-    // A single indexed existence check avoids joining every customer-key span
-    // for organizations without any journal entries in this reporting window.
-    private async journalStages(query: TokenUsageQueryContract) {
-        if (
-            query.models &&
-            !query.models
-                .split(',')
-                .some((id) => id.startsWith(fireworksPrefix))
-        )
-            return [];
-        const charge = await this.observabilityTelemetryModel.db
-            .collection('kodus_credit_charges')
-            .findOne(
-                {
-                    organizationId: query.organizationId,
-                    spanAt: { $gte: query.start, $lte: query.end },
-                },
-                {
-                    projection: { _id: 0, spanAt: 1 },
-                    maxTimeMS: MONGO_QUERY_MAX_TIME_MS,
-                    readPreference: ANALYTICS_READ_PREFERENCE,
-                },
-            );
-        return charge ? journalStages(query) : [];
     }
 
     private async _tuRows(
@@ -518,7 +510,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
             );
         }
         if (priceLegacy)
-            pipeline.splice(1, 0, ...(await this.journalStages(query)));
+            pipeline.splice(1, 0, ...journalStages(query, pipeline[0].$match));
         const rows = await this.observabilityTelemetryModel
             .aggregate<RawAggRow>(pipeline as any)
             // The $group stages hold one entry per (model, bracket, keys)
@@ -1019,7 +1011,7 @@ export class TokenUsageRepository implements ITokenUsageRepository {
 
         const pipeline = [
             { $match: this._tuMatch(query) },
-            ...(split ? await this.journalStages(query) : []),
+            ...(split ? journalStages(query, this._tuMatch(query)) : []),
             projectTu,
             {
                 $facet: {
@@ -1228,14 +1220,14 @@ function servingCost(row: RawAggRow): CostBreakdown | undefined {
     const p = row.quote;
     // Unpriced journal entries carry an explicit zero, with no unit rate.
     if (!p)
-        return row.billed === undefined
+        return row.billed === undefined && !row.missingTariff
             ? undefined
             : {
                   input: 0,
                   output: 0,
                   cacheRead: 0,
                   cacheWrite: 0,
-                  total: row.billed,
+                  total: row.billed ?? 0,
               };
     const input =
         (Math.max(0, row.input - row.cacheRead - row.cacheWrite) *
@@ -1260,19 +1252,36 @@ const fireworksPrefix = 'fireworks/accounts/fireworks/models/';
 // Match on the ledger's unique spanId index. A journal entry survives a
 // removed key and can reflect a different tariff if the sweep ran late.
 // Never replace a receipt, or use another tenant's debit.
-function journalStages(query: TokenUsageQueryContract) {
-    const hasReceipt = { $ifNull: ['$attributes.kodusReceipt.pricing', false] };
-    const isFireworks = {
-        $eq: [{ $indexOfBytes: ['$attributes.tu.model', fireworksPrefix] }, 0],
-    };
-    const legacySpanId = {
-        $cond: [
-            { $and: [{ $not: [hasReceipt] }, isFireworks] },
-            { $toString: '$_id' },
-            [],
+function journalStages(
+    query: TokenUsageQueryContract,
+    match: Record<string, unknown>,
+) {
+    if (
+        query.models &&
+        !query.models.split(',').some((id) => id.startsWith(fireworksPrefix))
+    )
+        return [];
+    const legacy = {
+        $and: [
+            {
+                $not: [
+                    { $ifNull: ['$attributes.kodusReceipt.pricing', false] },
+                ],
+            },
+            {
+                $eq: [
+                    {
+                        $indexOfBytes: [
+                            '$attributes.tu.model',
+                            fireworksPrefix,
+                        ],
+                    },
+                    0,
+                ],
+            },
         ],
     };
-    return [
+    const projection =
         // Keep the cursor covered before the lookup. A $set alone can make
         // Mongo fetch the entire telemetry document for every BYOK call.
         {
@@ -1294,40 +1303,72 @@ function journalStages(query: TokenUsageQueryContract) {
                 'attributes.kodusReceipt.pricing': 1,
                 'attributes.kodusAmountUsd': 1,
             },
-        },
-        { $set: { legacySpanId } },
+        };
+    // One read on one replica. The branches are disjoint and both honor
+    // the same tenant, date, repository and review filters. Only legacy
+    // Fireworks spans enter the join, always with an actual span ID.
+    return [
+        projection,
+        { $set: { legacy } },
+        { $match: { legacy: false } },
         {
-            $lookup: {
-                from: 'kodus_credit_charges',
-                localField: 'legacySpanId',
-                foreignField: 'spanId',
-                as: 'debits',
-            },
-        },
-        {
-            $set: {
-                legacyDebit: {
-                    $cond: [
-                        {
-                            $eq: [
-                                { $first: '$debits.organizationId' },
-                                { $literal: query.organizationId },
+            $unionWith: {
+                coll: 'observability_telemetry',
+                pipeline: [
+                    // Narrow the second index scan before projecting token fields.
+                    {
+                        $match: {
+                            $and: [
+                                match,
+                                {
+                                    'attributes.tu.model': {
+                                        $regex: '^' + fireworksPrefix,
+                                    },
+                                },
                             ],
                         },
-                        { $first: '$debits' },
-                        '$$REMOVE',
-                    ],
-                },
-            },
-        },
-        {
-            $set: {
-                'attributes.kodusAmountUsd': {
-                    $ifNull: [
-                        '$legacyDebit.amountUsd',
-                        '$attributes.kodusAmountUsd',
-                    ],
-                },
+                    },
+                    projection,
+                    { $set: { legacy } },
+                    { $match: { legacy: true } },
+                    { $set: { legacySpanId: { $toString: '$_id' } } },
+                    {
+                        $lookup: {
+                            from: 'kodus_credit_charges',
+                            localField: 'legacySpanId',
+                            foreignField: 'spanId',
+                            as: 'debits',
+                        },
+                    },
+                    {
+                        $set: {
+                            legacyDebit: {
+                                $cond: [
+                                    {
+                                        $eq: [
+                                            {
+                                                $first: '$debits.organizationId',
+                                            },
+                                            { $literal: query.organizationId },
+                                        ],
+                                    },
+                                    { $first: '$debits' },
+                                    '$$REMOVE',
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        $set: {
+                            'attributes.kodusAmountUsd': {
+                                $ifNull: [
+                                    '$legacyDebit.amountUsd',
+                                    '$attributes.kodusAmountUsd',
+                                ],
+                            },
+                        },
+                    },
+                ],
             },
         },
     ];
@@ -1501,7 +1542,7 @@ function applyLegacyQuotes(rows: RawAggRow[], gateway: Set<string>) {
         if (!pricing) {
             // A confirmed gateway call with no tariff must never be repriced
             // as a customer key. Retain its known debit and flag the gap.
-            row.billed ??= 0;
+            row.missingTariff = true;
             continue;
         }
         row.quote = pricing;

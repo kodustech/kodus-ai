@@ -136,14 +136,12 @@ let available = false;
                         prNumber: 42,
                     },
                 } as any);
-                await connection!
-                    .collection('kodus_credit_charges')
-                    .insertOne({
-                        spanId: 'coverage-' + org,
-                        organizationId: org,
-                        spanAt: doc.timestamp,
-                        amountUsd: 1,
-                    });
+                await connection!.collection('kodus_credit_charges').insertOne({
+                    spanId: 'coverage-' + org,
+                    organizationId: org,
+                    spanAt: doc.timestamp,
+                    amountUsd: 1,
+                });
                 const repo = new TokenUsageRepository(model, {
                     tieredInputThresholds: async () => new Map(),
                 } as any);
@@ -168,9 +166,8 @@ let available = false;
                         '$match',
                         '$project',
                         '$set',
-                        '$lookup',
-                        '$set',
-                        '$set',
+                        '$match',
+                        '$unionWith',
                         ...(review
                             ? [
                                   '$group',
@@ -195,7 +192,30 @@ let available = false;
                         }),
                     },
                 });
-                expect(pipeline[3]).toEqual({
+                const branch = pipeline[4].$unionWith;
+                expect(branch.coll).toBe('observability_telemetry');
+                expect(branch.pipeline[0]).toEqual({
+                    $match: {
+                        $and: [
+                            pipeline[0].$match,
+                            {
+                                'attributes.tu.model': {
+                                    $regex: '^fireworks/accounts/fireworks/models/',
+                                },
+                            },
+                        ],
+                    },
+                });
+                expect(branch.pipeline[1]).toEqual(pipeline[1]);
+                expect(branch.pipeline[2]).toEqual(pipeline[2]);
+                expect(pipeline[3]).toEqual({ $match: { legacy: false } });
+                expect(branch.pipeline[3]).toEqual({
+                    $match: { legacy: true },
+                });
+                expect(branch.pipeline[4]).toEqual({
+                    $set: { legacySpanId: { $toString: '$_id' } },
+                });
+                expect(branch.pipeline[5]).toEqual({
                     $lookup: {
                         from: 'kodus_credit_charges',
                         localField: 'legacySpanId',
@@ -223,10 +243,15 @@ let available = false;
             try {
                 await repo.getUsageOverview({
                     ...query,
+                    models: 'gpt-5',
                     splitCredentials: true,
                     gatewayIds: [],
                 });
-                await repo.getDailyUsage({ ...query, gatewayIds: [] });
+                await repo.getDailyUsage({
+                    ...query,
+                    models: 'gpt-5',
+                    gatewayIds: [],
+                });
                 expect(
                     aggregate.mock.calls.map(([stages]) =>
                         stages?.map((stage) => Object.keys(stage)[0]),
@@ -480,6 +505,11 @@ let available = false;
                 docs as any[],
             );
             const journal = connection!.collection('kodus_credit_charges');
+            await journal.insertOne({
+                organizationId: org,
+                amountUsd: 200,
+                spanAt: docs[0].timestamp,
+            });
             await journal.insertMany(
                 docs.map((_, i) => ({
                     spanId: String(insertedIds[i]),

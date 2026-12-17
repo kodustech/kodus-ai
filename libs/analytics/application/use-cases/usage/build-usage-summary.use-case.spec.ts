@@ -302,8 +302,52 @@ describe('BuildUsageSummaryUseCase.execute (enrich)', () => {
             [2000000, 1],
         ]);
         expect(report.byModel[0].ownKeyCostUsd).toBe(0.75);
+        expect(report.byModel[0].kodusCost).toEqual(kodusCost);
         expect(report.totalCost.total).toBe(1);
         expect(report.byModel[0].kodusCacheSavings).toBeCloseTo(0.3, 10);
+    });
+
+    it('merges customer tiers with their matching gateway debit buckets', async () => {
+        const model = 'tiered';
+        const tiny = tier({ input: 10, total: 10 });
+        const big = tier({ input: 20, total: 20 });
+        const zero = {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+        };
+        const debit = { ...zero, input: 1, total: 1 };
+        const paid = {
+            model,
+            ...big,
+            byTier: [tier(), big],
+            costByTier: [zero, debit],
+            kodusCost: debit,
+        };
+        const own = { model, ...tiny, byTier: [tiny, tier()] };
+        const rates = {
+            tiered: {
+                input: { default: 0.2 },
+                output: { default: 0 },
+                cacheRead: { default: 0 },
+                cacheWrite: { default: 0 },
+            },
+        };
+        for (const rows of [
+            [paid, own],
+            [own, paid],
+        ]) {
+            const report = await makeUseCase(rows, rates).execute({} as any);
+            expect(report.byModel[0].byTier).toEqual([tiny, big]);
+            expect(report.byModel[0].costByTier).toEqual([
+                { ...zero, input: 2, total: 2 },
+                debit,
+            ]);
+            expect(report.byModel[0].kodusCost).toEqual(debit);
+            expect(report.totalCost.total).toBe(3);
+        }
     });
 
     it('retains bracket totals and catalog savings across customer credential rotation', async () => {

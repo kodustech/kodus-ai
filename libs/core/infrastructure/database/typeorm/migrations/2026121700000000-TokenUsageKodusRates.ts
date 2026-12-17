@@ -13,7 +13,9 @@ export class TokenUsageKodusRates2026121700000000 implements MigrationInterface 
         if (mongoMigrationsSkipped()) return;
         const { db, close } = await mongoMigrationClient();
         try {
-            await ensureTokenUsageIndexes(db);
+            await ensureTokenUsageIndexes(db, (message) =>
+                console.log(message),
+            );
         } finally {
             await close();
         }

@@ -40,6 +40,8 @@ export interface BaseUsageContract {
     kodusCost?: CostBreakdown;
     /** At least one gateway call had no known unit price. Its debit may still be known. */
     kodusPricingMissing?: boolean;
+    /** Per-tier debits for gateway rows, aligned with byTier. */
+    costByTier?: CostBreakdown[];
     kodusRates?: Array<{
         inputPerMillion: number;
         outputPerMillion: number;
@@ -196,8 +198,6 @@ export type ApiPricingSource = 'manual' | 'catalog' | 'missing';
 export interface EnrichedModelUsage extends BaseUsageContract {
     ownKeyCostUsd?: number;
     cost: CostBreakdown;
-    /** Cost per bracket, aligned index-for-index with `byTier`. */
-    costByTier?: CostBreakdown[];
     pricingSource: ApiPricingSource;
 }
 

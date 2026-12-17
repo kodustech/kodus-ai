@@ -82,3 +82,18 @@ it("shows recorded gateway spend even without catalog pricing", () => {
     const review = screen.getByRole("button", { name: /Code Review/ });
     expect(within(review).getByText("$0.75")).toBeInTheDocument();
 });
+
+it("shows an unavailable gateway rate as unknown even with public pricing", () => {
+    const row = {
+        ...usage("codeReview", "review"),
+        kodusPricingMissing: true,
+        kodusCost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    };
+    render(
+        <TooltipProvider>
+            <TaskBreakdown rows={[row]} selectedModels={[model]} pricing={pricing} />
+        </TooltipProvider>,
+    );
+    const review = screen.getByRole("button", { name: /Code Review/ });
+    expect(within(review).getByText("—")).toBeInTheDocument();
+});
