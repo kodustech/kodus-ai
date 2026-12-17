@@ -433,6 +433,20 @@ it('freezes legacy Fireworks prices and rejects unrelated or invalid receipts', 
     const receipt = legacyReceipt('kodus:' + model);
     expect(receipt?.pricing.inputPerMillion).toBe(0.15);
     expect(readReceipt(receipt, model)).toEqual(receipt);
+    const freeRead = {
+        ...receipt,
+        pricing: { ...receipt?.pricing, cacheReadPerMillion: 0 },
+    };
+    expect(readReceipt(freeRead, model)).toEqual(freeRead);
+    expect(
+        readReceipt(
+            {
+                ...receipt,
+                pricing: { ...receipt?.pricing, cacheReadPerMillion: -1 },
+            },
+            model,
+        ),
+    ).toBeUndefined();
     expect(readReceipt(receipt, offer.id)).toBeUndefined();
     expect(readReceipt({ ...receipt, pricing: {} }, model)).toBeUndefined();
     expect(legacyReceipt('openai_compatible:' + model)).toBeUndefined();

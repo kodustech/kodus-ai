@@ -22,6 +22,8 @@ export interface BaseUsageContract {
     /** Actual serving quotes for gateway calls, including fallback. */
     kodusCost?: CostBreakdown;
     kodusPricingMissing?: boolean;
+    /** Recorded debit included in the total without a token breakdown. */
+    kodusUnallocatedUsd?: number;
     kodusRates?: Array<{
         inputPerMillion: number;
         outputPerMillion: number;

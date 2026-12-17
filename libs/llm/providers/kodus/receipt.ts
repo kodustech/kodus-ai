@@ -21,7 +21,7 @@ export type CallScope = {
 export const kodusCall = new AsyncLocalStorage<CallScope>();
 
 // Validate the immutable quote, independently of today's allowed models or rates.
-const rate = z.number().finite().positive();
+const rate = z.number().finite().nonnegative();
 const schema = z.object({
     selection: z.string().min(1),
     model: z.string().min(1),

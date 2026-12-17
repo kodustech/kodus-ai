@@ -508,11 +508,13 @@ let available = false;
                 'fireworks/accounts/fireworks/models/deepseek-v4-pro-0813';
             const org = 'journal-history';
             const docs = [
-                'removed',
+                'journal-only',
                 'removed',
                 'own',
                 'removed',
                 'removed',
+                'removed',
+                'journal-only',
             ].map((credentialId, i) => {
                 const doc = span(
                     {
@@ -558,13 +560,18 @@ let available = false;
                 spanAt: docs[0].timestamp,
             });
             await journal.insertMany(
-                docs.map((_, i) => ({
+                docs.slice(0, 6).map((_, i) => ({
                     spanId: String(insertedIds[i]),
                     spanAt: docs[i].timestamp,
                     organizationId: i === 2 ? 'unrelated' : org,
-                    amountUsd: [0.31, 0, 90, 100, 1.32][i],
+                    amountUsd: [0.31, 0, 90, 100, 1.32, 0.5][i],
                     status: i === 1 ? 'unpriced' : 'debited',
-                    pricingAsOf: i === 4 ? '2026-09-09' : '2026-11-03',
+                    pricingAsOf:
+                        i === 5
+                            ? 'unknown'
+                            : i === 4
+                              ? '2026-09-09'
+                              : '2026-11-03',
                 })),
             );
             const repo = new TokenUsageRepository(model, {
@@ -592,12 +599,15 @@ let available = false;
                     0,
                     undefined,
                     8,
+                    0.5,
+                    1.32,
                     1.32,
                 ]);
+                expect(rows[4].kodusUnallocatedUsd).toBe(0.5);
                 expect(rows[1].kodusRates).toEqual([]);
                 expect(rows[1].kodusPricingMissing).toBe(true);
                 expect(
-                    rows[4].kodusRates?.map((p) => p.inputPerMillion),
+                    rows[5].kodusRates?.map((p) => p.inputPerMillion),
                 ).toEqual([1.32]);
                 expect(
                     rows[0].kodusRates?.map((p) => p.inputPerMillion),
@@ -605,17 +615,25 @@ let available = false;
                 for (const row of rows)
                     expect(row).not.toHaveProperty('credentialId');
             }
+            expect(overview.byModel).toHaveLength(3);
+            expect(
+                overview.byModel.find((r) => r.credentialId === 'journal-only')
+                    ?.kodusCost?.total,
+            ).toBeCloseTo(1.63, 6);
             for (const rows of [
                 overview.byPr,
                 overview.byArea,
-                overview.byModel,
+
                 await repo.getUsageByReview(query),
                 await repo.getUsageByPr(query),
             ]) {
                 expect(rows).toHaveLength(2);
-                expect(rows.find((r) => r.kodusCost)?.kodusCost?.total).toBe(
-                    9.63,
+                expect(rows.find((r) => r.kodusCost)?.kodusUnallocatedUsd).toBe(
+                    0.5,
                 );
+                expect(
+                    rows.find((r) => r.kodusCost)?.kodusCost?.total,
+                ).toBeCloseTo(11.45, 6);
                 expect(rows.find((r) => !r.kodusCost)?.input).toBe(1000000);
             }
         });

@@ -16,7 +16,7 @@ type WrappedModel = ReturnType<typeof wrapLanguageModel>;
 type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
-import { KodusRouteCooling } from './providers/kodus/route-error';
+import { KodusRouteCooling, KodusRouteNotStarted } from './providers/kodus/route-error';
 import {
     runWithBYOKLimiter,
     getLimiterForSlot,
@@ -107,7 +107,7 @@ function promptTokensUpperBound(prompt: unknown): number {
  */
 function refusedByProvider(err: unknown): boolean {
     // The gateway rejected the request before dispatching a completion.
-    if (err instanceof KodusRouteCooling) return true;
+    if (err instanceof KodusRouteNotStarted) return true;
     const status = extractHttpStatus(err);
     if (typeof status !== 'number') return false;
     return (

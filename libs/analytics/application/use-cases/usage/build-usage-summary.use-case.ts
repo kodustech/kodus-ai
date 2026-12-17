@@ -307,6 +307,9 @@ function mergePricedRows(
             model: row.model,
             ...((previous.kodusPricingMissing || row.kodusPricingMissing) && {
                 kodusPricingMissing: true,
+                kodusUnallocatedUsd:
+                    (previous.kodusUnallocatedUsd ?? 0) +
+                    (row.kodusUnallocatedUsd ?? 0),
             }),
             input: previous.input + row.input,
             output: previous.output + row.output,

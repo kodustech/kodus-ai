@@ -1,3 +1,4 @@
+import { KodusRouteNotStarted } from './providers/kodus/route-error';
 import { BYOKProvider } from '@libs/llm/model-providers';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 
@@ -934,6 +935,7 @@ describe('wrapByokModel — spend cap admission (#2451)', () => {
             return settle.mock.calls[0][0];
         };
 
+        expect(await run(new KodusRouteNotStarted('No verified route'))).toBeUndefined();
         // The provider answered with a status: refused, nothing billed,
         // wherever the error carries it.
         expect(await run(Object.assign(new Error('Too Many Requests'), { statusCode: 429 }))).toBeUndefined();

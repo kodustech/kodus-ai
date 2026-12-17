@@ -278,7 +278,10 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                     }),
                     ...(cost && {
                         kodusCost: cost,
-                        ...(!row.quote && { kodusPricingMissing: true }),
+                        ...(!row.quote && {
+                            kodusPricingMissing: true,
+                            kodusUnallocatedUsd: cost.total,
+                        }),
                         kodusCacheSavings,
                         kodusRates: row.quote ? [row.quote] : [],
                     }),
@@ -315,7 +318,11 @@ export class TokenUsageRepository implements ITokenUsageRepository {
                 grouped.set(key, finalize(base, row));
             } else {
                 if (cost && existing.kodusCost) {
-                    if (!row.quote) existing.kodusPricingMissing = true;
+                    if (!row.quote) {
+                        existing.kodusPricingMissing = true;
+                        existing.kodusUnallocatedUsd =
+                            (existing.kodusUnallocatedUsd ?? 0) + cost.total;
+                    }
                     if (newRate && row.quote)
                         existing.kodusRates?.push(row.quote);
                     existing.kodusCacheSavings =
@@ -1524,7 +1531,8 @@ function legacyMicrosExpr() {
 function gatewayCredentials(rows: RawAggRow[], query: TokenUsageQueryContract) {
     const ids = new Set(query.gatewayIds);
     for (const row of rows)
-        if (row.quote && row.credentialId) ids.add(row.credentialId);
+        if ((row.quote || row.billed !== undefined) && row.credentialId)
+            ids.add(row.credentialId);
     return ids;
 }
 

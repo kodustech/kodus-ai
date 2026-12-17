@@ -40,6 +40,8 @@ export interface BaseUsageContract {
     kodusCost?: CostBreakdown;
     /** At least one gateway call had no known unit price. Its debit may still be known. */
     kodusPricingMissing?: boolean;
+    /** Recorded debit included in the total without a token breakdown. */
+    kodusUnallocatedUsd?: number;
     /** Per-tier debits for gateway rows, aligned with byTier. */
     costByTier?: CostBreakdown[];
     kodusRates?: Array<{

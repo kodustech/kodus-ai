@@ -19,7 +19,7 @@ The four IDs with an additional `-abliterated` suffix are separate Refuseless se
 - For a 10% fee, billing needs `CREDITS_MARKUP_PCT=10` and a matching `STRIPE_CREDITS_PRICE_ID` with USD 1.10 per USD 1 credit and a reviewed BRL option. Check manual and automatic top-ups before rollout. The preview config sets the percentage only. Never add a second markup to usage.
 - Disable an individual upstream by removing its dedicated key. Retain the logical selection while customers still use it. Confirm that an eligible alternate exists first.
 
-The Costs page and monthly spend aggregate the serving rates and rounded debits from the usage spans. The Mongo migration builds the credential-aware BYOK v5 and system v4 covering indexes before retiring the older versions. Plan for index build time and temporary disk use on large deployments.
+The Costs page and monthly spend aggregate the serving rates and rounded debits from the usage spans. The Mongo migration builds the credential-aware BYOK v6 and system v4 covering indexes before retiring the older versions. Plan for index build time and temporary disk use on large deployments.
 
 ## Verification
 
