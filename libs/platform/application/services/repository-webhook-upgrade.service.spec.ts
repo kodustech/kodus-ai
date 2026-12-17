@@ -3,14 +3,20 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { RepositoryWebhookUpgradeService } from './repository-webhook-upgrade.service';
 
-jest.mock('@libs/core/log/logger', () => ({
-    createLogger: () => ({
+jest.mock('@libs/core/log/logger', () => {
+    const logger = {
         log: jest.fn(),
         warn: jest.fn(),
         error: jest.fn(),
         debug: jest.fn(),
-    }),
-}));
+    };
+    return { createLogger: () => logger, logger };
+});
+const { logger } = jest.requireMock('@libs/core/log/logger') as {
+    logger: Record<'log' | 'warn' | 'error' | 'debug', jest.Mock>;
+};
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
  * A hook set up before Kodus subscribed to an event does not get it by
@@ -31,6 +37,7 @@ describe('RepositoryWebhookUpgradeService', () => {
     let service: RepositoryWebhookUpgradeService;
 
     beforeEach(() => {
+        jest.clearAllMocks();
         ensureRepositoryWebhooks = jest.fn().mockResolvedValue({
             configured: ['r1'],
             failed: {},
@@ -61,8 +68,8 @@ describe('RepositoryWebhookUpgradeService', () => {
             await upgrade(platformType);
 
             expect(claim).toHaveBeenCalledWith(
-                expect.stringContaining(`${platformType}:org-1:r1`),
-                expect.any(Number),
+                `REPOSITORY_HOOK_EVENTS:approval-recheck:${platformType}:org-1:r1`,
+                THIRTY_DAYS_MS,
             );
             expect(findIntegrationConfigFormatted).toHaveBeenCalledWith(
                 IntegrationConfigKey.REPOSITORIES,
@@ -138,6 +145,38 @@ describe('RepositoryWebhookUpgradeService', () => {
         await upgrade();
 
         expect(release).not.toHaveBeenCalled();
+    });
+
+    it("logs why by kind, never the host's own words", async () => {
+        ensureRepositoryWebhooks.mockResolvedValue({
+            configured: [],
+            failed: {
+                r1: {
+                    kind: 'permission',
+                    reason: 'GitHub refused the webhook (HTTP 403): token ghp_secret lacks admin:repo_hook.',
+                },
+            },
+            notAttempted: [],
+        });
+
+        await upgrade();
+
+        expect(logger.log).toHaveBeenCalledTimes(1);
+        expect(logger.log).toHaveBeenCalledWith({
+            message:
+                "Repository r1's webhook could not be brought up to date (permission)",
+            context: 'RepositoryWebhookUpgradeService',
+            metadata: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                platformType: PlatformType.GITHUB,
+                repositoryId: 'r1',
+                revision: 'approval-recheck',
+                managedByApp: false,
+                failureKind: 'permission',
+                retryNextReview: false,
+            },
+        });
     });
 
     it('hands the window back and stays quiet when setting up fails', async () => {

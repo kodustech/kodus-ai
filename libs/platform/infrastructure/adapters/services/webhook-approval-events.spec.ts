@@ -37,6 +37,32 @@ const repositories = [
     },
 ];
 
+const GITHUB_EVENTS = [
+    'push',
+    'pull_request',
+    'issue_comment',
+    'pull_request_review_comment',
+    'pull_request_review',
+    'pull_request_review_thread',
+];
+const FORGEJO_EVENTS = [
+    'push',
+    'pull_request',
+    'issue_comment',
+    'pull_request_review',
+    'pull_request_review_comment',
+    'pull_request_label',
+];
+const BITBUCKET_EVENTS = [
+    'pullrequest:created',
+    'pullrequest:updated',
+    'pullrequest:rejected',
+    'pullrequest:fulfilled',
+    'pullrequest:comment_created',
+    'pullrequest:comment_resolved',
+    'repo:push',
+];
+
 const quiet = (service: any) =>
     Object.defineProperty(service, 'logger', {
         value: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -78,14 +104,13 @@ describe('GitHub token hook', () => {
             repositories,
         });
 
-        expect(repos.createWebhook).toHaveBeenCalledWith(
-            expect.objectContaining({
-                events: expect.arrayContaining([
-                    'pull_request',
-                    'pull_request_review_thread',
-                ]),
-            }),
-        );
+        expect(repos.createWebhook).toHaveBeenCalledWith({
+            owner: 'acme',
+            repo: 'r1',
+            config: { url: URL_, content_type: 'json', insecure_ssl: '0' },
+            events: GITHUB_EVENTS,
+            active: true,
+        });
     });
 
     it('adds review threads to a hook created before them', async () => {
@@ -104,12 +129,13 @@ describe('GitHub token hook', () => {
             repositories,
         });
 
-        expect(repos.updateWebhook).toHaveBeenCalledWith(
-            expect.objectContaining({
-                hook_id: 9,
-                events: expect.arrayContaining(['pull_request_review_thread']),
-            }),
-        );
+        expect(repos.updateWebhook).toHaveBeenCalledWith({
+            owner: 'acme',
+            repo: 'r1',
+            hook_id: 9,
+            events: GITHUB_EVENTS,
+            active: true,
+        });
         expect(repos.createWebhook).not.toHaveBeenCalled();
     });
 });
@@ -148,16 +174,16 @@ describe('Forgejo hook', () => {
             repositories: forgejoRepositories,
         });
 
-        expect(forgejoCreateHook).toHaveBeenCalledWith(
-            expect.objectContaining({
-                body: expect.objectContaining({
-                    events: expect.arrayContaining([
-                        'pull_request',
-                        'pull_request_label',
-                    ]),
-                }),
-            }),
-        );
+        expect(forgejoCreateHook).toHaveBeenCalledWith({
+            client: {},
+            path: { owner: 'acme', repo: 'r1' },
+            body: {
+                type: 'forgejo',
+                config: { url: URL_, content_type: 'json' },
+                events: FORGEJO_EVENTS,
+                active: true,
+            },
+        });
     });
 
     it('adds label changes to a hook created before them', async () => {
@@ -174,14 +200,15 @@ describe('Forgejo hook', () => {
             repositories: forgejoRepositories,
         });
 
-        expect(forgejoEditHook).toHaveBeenCalledWith(
-            expect.objectContaining({
-                path: expect.objectContaining({ id: 1 }),
-                body: expect.objectContaining({
-                    events: expect.arrayContaining(['pull_request_label']),
-                }),
-            }),
-        );
+        expect(forgejoEditHook).toHaveBeenCalledWith({
+            client: {},
+            path: { owner: 'acme', repo: 'r1', id: 1 },
+            body: {
+                config: { url: URL_, content_type: 'json' },
+                events: FORGEJO_EVENTS,
+                active: true,
+            },
+        });
         expect(forgejoCreateHook).not.toHaveBeenCalled();
     });
 });
@@ -224,15 +251,16 @@ describe('Bitbucket Cloud hook', () => {
             repositories: bitbucketRepositories,
         });
 
-        expect(webhooks.create).toHaveBeenCalledWith(
-            expect.objectContaining({
-                _body: expect.objectContaining({
-                    events: expect.arrayContaining([
-                        'pullrequest:comment_resolved',
-                    ]),
-                }),
-            }),
-        );
+        expect(webhooks.create).toHaveBeenCalledWith({
+            repo_slug: '{r1}',
+            workspace: '{ws}',
+            _body: {
+                description: 'Kodus Webhook',
+                url: URL_,
+                active: true,
+                events: BITBUCKET_EVENTS,
+            },
+        });
     });
 
     it('adds resolved comments to a hook created before them, keeping its other events', async () => {
@@ -257,11 +285,11 @@ describe('Bitbucket Cloud hook', () => {
                 description: 'Kodus Webhook',
                 url: URL_,
                 active: true,
-                events: expect.arrayContaining([
+                events: [
                     ...before,
                     'repo:fork',
                     'pullrequest:comment_resolved',
-                ]),
+                ],
             },
         });
         expect(webhooks.create).not.toHaveBeenCalled();
@@ -283,4 +311,32 @@ describe('Bitbucket Cloud hook', () => {
         expect(webhooks.update).not.toHaveBeenCalled();
         expect(webhooks.create).not.toHaveBeenCalled();
     });
+
+    it.each([
+        [
+            'events cannot be read',
+            { uuid: '{hook-1}', url: URL_ },
+            'Bitbucket refused the webhook: its events could not be read.',
+        ],
+        [
+            'id is missing while events are',
+            { url: URL_, events: before },
+            'Bitbucket refused the webhook: it has no id to update.',
+        ],
+    ])(
+        'reports a hook whose %s as not set up, and leaves it as it is',
+        async (_name, existing, reason) => {
+            const { service, webhooks } = make(existing);
+
+            const result = await service.ensureRepositoryWebhooks({
+                organizationAndTeamData: orgTeam,
+                repositories: bitbucketRepositories,
+            });
+
+            expect(result.configured).toEqual([]);
+            expect(result.failed).toEqual({ r1: { kind: 'error', reason } });
+            expect(webhooks.update).not.toHaveBeenCalled();
+            expect(webhooks.create).not.toHaveBeenCalled();
+        },
+    );
 });

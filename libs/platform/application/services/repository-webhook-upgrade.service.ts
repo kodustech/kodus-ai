@@ -116,10 +116,11 @@ export class RepositoryWebhookUpgradeService {
             if (transient(result)) {
                 await claim.release();
             }
+            // The kind, not the reason: the reason quotes the host's reply.
             const failure = result.failed[repositoryId];
             this.logger.log({
                 message: failure
-                    ? `Repository ${repositoryId}'s webhook could not be brought up to date: ${failure.reason}`
+                    ? `Repository ${repositoryId}'s webhook could not be brought up to date (${failure.kind})`
                     : `Repository ${repositoryId}'s webhook is up to date`,
                 context: RepositoryWebhookUpgradeService.name,
                 metadata: {

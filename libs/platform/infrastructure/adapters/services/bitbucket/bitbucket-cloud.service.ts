@@ -3698,17 +3698,20 @@ export class BitbucketCloudService implements Omit<
                     (hook) => hook?.url === webhookUrl,
                 );
                 if (existing) {
-                    // A hook whose events cannot be read is left as it is.
-                    const subscribed: readonly string[] = Array.isArray(
-                        existing.events,
-                    )
-                        ? existing.events
-                        : events;
+                    // Left as it is, and reported: a hook Kodus cannot read or
+                    // address is not known to be set up.
+                    if (!Array.isArray(existing.events)) {
+                        throw new Error('its events could not be read');
+                    }
+                    const subscribed: readonly string[] = existing.events;
                     const missingEvents = events.filter(
                         (e) => !subscribed.includes(e),
                     );
-                    if (!missingEvents.length || !existing.uuid) {
+                    if (!missingEvents.length) {
                         return;
+                    }
+                    if (!existing.uuid) {
+                        throw new Error('it has no id to update');
                     }
                     // The client sends `_body` though its type for this
                     // route leaves it out.
