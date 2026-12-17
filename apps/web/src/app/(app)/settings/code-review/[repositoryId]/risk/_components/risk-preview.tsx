@@ -24,6 +24,10 @@ import { previewPrRisk } from "@services/risk-assessment/fetch";
 import type { RiskCriterion } from "@services/risk-assessment/types";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 export function RiskPreview({
     teamId,
@@ -134,7 +138,9 @@ export function RiskPreview({
                     </Button>
                     {preview.isError && (
                         <p role="alert" className="text-danger text-sm">
-                            Could not load this PR’s risk assessment. Try again.
+                            {isBlockedBeforeApi(preview.error)
+                                ? BLOCKED_BEFORE_API_MESSAGE
+                                : "Could not load this PR’s risk assessment. Try again."}
                         </p>
                     )}
                     {result && (

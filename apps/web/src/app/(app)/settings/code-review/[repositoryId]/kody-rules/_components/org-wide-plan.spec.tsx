@@ -130,7 +130,9 @@ describe("Kody Rules' Cockpit-tier features read the organization's plan", () =>
             wrapper: appLayout(free, teams),
         });
 
-        expect(screen.getByText("Pause ignored and noisy rules")).toBeVisible();
+        expect(
+            screen.getByText("Pause ignored, noisy and unused rules"),
+        ).toBeVisible();
     });
 
     it("hides the auto-pause toggle when no plan in the organization has the Cockpit", () => {

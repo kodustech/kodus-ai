@@ -1535,7 +1535,12 @@ export class CodeManagementService implements ICodeManagementService {
     async getPullRequestsByRepository(
         params: {
             organizationAndTeamData: OrganizationAndTeamData;
-            repository: { id: string; name: string; fullName?: string };
+            repository: {
+                id: string;
+                name: string;
+                fullName?: string;
+                project?: { id?: string; name?: string };
+            };
             filters?: {
                 startDate: string;
                 endDate: string;

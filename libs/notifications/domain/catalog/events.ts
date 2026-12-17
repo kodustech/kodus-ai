@@ -78,7 +78,7 @@ export interface KodyRuleAutoPauseEntry {
     repositoryId?: string | null;
     repositoryName?: string | null;
     directoryId?: string | null;
-    state: 'ignored' | 'noisy';
+    state: 'ignored' | 'noisy' | 'unused';
     triggers: number;
     implemented: number;
     rate: number;

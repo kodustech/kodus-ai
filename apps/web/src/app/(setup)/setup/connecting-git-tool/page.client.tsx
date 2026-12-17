@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
 import { Heading } from "@components/ui/heading";
@@ -16,6 +17,7 @@ import { GIT_INTEGRATIONS_KEY } from "@enums";
 import { useConfig } from "@providers/ConfigProvider";
 import { CheckCircle2, ExternalLink } from "lucide-react";
 import integrationFactory from "src/core/integrations/integrationFactory";
+import { takePendingGithubInstallation } from "src/core/integrations/pending-github-installation";
 import { useAuth } from "src/core/providers/auth.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { ClientSideCookieHelpers } from "src/core/utils/cookie";
@@ -39,6 +41,21 @@ export function SetupConnectingGitToolPage(props: {
     const { teamId } = useSelectedTeamId();
     const { userId, email } = useAuth();
     const nextStepPath = "/setup/choosing-repositories";
+
+    // The app was installed on GitHub before the account existed (from the
+    // Marketplace): link that installation as if GitHub had just returned
+    // here, instead of asking for a second install.
+    useEffect(() => {
+        const installationId = takePendingGithubInstallation();
+        if (!installationId) return;
+
+        ClientSideCookieHelpers("started-setup-from-new-setup-page").set(
+            "true",
+        );
+        router.replace(
+            `/setup/github?installation_id=${encodeURIComponent(installationId)}`,
+        );
+    }, [router]);
 
     const connectOauthIntegration = async (
         key: (typeof GIT_INTEGRATIONS_KEY)[keyof typeof GIT_INTEGRATIONS_KEY],

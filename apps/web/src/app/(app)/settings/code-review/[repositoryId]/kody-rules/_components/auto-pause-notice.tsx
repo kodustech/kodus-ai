@@ -45,6 +45,9 @@ const describeWindow = (autoPause: KodyRuleAutoPause): string => {
 
 export const autoPauseReason = (autoPause: KodyRuleAutoPause): string => {
     const window = describeWindow(autoPause);
+    if (autoPause.state === "unused") {
+        return `It was sent to reviews but flagged nothing ${window}.`;
+    }
     return autoPause.state === "noisy"
         ? `Developers downvoted it: ${autoPause.thumbsDown} 👎 and ${autoPause.thumbsUp} 👍 on ${autoPause.triggers} suggestions ${window}.`
         : `Developers ignored it: ${autoPause.implemented} of ${autoPause.triggers} suggestions implemented ${window}.`;

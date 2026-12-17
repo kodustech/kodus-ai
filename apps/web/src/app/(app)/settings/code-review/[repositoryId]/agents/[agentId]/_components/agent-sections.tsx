@@ -426,6 +426,7 @@ export const FilesAndKnowledge = ({
     knowledge,
     report,
     reportFailed,
+    reportFailedReason,
     readKnowledge,
     canEdit,
     canEditFiles = canEdit,
@@ -441,6 +442,8 @@ export const FilesAndKnowledge = ({
     report?: CustomAgentResolveReport;
     /** The page's check failed. */
     reportFailed?: boolean;
+    /** Why, when it is known (e.g. a firewall refused the check). */
+    reportFailedReason?: string;
     /** What a review here reads, inherited levels merged in. */
     readKnowledge?: KnowledgeItem[];
     canEdit: boolean;
@@ -523,6 +526,7 @@ export const FilesAndKnowledge = ({
                     knowledge={knowledge}
                     report={report}
                     reportFailed={reportFailed}
+                    reportFailedReason={reportFailedReason}
                     readKnowledge={readKnowledge}
                     canEdit={canEdit}
                     onChange={onKnowledgeChange}

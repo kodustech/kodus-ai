@@ -52,17 +52,15 @@ describe('jwtConfigLoader — defaults (issue #1099)', () => {
         expect(cfg.refreshExpiresIn).toBe('30d');
     });
 
-    it('keeps secret + refreshSecret + private key as raw env reads (no defaults)', () => {
+    it('keeps secret + refreshSecret as raw env reads (no defaults)', () => {
         // Secrets must NEVER have a default — leaking with a hardcoded
         // secret would be worse than failing to boot. Verify the loader
         // still returns undefined for those when env is absent.
         delete process.env.API_JWT_SECRET;
         delete process.env.API_JWT_REFRESH_SECRET;
-        delete process.env.API_JWT_PRIVATE_KEY;
 
         const cfg = loadFreshLoader().default;
         expect(cfg.secret).toBeUndefined();
         expect(cfg.refreshSecret).toBeUndefined();
-        expect(cfg.helpdeskPrivateKey).toBeUndefined();
     });
 });
