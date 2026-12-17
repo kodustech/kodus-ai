@@ -32,6 +32,10 @@ jest.mock(
         }),
     }),
 );
+jest.mock(
+    "src/app/(app)/settings/_components/use-code-management-platform",
+    () => ({ useApprovalTeamsUnavailable: () => false }),
+);
 jest.mock("src/core/providers/selected-team-context", () => ({
     useSelectedTeamId: () => ({ teamId: "team" }),
 }));
