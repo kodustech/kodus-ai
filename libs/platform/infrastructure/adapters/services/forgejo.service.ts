@@ -168,7 +168,6 @@ import {
     repoGet,
     repoGetBranch,
     repoGetAllCommits,
-    repoGetBranch,
     repoGetContents,
     repoGetLanguages,
     repoGetPullRequest,
@@ -873,6 +872,25 @@ export class ForgejoService implements Omit<
                 );
 
             if (changes.length === 0) {
+                // Nothing to write, so the requested branch was never created;
+                // reporting success would let callers open a PR from a missing head.
+                if (!branchAlreadyExists) {
+                    this.logger.warn({
+                        message:
+                            'Forgejo upload had no changes; source branch was not created',
+                        context: ForgejoService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            repositoryId: repository?.id,
+                            repositoryName: repository?.name,
+                            branchName: resolvedBranchName,
+                            baseBranch: resolvedBaseBranch,
+                            filesCount: files.length,
+                        },
+                    });
+                    return false;
+                }
+
                 return true;
             }
 
@@ -913,11 +931,17 @@ export class ForgejoService implements Omit<
 
                 // The branch moved between the existence checks and the write.
                 this.logger.warn({
-                    message:
-                        'Forgejo write conflict while uploading files, retrying once',
+                    message: 'Forgejo write conflict while uploading files, retrying once',
                     context: ForgejoService.name,
-                    error,
-                    metadata: { params },
+                    metadata: {
+                        statusCode: this.getForgejoErrorStatus(error),
+                        organizationAndTeamData,
+                        repositoryId: repository?.id,
+                        repositoryName: repository?.name,
+                        branchName: resolvedBranchName,
+                        baseBranch: resolvedBaseBranch,
+                        filesCount: files.length,
+                    },
                 });
 
                 return await attemptUpload();
@@ -926,8 +950,15 @@ export class ForgejoService implements Omit<
             this.logger.error({
                 message: 'Error uploading files to Forgejo',
                 context: ForgejoService.name,
-                error,
-                metadata: { params },
+                metadata: {
+                    statusCode: this.getForgejoErrorStatus(error),
+                    organizationAndTeamData,
+                    repositoryId: repository?.id,
+                    repositoryName: repository?.name,
+                    branchName,
+                    baseBranch,
+                    filesCount: files?.length,
+                },
             });
             return false;
         }
@@ -1063,7 +1094,7 @@ export class ForgejoService implements Omit<
         }
     }
 
-    private isForgejoConflictError(error: unknown): boolean {
+    private getForgejoErrorStatus(error: unknown): number | undefined {
         const candidate = error as
             | {
                   status?: number;
@@ -1073,7 +1104,15 @@ export class ForgejoService implements Omit<
             | undefined;
 
         const status =
-            candidate?.status || candidate?.code || candidate?.response?.status;
+            candidate?.status ?? candidate?.response?.status ?? candidate?.code;
+
+        return typeof status === 'number' && Number.isInteger(status)
+            ? status
+            : undefined;
+    }
+
+    private isForgejoConflictError(error: unknown): boolean {
+        const status = this.getForgejoErrorStatus(error);
 
         return status === 409 || status === 422;
     }

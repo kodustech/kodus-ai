@@ -384,6 +384,77 @@ describe('ForgejoService existence checks', () => {
             expect(forgejo.repoChangeFiles).not.toHaveBeenCalled();
         });
 
+        it('returns false when no changes would leave the new branch uncreated', async () => {
+            mockSdkHttpError(forgejo.repoGetBranch, 404);
+            mockSdkHttpError(forgejo.repoGetContents, 404);
+
+            await expect(
+                service.uploadFiles({
+                    organizationAndTeamData,
+                    repository: { id: '1', name: 'acme/config' },
+                    branchName: 'feature',
+                    baseBranch: 'main',
+                    files: [{ path: 'a.yml', operation: 'delete' }],
+                }),
+            ).resolves.toBe(false);
+            expect(forgejo.repoChangeFiles).not.toHaveBeenCalled();
+        });
+
+        it('returns true when no changes and the source branch already exists', async () => {
+            forgejo.repoGetBranch.mockResolvedValue({ data: {} });
+            mockSdkHttpError(forgejo.repoGetContents, 404);
+
+            await expect(
+                service.uploadFiles({
+                    organizationAndTeamData,
+                    repository: { id: '1', name: 'acme/config' },
+                    branchName: 'feature',
+                    baseBranch: 'main',
+                    files: [{ path: 'a.yml', operation: 'delete' }],
+                }),
+            ).resolves.toBe(true);
+        });
+
+        it('prefers the HTTP status over a numeric error code', async () => {
+            forgejo.repoGetContents.mockResolvedValue({
+                data: { sha: 'sha-1' },
+            });
+            forgejo.repoChangeFiles.mockRejectedValue({
+                code: 409,
+                response: { status: 500 },
+            });
+
+            await expect(
+                upload([{ path: 'a.yml', content: 'hi' }]),
+            ).resolves.toBe(false);
+            expect(forgejo.repoChangeFiles).toHaveBeenCalledTimes(1);
+        });
+
+        it('never logs the raw provider error', async () => {
+            const canary = 'CANARY-SECRET-token-9f3a1c';
+            const warn = jest.spyOn(service.logger, 'warn');
+            const error = jest.spyOn(service.logger, 'error');
+            forgejo.repoGetContents.mockResolvedValue({
+                data: { sha: 'sha-1' },
+            });
+            forgejo.repoChangeFiles.mockRejectedValue(
+                Object.assign(new Error(`Authorization: token ${canary}`), {
+                    status: 409,
+                    response: { data: { message: canary } },
+                }),
+            );
+
+            await upload([{ path: 'a.yml', content: 'hi' }]);
+
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0][0]).not.toHaveProperty('error');
+            expect(error.mock.calls[0][0]).not.toHaveProperty('error');
+            expect(warn.mock.calls[0][0].metadata.statusCode).toBe(409);
+            expect(
+                JSON.stringify([...warn.mock.calls, ...error.mock.calls]),
+            ).not.toContain(canary);
+        });
+
         it.each([401, 500])(
             'returns false and does not write when the file check fails with %i',
             async (status) => {
