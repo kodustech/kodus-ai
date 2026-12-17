@@ -156,8 +156,12 @@ jobs:
                   export const environment = devEnvironment;
                   EOF
 
+            # Both steps run for fork PRs too: the fork .env above points at the
+            # CI Postgres service with fixed dev credentials, so they need no
+            # secret. Skipping them on forks left an empty database and every
+            # *.integration.spec failed on 'relation "organizations" does not
+            # exist', a red check that said nothing about the PR.
             - name: Enable pgvector extension
-              if: github.event.pull_request.head.repo.fork == false
               run: |
                   source .env
                   docker exec -e PGPASSWORD="$API_PG_DB_PASSWORD" postgres \
@@ -165,7 +169,6 @@ jobs:
                     -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
             - name: Run migrations
-              if: github.event.pull_request.head.repo.fork == false
               # Mongo lives on the docker network (db_mongodb), unreachable from
               # this host step — skip the Mongo migrations here (their modules are
               # covered by mongo-migrations.integration.spec). Postgres migrations
