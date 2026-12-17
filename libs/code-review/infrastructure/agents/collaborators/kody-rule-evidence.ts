@@ -10,6 +10,7 @@ import {
 } from '@libs/code-review/infrastructure/agents/core/verifier.agent';
 import type { ReviewAgentInput } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
+import { classifyLLMError, LlmErrorCategory } from '@libs/llm/error-classifier';
 import { LLM } from '@libs/llm/llm';
 import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { z } from 'zod';
@@ -288,6 +289,9 @@ export function kodyRuleEvidenceVerifier(
             context: 'KodyRuleEvidence',
             metadata,
         });
+        // Retry reads are merged only after a successful run, so a failed
+        // retry cannot leave partial reads for the judge.
+        const recovered: ReadEvidence[] = [];
         try {
             const state = await runner.run(
                 recoverySpec,
@@ -295,12 +299,13 @@ export function kodyRuleEvidenceVerifier(
                 {
                     runId: `kody-rule-recovery:${input.prNumber}:${metadata.ruleId}`,
                     signal,
-                    services: { readEvidence },
+                    services: { readEvidence: recovered },
                 },
             );
             if (state.status === 'error') throw new Error(state.status);
+            readEvidence.push(...recovered);
             logger.log({
-                message: readEvidence.length
+                message: recovered.length
                     ? 'Kody Rule evidence recovery succeeded'
                     : 'Kody Rule evidence recovery read no source',
                 context: 'KodyRuleEvidence',
@@ -308,13 +313,17 @@ export function kodyRuleEvidenceVerifier(
             });
             return extractVerdict(state);
         } catch (error) {
+            const category = classifyLLMError(error).category;
             logger.log({
                 message: 'Kody Rule evidence recovery failed',
                 context: 'KodyRuleEvidence',
                 metadata: {
                     ...metadata,
-                    error:
-                        error instanceof Error ? error.message : String(error),
+                    errorCategory: Object.values(LlmErrorCategory).includes(
+                        category,
+                    )
+                        ? category
+                        : LlmErrorCategory.UNKNOWN,
                 },
             });
             return undefined;
@@ -331,6 +340,12 @@ export function kodyRuleEvidenceVerifier(
     ) {
         const remainingMs = () =>
             Math.max(1, Math.min(90_000, deadline - reviewClock.now()));
+        const collectionDeadline = ownClock.now() + 90_000;
+        const collectionRemainingMs = () =>
+            Math.min(
+                collectionDeadline - ownClock.now(),
+                deadline - reviewClock.now(),
+            );
         const rule = ruleForCandidate(violation, shard);
         if (!rule) return 'unknown_rule' as const;
         // A file shard sees the PR title and description too, and a rule
@@ -380,7 +395,7 @@ export function kodyRuleEvidenceVerifier(
                 {
                     runId: `kody-rule-verify:${input.prNumber}:${rule.uuid}`,
                     signal: AbortSignal.any([
-                        ownClock.timeoutSignal(remainingMs()),
+                        ownClock.timeoutSignal(collectionRemainingMs()),
                         stop,
                     ]),
                     services: { readEvidence },
@@ -409,9 +424,11 @@ export function kodyRuleEvidenceVerifier(
                         ? 'cancelled'
                         : reviewClock.now() >= deadline
                           ? 'evidence_deadline'
-                          : undefined,
+                          : ownClock.now() >= collectionDeadline
+                            ? 'collection_deadline'
+                            : undefined,
                     AbortSignal.any([
-                        ownClock.timeoutSignal(remainingMs()),
+                        ownClock.timeoutSignal(collectionRemainingMs()),
                         stop,
                     ]),
                 );
