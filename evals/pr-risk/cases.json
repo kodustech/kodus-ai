@@ -220,6 +220,41 @@
         ]
     },
     {
+        "id": "insufficient-context-kody-label",
+        "checks": "A too-little-evidence verdict stays reused after Kody adds its own human-review label to the PR, instead of being asked again.",
+        "title": "EVAL_FORCE_NO_PR_RISK EVAL_FORCE_UNKNOWN_POLICY: documentation qualification",
+        "active": true,
+        "files": [
+            {
+                "filename": "docs/flags.md",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 0,
+                "patch": "+Clarify the existing flag."
+            }
+        ],
+        "replayLabels": ["kody-ready-for-human-review"],
+        "expected": {
+            "status": "assessed",
+            "riskIdentified": false,
+            "mode": "balanced",
+            "agentRuns": false,
+            "approvalVeto": false,
+            "policyDecision": "out-of-scope",
+            "calls": 2,
+            "replayCalls": 0
+        },
+        "policies": [
+            {
+                "id": "docs",
+                "name": "Docs",
+                "enabled": true,
+                "includedFiles": ["docs/**"],
+                "instruction": "Only clarify existing documentation."
+            }
+        ]
+    },
+    {
         "id": "failed-policy",
         "checks": "An instruction check that fails never authorizes a policy and is asked again on the next pass (each ask is the call and its one structured-output repair).",
         "title": "EVAL_FORCE_NO_PR_RISK EVAL_FORCE_FAILED_POLICY: documentation qualification",
