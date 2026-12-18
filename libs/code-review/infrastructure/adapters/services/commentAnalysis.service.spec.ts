@@ -1,13 +1,13 @@
 /**
  * commentAnalysis.service.spec.ts — structured-call delegation.
  *
- * Proves the comment-analysis consumer resolves the routed `codeReview` slot via
- * the permission service and then runs it through the SHARED structured executor
- * (`runStructuredReviewCall`) — instead of a hand-rolled resolveTaskModel +
- * wrapByokModel + tracedGenerateText copy. The executor owns the limiter,
- * reasoning, span, wire-schema conversion and retry (tested in its own spec), so
- * here we only assert the delegation boundary:
- *  - the org + `codeReview` task drive the slot resolution;
+ * Proves the comment-analysis consumer resolves the routed `ruleGeneration` slot
+ * via the permission service and then runs it through the SHARED structured
+ * executor (`runStructuredReviewCall`) — instead of a hand-rolled
+ * resolveTaskModel + wrapByokModel + tracedGenerateText copy. The executor owns
+ * the limiter, reasoning, span, wire-schema conversion and retry (tested in its
+ * own spec), so here we only assert the delegation boundary:
+ *  - the org + `ruleGeneration` task drive the slot resolution;
  *  - the CIPHERTEXT slot + trial default + telemetry metadata reach the executor;
  *  - decryption never happens here (the ciphertext slot is passed through as-is).
  *
@@ -55,13 +55,13 @@ describe('CommentAnalysisService — structured-call delegation', () => {
         );
     });
 
-    it('resolves the codeReview slot and delegates to the shared structured executor', async () => {
+    it('resolves the ruleGeneration slot and delegates to the shared structured executor', async () => {
         await service.categorizeComments({
             comments: [{ id: 1, body: 'a comment' } as any],
             organizationAndTeamData: org,
         });
 
-        expect(resolveTaskSlot).toHaveBeenCalledWith(org, 'codeReview');
+        expect(resolveTaskSlot).toHaveBeenCalledWith(org, 'ruleGeneration');
         // observabilityService is NOT threaded by the service anymore — LLM.run
         // owns the span internally (app singleton), so it never appears here.
         expect(runStructuredReviewCall).toHaveBeenCalledWith(
@@ -75,6 +75,25 @@ describe('CommentAnalysisService — structured-call delegation', () => {
                     organizationId: 'org-1',
                     teamId: 'team-1',
                 },
+            }),
+        );
+    });
+
+    it('runs learning on the ruleGeneration slot and keeps the trial model override', async () => {
+        await service.generateKodyRules({
+            comments: [{ id: 1, body: 'x'.repeat(120) } as any],
+            existingRules: [],
+            organizationAndTeamData: org,
+            modelConfig: { modelOverride: 'trial-model' },
+        });
+
+        expect(resolveTaskSlot).toHaveBeenCalledWith(org, 'ruleGeneration');
+        expect(resolveTaskSlot).not.toHaveBeenCalledWith(org, 'codeReview');
+        expect(runStructuredReviewCall).toHaveBeenCalledWith(
+            expect.objectContaining({
+                byokConfig: CIPHERTEXT_SLOT,
+                defaultModelOverride: 'trial-model',
+                runName: 'commentIrrelevanceFilter',
             }),
         );
     });

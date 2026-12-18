@@ -192,6 +192,36 @@ describe('repository scope — kody rules', () => {
         ]);
     });
 
+    it('GET /kody-rules/auto-pause-history refuses a repository outside the scope', async () => {
+        const execute = jest.fn();
+        const controller = make(KodyRulesController, {
+            getAutoPauseHistoryUseCase: { execute },
+        });
+
+        await expect(
+            controller.getAutoPauseHistory({ repositoryId: OTHER }),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(execute).not.toHaveBeenCalled();
+    });
+
+    it('GET /kody-rules/auto-pause-history on the global page narrows a scoped member to their repositories', async () => {
+        const execute = jest.fn().mockResolvedValue({ items: [] });
+        const controller = make(KodyRulesController, {
+            getAutoPauseHistoryUseCase: { execute },
+        });
+
+        await controller.getAutoPauseHistory({ limit: 20 });
+
+        expect(execute).toHaveBeenCalledWith({
+            organizationId: 'org-1',
+            repositoryId: undefined,
+            directoryId: undefined,
+            cursor: undefined,
+            limit: 20,
+            readableRepositories: [ALLOWED],
+        });
+    });
+
     it('GET /kody-rules/find-by-organization-id hides rules of repositories outside the scope', async () => {
         const rule = (repositoryId: string) => ({
             uuid: `rule-${repositoryId}`,

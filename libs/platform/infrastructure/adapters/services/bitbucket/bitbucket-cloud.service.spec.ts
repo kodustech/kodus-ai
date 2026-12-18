@@ -130,4 +130,31 @@ describe('BitbucketCloudService.getCommitsForPullRequestForCodeReview — transi
             service.getCommitsForPullRequestForCodeReview(params as any),
         ).resolves.toBeNull();
     });
+
+    it.each([401, 403])(
+        'rethrows when Bitbucket refuses the credential (%s), not "no commits"',
+        async (status) => {
+            // The SDK's HTTPError carries the status and the request.
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                name: 'HTTPError',
+                status,
+                request: {},
+            });
+            listCommits.mockRejectedValue(refusal);
+
+            await expect(
+                service.getCommitsForPullRequestForCodeReview(params as any),
+            ).rejects.toBe(refusal);
+        },
+    );
+
+    it('still returns null for a 404', async () => {
+        listCommits.mockRejectedValue(
+            Object.assign(new Error('Not Found'), { status: 404, request: {} }),
+        );
+
+        await expect(
+            service.getCommitsForPullRequestForCodeReview(params as any),
+        ).resolves.toBeNull();
+    });
 });

@@ -26,6 +26,10 @@ export const rulesPageLink = (params?: {
     return `/settings/code-review/${scope}/kody-rules${suffix ? `?${suffix}` : ''}`;
 };
 
+/** Every automatic Kody Rules pause, opened over the global rules page. */
+export const autoPauseHistoryLink = (): string =>
+    `${rulesPageLink()}?autoPauseHistory=1`;
+
 /** Where a repository's review configuration is edited. */
 export const repositorySettingsLink = (repositoryId?: string): string =>
     `/settings/code-review/${repositoryId ?? 'global'}/general`;
@@ -38,4 +42,5 @@ export const APP_LINKS = {
     cockpit: '/cockpit',
     sso: '/organization/sso',
     organizationMembers: '/organization/general',
+    gitSettings: '/settings/git',
 } as const;

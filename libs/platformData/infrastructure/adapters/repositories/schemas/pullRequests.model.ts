@@ -66,6 +66,10 @@ export class PullRequestsModel extends CoreDocument {
     @Prop({ type: String, required: false })
     public closedAt: string;
 
+    /** Last time the state reconciliation compared this PR with its provider. */
+    @Prop({ type: Date, required: false })
+    public stateCheckedAt?: Date;
+
     @Prop({ type: Object, required: false })
     public repository: {
         id: string;

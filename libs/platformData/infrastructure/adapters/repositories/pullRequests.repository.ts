@@ -28,6 +28,8 @@ import {
     BulkApplyResult,
     FileBulkOp,
     IPullRequestsRepository,
+    OpenPullRequestToReconcile,
+    StoredPullRequestLifecycle,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.repository';
 import {
     IApprovalReasonDeliveryFailure,
@@ -382,6 +384,113 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             { $unset: { kodyChangeRequest: '' } },
         );
         return result.modifiedCount > 0;
+    }
+
+    async findOpenPullRequestsToReconcile(
+        organizationId: string,
+        repositoryIds: string[],
+        checkedBefore: Date,
+        limit: number,
+    ): Promise<OpenPullRequestToReconcile[]> {
+        if (!repositoryIds.length || limit <= 0) {
+            return [];
+        }
+
+        // The open-PR index reaches the organization's open slice; the rest
+        // filters and sorts that slice, which is small.
+        const rows = await this.withIndexHint(OPEN_PULL_REQUESTS_INDEX, () =>
+            this.pullRequestsModel
+                .find(
+                    {
+                        organizationId,
+                        ...OPEN_PULL_REQUEST_MATCH,
+                        'repository.id': { $in: repositoryIds },
+                        '$or': [
+                            { stateCheckedAt: { $exists: false } },
+                            { stateCheckedAt: null },
+                            { stateCheckedAt: { $lt: checkedBefore } },
+                        ],
+                    },
+                    {
+                        '_id': 0,
+                        'number': 1,
+                        'repository.id': 1,
+                        'updatedAt': 1,
+                    },
+                )
+                .sort({ stateCheckedAt: 1 })
+                .limit(limit)
+                .lean(),
+        );
+
+        return rows
+            .filter((row: any) => row?.number != null && row?.repository?.id)
+            .map((row: any) => ({
+                number: row.number as number,
+                repositoryId: String(row.repository.id),
+                ...(row.updatedAt instanceof Date && {
+                    observedUpdatedAt: row.updatedAt,
+                }),
+            }));
+    }
+
+    async closeReconciledPullRequest(
+        organizationId: string,
+        repositoryId: string,
+        prNumber: number,
+        state: {
+            merged: boolean;
+            closedAt: string;
+            checkedAt: Date;
+            observedUpdatedAt?: Date;
+        },
+    ): Promise<boolean> {
+        // Matching open and unchanged since read: a close a webhook stored
+        // meanwhile stays as it is, and so does a reopen stored after the
+        // provider answered. `updatedAt` moves, so readers that follow it
+        // (the analytics ingestion) see the close.
+        const result = await this.pullRequestsModel.updateOne(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': prNumber,
+                ...OPEN_PULL_REQUEST_MATCH,
+                ...(state.observedUpdatedAt && {
+                    updatedAt: state.observedUpdatedAt,
+                }),
+            },
+            {
+                $set: {
+                    status: PullRequestState.CLOSED,
+                    merged: state.merged,
+                    closedAt: state.closedAt,
+                    stateCheckedAt: state.checkedAt,
+                },
+            },
+        );
+        return result.modifiedCount > 0;
+    }
+
+    async markPullRequestStateChecked(
+        organizationId: string,
+        repositoryId: string,
+        prNumbers: number[],
+        checkedAt: Date,
+    ): Promise<void> {
+        if (!prNumbers.length) {
+            return;
+        }
+        // Nothing about the PR changed: `updatedAt` stays, or every check
+        // would send the PR through the analytics ingestion again.
+        await this.pullRequestsModel.updateMany(
+            {
+                organizationId,
+                'repository.id': repositoryId,
+                'number': { $in: prNumbers },
+            },
+            { $set: { stateCheckedAt: checkedAt } },
+            { timestamps: false },
+        );
     }
 
     async hasOpenKodyChangeRequest(
@@ -2023,6 +2132,7 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                             'files.suggestions.id': 1,
                             'files.suggestions.deliveryStatus': 1,
                             'files.suggestions.comment': 1,
+                            'files.suggestions.implementationStatus': 1,
                             'approvalReasonDeliveryFailure': 1,
                         },
                     },
@@ -2119,6 +2229,8 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                                         },
                                     }),
                                     comment: '$files.suggestions.comment',
+                                    implementationStatus:
+                                        '$files.suggestions.implementationStatus',
                                 },
                             },
                         },
@@ -2968,6 +3080,54 @@ export class PullRequestsRepository implements IPullRequestsRepository {
             )
             .lean();
         return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async updateIfLifecycleUnchanged(
+        pullRequest: PullRequestsEntity,
+        expected: StoredPullRequestLifecycle,
+        updateData: Omit<Partial<IPullRequests>, 'uuid' | 'id'>,
+    ): Promise<PullRequestsEntity | null> {
+        // A missing field reads as its empty value, so either matches it.
+        const same = (value: unknown, empty: unknown) =>
+            value === undefined || value === null || value === empty
+                ? { $in: [empty, null] }
+                : value;
+        const filter: Record<string, unknown> = {
+            _id: pullRequest.uuid,
+            status: same(expected.status, ''),
+            merged: same(expected.merged, false),
+            closedAt: same(expected.closedAt, ''),
+        };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOneAndUpdate(
+                filter,
+                { $set: updateData },
+                {
+                    returnDocument: 'after',
+                    projection: { files: 0, commits: 0, prLevelSuggestions: 0 },
+                },
+            )
+            .lean();
+        return doc ? mapSimpleModelToEntity(doc, PullRequestsEntity) : null;
+    }
+
+    async findLifecycle(
+        pullRequest: PullRequestsEntity,
+    ): Promise<StoredPullRequestLifecycle | null> {
+        const filter: Record<string, unknown> = { _id: pullRequest.uuid };
+        if (pullRequest.organizationId) {
+            filter.organizationId = pullRequest.organizationId;
+        }
+        const doc = await this.pullRequestsModel
+            .findOne(filter, { status: 1, merged: 1, closedAt: 1 })
+            .lean<StoredPullRequestLifecycle>()
+            .exec();
+        return doc
+            ? { status: doc.status, merged: doc.merged, closedAt: doc.closedAt }
+            : null;
     }
 
     async appendPrLevelSuggestions(

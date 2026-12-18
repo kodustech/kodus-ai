@@ -6,6 +6,7 @@ import type {
     RepositoryArchiveAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -19,7 +20,10 @@ import {
     isFileMatchingGlobCaseInsensitive,
 } from '@libs/common/utils/glob-utils';
 import { createLogger } from '@libs/core/log/logger';
-import { is429Error } from '@libs/core/infrastructure/http/rate-limit-retry';
+import {
+    is429Error,
+    isTransientFetchError,
+} from '@libs/core/infrastructure/http/rate-limit-retry';
 import {
     BadRequestException,
     ConflictException,
@@ -114,6 +118,33 @@ import {
 
 const FILES_PAGE_SIZE = 1000;
 const MAX_FILE_PAGES = 200;
+
+/**
+ * The configured repository a call is about. Matched by id: a slug repeats
+ * across projects (`PAY/api`, `SHIP/api`), so the name is used only when no id
+ * was given, and only when exactly one configured repository has it.
+ */
+export function findConfiguredRepository(
+    repositories: Repositories[],
+    repository: { id?: string | number | null; name?: string | null },
+): Repositories | null {
+    const hasId = repository?.id != null && repository.id !== '';
+    if (hasId) {
+        const byId = repositories.find(
+            (r) => String(r.id) === String(repository.id),
+        );
+        // Some callers (the MCP PR tools) send the name as the id when they
+        // have no id: only then is the name tried, under the same rule.
+        if (byId || String(repository.id) !== repository?.name) {
+            return byId ?? null;
+        }
+    }
+    if (!repository?.name) {
+        return null;
+    }
+    const byName = repositories.filter((r) => r.name === repository.name);
+    return byName.length === 1 ? byName[0] : null;
+}
 
 @Injectable()
 export class BitbucketDataCenterService implements Omit<
@@ -646,9 +677,11 @@ export class BitbucketDataCenterService implements Omit<
 
             let reposToProcess = allRepositories;
             if (repository?.name || repository?.id) {
-                reposToProcess = allRepositories.filter(
-                    (r) => r.name === repository.name || r.id === repository.id,
+                const match = findConfiguredRepository(
+                    allRepositories,
+                    repository,
                 );
+                reposToProcess = match ? [match] : [];
             }
 
             const pullRequests: PullRequest[] = [];
@@ -756,8 +789,9 @@ export class BitbucketDataCenterService implements Omit<
                     })
                 )?.configValue || [];
 
-            const repoConfig = allRepositories.find(
-                (r) => r.id === repository.id || r.name === repository.name,
+            const repoConfig = findConfiguredRepository(
+                allRepositories,
+                repository,
             );
             if (!repoConfig) return null;
 
@@ -812,10 +846,12 @@ export class BitbucketDataCenterService implements Omit<
                 )?.configValue || [];
 
             let reposToProcess = allRepositories;
-            if (repository?.name) {
-                reposToProcess = allRepositories.filter(
-                    (r) => r.name === repository.name,
+            if (repository?.name || repository?.id) {
+                const match = findConfiguredRepository(
+                    allRepositories,
+                    repository,
                 );
+                reposToProcess = match ? [match] : [];
             }
 
             const commits = [];
@@ -907,10 +943,9 @@ export class BitbucketDataCenterService implements Omit<
                     })
                 )?.configValue || [];
 
-            const repoConfig = allRepositories.find(
-                (r) =>
-                    r.id === params.repository.id ||
-                    r.name === params.repository.name,
+            const repoConfig = findConfiguredRepository(
+                allRepositories,
+                params.repository,
             );
             const projectKey =
                 repoConfig?.workspaceId ||
@@ -1329,8 +1364,9 @@ export class BitbucketDataCenterService implements Omit<
                     })
                 )?.configValue || [];
 
-            const repoConfig = allRepositories.find(
-                (r) => r.id === repository.id || r.name === repository.name,
+            const repoConfig = findConfiguredRepository(
+                allRepositories,
+                repository,
             );
             if (!repoConfig) return null;
 
@@ -2279,10 +2315,11 @@ export class BitbucketDataCenterService implements Omit<
 
         return (
             allRepositories.find(
-                (r) =>
-                    r.id === repositoryIdOrName ||
-                    r.name === repositoryIdOrName,
-            ) || null
+                (r) => String(r.id) === String(repositoryIdOrName),
+            ) ??
+            findConfiguredRepository(allRepositories, {
+                name: repositoryIdOrName,
+            })
         );
     }
 
@@ -2833,7 +2870,21 @@ export class BitbucketDataCenterService implements Omit<
                 message: `Error getting commits for PR #${params.prNumber} in Data Center`,
                 context: BitbucketDataCenterService.name,
                 error,
+                metadata: {
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    repositoryId: params.repository?.id,
+                    prNumber: params.prNumber,
+                },
             });
+            // Couldn't read the commits is not "the PR has no commits":
+            // callers would skip the review as if nothing changed.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
+                throw error;
+            }
             return null;
         }
     }
@@ -2879,7 +2930,11 @@ export class BitbucketDataCenterService implements Omit<
                         body: comment.text,
                         createdAt: new Date(comment.createdDate).toISOString(),
                         updatedAt: new Date(comment.updatedDate).toISOString(),
-                        isResolved: comment.state === 'RESOLVED',
+                        // The "Resolve" button sets threadResolved; Kody's own
+                        // resolve, and servers without threadResolved, set state.
+                        isResolved:
+                            comment.threadResolved === true ||
+                            comment.state === 'RESOLVED',
                         author: {
                             id: comment.author?.name || '',
                             username: comment.author?.name || '',
@@ -4188,22 +4243,38 @@ export class BitbucketDataCenterService implements Omit<
     // ---- Kody Runtime (code-management.interface.ts optional methods) ----
 
     /** The server's base URL and the Authorization header of the stored credential; throws unsupported_auth without one. */
-    private async runtimeServer(organizationAndTeamData: OrganizationAndTeamData) {
+    private async runtimeServer(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ) {
         const authDetails = await this.getAuthDetails(organizationAndTeamData);
         const host = authDetails?.host?.trim();
-        if (!host || !authDetails?.appPassword || (authDetails.authMode !== AuthMode.TOKEN && !authDetails.username)) {
+        if (
+            !host ||
+            !authDetails?.appPassword ||
+            (authDetails.authMode !== AuthMode.TOKEN && !authDetails.username)
+        ) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
                 'A Bitbucket Data Center source download needs a stored host and token',
             );
         }
         const base = new URL(host.replace(/\/+$/, ''));
-        return { authDetails, base: base.toString().replace(/\/+$/, ''), apiHost: base.host.toLowerCase() };
+        return {
+            authDetails,
+            base: base.toString().replace(/\/+$/, ''),
+            apiHost: base.host.toLowerCase(),
+        };
     }
 
     /** `projects/{key}/repos/{slug}` of a configured repository, encoded; null when it is not the team's. */
-    private async runtimeRepoPath(organizationAndTeamData: OrganizationAndTeamData, repositoryId: string): Promise<string | null> {
-        const repoConfig = await this.getRepoConfig(organizationAndTeamData, repositoryId);
+    private async runtimeRepoPath(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repositoryId: string,
+    ): Promise<string | null> {
+        const repoConfig = await this.getRepoConfig(
+            organizationAndTeamData,
+            repositoryId,
+        );
         if (!repoConfig?.workspaceId || !repoConfig?.name) return null;
         return `projects/${encodeURIComponent(repoConfig.workspaceId)}/repos/${encodeURIComponent(repoConfig.name)}`;
     }
@@ -4214,18 +4285,33 @@ export class BitbucketDataCenterService implements Omit<
      * the guard every org-typed Git server goes through; every redirect hop is
      * judged again. The credential goes in the header only.
      */
-    async streamRepositoryArchive(params: RepositoryArchiveRequest): Promise<RepositoryArchiveAnswer> {
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
         if (!COMMIT_SHA_PATTERN.test(params.sha ?? '')) {
-            throw new RepositoryDownloadTokenError('invalid_repository_id', 'A source archive needs a full commit SHA');
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs a full commit SHA',
+            );
         }
-        const { authDetails, base, apiHost } = await this.runtimeServer(params.organizationAndTeamData);
-        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        const { authDetails, base, apiHost } = await this.runtimeServer(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
         if (!repo) return { status: 404 };
-        const headers = this.getAxiosInstance(authDetails).defaults.headers as Record<string, any>;
-        const authorization = headers?.Authorization ?? headers?.common?.Authorization;
+        const headers = this.getAxiosInstance(authDetails).defaults
+            .headers as Record<string, any>;
+        const authorization =
+            headers?.Authorization ?? headers?.common?.Authorization;
         const response = await integrationGuardedFetch(undefined, 'Git server')(
             `${base}/rest/api/latest/${repo}/archive?at=${params.sha}&format=tar.gz`,
-            { headers: { Authorization: String(authorization) }, signal: params.signal },
+            {
+                headers: { Authorization: String(authorization) },
+                signal: params.signal,
+            },
         );
         if (response.status !== 200 || !response.body) {
             await response.body?.cancel().catch(() => undefined);
@@ -4235,14 +4321,18 @@ export class BitbucketDataCenterService implements Omit<
         return {
             status: 200,
             body: response.body,
-            ...(Number.isSafeInteger(length) && length > 0 ? { contentLength: length } : {}),
+            ...(Number.isSafeInteger(length) && length > 0
+                ? { contentLength: length }
+                : {}),
             format: 'tar.gz',
             apiHost,
         };
     }
 
     /** The connection's server host, from the stored connection only. */
-    async repositorySourceApiHost(organizationAndTeamData: OrganizationAndTeamData): Promise<string> {
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
         return (await this.runtimeServer(organizationAndTeamData)).apiHost;
     }
 
@@ -4251,15 +4341,27 @@ export class BitbucketDataCenterService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { id: string; name: string };
     }): Promise<{ branch: string; sha: string } | null> {
-        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
-        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        const { authDetails } = await this.runtimeServer(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
         if (!repo) return null;
         try {
-            const { data, status } = await this.getAxiosInstance(authDetails).get(`/${repo}/branches/default`);
+            const { data, status } = await this.getAxiosInstance(
+                authDetails,
+            ).get(`/${repo}/branches/default`);
             if (status === 204) return null;
             const branch = data?.displayId;
             const sha = data?.latestCommit;
-            return typeof branch === 'string' && branch && typeof sha === 'string' && COMMIT_SHA_PATTERN.test(sha) ? { branch, sha } : null;
+            return typeof branch === 'string' &&
+                branch &&
+                typeof sha === 'string' &&
+                COMMIT_SHA_PATTERN.test(sha)
+                ? { branch, sha }
+                : null;
         } catch (error) {
             if ((error as any)?.response?.status === 404) return null;
             throw error;
@@ -4274,24 +4376,44 @@ export class BitbucketDataCenterService implements Omit<
         ref: string;
         maxBytes: number;
     }): Promise<string | null> {
-        const { authDetails } = await this.runtimeServer(params.organizationAndTeamData);
-        const repo = await this.runtimeRepoPath(params.organizationAndTeamData, params.repository.id);
+        const { authDetails } = await this.runtimeServer(
+            params.organizationAndTeamData,
+        );
+        const repo = await this.runtimeRepoPath(
+            params.organizationAndTeamData,
+            params.repository.id,
+        );
         if (!repo) return null;
-        const filePath = params.path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+        const filePath = params.path
+            .replace(/^\/+/, '')
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/');
         try {
-            const { data } = await this.getAxiosInstance(authDetails).get(`/${repo}/raw/${filePath}`, {
-                params: { at: params.ref },
-                responseType: 'arraybuffer',
-                // Stop reading past the bound instead of buffering any size.
-                maxContentLength: params.maxBytes,
-            });
+            const { data } = await this.getAxiosInstance(authDetails).get(
+                `/${repo}/raw/${filePath}`,
+                {
+                    params: { at: params.ref },
+                    responseType: 'arraybuffer',
+                    // Stop reading past the bound instead of buffering any size.
+                    maxContentLength: params.maxBytes,
+                },
+            );
             const bytes = Buffer.from(data);
-            if (bytes.length > params.maxBytes) throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            if (bytes.length > params.maxBytes)
+                throw new Error(
+                    `${params.path} is larger than ${params.maxBytes} bytes`,
+                );
             return bytes.toString('utf8');
         } catch (error) {
             if ((error as any)?.response?.status === 404) return null;
-            if ((error as any)?.code === 'ERR_BAD_RESPONSE' && /maxContentLength/.test(String((error as any)?.message))) {
-                throw new Error(`${params.path} is larger than ${params.maxBytes} bytes`);
+            if (
+                (error as any)?.code === 'ERR_BAD_RESPONSE' &&
+                /maxContentLength/.test(String((error as any)?.message))
+            ) {
+                throw new Error(
+                    `${params.path} is larger than ${params.maxBytes} bytes`,
+                );
             }
             throw error;
         }

@@ -17,12 +17,17 @@ jest.mock('@libs/core/log/logger', () => ({
 
 jest.mock('@llamaduck/forgejo-ts', () => ({
     repoCreateStatus: jest.fn().mockResolvedValue({ data: { id: 42 } }),
+    repoGetCombinedStatusByRef: jest.fn(),
 }));
 
-import { repoCreateStatus } from '@llamaduck/forgejo-ts';
+import {
+    repoCreateStatus,
+    repoGetCombinedStatusByRef,
+} from '@llamaduck/forgejo-ts';
 import { createClient } from '@llamaduck/forgejo-ts/client';
 
 const mockRepoCreateStatus = repoCreateStatus as jest.Mock;
+const mockRepoGetCombinedStatusByRef = repoGetCombinedStatusByRef as jest.Mock;
 
 describe('ForgejoChecksService', () => {
     let service: ForgejoChecksService;
@@ -137,6 +142,76 @@ describe('ForgejoChecksService', () => {
             });
 
             expect(result).toBeNull();
+        });
+    });
+
+    describe('isCheckRunOpen', () => {
+        const params = {
+            organizationAndTeamData: mockOrganizationAndTeamData,
+            repository: mockRepository,
+            checkRunId: 'sha:abc123def456',
+        };
+
+        const statuses = (...entries: Array<[string, string]>) => ({
+            data: {
+                statuses: entries.map(([context, status]) => ({
+                    context,
+                    status,
+                })),
+            },
+        });
+
+        it.each([
+            ['pending', true],
+            ['success', false],
+            ['failure', false],
+        ])('reads a %s Kodus status as open: %s', async (status, open) => {
+            mockRepoGetCombinedStatusByRef.mockResolvedValue(
+                statuses(
+                    ['ci/build', 'pending'],
+                    ['Kodus Code Review', status],
+                ),
+            );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBe(open);
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledWith({
+                client: {},
+                throwOnError: true,
+                path: {
+                    owner: 'myorg',
+                    repo: 'myrepo',
+                    ref: 'abc123def456',
+                },
+            });
+        });
+
+        it('reads a commit with no Kodus status as closed', async () => {
+            mockRepoGetCombinedStatusByRef.mockResolvedValue(
+                statuses(['ci/build', 'pending']),
+            );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBe(false);
+        });
+
+        it('cannot tell without the head SHA in the id', async () => {
+            await expect(
+                service.isCheckRunOpen({ ...params, checkRunId: 42 }),
+            ).resolves.toBeNull();
+            expect(mockRepoGetCombinedStatusByRef).not.toHaveBeenCalled();
+        });
+
+        it('cannot tell without auth details', async () => {
+            mockGetAuthDetails.mockResolvedValue(null);
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
+        });
+
+        it('cannot tell when Forgejo does not answer', async () => {
+            mockRepoGetCombinedStatusByRef.mockRejectedValue(
+                new Error('ECONNRESET'),
+            );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
         });
     });
 

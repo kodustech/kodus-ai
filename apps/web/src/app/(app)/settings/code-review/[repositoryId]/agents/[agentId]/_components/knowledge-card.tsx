@@ -46,6 +46,10 @@ import {
     CommandItem,
     CommandList,
 } from "src/core/components/ui/command";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 import { cn } from "src/core/utils/components";
 
 import { Chip, Choice, Field } from "./field";
@@ -162,6 +166,8 @@ export const useKnowledgeSourceListing = (params: {
     report?: CustomAgentResolveReport;
     /** That check failed: this repository's list is not coming. */
     reportFailed?: boolean;
+    /** Why that check failed, when it is known. */
+    reportFailedReason?: string;
     enabled: boolean;
     /** The "Other repository…" picker is open: list every repository. */
     listConnected?: boolean;
@@ -235,14 +241,17 @@ export const useKnowledgeSourceListing = (params: {
             ? params.report?.knowledge.status === "unavailable"
                 ? params.report.knowledge.reason
                 : !params.report && params.reportFailed
-                  ? "Could not read this repository. Try again."
+                  ? (params.reportFailedReason ??
+                    "Could not read this repository. Try again.")
                   : undefined
             : remoteLoading
               ? undefined
               : remote.data?.knowledge.status === "unavailable"
                 ? remote.data.knowledge.reason
                 : remote.isError
-                  ? `Could not read ${params.source.repository}. Try again.`
+                  ? isBlockedBeforeApi(remote.error)
+                      ? BLOCKED_BEFORE_API_MESSAGE
+                      : `Could not read ${params.source.repository}. Try again.`
                   : undefined,
     };
 };
@@ -530,6 +539,7 @@ export const AgentKnowledgeField = ({
     knowledge,
     report,
     reportFailed,
+    reportFailedReason,
     canEdit,
     onChange,
     teamId,
@@ -546,6 +556,8 @@ export const AgentKnowledgeField = ({
     report?: CustomAgentResolveReport;
     /** The page's check failed. */
     reportFailed?: boolean;
+    /** Why, when it is known. */
+    reportFailedReason?: string;
     canEdit: boolean;
     onChange: (next: KnowledgeItem[]) => void;
     teamId?: string;
@@ -569,6 +581,7 @@ export const AgentKnowledgeField = ({
         source,
         report,
         reportFailed,
+        reportFailedReason,
         enabled: adding,
         listConnected: pickerOpen,
     });

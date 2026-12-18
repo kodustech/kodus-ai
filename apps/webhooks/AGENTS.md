@@ -8,6 +8,7 @@ NestJS REST API that receives webhooks from git platforms. Producer only (never 
 - Uses **outbox pattern**: creates WorkflowJob + OutboxMessage in a single PostgreSQL transaction, then publishes to RabbitMQ. This ensures delivery even if RabbitMQ is down
 - GitHub `push` events pass only for merge queue branches and for default or explicitly configured Runtime branches. Named branches are checked after acknowledging delivery and before enqueueing
 - One controller per git platform: GitHub, GitLab, Bitbucket, Azure Repos, Forgejo
-- Only **Azure Repos** validates webhook tokens (AES-256-CBC). Other platforms have no signature validation
+- Only **Azure Repos** validates webhook tokens (AES-256-CBC). Other git platforms have no signature validation
+- `POST /github/marketplace/webhook` is the GitHub Marketplace listing's webhook, not the App's: HMAC over `rawBody` with `API_GITHUB_MARKETPLACE_WEBHOOK_SECRET`; it only logs and answers 200 (free plan, GitHub never redelivers)
 - Forgejo controller checks multiple headers for compatibility: `x-forgejo-event`, `x-gitea-event`, `x-github-event`, `x-gogs-event`
 - PostgreSQL pool size is 8 (smaller than API's 25) — this app is lightweight

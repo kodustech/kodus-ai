@@ -92,6 +92,15 @@ export interface UpdateCheckRunParams {
     };
 }
 
+export interface GetCheckRunParams {
+    organizationAndTeamData: OrganizationAndTeamData;
+    repository: {
+        owner: string;
+        name: string;
+    };
+    checkRunId: string | number;
+}
+
 /**
  * A commit status on `sha`: the check's lifecycle and conclusion, posted
  * under `context`. Each post replaces the previous state of that context.
@@ -157,4 +166,10 @@ export interface IChecksAdapter {
     createCommitStatus?(
         params: CreateCommitStatusParams,
     ): Promise<CommitStatusOutcome>;
+    /**
+     * Whether the check still waits for a conclusion. Null when that cannot
+     * be told: no checks API, or the platform did not answer. An adapter
+     * without it cannot tell either.
+     */
+    isCheckRunOpen?(params: GetCheckRunParams): Promise<boolean | null>;
 }

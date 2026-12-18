@@ -36,6 +36,7 @@ import GeneratingConfig from "../../_components/generating-config";
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import type { CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { useHasGithubConnection } from "../../../_components/use-code-management-platform";
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { ApprovalPolicySettings } from "../general/_components/approval-policy";
@@ -200,10 +201,12 @@ export default function Approval() {
                       )
                     : { description: "Settings saved", variant: "success" },
             );
-        } catch {
+        } catch (error) {
             if (!stillCurrent()) return;
             toast({
-                description: "Could not save approval settings.",
+                description:
+                    reviewSettingsSaveErrorMessage(error) ??
+                    "Could not save approval settings.",
                 variant: "danger",
             });
         }

@@ -3,6 +3,10 @@ import { RateLimitError } from 'e2b';
 import { RuntimeSandboxError } from '../providers/runtime-sandbox.client';
 
 import { createLogger } from '@libs/core/log/logger';
+import {
+    describeSandboxError as describeError,
+    isRepositoryAccessFailure,
+} from '@libs/sandbox/domain/repository-access-failure';
 
 /**
  * Per-process circuit breaker around sandbox creation.
@@ -256,15 +260,15 @@ export class SandboxCreateCircuitBreaker {
     }
 }
 
+/** The ref is gone (a deleted branch, a force-push): not an access problem. */
+const MISSING_REF_FAILURE = /couldn't find remote ref|not our ref/i;
+
 /**
  * Git and platform errors that depend on the repository or its credentials,
  * not on the sandbox infrastructure. Retrying them or counting them toward
  * the breaker would be wrong: the next attempt fails the same way and a
  * healthy proxy would get blamed for a revoked token.
  */
-const REPOSITORY_SPECIFIC_FAILURE =
-    /authentication failed|could not read username|repository not found|repository '[^']*' not found|could not be found or you don't have permission|either does not exist or you do not have access|requires a username|couldn't find remote ref|not our ref|invalid username or password|http basic: access denied|the requested url returned error: (401|403|404)|terminal prompts disabled|does not appear to be a git repository|permission denied \(publickey\)/i;
-
 export function isRepositorySpecificSandboxFailure(err: unknown): boolean {
     // A team that cannot use the fixed IP (plan or its own switch) and whose
     // Git host refused the shared network fails the same way on every try;
@@ -276,7 +280,7 @@ export function isRepositorySpecificSandboxFailure(err: unknown): boolean {
         return true;
     }
     const text = describeError(err);
-    return REPOSITORY_SPECIFIC_FAILURE.test(text);
+    return isRepositoryAccessFailure(err) || MISSING_REF_FAILURE.test(text);
 }
 
 /**
@@ -311,14 +315,4 @@ export function isTimeoutSandboxFailure(err: unknown): boolean {
     const name = (err as { name?: unknown }).name;
     if (name === 'TimeoutError') return true;
     return /\btimed? ?out\b|deadline exceeded/i.test(describeError(err));
-}
-
-function describeError(err: unknown): string {
-    if (!err) return '';
-    if (typeof err === 'string') return err;
-    if (typeof err !== 'object') return String(err);
-    const e = err as { message?: unknown; stderr?: unknown; stdout?: unknown };
-    return [e.message, e.stderr, e.stdout]
-        .filter((part) => typeof part === 'string')
-        .join('\n');
 }

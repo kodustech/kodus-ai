@@ -34,6 +34,56 @@ const COMMENT_BODY_LIMITS: Partial<Record<PlatformType, number>> = {
 /** Share of the comment the @agentPrompt block may take; the template keeps the rest. */
 const AGENT_PROMPT_SHARE = 0.75;
 
+/**
+ * Share the @changedFiles tables may take together: what the rest of the
+ * template needs is left alone, and less when the fixes share the comment.
+ */
+const CHANGED_FILES_SHARE = 0.75;
+const CHANGED_FILES_SHARE_BESIDE_AGENT_PROMPT = 0.15;
+
+const commentBodyLimit = (platformType?: PlatformType): number =>
+    COMMENT_BODY_LIMITS[platformType] ??
+    COMMENT_BODY_LIMITS[PlatformType.GITHUB];
+
+/**
+ * Entities, not backslashes: GitHub never reads one as markup. Only GitHub gets
+ * them, since it is the only host where they were seen to render as the name.
+ */
+const escapeMarkup = (path: string): string =>
+    path
+        .replace(/&(?=#?\w+;)/g, '&amp;')
+        .replace(
+            /[\\`*[\]<>|~]|(?<![a-z0-9])_|_(?![a-z0-9])/gi,
+            (char) => `&#${char.charCodeAt(0)};`,
+        );
+
+/**
+ * A repository path as text in one table cell. Off GitHub a pipe becomes its
+ * full-width twin, the one form that cannot end the cell in any renderer, and
+ * other markup stays as the author wrote it. Names without markup are unchanged.
+ */
+const pathText = (path: string, platformType?: PlatformType): string => {
+    const line = path.replace(/[\r\n]+/g, ' ');
+    return platformType === PlatformType.GITHUB
+        ? escapeMarkup(line)
+        : line.replace(/\|/g, '\uFF5C');
+};
+
+/**
+ * Where nothing links the name, `@group` or `#12` would notify or cross-link.
+ * The zero-width space is the character itself, so no host has to decode it.
+ */
+const withoutReferences = (text: string): string =>
+    text.replace(/(?<![\w&])([@#!])(?=[\w{&<])/g, '$1\u200B');
+
+/** The host already encodes the URL; this keeps it inside `(…)` and the cell. */
+const escapeUrl = (url: string): string =>
+    url.replace(
+        /[\s()<>|\\]/g,
+        (char) =>
+            `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    );
+
 export interface PlaceholderContext {
     changedFiles?: FileChange[];
     codeReviewConfig?: CodeReviewConfig;
@@ -42,6 +92,8 @@ export interface PlaceholderContext {
     organizationAndTeamData?: OrganizationAndTeamData;
     prNumber?: number;
     lineComments?: CommentResult[];
+    /** Longest each @changedFiles table may be; set by processTemplate. */
+    changedFilesMaxChars?: number;
 }
 
 /**
@@ -119,11 +171,26 @@ export class MessageTemplateProcessor {
         template: string,
         context: PlaceholderContext,
     ): Promise<string> {
-        let processedContent = template;
-
         const placeholderRegex = /@(\w+)/g;
         const matches = [...template.matchAll(placeholderRegex)];
+        const names = matches.map(([, name]) => this.aliases.get(name) ?? name);
+        const tables = names.filter((name) => name === 'changedFiles').length;
+        const share =
+            names.includes('agentPrompt') && context.lineComments?.length
+                ? CHANGED_FILES_SHARE_BESIDE_AGENT_PROMPT
+                : CHANGED_FILES_SHARE;
+        const handlerContext: PlaceholderContext = {
+            ...context,
+            changedFilesMaxChars: Math.floor(
+                (commentBodyLimit(context.platformType) * share) /
+                    Math.max(1, tables),
+            ),
+        };
 
+        // Built from the template's own positions: what a handler returns is
+        // never searched for placeholders, nor read as a `$` pattern.
+        let processedContent = '';
+        let copiedUpTo = 0;
         for (const match of matches) {
             const placeholder = match[1];
             const aliasTarget = this.aliases.get(placeholder);
@@ -132,15 +199,14 @@ export class MessageTemplateProcessor {
                 (aliasTarget ? this.handlers.get(aliasTarget) : undefined);
 
             if (handler) {
-                const replacement = await handler(context);
-                processedContent = processedContent.replace(
-                    match[0],
-                    replacement,
-                );
+                const replacement = await handler(handlerContext);
+                processedContent +=
+                    template.slice(copiedUpTo, match.index) + replacement;
+                copiedUpTo = match.index + match[0].length;
             }
         }
 
-        return processedContent;
+        return processedContent + template.slice(copiedUpTo);
     }
 
     // Registra novos handlers dinamicamente
@@ -169,14 +235,14 @@ export class MessageTemplateProcessor {
 
         // Only GitHub gives a page for the file; elsewhere the name stands
         // alone instead of linking to "undefined".
-        const filesTable = context.changedFiles
-            .map((file) => {
-                const name = file.blob_url
-                    ? `[${file.filename}](${file.blob_url})`
-                    : file.filename;
-                return `| ${name} | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`;
-            })
-            .join('\n');
+        const rows = context.changedFiles.map((file) => {
+            const text = pathText(file.filename, context.platformType);
+            const name = file.blob_url
+                ? `[${text}](${escapeUrl(file.blob_url)})`
+                : withoutReferences(text);
+            return `| ${name} | ${file.status} | ${file.additions} | ${file.deletions} | ${file.changes} |`;
+        });
+        const filesTable = this.fitRows(rows, context).join('\n');
 
         return `
 <details>
@@ -187,6 +253,39 @@ export class MessageTemplateProcessor {
 ${filesTable}
 </details>`.trim();
     };
+
+    /**
+     * Whole rows, in order, while they fit; the last one counts the files left
+     * out. A host that rejects the body loses the whole comment, and with it
+     * the one the end of the review edits.
+     */
+    private fitRows(rows: string[], context: PlaceholderContext): string[] {
+        const budget =
+            context.changedFilesMaxChars ??
+            Math.floor(
+                commentBodyLimit(context.platformType) * CHANGED_FILES_SHARE,
+            );
+        let used = 0;
+        const firstOut = rows.findIndex(
+            (row) => (used += row.length + 1) > budget,
+        );
+        if (firstOut === -1) return rows;
+
+        this.logger.warn({
+            message: `@changedFiles cut to ${firstOut}/${rows.length} files to fit the comment size limit`,
+            context: MessageTemplateProcessor.name,
+            metadata: {
+                organizationAndTeamData: context.organizationAndTeamData,
+                prNumber: context.prNumber,
+                platformType: context.platformType,
+                budget,
+            },
+        });
+        return [
+            ...rows.slice(0, firstOut),
+            `| … +${rows.length - firstOut} | | | | |`,
+        ];
+    }
 
     /**
      * Generate the accordion with the change summary
@@ -503,8 +602,7 @@ ${reviewOptionsMarkdown}
         if (prompts.length === 0) return '';
 
         const budget = Math.floor(
-            (COMMENT_BODY_LIMITS[platformType] ??
-                COMMENT_BODY_LIMITS[PlatformType.GITHUB]) * AGENT_PROMPT_SHARE,
+            commentBodyLimit(platformType) * AGENT_PROMPT_SHARE,
         );
         const full = this.buildConsolidatedCommentBody(prompts);
         if (full.length <= budget) return full;

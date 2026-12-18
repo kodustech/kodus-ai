@@ -168,6 +168,9 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         includeLabels?: boolean;
         // Azure agent routing only. Approval snapshots must stay label-independent.
         includeAgentLabels?: boolean;
+        // Only the state is read: skips extra lookups (Bitbucket Cloud full
+        // commit hashes) that would cost provider calls per PR.
+        stateOnly?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -379,6 +382,7 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
     }): Promise<any[]>;
 

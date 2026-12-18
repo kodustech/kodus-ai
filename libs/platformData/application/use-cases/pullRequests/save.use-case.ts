@@ -248,7 +248,12 @@ export class SavePullRequestUseCase {
                             // commits are the stored ones. Re-saving them from
                             // the stored copy rewrote every file of the PR on
                             // every such event.
-                            { filesUnchanged: !shouldFetchFromApi },
+                            {
+                                filesUnchanged: !shouldFetchFromApi,
+                                ...(this.isReopen(payload) && {
+                                    reopened: true,
+                                }),
+                            },
                         );
 
                     return result;
@@ -303,12 +308,14 @@ export class SavePullRequestUseCase {
             'completed',
             'abandoned',
             'ready_for_review',
+            'reopened',
         ] as const;
         const validObjectActions = [
             'open',
             'close',
             'merge',
             'update',
+            'reopen',
         ] as const;
 
         // bitbucket was already validated by the webhook type
@@ -318,6 +325,14 @@ export class SavePullRequestUseCase {
             validActions.includes(payload?.resource?.status) ||
             validActions.includes(payload?.resource?.pullRequest?.status) ||
             platformType === PlatformType.BITBUCKET
+        );
+    }
+
+    /** GitHub and Forgejo send `reopened`; GitLab `reopen`. */
+    private isReopen(payload: any): boolean {
+        return (
+            payload?.action === 'reopened' ||
+            payload?.object_attributes?.action === 'reopen'
         );
     }
 

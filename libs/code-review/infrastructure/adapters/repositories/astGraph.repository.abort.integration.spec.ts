@@ -566,7 +566,7 @@ const run =
             },
         );
 
-        const mongo = resolveMongoTestGate('graph_recovery');
+        const mongo = resolveMongoTestGate('graph_recovery', false);
         (mongo.shouldSkip ? it.skip : it).each([
             AstGraphBuildJobProcessor,
             AstGraphIncrementalJobProcessor,

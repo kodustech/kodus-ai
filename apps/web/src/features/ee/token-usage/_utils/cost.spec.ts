@@ -1,9 +1,10 @@
-import { cacheSavings, rowCost } from "./cost";
 import type {
     BaseUsageContract,
     ModelPricingInfo,
     TokenPrice,
 } from "@services/usage/types";
+
+import { cacheSavings, rowCost } from "./cost";
 
 /** Build a ModelPricingInfo from per-token rates (tiers optional). */
 const pricing = (opts: {
@@ -130,7 +131,7 @@ describe("rowCost", () => {
             input: 300_000,
             output: 0,
             byTier: [
-                    {
+                {
                     input: 100_000,
                     output: 0,
                     total: 100_000,
@@ -138,7 +139,7 @@ describe("rowCost", () => {
                     cacheRead: 0,
                     cacheWrite: 0,
                 },
-                    {
+                {
                     input: 200_000,
                     output: 0,
                     total: 200_000,
@@ -146,7 +147,7 @@ describe("rowCost", () => {
                     cacheRead: 0,
                     cacheWrite: 0,
                 },
-                ],
+            ],
         });
         const cost = rowCost(
             row,
@@ -178,5 +179,35 @@ describe("cacheSavings", () => {
     it("ignores models with no pricing", () => {
         const rows = [{ ...flatRow({ cacheRead: 1_000_000 }), model: "x" }];
         expect(cacheSavings(rows, {})).toBe(0);
+    });
+});
+
+it("uses the recorded gateway debit even without a model catalog entry", () => {
+    const kodusCost = {
+        input: 0.25,
+        output: 0.5,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0.75,
+    };
+    expect(
+        rowCost(
+            {
+                model: "kimi-k3.1-pro",
+                input: 1000000,
+                output: 200000,
+                outputReasoning: 0,
+                total: 1200000,
+                kodusCost,
+            },
+            undefined,
+        ),
+    ).toEqual({
+        uncachedInput: 0.25,
+        output: 0.5,
+        reasoning: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0.75,
     });
 });

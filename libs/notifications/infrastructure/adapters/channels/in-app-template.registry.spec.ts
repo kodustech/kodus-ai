@@ -8,7 +8,9 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
      * assert the more interesting per-event behaviour (CTA url, count
      * pluralization, etc.).
      */
-    const PAYLOADS: Partial<Record<NotificationEvent, Record<string, unknown>>> = {
+    const PAYLOADS: Partial<
+        Record<NotificationEvent, Record<string, unknown>>
+    > = {
         [NotificationEvent.AUTH_EMAIL_CONFIRMATION]: {
             organizationName: 'Acme',
         },
@@ -69,6 +71,11 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             windowStart: '2026-03-05T14:00:00Z',
             windowEnd: '2026-03-05T15:00:00Z',
             sampleError: 'Rate limit exceeded',
+        },
+        [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+            platform: 'Bitbucket',
+            httpStatus: 401,
+            repoName: 'acme/api',
         },
         [NotificationEvent.RULE_FILE_REFERENCES_INVALID]: {
             source: 'manual',
@@ -140,6 +147,67 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
         },
     );
 
+    describe('integration.code_host_credential_rejected', () => {
+        const build = (m: Record<string, unknown>) =>
+            IN_APP_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(m);
+
+        it('says reviews on the connection stopped on a 401, and links to the Git settings', () => {
+            expect(
+                build({
+                    platform: 'GitLab',
+                    httpStatus: 401,
+                    repoName: 'acme/api',
+                }),
+            ).toEqual({
+                title: 'Reviews stopped: GitLab rejected the credential',
+                body: 'GitLab answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('scopes a 403 to the repository it was refused on', () => {
+            expect(
+                build({
+                    platform: 'GitHub',
+                    httpStatus: 403,
+                    repoName: 'acme/api',
+                }),
+            ).toEqual({
+                title: 'Reviews skipped: GitHub refused access to acme/api',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request in acme/api. Reviews of acme/api are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('words a 403 without a repository name', () => {
+            expect(build({ platform: 'GitHub', httpStatus: 403 })).toEqual({
+                title: 'Reviews skipped: GitHub refused access to a repository',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request. Reviews of that repository are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('does not invent a status it was not given', () => {
+            expect(build({ platform: 'GitLab', repoName: 'acme/api' })).toEqual(
+                {
+                    title: 'Reviews stopped: GitLab rejected the credential',
+                    body: 'GitLab refused the credential when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                    ctaUrl: '/settings/git',
+                },
+            );
+        });
+
+        it('tells Bitbucket owners that API tokens expire', () => {
+            expect(build({ platform: 'Bitbucket', httpStatus: 401 })).toEqual({
+                title: 'Reviews stopped: Bitbucket rejected the credential',
+                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential. Bitbucket API tokens expire after at most a year: create a new one and reconnect.',
+                ctaUrl: '/settings/git',
+            });
+        });
+    });
+
     describe('review.auto_approved', () => {
         it('exposes prUrl as the CTA', () => {
             const result = IN_APP_TEMPLATE_REGISTRY[
@@ -148,9 +216,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
                 repoName: 'acme/api',
                 prUrl: 'https://github.com/acme/api/pull/42',
             });
-            expect(result.ctaUrl).toBe(
-                'https://github.com/acme/api/pull/42',
-            );
+            expect(result.ctaUrl).toBe('https://github.com/acme/api/pull/42');
         });
     });
 
@@ -196,9 +262,11 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             ...over,
         });
         const build = (rules: unknown[]) =>
-            IN_APP_TEMPLATE_REGISTRY[NotificationEvent.KODY_RULES_AUTO_PAUSED]!({
-                rules,
-            });
+            IN_APP_TEMPLATE_REGISTRY[NotificationEvent.KODY_RULES_AUTO_PAUSED]!(
+                {
+                    rules,
+                },
+            );
 
         it('one rule: names it, says why, and opens it', () => {
             const result = build([entry()]);
@@ -213,7 +281,12 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
 
         it('a noisy rule is explained by its downvotes', () => {
             const result = build([
-                entry({ state: 'noisy', thumbsDown: 5, thumbsUp: 1, triggers: 20 }),
+                entry({
+                    state: 'noisy',
+                    thumbsDown: 5,
+                    thumbsUp: 1,
+                    triggers: 20,
+                }),
             ]);
             expect(result.body).toContain(
                 '5 👎 and 1 👍 on 20 suggestions in the last 30 days',
@@ -230,15 +303,56 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(result.body).not.toContain('1 days');
         });
 
-        it('several rules: counts and lists them, and lands on the global rules page', () => {
+        it('an unused rule is explained by its silence', () => {
+            const result = build([
+                entry({
+                    state: 'unused',
+                    triggers: 0,
+                    implemented: 0,
+                    windowDays: 40,
+                }),
+            ]);
+            expect(result.body).toContain(
+                'Unused: sent to reviews but flagged nothing in the last 40 days.',
+            );
+        });
+
+        it('several rules: names every reason a rule can be paused for', () => {
             const result = build([
                 entry(),
-                entry({ ruleId: 'r-2', title: 'Use logger', repositoryId: 'repo-2' }),
+                entry({ ruleId: 'r-2', title: 'Use logger', state: 'unused' }),
+            ]);
+            expect(result.body).toContain('ignored, downvoted or unused');
+        });
+
+        it('many rules: lists the first 5 and counts the rest', () => {
+            const result = build(
+                Array.from({ length: 7 }, (_, i) =>
+                    entry({ ruleId: `r-${i}`, title: `Rule ${i}` }),
+                ),
+            );
+            expect(result.title).toBe('7 Kody rules paused');
+            expect(result.body).toContain(
+                'Rule 0, Rule 1, Rule 2, Rule 3, Rule 4 and 2 more.',
+            );
+            expect(result.body).not.toContain('Rule 5');
+        });
+
+        it('several rules: counts and lists them, and opens the auto-pause history', () => {
+            const result = build([
+                entry(),
+                entry({
+                    ruleId: 'r-2',
+                    title: 'Use logger',
+                    repositoryId: 'repo-2',
+                }),
             ]);
             expect(result.title).toBe('2 Kody rules paused');
             expect(result.body).toContain('No console.log');
             expect(result.body).toContain('Use logger');
-            expect(result.ctaUrl).toBe('/settings/code-review/global/kody-rules');
+            expect(result.ctaUrl).toBe(
+                '/settings/code-review/global/kody-rules?autoPauseHistory=1',
+            );
         });
     });
 });

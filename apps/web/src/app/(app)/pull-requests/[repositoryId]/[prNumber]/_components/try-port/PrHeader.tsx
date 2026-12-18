@@ -8,7 +8,8 @@ export type PrTab =
     | "review"
     | "discussion"
     | "commits"
-    | "runtime";
+    | "runtime"
+    | "runs";
 
 export function PrHeader({
     pr,
@@ -18,6 +19,7 @@ export function PrHeader({
     toolbar,
     tabs,
     runtimeRegressions,
+    runsCount,
 }: {
     pr: PrInfo;
     suggestionCount: number;
@@ -31,6 +33,8 @@ export function PrHeader({
     tabs?: PrTab[];
     /** Regressions the latest Kody Runtime run found: the Runtime tab's badge. */
     runtimeRegressions?: number;
+    /** Kody review runs of the PR, when all are loaded: the Runs tab's badge. */
+    runsCount?: number;
 }) {
     return (
         <header className="mb-4 fade-up">
@@ -118,6 +122,7 @@ export function PrHeader({
                 toolbar={toolbar}
                 show={tabs}
                 runtimeRegressions={runtimeRegressions}
+                runsCount={runsCount}
             />
         </header>
     );
@@ -131,6 +136,7 @@ function Tabs({
     toolbar,
     show,
     runtimeRegressions,
+    runsCount,
 }: {
     pr: PrInfo;
     suggestionCount: number;
@@ -139,6 +145,7 @@ function Tabs({
     toolbar?: React.ReactNode;
     show?: PrTab[];
     runtimeRegressions?: number;
+    runsCount?: number;
 }) {
     const allTabs: {
         id: PrTab;
@@ -161,6 +168,13 @@ function Tabs({
                 runtimeRegressions === 1
                     ? "1 regression"
                     : `${runtimeRegressions} regressions`,
+        },
+        {
+            id: "runs",
+            label: "Runs",
+            count: runsCount,
+            countLabel:
+                runsCount === 1 ? "1 review run" : `${runsCount} review runs`,
         },
     ];
     const tabs = show
