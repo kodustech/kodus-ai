@@ -64,10 +64,21 @@ interface CheckOutcome {
 
 // What became of one attempt to conclude a stored check. `closed`: the
 // platform already shows a conclusion, whatever posted it, so nothing is
-// posted over it. `unknown`: the platform, or who owns the check, could not
-// be told. `superseded`: a newer run owns the check.
+// posted over it. `unknown`: the platform could not say. `superseded`: a
+// newer run owns the check. `owner_unknown`: who owns it could not be told.
 type PostResult =
-    'posted' | 'refused' | 'closed' | 'unknown' | 'superseded' | 'no_check';
+    | 'posted'
+    | 'refused'
+    | 'closed'
+    | 'unknown'
+    | 'superseded'
+    | 'owner_unknown'
+    | 'no_check';
+
+const CRON_LOCK_TTL_MS = 10 * 60 * 1000;
+// Rows left when it runs out wait for the next tick. Two minutes under the
+// lock's TTL, for the row in flight, so a pass never outlives its lock.
+const PASS_BUDGET_MS = CRON_LOCK_TTL_MS - 2 * 60 * 1000;
 
 const INTERRUPTED_OUTCOME: CheckOutcome = {
     conclusion: CheckConclusion.FAILURE,
@@ -135,9 +146,11 @@ export class StaleReviewWatchdogCronProvider {
             return;
         }
 
+        const deadline = Date.now() + PASS_BUDGET_MS;
+
         try {
             try {
-                await this.reapStaleExecutions();
+                await this.reapStaleExecutions(deadline);
             } catch (error) {
                 this.logger.error({
                     message: 'Stale review watchdog run failed',
@@ -147,7 +160,7 @@ export class StaleReviewWatchdogCronProvider {
             }
 
             try {
-                await this.concludeUnfinishedChecks();
+                await this.concludeUnfinishedChecks(deadline);
             } catch (error) {
                 this.logger.error({
                     message: 'Concluding review checks left open failed',
@@ -160,7 +173,7 @@ export class StaleReviewWatchdogCronProvider {
         }
     }
 
-    private async reapStaleExecutions(): Promise<void> {
+    private async reapStaleExecutions(deadline: number): Promise<void> {
         const now = Date.now();
         const cutoffDate = new Date(
             now - STALE_REVIEW_TIMEOUT_MINUTES * 60 * 1000,
@@ -204,9 +217,36 @@ export class StaleReviewWatchdogCronProvider {
             },
         });
 
-        for (const execution of staleExecutions) {
+        for (const [index, execution] of staleExecutions.entries()) {
+            if (
+                this.outOfTime(deadline, 'reap', index, staleExecutions.length)
+            ) {
+                break;
+            }
             await this.reapExecution(execution);
         }
+    }
+
+    private outOfTime(
+        deadline: number,
+        pass: 'reap' | 'sweep',
+        processed: number,
+        total: number,
+    ): boolean {
+        if (Date.now() <= deadline) {
+            return false;
+        }
+        this.logger.warn({
+            message: 'Stale review watchdog stopped at its time budget',
+            context: StaleReviewWatchdogCronProvider.name,
+            metadata: {
+                pass,
+                processed,
+                left: total - processed,
+                budgetMs: PASS_BUDGET_MS,
+            },
+        });
+        return true;
     }
 
     private async reapExecution(
@@ -265,6 +305,7 @@ export class StaleReviewWatchdogCronProvider {
         | 'already_concluded'
         | 'closed_on_platform'
         | 'superseded'
+        | 'owner_unknown'
         | 'unknown'
         | 'no_check'
     > {
@@ -320,6 +361,16 @@ export class StaleReviewWatchdogCronProvider {
         return result === 'closed' ? 'closed_on_platform' : result;
     }
 
+    private async checkOwnedElsewhere(
+        execution: AutomationExecutionEntity,
+    ): Promise<'superseded' | 'owner_unknown' | undefined> {
+        const superseded = await this.isCheckRunSuperseded(execution);
+        if (superseded === null) {
+            return 'owner_unknown';
+        }
+        return superseded ? 'superseded' : undefined;
+    }
+
     // Null when it cannot be told, and then nothing is posted: posting over
     // a live review is worse than trying again on the next pass.
     private async isCheckRunSuperseded(
@@ -340,7 +391,7 @@ export class StaleReviewWatchdogCronProvider {
         }
     }
 
-    private async concludeUnfinishedChecks(): Promise<void> {
+    private async concludeUnfinishedChecks(deadline: number): Promise<void> {
         const now = Date.now();
         const createdAfter = new Date(
             now - UNCONCLUDED_CHECK_WINDOW_HOURS * 60 * 60 * 1000,
@@ -365,11 +416,15 @@ export class StaleReviewWatchdogCronProvider {
             concluded: 0,
             alreadyClosed: 0,
             superseded: 0,
+            ownerUnknown: 0,
             failed: 0,
             gaveUp: 0,
         };
 
-        for (const execution of executions) {
+        for (const [index, execution] of executions.entries()) {
+            if (this.outOfTime(deadline, 'sweep', index, executions.length)) {
+                break;
+            }
             tally[await this.concludeUnfinishedCheck(execution)]++;
         }
 
@@ -388,7 +443,12 @@ export class StaleReviewWatchdogCronProvider {
     private async concludeUnfinishedCheck(
         execution: AutomationExecutionEntity,
     ): Promise<
-        'concluded' | 'alreadyClosed' | 'superseded' | 'failed' | 'gaveUp'
+        | 'concluded'
+        | 'alreadyClosed'
+        | 'superseded'
+        | 'ownerUnknown'
+        | 'failed'
+        | 'gaveUp'
     > {
         const dataExecution = execution.dataExecution || {};
         const checkRun: CheckRunRecord = dataExecution.checkRun;
@@ -453,6 +513,18 @@ export class StaleReviewWatchdogCronProvider {
                     metadata,
                 });
                 return 'superseded';
+            }
+
+            // Not an attempt either: a database problem must not spend the
+            // attempts of every check it touches.
+            if (result === 'owner_unknown') {
+                this.logger.warn({
+                    message:
+                        'Could not tell who owns a review check, left for the next pass',
+                    context: StaleReviewWatchdogCronProvider.name,
+                    metadata,
+                });
+                return 'ownerUnknown';
             }
 
             await this.automationExecutionService.mergeCheckRun(
@@ -555,6 +627,13 @@ export class StaleReviewWatchdogCronProvider {
         };
 
         try {
+            // Before the platform read too: a check owned elsewhere is not
+            // worth paging a commit's statuses for.
+            const ownedBefore = await this.checkOwnedElsewhere(execution);
+            if (ownedBefore) {
+                return ownedBefore;
+            }
+
             const open = adapter.isCheckRunOpen
                 ? await adapter.isCheckRunOpen(target)
                 : null;
@@ -565,12 +644,9 @@ export class StaleReviewWatchdogCronProvider {
                 return 'closed';
             }
 
-            const superseded = await this.isCheckRunSuperseded(execution);
-            if (superseded === null) {
-                return 'unknown';
-            }
-            if (superseded) {
-                return 'superseded';
+            const ownedAfter = await this.checkOwnedElsewhere(execution);
+            if (ownedAfter) {
+                return ownedAfter;
             }
 
             const posted = await adapter.updateCheckRun({
@@ -599,7 +675,7 @@ export class StaleReviewWatchdogCronProvider {
         try {
             return await this.distributedLockService.acquire(
                 'CRON:STALE_REVIEW_WATCHDOG',
-                { ttl: 10 * 60 * 1000 },
+                { ttl: CRON_LOCK_TTL_MS },
             );
         } catch (error) {
             this.logger.error({

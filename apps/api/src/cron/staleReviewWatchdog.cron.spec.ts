@@ -263,6 +263,44 @@ describe('StaleReviewWatchdogCronProvider', () => {
         expect(lock.release).toHaveBeenCalled();
     });
 
+    // Under the lock's 10 minutes, so a pass never outlives its lock.
+    it('stops reaping once the pass has run 8 minutes, and leaves the rest for the next one', async () => {
+        automationExecutionService.findStaleInProgress.mockResolvedValue([
+            staleExecutionWithCheck,
+            staleExecutionWithoutCheck,
+        ]);
+        automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+            { ...staleExecutionWithCheck, uuid: 'finished-uuid-1' },
+        ]);
+        automationExecutionService.updateCodeReview.mockImplementationOnce(
+            async () => {
+                jest.setSystemTime(NOW.getTime() + 8 * 60 * 1000 + 1);
+                return {};
+            },
+        );
+
+        await provider.handleCron();
+
+        expect(
+            automationExecutionService.updateCodeReview,
+        ).toHaveBeenCalledTimes(1);
+        // The sweep after it has no time left either.
+        expect(
+            automationExecutionService.mergeCheckRun,
+        ).not.toHaveBeenCalledWith('finished-uuid-1', expect.anything());
+        expect((createLogger as jest.Mock)().warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: 'Stale review watchdog stopped at its time budget',
+                metadata: expect.objectContaining({
+                    pass: 'reap',
+                    processed: 1,
+                    left: 1,
+                }),
+            }),
+        );
+        expect(lock.release).toHaveBeenCalled();
+    });
+
     // A reaped run's conclusion is recorded like the pipeline's, so a post
     // the platform refuses is retried by the pass below (#1849).
     describe('concluding the check of a reaped run', () => {
@@ -361,13 +399,8 @@ describe('StaleReviewWatchdogCronProvider', () => {
                 STALE_MESSAGE,
                 'Kody Review Finished',
             );
-            // Asked last, right before the post would go out.
-            expect(
-                checksAdapter.isCheckRunOpen.mock.invocationCallOrder[0],
-            ).toBeLessThan(
-                automationExecutionService.isCheckRunSuperseded.mock
-                    .invocationCallOrder[0],
-            );
+            // Owned elsewhere: not worth reading the platform for.
+            expect(checksAdapter.isCheckRunOpen).not.toHaveBeenCalled();
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
             // Kept for the sweep, which concludes it once no newer run owns it.
             expect(
@@ -375,24 +408,21 @@ describe('StaleReviewWatchdogCronProvider', () => {
             ).toHaveBeenCalledWith('stale-uuid-1', interrupted);
         });
 
-        it('records a check a newer run already closed as closed on the platform', async () => {
+        it('leaves a check a newer run takes over while it is read to that run', async () => {
             automationExecutionService.findStaleInProgress.mockResolvedValue([
                 staleExecutionWithCheck,
             ]);
-            automationExecutionService.isCheckRunSuperseded.mockResolvedValue(
-                true,
-            );
-            checksAdapter.isCheckRunOpen.mockResolvedValue(false);
+            automationExecutionService.isCheckRunSuperseded
+                .mockResolvedValueOnce(false)
+                .mockResolvedValueOnce(true);
 
             await provider.handleCron();
 
+            expect(checksAdapter.isCheckRunOpen).toHaveBeenCalled();
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
             expect(
                 automationExecutionService.mergeCheckRun,
-            ).toHaveBeenCalledWith('stale-uuid-1', {
-                concludedAt: NOW.toISOString(),
-                concludedBy: 'platform',
-            });
+            ).toHaveBeenCalledWith('stale-uuid-1', interrupted);
         });
 
         it('posts nothing when it cannot tell whether a newer run took the check over', async () => {
@@ -714,18 +744,17 @@ describe('StaleReviewWatchdogCronProvider', () => {
             ).toHaveBeenCalledWith('finished-uuid-1');
             const [read] =
                 checksAdapter.isCheckRunOpen.mock.invocationCallOrder;
-            const [owner] =
+            const [before, after] =
                 automationExecutionService.isCheckRunSuperseded.mock
                     .invocationCallOrder;
             const [post] =
                 checksAdapter.updateCheckRun.mock.invocationCallOrder;
-            expect(read).toBeLessThan(owner);
-            expect(owner).toBeLessThan(post);
+            expect(before).toBeLessThan(read);
+            expect(read).toBeLessThan(after);
+            expect(after).toBeLessThan(post);
         });
 
-        // A review that starts on the same commit after the rows were picked
-        // takes the check over.
-        it('leaves a check a newer review took after selection to that review', async () => {
+        it('does not read the platform for a check a newer review owns', async () => {
             automationExecutionService.findUnconcludedChecks.mockResolvedValue([
                 finished(),
             ]);
@@ -735,6 +764,23 @@ describe('StaleReviewWatchdogCronProvider', () => {
 
             await provider.handleCron();
 
+            expect(checksAdapter.isCheckRunOpen).not.toHaveBeenCalled();
+            expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
+        });
+
+        // A review that starts on the same commit after the rows were picked
+        // takes the check over.
+        it('leaves a check a newer review took after selection to that review', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished(),
+            ]);
+            automationExecutionService.isCheckRunSuperseded
+                .mockResolvedValueOnce(false)
+                .mockResolvedValueOnce(true);
+
+            await provider.handleCron();
+
+            expect(checksAdapter.isCheckRunOpen).toHaveBeenCalled();
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
             expect(
                 automationExecutionService.mergeCheckRun,
@@ -766,7 +812,9 @@ describe('StaleReviewWatchdogCronProvider', () => {
             );
         });
 
-        it('counts an attempt, and posts nothing, when it cannot tell who owns the check', async () => {
+        // A database problem must not spend the attempts of every check it
+        // touches.
+        it('posts nothing, and counts no attempt, when it cannot tell who owns the check', async () => {
             automationExecutionService.findUnconcludedChecks.mockResolvedValue([
                 finished({ checkRun: { sweepAttempts: 4 } }),
             ]);
@@ -777,11 +825,48 @@ describe('StaleReviewWatchdogCronProvider', () => {
             await provider.handleCron();
 
             expect(checksAdapter.updateCheckRun).not.toHaveBeenCalled();
-            // An attempt, so a row that keeps failing ages out instead of
-            // holding a place among the oldest rows picked every tick.
             expect(
                 automationExecutionService.mergeCheckRun,
-            ).toHaveBeenCalledWith('finished-uuid-1', { sweepAttempts: 5 });
+            ).not.toHaveBeenCalled();
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message:
+                        'Could not tell who owns a review check, left for the next pass',
+                    metadata: expect.objectContaining({
+                        executionUuid: 'finished-uuid-1',
+                        attempt: 5,
+                    }),
+                }),
+            );
+        });
+
+        it('stops taking rows once the pass has run 8 minutes, and leaves the rest for the next one', async () => {
+            automationExecutionService.findUnconcludedChecks.mockResolvedValue([
+                finished({ uuid: 'finished-uuid-1' }),
+                finished({ uuid: 'finished-uuid-2' }),
+            ]);
+            checksAdapter.updateCheckRun.mockImplementationOnce(async () => {
+                jest.setSystemTime(NOW.getTime() + 8 * 60 * 1000 + 1);
+                return true;
+            });
+
+            await provider.handleCron();
+
+            expect(checksAdapter.updateCheckRun).toHaveBeenCalledTimes(1);
+            expect(
+                automationExecutionService.mergeCheckRun,
+            ).not.toHaveBeenCalledWith('finished-uuid-2', expect.anything());
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Stale review watchdog stopped at its time budget',
+                    metadata: expect.objectContaining({
+                        pass: 'sweep',
+                        processed: 1,
+                        left: 1,
+                    }),
+                }),
+            );
+            expect(lock.release).toHaveBeenCalled();
         });
 
         it('posts nothing through an adapter that cannot read a check', async () => {
