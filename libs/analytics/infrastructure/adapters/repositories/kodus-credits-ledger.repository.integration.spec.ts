@@ -2,6 +2,16 @@
  * The ledger's state writes against a real MongoDB, in a throwaway database:
  * a charge moves only while pending and only within its organization.
  */
+import { KodusChargeSpanIndex2026121600000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026121600000000-KodusChargeSpanIndex';
+import { mongoMigrationClient } from '@libs/core/infrastructure/database/mongo/mongo-migration-client';
+jest.mock(
+    '@libs/core/infrastructure/database/mongo/mongo-migration-client',
+    () => ({
+        mongoMigrationsSkipped: () => false,
+        mongoMigrationClient: jest.fn(),
+    }),
+);
+import { MONGO_LONG_QUERY_MAX_TIME_MS } from '@libs/core/infrastructure/database/mongo/query-timeout';
 import mongoose, { Connection, Model } from 'mongoose';
 
 import { KodusCreditsLedgerRepository } from './kodus-credits-ledger.repository';
@@ -50,6 +60,7 @@ const TEST_DB = 'kodus_credits_ledger_it';
             connection = await mongoose
                 .createConnection(gate.mongoUri, {
                     dbName: TEST_DB,
+                    autoIndex: false,
                     serverSelectionTimeoutMS: 5000,
                 })
                 .asPromise();
@@ -82,6 +93,267 @@ const TEST_DB = 'kodus_credits_ledger_it';
         afterAll(async () => {
             await connection?.dropDatabase();
             await connection?.close();
+        });
+
+        it('builds the unique lookup index twice safely without autoIndex', async () => {
+            const close = jest.fn();
+            (mongoMigrationClient as jest.Mock).mockResolvedValue({
+                db: connection.db,
+                close,
+            });
+            const migration = new KodusChargeSpanIndex2026121600000000();
+            await migration.up();
+            await migration.up();
+            expect(close).toHaveBeenCalledTimes(2);
+            const indexes = await model.collection.indexes();
+            expect(
+                indexes.find((index) => index.name === 'spanId_1'),
+            ).toMatchObject({ key: { spanId: 1 }, unique: true });
+            await expect(
+                model.collection.insertOne(
+                    charge('pending-1', 'org-1', 'pending') as any,
+                ),
+            ).rejects.toMatchObject({ code: 11000 });
+        });
+
+        it('reports a refused unique index without exposing the duplicate key or stopping startup', async () => {
+            const isolated = connection.useDb(TEST_DB + '_duplicates');
+            const close = jest.fn();
+            (mongoMigrationClient as jest.Mock).mockResolvedValue({
+                db: isolated.db,
+                close,
+            });
+            const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+            try {
+                const charges = isolated.collection('kodus_credit_charges');
+                await charges.insertMany([
+                    { spanId: 'private-duplicate' },
+                    { spanId: 'private-duplicate' },
+                ]);
+                await new KodusChargeSpanIndex2026121600000000().up();
+                expect(close).toHaveBeenCalledTimes(1);
+                expect(log.mock.calls).toEqual([
+                    [
+                        '[release-indexes] ERROR kodus_credit_charges.spanId_1 not built (code 11000), fix by hand: existing documents break this unique index; deduplicate them',
+                    ],
+                ]);
+                const unsafe = isolated.model(
+                    KodusCreditChargeModel.name,
+                    KodusCreditChargeModelSchema,
+                );
+                const repo = new KodusCreditsLedgerRepository(
+                    {} as any,
+                    unsafe,
+                    {} as any,
+                );
+                const entry = charge('another', 'org-1', 'pending') as any;
+                await expect(repo.journalCharges([entry])).rejects.toThrow(
+                    new Error('Kodus credits require a unique spanId index'),
+                );
+                await expect(
+                    repo.findPendingCharges('org-1', 5),
+                ).rejects.toThrow(
+                    new Error('Kodus credits require a unique spanId index'),
+                );
+                expect(await charges.countDocuments()).toBe(2);
+                await charges.deleteOne({ spanId: 'private-duplicate' });
+                await charges.createIndex({ spanId: 1 }, { unique: true });
+                await repo.journalCharges([entry]);
+                expect(
+                    await charges.countDocuments({ spanId: 'another' }),
+                ).toBe(1);
+            } finally {
+                log.mockRestore();
+                await isolated.dropDatabase();
+            }
+        });
+
+        it('filters old exports before journal lookup but retains long runs and legacy rows', async () => {
+            await model.collection.createIndex({ spanId: 1 }, { unique: true });
+            const telemetry = connection.model(
+                'LateSpan',
+                new mongoose.Schema({}, { strict: false }),
+            );
+            const repo = new KodusCreditsLedgerRepository(
+                telemetry as any,
+                model,
+                {} as any,
+            );
+            const ago = (minutes: number) =>
+                new Date(settledAt.getTime() - minutes * 60000);
+            const row = (start: number, published?: number) => ({
+                _id: new mongoose.Types.ObjectId(),
+                timestamp: ago(start),
+                ...(published === undefined
+                    ? {}
+                    : { kodusPublishedAt: ago(published) }),
+                attributes: {
+                    'organizationId': 'org-1',
+                    'gen_ai.response.model': 'kodus:model',
+                    'tu': { total: 1 },
+                },
+            });
+            const replay = row(240, 1);
+            const old = row(85, 84);
+            const long = { ...row(80, 1), createdAt: ago(26) };
+            const legacy = row(70);
+            const recent = row(10, 9);
+            await telemetry.collection.insertMany([
+                replay,
+                row(1600, 1),
+                row(240, 220),
+                old,
+                long,
+                legacy,
+                recent,
+            ]);
+            const aggregate = jest.spyOn(telemetry.collection, 'aggregate');
+            const spans = await repo.findKodusRoutedSpans({
+                organizationId: 'org-1',
+                after: ago(90),
+                publishedAfter: ago(15),
+                upTo: settledAt,
+                limit: 10,
+            });
+            expect(aggregate.mock.calls).toEqual([
+                [
+                    [
+                        {
+                            $match: {
+                                'attributes.organizationId': 'org-1',
+                                'timestamp': { $gt: ago(90), $lte: settledAt },
+                                'attributes.tu.total': { $gt: 0 },
+                                '$expr': {
+                                    $regexMatch: {
+                                        input: {
+                                            $ifNull: [
+                                                {
+                                                    $getField: {
+                                                        field: 'gen_ai.response.model',
+                                                        input: '$attributes',
+                                                    },
+                                                },
+                                                '',
+                                            ],
+                                        },
+                                        regex: '^kodus:',
+                                    },
+                                },
+                            },
+                        },
+                        {
+                            $match: {
+                                $or: [
+                                    { kodusPublishedAt: { $gt: ago(15) } },
+                                    { kodusPublishedAt: null },
+                                    { timestamp: { $gt: ago(15) } },
+                                ],
+                            },
+                        },
+                        {
+                            $unionWith: {
+                                coll: telemetry.collection.name,
+                                pipeline: [
+                                    {
+                                        $match: {
+                                            'attributes.organizationId':
+                                                'org-1',
+                                            'attributes.tu.total': { $gt: 0 },
+                                            '$expr': expect.any(Object),
+                                            'kodusPublishedAt': {
+                                                $gt: ago(15),
+                                            },
+                                            'timestamp': {
+                                                $gt: ago(1455),
+                                                $lte: ago(90),
+                                            },
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                        { $sort: { timestamp: 1 } },
+                        { $set: { journalId: { $toString: '$_id' } } },
+                        {
+                            $lookup: {
+                                from: 'kodus_credit_charges',
+                                localField: 'journalId',
+                                foreignField: 'spanId',
+                                as: 'charges',
+                            },
+                        },
+                        { $match: { 'charges.0': { $exists: false } } },
+                        { $limit: 10 },
+                        {
+                            $project: {
+                                '_id': 1,
+                                'correlationId': 1,
+                                'timestamp': 1,
+                                'attributes.teamId': 1,
+                                'attributes.prNumber': 1,
+                                'attributes.tu': 1,
+                                'attributes.kodusReceipt': 1,
+                            },
+                        },
+                    ],
+                    { maxTimeMS: MONGO_LONG_QUERY_MAX_TIME_MS },
+                ],
+            ]);
+            aggregate.mockRestore();
+            expect(spans.map((s) => s._id)).toEqual([
+                replay._id,
+                long._id,
+                legacy._id,
+                recent._id,
+            ]);
+        });
+
+        it('keeps a full overlap from hiding new and late spans', async () => {
+            await model.collection.createIndex({ spanId: 1 }, { unique: true });
+            const telemetry = connection.model(
+                'OverlapSpan',
+                new mongoose.Schema({}, { strict: false }),
+            );
+            const repo = new KodusCreditsLedgerRepository(
+                telemetry as any,
+                model,
+                {} as any,
+            );
+            const span = (offset: number) => ({
+                _id: new mongoose.Types.ObjectId(),
+                timestamp: new Date(settledAt.getTime() + offset),
+                attributes: {
+                    'organizationId': 'org-1',
+                    'gen_ai.response.model': 'kodus:model',
+                    'tu': { total: 1 },
+                },
+            });
+            const previous = Array.from({ length: 2000 }, (_, i) =>
+                span(i * 400),
+            );
+            const latest = span(810000);
+            await telemetry.collection.insertMany([...previous, latest]);
+            await model.collection.insertMany(
+                previous.map((row) =>
+                    charge(String(row._id), 'org-1', 'debited'),
+                ) as any[],
+            );
+            const read = () =>
+                repo.findKodusRoutedSpans({
+                    organizationId: 'org-1',
+                    after: new Date(settledAt.getTime() - 1),
+                    upTo: new Date(settledAt.getTime() + 900000),
+                    limit: 2000,
+                });
+            const unseen = await read();
+            expect(unseen).toHaveLength(1);
+            expect(unseen[0]._id).toEqual(latest._id);
+            await model.collection.insertOne(
+                charge(String(latest._id), 'org-1', 'pending') as any,
+            );
+            const late = span(400);
+            await telemetry.collection.insertOne(late);
+            expect((await read()).map((row) => row._id)).toEqual([late._id]);
         });
 
         it("debits only the organization's pending charges", async () => {

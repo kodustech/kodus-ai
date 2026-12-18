@@ -110,6 +110,7 @@ export class ApproveForkRunUseCase {
             attempt: run.attempt,
             prNumber: run.prNumber,
             fork: true,
+            ...(environment?.repositoryId === run.repositoryId ? { checkout: { environmentId: run.environmentId, baseSha: run.baseSha, headSha: run.headSha } } : {}),
         });
         const workspace = await this.memberTokens(run);
         const approvedAt = this.now().toISOString();

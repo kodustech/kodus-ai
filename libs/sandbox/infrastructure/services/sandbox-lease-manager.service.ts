@@ -29,7 +29,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Sandbox } from 'e2b';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 
 import { SandboxLeaseRepository } from '../repositories/sandbox-lease.repository';
@@ -1439,6 +1439,12 @@ export class SandboxLeaseManager
                 sandboxId,
                 sandbox?.baseBranch,
                 sandbox?.privilegesDropped,
+                cloneParams?.checkoutSha,
+                cloneParams?.checkoutSha && cloneParams?.unifiedDiff
+                    ? createHash('sha256')
+                          .update(cloneParams.unifiedDiff)
+                          .digest('hex')
+                    : undefined,
             );
 
             // Check for mid-create invalidation (Pitfall 5)
@@ -1824,6 +1830,89 @@ export class SandboxLeaseManager
         sandboxId: string,
         cloneParams?: CreateSandboxParams,
     ): Promise<AcquireResult> {
+        // A local checkout stays on this worker's disk for the whole lease;
+        // a joiner reattaches to the same directory instead of getting the
+        // null sandbox of the old "no E2B key" fallback (chat during a
+        // review, overlapping reviews, #2418).
+        if (isLocalSandboxPath(sandboxId)) {
+            const leaseDoc = await this.leaseRepo
+                .findByPrKey(prKey)
+                .catch(() => null);
+            // A joiner that asks for a commit can only share a local checkout
+            // holding that commit. Without a requested commit (a conversation,
+            // a branch review) it takes whatever the lease holds; with one, a
+            // lease that did not record it or recorded another does not match.
+            const requestedCheckoutSha = cloneParams?.checkoutSha;
+            const leaseCheckoutSha = leaseDoc?.checkoutSha;
+            const requestedDiffDigest =
+                requestedCheckoutSha !== undefined && cloneParams?.unifiedDiff
+                    ? createHash('sha256')
+                          .update(cloneParams.unifiedDiff)
+                          .digest('hex')
+                    : undefined;
+            const checkoutDiffers =
+                requestedCheckoutSha !== undefined &&
+                (leaseCheckoutSha !== requestedCheckoutSha ||
+                    leaseDoc?.diffDigest !== requestedDiffDigest);
+            if (checkoutDiffers) {
+                this.logger.warn({
+                    message: `SandboxLeaseManager: local checkout commit does not match the requested one; creating an isolated sandbox prKey="${prKey}" consumer="${consumer}" leaseId="${leaseId}"`,
+                    context: SandboxLeaseManager.name,
+                    metadata: {
+                        prKey,
+                        consumer,
+                        leaseId,
+                        sandboxId,
+                        requestedCheckoutSha,
+                        leaseCheckoutSha,
+                    },
+                });
+                // Detach this lease from the old checkout without deleting it
+                // under a co-holder: the retry cold-creates a fresh local
+                // sandbox, and the retired one ends on its lease terms.
+                this.leaseIdToPrKey.delete(leaseId);
+                this.leaseIdToSandboxId.delete(leaseId);
+                await this.leaseRepo
+                    .retire(prKey, sandboxId, {
+                        idleKillAt: new Date(Date.now() + INVALIDATE_DRAIN_MS),
+                        busyKillAt: new Date(Date.now() + DEFAULT_LEASE_TTL_MS),
+                        ownHolds: 1,
+                    })
+                    .catch(() => {});
+                throw new SandboxStaleConnectionError(prKey, sandboxId);
+            }
+            const localSandbox =
+                await this.sandboxProvider.reconnectSandbox?.(sandboxId);
+            if (localSandbox) {
+                const baseBranch =
+                    cloneParams?.baseBranch ?? leaseDoc?.baseBranch;
+                const sandbox: SandboxInstance = {
+                    ...localSandbox,
+                    baseBranch: toBranchName(baseBranch),
+                    // Only what creation recorded counts: dropping now would
+                    // not undo what earlier rounds could do while the user
+                    // still had sudo.
+                    privilegesDropped: leaseDoc?.privilegesDropped === true,
+                    cleanup: async () => {
+                        await this.release(leaseId);
+                    },
+                };
+                this.leaseIdToPrKey.set(leaseId, prKey);
+                this.leaseIdToSandboxId.set(leaseId, sandboxId);
+                this.logger.log({
+                    message: `SandboxLeaseManager: connected to existing local sandbox prKey="${prKey}" consumer="${consumer}" leaseId="${leaseId}"`,
+                    context: SandboxLeaseManager.name,
+                    metadata: { prKey, consumer, leaseId, sandboxId },
+                });
+                return { sandbox, leaseId, sandboxId, wasCreated: false };
+            }
+            this.logger.warn({
+                message: `SandboxLeaseManager: existing local sandbox sandboxId="${sandboxId}" could not be reconnected prKey="${prKey}" consumer="${consumer}"`,
+                context: SandboxLeaseManager.name,
+                metadata: { prKey, consumer, sandboxId },
+            });
+        }
+
         const apiKey = this.configService.get<string>('API_E2B_KEY');
 
         if (!apiKey) {

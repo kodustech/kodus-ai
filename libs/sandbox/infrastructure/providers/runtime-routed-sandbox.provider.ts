@@ -52,7 +52,14 @@ export class RuntimeRoutedSandboxProvider implements ISandboxProvider {
         return provider.createSandboxWithRepo(params);
     }
 
-    private async onRuntime(organizationId: string | undefined): Promise<boolean> {
+    /** A joiner reconnects to the provider that owns the existing sandbox. */
+    async reconnectSandbox(sandboxId: string): Promise<SandboxInstance | null> {
+        return (await this.fallback.reconnectSandbox?.(sandboxId)) ?? null;
+    }
+
+    private async onRuntime(
+        organizationId: string | undefined,
+    ): Promise<boolean> {
         if (!organizationId || !this.runtime.isAvailable()) return false;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {

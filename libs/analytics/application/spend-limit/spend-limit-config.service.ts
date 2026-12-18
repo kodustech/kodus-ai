@@ -14,6 +14,7 @@ import {
     SpendLimitEvaluation,
 } from '@libs/analytics/domain/spend-limit/spend-limit.types';
 import { ManualPricingOverrides } from '@libs/analytics/domain/token-usage/types/pricing.types';
+import { legacyRoutes } from '../use-cases/usage/legacy-kodus-usage';
 import { BYOKConfig } from '@libs/llm/byok-config';
 
 import { MonthlySpendUseCase } from '../use-cases/usage/monthly-spend.use-case';
@@ -96,6 +97,10 @@ export class SpendLimitConfigService {
         );
 
         return { config, evaluation };
+    }
+
+    async getLegacyRoutes(org: OrganizationAndTeamData) {
+        return legacyRoutes(await this.getByokConfig(org));
     }
 
     /**

@@ -178,7 +178,9 @@ class FakeSetupGit implements Pick<RuntimeGitPort, 'getDefaultBranchHead' | 'rea
 class FakeTokens implements RuntimeRepoTokenIssuer {
     issued = 0;
     fail?: Error;
-    async issue() {
+    readonly inputs: any[] = [];
+    async issue(input?: unknown) {
+        this.inputs.push(input);
         if (this.fail) throw this.fail;
         this.issued += 1;
         return `ghs_download_${this.issued}`;
@@ -409,6 +411,27 @@ describe('Runtime environments', () => {
             // The platform error text never reaches the command.
             expect(JSON.stringify(cmd)).not.toContain('socket hang up');
         }
+    });
+
+    it('the token is minted for the head with the submodules the recipe stored in Kodus lists', async () => {
+        const s = await setup();
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: `${RECIPE.trimEnd()}\nsubmodules: [packages/commons]\n` } });
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], submodules: ['packages/commons'] });
+    });
+
+    it('with no recipe text in Kodus, the issuer is left to read the recipe committed at the head for its submodules', async () => {
+        const s = await setup();
+        s.git.recipe = null;
+        await s.create.execute({ user: owner, repositoryId: REPO });
+        // A `submodules: []` here would skip the committed recipe, and its submodule directories would boot empty.
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD] });
+    });
+
+    it('a submodule the App cannot reach blocks the setup naming it', async () => {
+        const s = await setup();
+        s.tokens.fail = new ServiceUnavailableException('Cannot fetch the submodule packages/commons (acme/commons): add it to the App installation');
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE } });
+        expect(s.outbox.rows[0].payload.payload.blocker).toEqual({ kind: 'token_unavailable', message: 'Cannot fetch the submodule packages/commons (acme/commons): add it to the App installation' });
     });
 
     it('a token the platform refuses is token_unavailable, with the head and recipe kept', async () => {

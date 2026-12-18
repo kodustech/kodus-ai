@@ -228,9 +228,12 @@ const isSettledFailure = (risk: RiskAssessmentResult) =>
 /** A model failure that may pass on its own, as the review stores it. */
 const isTransientModelFailure = (risk: RiskAssessmentResult) =>
     risk.status === 'unavailable' &&
-    ['RATE_LIMIT', 'TRANSIENT', 'QUOTA_EXCEEDED'].includes(
-        risk.failure?.category ?? '',
-    );
+    [
+        'RATE_LIMIT',
+        'TRANSIENT',
+        'QUOTA_EXCEEDED',
+        'GATEWAY_UNAVAILABLE',
+    ].includes(risk.failure?.category ?? '');
 
 /**
  * The review held this head on risk alone (the hold records it), and the

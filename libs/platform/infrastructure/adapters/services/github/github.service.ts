@@ -41,6 +41,7 @@ import {
     devPatDownloadAllowed,
     COMMIT_SHA_PATTERN,
 } from './repository-download-token';
+import { hunkNewRanges, keepHunksWithin } from './pr-owned-hunks';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -3558,6 +3559,104 @@ export class GithubService
     }
 
     /**
+     * A Runtime download token for a git submodule's repository, named by its
+     * `owner/name` (it need not be connected to the team): a contents:read
+     * installation token for that one repository, from the same installation
+     * as the organization's. GitHub refuses a repository the installation
+     * does not reach (another owner, or not granted), which is answered as
+     * `no_installation` naming it. On a dev stack with the PAT download
+     * allowed, the PAT, as for the environment's own repository.
+     */
+    async issueSubmoduleDownloadToken(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        fullName: string;
+    }): Promise<RepositoryDownloadToken> {
+        const { organizationAndTeamData, fullName } = params;
+        const [owner, name, ...rest] = fullName.split('/');
+        if (!owner || !name || rest.length) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                `A submodule download token needs owner/name, not ${JSON.stringify(fullName)}`,
+            );
+        }
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            organizationAndTeamData,
+        );
+        if (githubAuthDetail?.authMode !== AuthMode.OAUTH) {
+            if (devPatDownloadAllowed(process.env) && githubAuthDetail?.authToken) {
+                return {
+                    token: decrypt(githubAuthDetail.authToken),
+                    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+                };
+            }
+            if (
+                githubAuthDetail?.authMode === AuthMode.TOKEN &&
+                githubAuthDetail.authToken
+            ) {
+                throw new RepositoryDownloadTokenError(
+                    'personal_token',
+                    'The organization connects with a personal access token; a submodule needs the Kodus GitHub App',
+                );
+            }
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A submodule download token needs a GitHub App installation',
+            );
+        }
+        const installationId = Number(githubAuthDetail.installationId);
+        if (!Number.isSafeInteger(installationId) || installationId <= 0) {
+            throw new RepositoryDownloadTokenError(
+                'no_installation',
+                'No GitHub App installation for this organization',
+            );
+        }
+        const appOctokit = this.createOctokitInstance();
+        const response = await appOctokit
+            .request(
+                'POST /app/installations/{installation_id}/access_tokens',
+                {
+                    installation_id: installationId,
+                    repositories: [name],
+                    permissions: { ...DOWNLOAD_TOKEN_PERMISSIONS },
+                },
+            )
+            .catch((error: unknown) => {
+                // 422: a repository the installation does not reach (another
+                // owner, or not granted); 403/404: the installation refused.
+                if (
+                    providerErrorStatus(error) === 422 ||
+                    isInstallationRefusal(error)
+                ) {
+                    throw new RepositoryDownloadTokenError(
+                        'no_installation',
+                        `The Kodus GitHub App cannot reach ${fullName}: add it to the App's installation`,
+                    );
+                }
+                throw error;
+            });
+        const problem = downloadTokenProblem(response?.data, { fullName });
+        if (problem) {
+            const token = (response?.data as { token?: unknown })?.token;
+            if (typeof token === 'string' && token) {
+                await this.revokeInstallationToken(token);
+            }
+            // Another owner's repository of the same name is "another repository".
+            throw new RepositoryDownloadTokenError(
+                problem === 'the token covers another repository'
+                    ? 'no_installation'
+                    : 'unexpected_scope',
+                problem === 'the token covers another repository'
+                    ? `The Kodus GitHub App cannot reach ${fullName}: add it to the App's installation`
+                    : `Refused the submodule download token: ${problem}`,
+            );
+        }
+        return {
+            token: response.data.token,
+            expiresAt: response.data.expires_at,
+        };
+    }
+
+    /**
      * The tarball of one commit of one repository, for the Kody Runtime source
      * ticket: GitHub's own archive, with its single top-level
      * `owner-repo-sha/` directory, fetched by repository id
@@ -5570,6 +5669,7 @@ export class GithubService
             prNumber,
             lastCommit,
             keepRemovedFiles,
+            includeAllCompareHunks,
         } = params;
 
         const githubAuthDetail = await this.getGithubAuthDetails(
@@ -5638,25 +5738,63 @@ export class GithubService
         });
 
         const prFileNames = new Set(prFiles.map((f) => f.filename));
+        const prFilesByName = new Map(prFiles.map((f) => [f.filename, f]));
 
         // 5. Keep only files that exist in both compare AND PR file list.
         // A file the PR added and a later push deleted is in neither the base
         // nor the head, so the PR list no longer names it; a caller that asks
         // for removed files gets it too.
-        return compareFiles
-            .filter(
-                (file) =>
-                    prFileNames.has(file.filename) ||
-                    (keepRemovedFiles && file.status === 'removed'),
-            )
-            .map((file) => ({
+        //
+        // 6. A file in both lists keeps only its own hunks. The compare from
+        // the last reviewed commit also carries what a merge of the base
+        // branch brought in, and a line comment there is rejected with 422;
+        // `pulls.listFiles` holds the PR's diff against the current base, so
+        // its hunks are the lines a comment can sit on (#2838).
+        //
+        // Implementation tracking reads the compare as it is: a push can
+        // revert a reviewed change back to base, and that hunk is no longer
+        // in the current PR diff (#2838).
+        const files: Array<{
+            filename: string;
+            status: string;
+            additions: number;
+            deletions: number;
+            changes: number;
+            patch: string | undefined;
+        }> = [];
+
+        for (const file of compareFiles) {
+            const inPr = prFileNames.has(file.filename);
+            if (!inPr && !(keepRemovedFiles && file.status === 'removed')) {
+                continue;
+            }
+
+            let patch = patchOf(file);
+            if (inPr && patch && !includeAllCompareHunks) {
+                const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
+                const ranges = hunkNewRanges(prPatch);
+                if (ranges.length) {
+                    const restricted = keepHunksWithin(patch, ranges);
+                    if (restricted === null) {
+                        // Every hunk this compare reported came from the
+                        // merge, so the file has no line the PR changed.
+                        continue;
+                    }
+                    patch = restricted;
+                }
+            }
+
+            files.push({
                 filename: file.filename,
                 status: file.status,
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: patchOf(file),
-            }));
+                patch,
+            });
+        }
+
+        return files;
     }
 
     async getPullRequestFilesAtCommit(
@@ -9947,6 +10085,47 @@ This is an experimental feature that generates committable changes. Review the d
     }
 
     /** One file at an exact commit (no fallback to another ref). Null on 404 or a directory. */
+    /**
+     * The commit a submodule's gitlink pins at `path` in `ref`: the contents
+     * API answers a gitlink as `type: "submodule"` with the pinned sha. Null
+     * when the path is missing or is not a submodule at that commit.
+     */
+    async getSubmoduleAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string; fullName?: string };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null> {
+        const githubAuthDetail = await this.getGithubAuthDetails(
+            params.organizationAndTeamData,
+        );
+        const octokit = await this.instanceOctokit(
+            params.organizationAndTeamData,
+            githubAuthDetail,
+        );
+        const owner = await this.ownerFor(
+            params.repository,
+            githubAuthDetail,
+            octokit,
+        );
+        let data: any;
+        try {
+            ({ data } = await octokit.rest.repos.getContent({
+                owner,
+                repo: params.repository.name,
+                path: params.path,
+                ref: params.ref,
+            }));
+        } catch (error) {
+            if ((error as { status?: number })?.status === 404) return null;
+            throw error;
+        }
+        if (!data || Array.isArray(data) || data.type !== 'submodule') return null;
+        return typeof data.sha === 'string' && /^[0-9a-f]{40}$/.test(data.sha)
+            ? { sha: data.sha }
+            : null;
+    }
+
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: {

@@ -1,3 +1,9 @@
+import { kodusUsageCostUsd } from '@libs/llm/providers/kodus/usage-cost';
+import {
+    kodusCall,
+    legacyReceipt,
+    type CallScope,
+} from '@libs/llm/providers/kodus/receipt';
 import {
     getObservability,
     IdGenerator,
@@ -461,6 +467,7 @@ export class ObservabilityService
          *  finished steps), recorded when it covers more than the error's own:
          *  an abort carries none, and an output error only the last step's. */
         usageOnError?: () => AiSdkUsageInput;
+        signal?: AbortSignal;
         /** On a throw, attributes to stamp on the span besides usage (an
          *  in-flight abort and its estimated input). Not part of `tu`, so
          *  never billed. */
@@ -474,8 +481,43 @@ export class ObservabilityService
         // Measure the call duration here (parity with the old recordAgentRunUsage
         // durationMs, which the agent loop used to record by hand).
         const startedAt = Date.now();
-        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) =>
-            buildUsageSpanAttributes({
+        const scope: CallScope = {
+            receipt: legacyReceipt(params.model),
+            requests: 0,
+            durationMs: 0,
+        };
+        const exec = () =>
+            params.model?.startsWith('kodus:')
+                ? kodusCall.run(scope, params.exec)
+                : params.exec();
+        const usageAttrs = (usage: AiSdkUsage, finishReason?: string) => ({
+            ...(scope.receipt && {
+                kodusReceipt: scope.receipt,
+                ...(usage.inputTokens != null &&
+                    usage.outputTokens != null && {
+                        kodusAmountUsd: kodusUsageCostUsd(
+                            {
+                                input: usage.inputTokens,
+                                output: usage.outputTokens,
+                                cacheRead: usage.cacheReadTokens,
+                                cacheWrite: usage.cacheWriteTokens,
+                            },
+                            scope.receipt.pricing,
+                        ),
+                    }),
+                kodusRequests: scope.requests,
+                kodusResponseMs: scope.durationMs,
+                ...(scope.firstTokenMs != null && {
+                    kodusFirstTokenMs: scope.firstTokenMs,
+                }),
+                ...(scope.durationMs > 0 &&
+                    usage.outputTokens != null && {
+                        kodusOutputTokensPerSecond: Math.round(
+                            (usage.outputTokens * 1000) / scope.durationMs,
+                        ),
+                    }),
+            }),
+            ...buildUsageSpanAttributes({
                 runName: params.runName,
                 model: params.model,
                 byokModelId: params.byokModelId,
@@ -492,7 +534,8 @@ export class ObservabilityService
                 durationMs: Date.now() - startedAt,
                 finishReason,
                 usage,
-            });
+            }),
+        });
         return this.runInSpan(
             params.spanName,
             async (span) => {
@@ -508,7 +551,7 @@ export class ObservabilityService
                                           externalTraceId: traceId,
                                       });
                                   }
-                                  return params.exec();
+                                  return exec();
                               },
                               {
                                   correlationId:
@@ -520,7 +563,7 @@ export class ObservabilityService
                                   prNumber: a.prNumber as number | undefined,
                               },
                           )
-                        : params.exec());
+                        : exec());
                     span?.setAttributes?.(
                         // Single shared reader — same mapping the agent harness
                         // uses, so cache-read/write + reasoning can't be captured
@@ -538,6 +581,7 @@ export class ObservabilityService
                     const failed = failedCallUsage(
                         err,
                         params.usageOnError?.(),
+                        params.signal,
                     );
                     if (failed) {
                         span?.setAttributes?.(

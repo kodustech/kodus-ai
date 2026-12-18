@@ -157,7 +157,7 @@ export class RuntimeSuiteRequester {
         const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, mergeSha ?? head.headSha);
 
         // One token per claim: the spec listing, each shard, the fresh host and the main host.
-        const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId);
+        const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId, { commits: [mainSha, head.headSha, ...(mergeSha ? [mergeSha] : [])], setup });
         const { mainSpecs } = await this.inputs.mainSpecsOf({ ...orgTeam, ...repo }, mainSha, suite);
         // The recipe's PR selection, read at the PR head; absent, the worker selects as usual.
         const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, mergeSha ?? head.headSha, suite, changedFiles);

@@ -94,11 +94,46 @@ function PriceCell({ tokens, cost }: PriceCellInput) {
 
 function PricingTooltip({
     info,
+    ownKeyCostUsd,
+    recorded,
     threshold,
 }: {
+    ownKeyCostUsd?: number;
+    recorded: EnrichedModelUsage["kodusRates"];
     info: ModelPricingInfo | undefined;
     threshold: number | undefined;
 }) {
+    if (recorded?.length === 0) return null;
+    if (recorded?.length)
+        return (
+            <Tooltip>
+                <TooltipTrigger asChild>
+                    <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Kodus serving rates"
+                        className="cursor-help">
+                        <InfoIcon className="size-3.5" />
+                    </span>
+                </TooltipTrigger>
+                <TooltipContent side="right" className="max-w-sm p-3 text-xs">
+                    {ownKeyCostUsd !== undefined && (
+                        <p>Total includes {formatUsd(ownKeyCostUsd)} on your own key. The rates below apply only to Kodus calls.</p>
+                    )}
+                    <p>Kodus rates charged per 1M tokens (USD)</p>
+                    {recorded.map((rate) => (
+                        <p
+                            key={JSON.stringify(rate)}
+                            className="mt-2 tabular-nums">
+                            Input {rate.inputPerMillion} · Output{" "}
+                            {rate.outputPerMillion} · Cache read{" "}
+                            {rate.cacheReadPerMillion ?? "—"} · Cache write{" "}
+                            {rate.cacheWritePerMillion ?? "—"}
+                        </p>
+                    ))}
+                </TooltipContent>
+            </Tooltip>
+        );
     if (!info?.pricing) return null;
     const { input, output, cacheRead, cacheWrite } = info.pricing;
     const hasTier = !!(
@@ -190,9 +225,8 @@ function MissingPricingBadge() {
                 </span>
             </TooltipTrigger>
             <TooltipContent side="right" className="max-w-xs text-xs">
-                We couldn't find pricing for this model in the catalog. The
-                cost shown is zero and this row is excluded from the totals
-                above.
+                Some calls have no known price. Totals include any recorded
+                charges and other calls with known pricing.
             </TooltipContent>
         </Tooltip>
     );
@@ -248,6 +282,8 @@ function ModelBlock({
                                 {displayModelName(row.model)}
                             </h3>
                             <PricingTooltip
+                                ownKeyCostUsd={row.ownKeyCostUsd}
+                                recorded={row.kodusRates}
                                 info={pricingInfo}
                                 threshold={inputThreshold}
                             />
@@ -256,7 +292,9 @@ function ModelBlock({
                             )}
                         </div>
                         <p className="text-text-primary text-lg font-semibold tabular-nums">
-                            {formatUsd(row.cost.total)}
+                            {row.kodusPricingMissing && row.cost.total === 0
+                                ? "—"
+                                : formatUsd(row.cost.total)}
                         </p>
                     </div>
                 </AccordionTrigger>

@@ -462,6 +462,12 @@ const CELL_FAULT_SIGNATURES: ReadonlySet<string> = new Set([
     'repo_source',
     'repo_fetch',
     'repo_upload',
+    // A submodule the recipe lists: its download (an unreachable URL or a pin the forge does not serve says so in the
+    // message), the token the product could not mint for it, a cell too old to fetch it. Never a regression (dev 2026-12-17:
+    // a 404 on the PR's submodule was published as "1 regression").
+    'submodule_fetch',
+    'submodule_unavailable',
+    'submodules_unsupported',
     // The worker's staging of a repository the hub serves (an org's personal token stays in the product): its ticket expired, or the product, the forge or the store failed.
     'source_unavailable',
     'source_expired',
