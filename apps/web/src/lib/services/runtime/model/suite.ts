@@ -365,17 +365,167 @@ export const environmentSuiteFacts = (
         },
         {
             label: "Maximum hosts per run",
-            value:
-                r.shards !== undefined
-                    ? String(r.shards)
-                    : "Up to the recipe's default",
+            value: hostsText(r),
         },
+        ...(r.tuning
+            ? [{ label: "Specs per runner command", value: batchText(r) }]
+            : []),
         {
             label: "When a failure cannot be classified",
             value: GATE_TEXT[r.gate],
         },
+        ...(r.source
+            ? [{ label: "Configured in", value: sourceText(r) }]
+            : []),
     ];
 };
+
+type SuiteRecipe = NonNullable<RuntimeEnvironmentSuite["recipe"]>;
+
+const secondsText = (s: number) =>
+    s % 60 === 0 ? plural(s / 60, "minute") : plural(s, "second");
+
+/** The shard ceiling the engine applies: the recipe's own, or automatic up to the suite limit (a generated recipe's `shards` is not applied). */
+const hostsText = (r: SuiteRecipe): string => {
+    // An API from before the tuning fields: what the recipe says, as before.
+    if (r.maxHosts === undefined)
+        return r.shards !== undefined
+            ? String(r.shards)
+            : "Up to the recipe's default";
+    if (r.tuning === "declared" && r.shards !== undefined)
+        return `${r.shards} (set by suite.shards)`;
+    const ignored =
+        r.shards !== undefined
+            ? " · suite.shards is not applied to a generated recipe"
+            : "";
+    return `Automatic, up to ${r.maxHosts}, sized from measured spec times${ignored}`;
+};
+
+/** `suite.batch`, or the automatic sizing. */
+const batchText = (r: SuiteRecipe): string => {
+    const b = r.batch;
+    if (!b) return "Automatic, sized from measured spec and runner start times";
+    return [
+        b.specs !== undefined ? `at most ${plural(b.specs, "spec")}` : null,
+        b.targetSeconds !== undefined
+            ? `about ${secondsText(b.targetSeconds)} of work`
+            : null,
+    ]
+        .filter(Boolean)
+        .join(", ")
+        .replace(/^./, (c) => c.toUpperCase())
+        .concat(" (set by suite.batch)");
+};
+
+const ORIGIN_TEXT: Record<string, string> = {
+    submitted: "Kodus (the environment's saved configuration)",
+    inferred: "Kodus, inferred from the repository and its CI (not committed yet)",
+    authored: "Written by Kody from the repository and its CI (not committed yet)",
+};
+
+const sourceText = (r: SuiteRecipe): string =>
+    r.source === "repository"
+        ? "The repository's .kodus/workspace.yaml"
+        : (ORIGIN_TEXT[r.origin ?? ""] ?? "The environment's recipe");
+
+/** One measured hint: what the numbers say, and the YAML that would apply it. */
+export interface SuiteTuningLine {
+    title: string;
+    body: string;
+    /** The lines to put under `suite:` in the recipe; absent when no recipe key would help. */
+    yaml?: string;
+}
+
+/** Keyed by libs/runtime/suite `SuiteTuningHint` kinds (the view's `RuntimeSuiteTuningHintView`). */
+export const suiteTuningLines = (
+    hints: RuntimeEnvironmentSuite["hints"],
+): SuiteTuningLine[] =>
+    (hints ?? []).map((h): SuiteTuningLine => {
+        switch (h.kind) {
+            case "shards_ceiling":
+                return {
+                    title: `More hosts would end runs sooner`,
+                    body: `suite.shards caps a run at ${plural(h.shards, "host")}, about ${plural(h.atCeilingMinutes, "minute")} by the measured spec times. ${h.suggestedShards} hosts would take about ${plural(h.atSuggestedMinutes, "minute")}. Raise the cap, or remove it and the hosts are sized automatically.`,
+                    yaml: `shards: ${h.suggestedShards}`,
+                };
+            case "spec_cap":
+                return {
+                    title: "Cap how long one spec may run",
+                    body: `Without timeout.spec a spec that hangs holds its host until the shard's own cap. The longest spec takes about ${secondsText(h.longestSeconds)}; a cap of ${secondsText(h.suggestedSeconds)} stops a hung one early and runs the rest on other hosts.`,
+                    yaml: `timeout:\n  spec: ${h.suggestedSeconds}s`,
+                };
+            case "shard_cap":
+                return {
+                    title: "The longest spec does not fit a shard",
+                    body: `A spec takes about ${secondsText(h.longestSeconds)} and a shard may run ${secondsText(h.shardTimeoutSeconds)}, so it is stopped before it ends.`,
+                    yaml: `timeout:\n  shard: ${h.suggestedSeconds}s`,
+                };
+            case "batch_start":
+                return {
+                    title: "Each runner command starts for too few specs",
+                    body: `suite.batch.specs gives a command ${plural(h.batchSpecs, "spec")}, and each command spends about ${secondsText(h.pullStartSeconds)} starting the runner. ${h.suggestedSpecs} specs a command keep that start under a quarter of its work; or remove suite.batch and it is sized automatically.`,
+                    yaml: `batch:\n  specs: ${h.suggestedSpecs}`,
+                };
+            case "host_start":
+                return {
+                    title: "Hosts spend most of their time starting",
+                    body: `A host takes about ${secondsText(h.startSeconds)} to boot the app before its first spec, against ${secondsText(h.targetSeconds)} of specs a host aims for, so more hosts mostly add starts. A faster environment boot (a ready template, the build cache) shortens every run more than more hosts.`,
+                };
+        }
+    });
+
+/**
+ * The runners a new suite block can declare, with the smallest block that runs them. Kodus reads a repository's CI workflow during
+ * setup and writes the block itself when it finds a Cypress or Playwright job; these are for adding or adjusting one by hand.
+ */
+export const SUITE_EXAMPLES: ReadonlyArray<{
+    runner: "cypress" | "playwright" | "custom";
+    label: string;
+    yaml: string;
+}> = [
+    {
+        runner: "cypress",
+        label: "Cypress",
+        yaml: [
+            "suite:",
+            "  runner: cypress",
+            '  command: npx cypress run --spec "{specs}" --reporter junit --reporter-options mochaFile=results/junit-[hash].xml',
+            '  specs: "cypress/e2e/**/*.cy.ts"',
+        ].join("\n"),
+    },
+    {
+        runner: "playwright",
+        label: "Playwright",
+        yaml: [
+            "suite:",
+            "  runner: playwright",
+            "  command: npx playwright test --reporter=junit {specs}",
+            '  specs: "e2e/**/*.spec.ts"',
+            "  env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: results/junit.xml }",
+        ].join("\n"),
+    },
+    {
+        runner: "custom",
+        label: "Other runner",
+        yaml: [
+            "suite:",
+            "  runner: custom",
+            "  command: ./scripts/e2e.sh {specs}   # writes one JUnit file per run",
+            '  specs: "tests/e2e/**/*.test.ts"',
+            '  results: { junit: "results/*.xml" }',
+        ].join("\n"),
+    },
+];
+
+/** The optional keys, all automatic when left out: what each one changes. */
+export const SUITE_TUNING_EXAMPLE = [
+    "  # Optional: leave these out and Kodus sizes everything from measured times.",
+    "  shards: 6            # at most 6 hosts per run (default: automatic, up to 24)",
+    "  batch:",
+    "    specs: 4           # at most 4 spec files per runner command",
+    "    target: 3m         # about 3 minutes of measured work per command",
+    "  timeout: { spec: 5m, shard: 25m }",
+].join("\n");
 
 /** The "selection paused" banner: shown only while the shadow check's brake holds; a person's own switch is just the switch. */
 export const selectionBanner = (

@@ -533,6 +533,21 @@
             "runo": "unvalidated",
             "why": "Pins TS/Go cell parsing of the suite block only (docs/runtime/e2e-suites.md section 3); Runo execution was not rerun."
         },
+        "libs/runtime/protocol/fixtures/recipes/kody-suite-tuning.yaml": {
+            "cell": "accept",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite tuning keys (docs/runtime/e2e-suites.md section 6.2); the worker acts on them, the cell never does."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-batch-specs.yaml": {
+            "cell": "refuse: suite.batch.specs",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite tuning keys (docs/runtime/e2e-suites.md section 6.2); the worker acts on them, the cell never does."
+        },
+        "libs/runtime/protocol/fixtures/recipes/refuse-suite-batch-target.yaml": {
+            "cell": "refuse: suite.batch.target",
+            "runo": "unvalidated",
+            "why": "Pins TS/Go cell parsing of the suite tuning keys (docs/runtime/e2e-suites.md section 6.2); the worker acts on them, the cell never does."
+        },
         "libs/runtime/protocol/fixtures/recipes/refuse-suite-full-run-files-zero.yaml": {
             "cell": "refuse: suite.full_run_files",
             "runo": "unvalidated",

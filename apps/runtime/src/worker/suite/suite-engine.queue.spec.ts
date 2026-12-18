@@ -2,7 +2,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { PULL_START_KEY, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries, SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeAttempt, type FakeSuiteWorld } from './testing';
-import { type SuiteConfig, SuiteEngine } from './suite-engine';
+import { fillSpecs, type SuiteConfig, SuiteEngine } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 6, dynamic queue: every shard pulls the next spec (or a small batch) from a per-run queue
 // until it is empty, a lost shard's claims go back to the others, and the results model is the one of a fixed plan.
@@ -627,5 +627,65 @@ describe('overlapping diagnosis with the tail of a CI queue', () => {
     it('leaves shadow runs sequential', async () => {
         const w = await scenario('shadow', false);
         expect(w.retry).toBeGreaterThanOrEqual(w.last);
+    });
+});
+
+describe('the recipe batch (suite.batch)', () => {
+    const paths = Array.from({ length: 12 }, (_, i) => `spec-${String(i).padStart(2, '0')}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 20_000 }]));
+    const commandsOf = (w: ReturnType<typeof world>) => w.cell.starts.filter((s) => s.specs.length > 0);
+
+    it('without a batch keeps the engine sizes: unmeasured specs go one per pull, as before', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1 } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).every((c) => c.specs.length === 1)).toBe(true);
+    });
+
+    it('batch.specs caps every command and a target past the specs feeds the queue at that size', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 3, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual(paths);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        const sizes = commandsOf(w).map((c) => c.specs.length);
+        expect(sizes).toEqual([3, 3, 3, 3]);
+    });
+
+    it('batch.specs 1 runs every spec in its own command even when measured durations would group them', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 1 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of paths) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 20_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual(paths.map(() => 1));
+    });
+
+    it('a batch on a custom runner joins the specs with spaces and still runs them all', async () => {
+        const w = world({ specs }, { queue: true, cfg: { runner: 'custom', command: 'run-e2e --specs "{specs}"', maxShards: 1, batch: { maxSpecs: 4, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual([4, 4, 4]);
+    });
+
+    it('fills {specs} by the runner capability: a comma list for Cypress, files for Playwright and custom runners', () => {
+        expect(fillSpecs({ runner: 'cypress', command: 'c --spec "{specs}"' }, ['a', 'b'])).toBe('c --spec "a,b"');
+        expect(fillSpecs({ runner: 'playwright', command: 'p {specs}' }, ['a', 'b'])).toBe('p a b');
+        expect(fillSpecs({ runner: 'custom', command: 'x {specs}' }, ['a', 'b'])).toBe('x a b');
+    });
+
+    it('a recipe batch turns the deployment short batches off for that suite', async () => {
+        const many = Array.from({ length: 32 }, (_, i) => `t-${i}.cy.ts`);
+        const w = world({ specs: Object.fromEntries(many.map((s) => [s, { ms: 30_000 }])) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 20, batch: { maxSpecs: 2 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of many) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 170_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+        const out = await w.engine.run(request(), w.inputs(many));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        // Short batches would have asked 8 hosts (see above); the recipe's batch plans its own count.
+        expect(w.demand.requested[0].length).not.toBe(8);
+        expect(commandsOf(w).every((c) => c.specs.length <= 2)).toBe(true);
     });
 });

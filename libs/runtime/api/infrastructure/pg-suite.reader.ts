@@ -1,17 +1,19 @@
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
-import type {
-    RuntimeSuiteReader,
-    StoredBaselineRequest,
-    StoredBaselineSummary,
-    StoredSelectionMiss,
-    StoredSelectionState,
-    StoredSuiteHost,
-    StoredSuiteResultRecord,
-    StoredSuiteRun,
-    StoredSuiteRunRecord,
-    StoredSuiteSavings,
-    StoredSuiteUsageRow,
+import {
+    SPEC_STATS_WINDOW_DAYS,
+    type RuntimeSuiteReader,
+    type StoredBaselineRequest,
+    type StoredBaselineSummary,
+    type StoredSelectionMiss,
+    type StoredSelectionState,
+    type StoredSuiteHost,
+    type StoredSuiteResultRecord,
+    type StoredSuiteRun,
+    type StoredSuiteRunRecord,
+    type StoredSuiteSavings,
+    type StoredSuiteUsageRow,
+    type StoredSpecStatsSummary,
 } from '../domain/suite';
 
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : undefined);
@@ -152,6 +154,32 @@ export class PgSuiteReader implements RuntimeSuiteReader {
         );
         const x = r.rows[0];
         return x ? { sha: x.main_sha, specs: x.total, passed: x.passed, failed: x.failed, finishedAt: iso(x.finished_at)! } : null;
+    }
+
+    async specStatsSummary(organizationId: string, environmentId: string): Promise<StoredSpecStatsSummary | null> {
+        // The `:` keys are the engine's own measurements (SHARD_START_KEY, SHARD_CLAIM_KEY, PULL_START_KEY in libs/runtime/suite/balance.ts).
+        const r = await this.db.query(
+            `SELECT count(*) FILTER (WHERE spec NOT LIKE ':%')::int AS specs,
+                    coalesce(sum(p50_ms) FILTER (WHERE spec NOT LIKE ':%'), 0)::bigint AS total_ms,
+                    coalesce(max(p50_ms) FILTER (WHERE spec NOT LIKE ':%'), 0)::int AS longest_ms,
+                    max(p50_ms) FILTER (WHERE spec = ':shard-start') AS shard_start_ms,
+                    max(p50_ms) FILTER (WHERE spec = ':shard-claim') AS claim_ms,
+                    max(p50_ms) FILTER (WHERE spec = ':pull-start') AS pull_start_ms
+               FROM runtime.runtime_suite_spec_stats
+              WHERE organization_id = $1 AND environment_id = $2 AND updated_at > now() - make_interval(days => $3::int)`,
+            [organizationId, environmentId, SPEC_STATS_WINDOW_DAYS],
+        );
+        const x = r.rows[0];
+        if (!x || Number(x.specs) === 0) return null;
+        const opt = (k: string, v: unknown) => (v === null || v === undefined ? {} : { [k]: Number(v) });
+        return {
+            specs: Number(x.specs),
+            totalMs: Number(x.total_ms),
+            longestMs: Number(x.longest_ms),
+            ...opt('shardStartMs', x.shard_start_ms),
+            ...opt('claimMs', x.claim_ms),
+            ...opt('pullStartMs', x.pull_start_ms),
+        };
     }
 
     async lastBaselineRequest(organizationId: string, environmentId: string): Promise<StoredBaselineRequest | null> {

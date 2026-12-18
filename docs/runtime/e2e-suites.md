@@ -110,7 +110,22 @@ suite:
     header_lines: 12              # default 12
     always: { tag: tier, value: critical }
     areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }   # root: the map's globs' directory (default: repo root)
+  batch:                          # optional (section 6.4): how specs are handed to the runner; default automatic
+    specs: 4                      # at most 4 spec files per runner command (1..50)
+    target: 3m                    # about 3 minutes of measured work per command (30s..30m)
+  fail_fast: true                 # default true
 ```
+
+**Progressive configuration.** Only `runner`, `command` and `specs` are required (plus `results.junit` for a `custom`
+runner). Everything else is automatic until a team sets it: the hosts and the batches are sized from measured spec and
+runner start times, the timeouts have defaults, the gate is lenient. The same block, read by the same `parseRecipe`, is
+accepted from every recipe source: the repository's `.kodus/workspace.runtime.yaml` or `.kodus/workspace.yaml`, a recipe
+saved in Kodus (Cloud, or a Git configuration repository, origin `submitted`), and one Kodus inferred or Kody wrote; in a
+multi-repo environment it is the environment's one recipe and runs in the primary repository. The tuning keys
+(`shards`, `batch`) apply only where a person wrote them (committed or saved); a generated recipe leaves them to the engine,
+so nothing a model or an inference wrote sets a customer's cost ceiling. Settings, Flows shows which applies ("Maximum
+hosts per run", "Specs per runner command", "Configured in"), the measured suggestions (section 6.4), and, for an
+environment with no suite yet, a guide: the CI inference first, then a minimal block per runner with the optional keys.
 
 `suite.shards` is the customer's cost ceiling for a committed recipe or one explicitly submitted to Kodus.
 A generated recipe (`authored` or `inferred`) never sets it. The inference does not write it (a CI matrix
@@ -316,6 +331,32 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   back the stored results of specs its earlier attempt finished (they are not pulled twice).
 - **What it costs.** One extra command start per pull instead of one per shard (about 50 s per Cypress spec under gVisor
   is the browser start, not the command; measured on the fixture in the build plan's step 20, not yet).
+
+### 6.4 Recipe tuning and measured suggestions (built 2026-12-18, unit and Postgres integration tests; not proven live)
+
+- **Runner capabilities.** The engine schedules by `RUNNER_CAPABILITIES` (`libs/runtime/suite/runners.ts`), never by the
+  runner's name: how `{specs}` is joined, whether the runner takes a command's files in order (a pull stopped at its spec
+  cap then names the spec that held it and returns the rest without spending an attempt), whether it writes a result only
+  when a spec ends (a CI pull near the shard cap is bounded), and whether the deployment's short batches apply. Cypress has
+  all four; Playwright and `custom` none, the conservative answers: every unreported spec of a capped pull spends its
+  attempt and nothing is named stuck.
+- **`suite.batch`.** `withBatchOverride` replaces what the recipe names in the pull size the engine would use (`pullSize`,
+  or the queue's defaults before anything is measured), and `queuePlan` plans the shard count with the same sizes, so the
+  hosts asked are the ones its batches can feed. `batch.specs` holds from the first run: an unmeasured spec then weighs
+  nothing against the target (`batchSize` `unknownMs`, the same in `PgSuiteQueue.claimNext`'s SQL). The engine's safety
+  rules still shrink a pull after it (coverage, a late runner, near the cap); nothing grows a pull past what the recipe
+  named. A fixed plan (no queue wired) runs one command per shard and ignores it.
+- **Measured suggestions.** `suiteTuningHints` (`libs/runtime/suite/tuning.ts`) reads the environment's stored durations
+  (`runtime_suite_spec_stats`, last 30 days, through the product's read-only reader) and the recipe, and says what a
+  recipe key would change, with the numbers: a `shards` ceiling that holds the run well above the wall time its work
+  needs, a missing `timeout.spec` while the longest spec takes a minute or more (3x it), a `timeout.shard` the longest spec
+  does not fit, a `batch.specs` whose runner start is over a quarter of its work, and a host start that takes most of a
+  shard (more hosts mostly add starts; a faster boot is the fix). Nothing under 5 measured specs. A hint is never applied
+  by itself; the web writes the sentence and the YAML to paste.
+- **Not built.** A runner kept alive across pulls (each pull starts the runner again: Cypress pays its browser start per
+  command), a recipe key to declare a custom runner's capabilities, a reset of data between pulls of one shard (the
+  shard's services keep their state across its commands, as in CI), and suggestions for the environment's boot itself
+  (template, cache) beyond naming it.
 
 ### 6.1 Cost optimizations: run only the specs a change can reach
 
