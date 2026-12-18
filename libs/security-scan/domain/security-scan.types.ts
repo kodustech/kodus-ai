@@ -124,6 +124,12 @@ export interface SecurityScanCoverage {
      * scan concluded about them still holds (nothing they read changed).
      */
     unchangedFiles?: number;
+    /**
+     * Areas of the plan this scan did not read to the end, by name (at most
+     * MAX_NOT_EXAMINED) and in all: what a clean result does not cover.
+     */
+    notExamined?: import('./coverage-gaps').ScanNotExamined[];
+    notExaminedTotal?: number;
 }
 
 export interface SecurityScanRecord {

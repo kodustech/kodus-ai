@@ -98,3 +98,19 @@ it("keeps mapping indeterminate and respects reduced motion", () => {
     rerender(<ScanStatusBanner scans={[scan("a", "acme/api", "completed")]} />);
     expect(sweep()).toBeNull();
 });
+
+it("does not call a scan clean when the plan could not hold every file", () => {
+    const done = scan("a", "acme/api", "completed");
+    done.coverage = {
+        ...done.coverage,
+        unitsDone: 10,
+        filesBeyondPlan: 3,
+        mapFailedLanguages: ["Go"],
+    };
+    render(<ScanStatusBanner scans={[done]} />);
+
+    expect(
+        screen.getByText(/3 files past the plan's limit not read/),
+    ).toBeTruthy();
+    expect(screen.getByText(/could not map Go files/)).toBeTruthy();
+});

@@ -1,4 +1,5 @@
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
 export const analysisNames: Record<Analysis, string> = {
@@ -76,6 +77,13 @@ export type SecurityScan = {
         filesBeyondPlan?: number;
         /** Incremental: files left out because nothing they read changed. */
         unchangedFiles?: number;
+        /** Areas not read to the end, by name (capped) and in all. */
+        notExamined?: {
+            file: string;
+            classes: SecurityVulnerabilityClass[];
+            state: "failed" | "not_reached";
+        }[];
+        notExaminedTotal?: number;
     };
     outcome?: {
         created: number;

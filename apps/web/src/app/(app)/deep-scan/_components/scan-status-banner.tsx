@@ -93,12 +93,26 @@ export const ScanStatusBanner = ({
     // pass, and running it again retries them.
     const failedAreas =
         last.status === "completed" ? (last.coverage?.unitsFailed ?? 0) : 0;
+    // What the plan itself could not hold: a clean pass over the rest is
+    // still not full coverage.
+    const planGaps =
+        last.status === "completed"
+            ? [
+                  last.coverage?.filesBeyondPlan
+                      ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`
+                      : "",
+                  last.coverage?.mapFailedLanguages?.length
+                      ? `could not map ${last.coverage.mapFailedLanguages.join(", ")} files`
+                      : "",
+              ].filter(Boolean)
+            : [];
+    const partial = failedAreas > 0 || planGaps.length > 0;
     const tone =
         last.status === "failed"
             ? "danger"
             : last.status === "cancelled"
               ? "neutral"
-              : last.status === "stopped_by_budget" || failedAreas > 0
+              : last.status === "stopped_by_budget" || partial
                 ? "warning"
                 : "success";
     const icon =
@@ -106,7 +120,7 @@ export const ScanStatusBanner = ({
             <ShieldXIcon />
         ) : last.status === "cancelled" ? (
             <ShieldIcon />
-        ) : last.status === "stopped_by_budget" || failedAreas > 0 ? (
+        ) : last.status === "stopped_by_budget" || partial ? (
             <ShieldAlertIcon />
         ) : (
             <ShieldCheckIcon />
@@ -136,6 +150,7 @@ export const ScanStatusBanner = ({
                     failedAreas > 0
                         ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
                         : "",
+                    ...planGaps,
                 ]
                     .filter(Boolean)
                     .join(" · ");

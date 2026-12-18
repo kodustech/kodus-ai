@@ -1891,6 +1891,39 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         expect(lastUpdate(scans).outcome.created).toBe(0);
     });
 
+    it('records the areas the scan did not read to the end', async () => {
+        const { processor, scans } = setup({
+            unitEvents: [],
+            result: finishedResult({
+                units: [
+                    {
+                        id: 'u1',
+                        file: 'src/a.ts',
+                        classes: ['authz'],
+                        priority: 1,
+                    },
+                ],
+                progress: [{ unitId: 'u1', state: 'failed', findings: 0 }],
+                findings: [],
+            }),
+        });
+
+        await processor.process('job-1');
+
+        const final = scans.update.mock.calls
+            .map((c: unknown[]) => c[1] as any)
+            .filter((c: any) => c?.coverage?.unitsTotal !== undefined)
+            .at(-1);
+        expect(final?.coverage).toEqual(
+            expect.objectContaining({
+                notExamined: [
+                    { file: 'src/a.ts', classes: ['authz'], state: 'failed' },
+                ],
+                notExaminedTotal: 1,
+            }),
+        );
+    });
+
     it('stores whether the independent check judged the finding', async () => {
         const { processor, issuesService } = setup({
             unitEvents: [
