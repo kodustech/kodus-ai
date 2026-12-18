@@ -147,7 +147,11 @@ describe('AzureReposService.getPullRequestReviewComments reply authors', () => {
         expect(thread100).toHaveLength(5);
         for (const comment of thread100) {
             expect(comment.replyAuthors).toEqual([
-                { id: 'aad.YW5h', handle: 'ana@acme.example' },
+                {
+                    id: 'aad.YW5h',
+                    handle: 'ana@acme.example',
+                    aliases: ['22222222-2222-6222-8222-222222222222'],
+                },
             ]);
             expect(comment).not.toHaveProperty('resolvedBy');
         }
@@ -160,7 +164,13 @@ describe('AzureReposService.getPullRequestReviewComments reply authors', () => {
             ),
         ).toMatchObject({
             id: 1,
-            replyAuthors: [{ id: 'aad.YW5h', handle: 'ana@acme.example' }],
+            replyAuthors: [
+                {
+                    id: 'aad.YW5h',
+                    handle: 'ana@acme.example',
+                    aliases: ['22222222-2222-6222-8222-222222222222'],
+                },
+            ],
         });
         expect(
             comments.find((c) => c.threadId === '101')?.replyAuthors,

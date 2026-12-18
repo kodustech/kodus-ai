@@ -95,6 +95,8 @@ export type PullRequestWithFiles = {
 export type ReviewThreadPerson = {
     id?: string | number;
     handle?: string;
+    /** Other ids the host gives the same person (Azure's identity GUID). */
+    aliases?: (string | number)[];
 };
 
 export type PullRequestReviewComment = {

@@ -3,7 +3,8 @@ import {
     createDismissalJudge,
     findingDismissalListOf,
     normalizePersonId,
-    settingsDismissalJudge,
+    repositoryDismissalJudge,
+    withRepositoryFindingDismissal,
 } from './finding-dismissal';
 
 describe('findingDismissalSchema', () => {
@@ -121,6 +122,19 @@ describe('createDismissalJudge', () => {
         expect(membership).not.toHaveBeenCalled();
     });
 
+    it('matches a user by another id the host gives for the same person', async () => {
+        const judge = createDismissalJudge(
+            list(['6f9619ff-8b86-d011-b42d-00c04fc964ff']),
+            jest.fn(),
+        );
+        await expect(
+            judge.standing({
+                id: 'aad.NzQxZTk2Mz',
+                aliases: ['6F9619FF-8B86-D011-B42D-00C04FC964FF'],
+            }),
+        ).resolves.toBe('allowed');
+    });
+
     it('does not match a user by handle: a name can be chosen, an id cannot', async () => {
         const judge = createDismissalJudge(list(['ana']), jest.fn());
         await expect(judge.standing({ id: '7', handle: 'ana' })).resolves.toBe(
@@ -234,14 +248,24 @@ describe('createDismissalJudge', () => {
     });
 });
 
-describe('settingsDismissalJudge', () => {
+describe('repositoryDismissalJudge', () => {
     const host = { getApprovalTeamMembership: jest.fn() };
     const org = { organizationId: 'org-1', teamId: 'team-1' };
     const repository = { id: 'repo-1', name: 'billing-api' };
+    // The resolved config, as getConfig returns it with invalid settings.
+    const invalid = (
+        rest: { findingDismissalUnreadable?: boolean } = {},
+    ): {
+        reviewSettingsError: string;
+        findingDismissalUnreadable?: boolean;
+    } => ({
+        reviewSettingsError: 'Risk or approval settings are invalid',
+        ...rest,
+    });
 
-    it('confirms nobody when the review settings are invalid: they drop the list with them', async () => {
-        const judge = settingsDismissalJudge(
-            { reviewSettingsError: 'Risk or approval settings are invalid' },
+    it('confirms nobody when invalid review settings dropped a list', async () => {
+        const judge = repositoryDismissalJudge(
+            invalid({ findingDismissalUnreadable: true }),
             host,
             org,
             repository,
@@ -253,8 +277,14 @@ describe('settingsDismissalJudge', () => {
         expect(host.getApprovalTeamMembership).not.toHaveBeenCalled();
     });
 
-    it('judges by the list otherwise, and is undefined without one', async () => {
-        const judge = settingsDismissalJudge(
+    it('is undefined when invalid review settings dropped no list: anyone, as before', () => {
+        expect(
+            repositoryDismissalJudge(invalid(), host, org, repository),
+        ).toBeUndefined();
+    });
+
+    it('judges by the list otherwise', async () => {
+        const judge = repositoryDismissalJudge(
             { findingDismissal: { users: ['42'] } },
             host,
             org,
@@ -262,7 +292,24 @@ describe('settingsDismissalJudge', () => {
         );
         await expect(judge!.standing({ id: '42' })).resolves.toBe('allowed');
         expect(
-            settingsDismissalJudge({}, host, org, repository),
+            repositoryDismissalJudge({}, host, org, repository),
         ).toBeUndefined();
+    });
+});
+
+describe('withRepositoryFindingDismissal', () => {
+    it("takes the repository's unreadable mark and drops a directory's", () => {
+        expect(
+            withRepositoryFindingDismissal(
+                { findingDismissalUnreadable: true, other: 1 },
+                {},
+            ),
+        ).toEqual({ other: 1 });
+        expect(
+            withRepositoryFindingDismissal(
+                { other: 1 },
+                { findingDismissalUnreadable: true },
+            ),
+        ).toEqual({ other: 1, findingDismissalUnreadable: true });
     });
 });

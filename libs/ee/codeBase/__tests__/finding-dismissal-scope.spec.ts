@@ -27,12 +27,15 @@ function service(files: Record<string, string | null> = {}) {
 const parameter = (
     repositoryConfigs: Record<string, unknown>,
     directoryConfigs: Record<string, unknown>,
+    globalConfigs: Record<string, unknown> = {
+        findingDismissal: { users: ['1'], teams: [] },
+    },
 ) =>
     ({
         id: 'global',
         name: 'Global',
         isSelected: true,
-        configs: { findingDismissal: { users: ['1'], teams: [] } },
+        configs: globalConfigs,
         repositories: [
             {
                 id: 'repo-1',
@@ -56,11 +59,12 @@ const merge = (
     svc: CodeBaseConfigService,
     repositoryConfigs: Record<string, unknown>,
     directoryConfigs: Record<string, unknown>,
+    globalConfigs?: Record<string, unknown>,
 ) =>
     svc.getMergedCodeReviewConfigs(
         { organizationId: 'org-1', teamId: 'team-1' },
         { id: 'repo-1', name: 'greenhouse' },
-        parameter(repositoryConfigs, directoryConfigs),
+        parameter(repositoryConfigs, directoryConfigs, globalConfigs),
         'main',
         [{ filename: 'apps/zones/drip.ts' } as any],
     );
@@ -108,6 +112,38 @@ describe('findingDismissal resolves at repository scope', () => {
         );
         expect(config.reviewSettingsError).toContain('/findingDismissal');
         expect(config.findingDismissal).toEqual({ users: ['1'], teams: [] });
+        expect(config.findingDismissalUnreadable).toBe(true);
+    });
+
+    it('marks a list dropped with invalid review settings as unreadable', async () => {
+        const config = await merge(service(), { riskCriteria: 'invalid' }, {});
+        expect(config.reviewSettingsError).toBeDefined();
+        expect(config.findingDismissalUnreadable).toBe(true);
+    });
+
+    it('leaves a repository that lists nobody as it was when other review settings are invalid', async () => {
+        const config = await merge(
+            service(),
+            { riskCriteria: 'invalid' },
+            {},
+            {},
+        );
+        expect(config.reviewSettingsError).toBeDefined();
+        expect(config.findingDismissalUnreadable).toBeUndefined();
+        expect(config.findingDismissal).toEqual({ users: [], teams: [] });
+    });
+
+    it('takes no unreadable mark from a directory', async () => {
+        const svc = service({
+            'dir-1': 'findingDismissal:\n  users: [""]\n',
+        });
+        const config = await merge(
+            svc,
+            {},
+            { kodusConfigFileOverridesWebPreferences: true },
+            {},
+        );
+        expect(config.findingDismissalUnreadable).toBeUndefined();
     });
 
     it('holds approval on teams in kodus-config.yml where the provider cannot check them', async () => {

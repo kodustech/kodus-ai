@@ -11,6 +11,9 @@ export interface ThreadPerson {
     /** The login a team membership is checked with: GitHub login, GitLab
      *  username, Azure DevOps unique name. */
     handle?: string | null;
+    /** Other ids the host gives the same person: Azure names people by Graph
+     *  descriptor and by identity GUID, and a list may hold either. */
+    aliases?: readonly (string | number)[] | null;
 }
 
 export type TeamMembershipAnswer = 'member' | 'not-member' | 'unavailable';
@@ -47,16 +50,28 @@ export function normalizePersonId(id: unknown): string | undefined {
  */
 export function withRepositoryFindingDismissal<T extends object>(
     merged: T,
-    repositoryLevel: { findingDismissal?: FindingDismissalConfig },
-): T {
-    const { findingDismissal: _, ...rest } = merged as T & {
+    repositoryLevel: {
         findingDismissal?: FindingDismissalConfig;
+        findingDismissalUnreadable?: boolean;
+    },
+): T {
+    const {
+        findingDismissal: _list,
+        findingDismissalUnreadable: _unreadable,
+        ...rest
+    } = merged as T & {
+        findingDismissal?: FindingDismissalConfig;
+        findingDismissalUnreadable?: boolean;
     };
-    return (
-        repositoryLevel.findingDismissal === undefined
-            ? rest
-            : { ...rest, findingDismissal: repositoryLevel.findingDismissal }
-    ) as T;
+    return {
+        ...rest,
+        ...(repositoryLevel.findingDismissal !== undefined && {
+            findingDismissal: repositoryLevel.findingDismissal,
+        }),
+        ...(repositoryLevel.findingDismissalUnreadable && {
+            findingDismissalUnreadable: true,
+        }),
+    } as T;
 }
 
 /**
@@ -115,7 +130,9 @@ export function createDismissalJudge(
         teamChecks: () => asked.size,
         async standing(person) {
             const id = normalizePersonId(person?.id);
-            if (id && list.users.has(id)) return 'allowed';
+            const ids = [id, ...(person?.aliases ?? []).map(normalizePersonId)];
+            if (ids.some((each) => each && list.users.has(each)))
+                return 'allowed';
             if (!list.teams.length) return 'not-allowed';
             if (!id && !person?.handle) return 'not-allowed';
             const handle = person?.handle?.trim();
@@ -155,13 +172,28 @@ export interface TeamMembershipHost {
     }): Promise<TeamMembershipAnswer>;
 }
 
-/** The judge for one repository, asking its host about teams. */
+/**
+ * The judge for one repository, asking its host about teams. A list that
+ * invalid review settings dropped (`unavailableReviewSettings`) confirms
+ * nobody: it was there, and cannot be read.
+ */
 export function repositoryDismissalJudge(
-    config: { findingDismissal?: FindingDismissalConfig } | undefined,
+    config:
+        | {
+              findingDismissal?: FindingDismissalConfig;
+              findingDismissalUnreadable?: boolean;
+          }
+        | undefined,
     host: TeamMembershipHost,
     organizationAndTeamData: OrganizationAndTeamData,
     repository: { id: string; name: string },
 ): DismissalJudge | undefined {
+    if (config?.findingDismissalUnreadable)
+        return {
+            list: { users: new Set(), teams: [] },
+            teamChecks: () => 0,
+            standing: async () => 'unavailable',
+        };
     return dismissalJudgeFor(config, (team, handle) =>
         host.getApprovalTeamMembership({
             organizationAndTeamData,
@@ -170,35 +202,4 @@ export function repositoryDismissalJudge(
             author: handle,
         }),
     );
-}
-
-/**
- * `repositoryDismissalJudge` for a resolved config that may carry invalid
- * review settings. Those drop the list with the rest of them
- * (`unavailableReviewSettings`), so a list may have been there: the judge
- * then confirms nobody.
- */
-export function settingsDismissalJudge(
-    config:
-        | {
-              findingDismissal?: FindingDismissalConfig;
-              reviewSettingsError?: string;
-          }
-        | undefined,
-    host: TeamMembershipHost,
-    organizationAndTeamData: OrganizationAndTeamData,
-    repository: { id: string; name: string },
-): DismissalJudge | undefined {
-    if (!config?.reviewSettingsError)
-        return repositoryDismissalJudge(
-            config,
-            host,
-            organizationAndTeamData,
-            repository,
-        );
-    return {
-        list: { users: new Set(), teams: [] },
-        teamChecks: () => 0,
-        standing: async () => 'unavailable',
-    };
 }

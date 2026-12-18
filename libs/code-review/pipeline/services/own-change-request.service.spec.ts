@@ -352,6 +352,32 @@ describe('OwnChangeRequestService', () => {
             expect(dismissal).not.toHaveBeenCalled();
         });
 
+        it('withdraws once the findings are implemented, though Kody resolved their threads itself', async () => {
+            const built = build();
+            // Kody's own resolution: GitHub names no User for an app.
+            built.codeManagement.getPullRequestReviewThreads.mockResolvedValue([
+                { fullDatabaseId: 11, isResolved: true },
+            ]);
+            built.pullRequests.findKodyChangeRequestFindings.mockResolvedValue([
+                {
+                    suggestionId: 's-1',
+                    commentId: '11',
+                    implementationStatus: 'implemented',
+                },
+            ]);
+
+            await expect(
+                built.service.withdrawIfResolved({
+                    organizationAndTeamData,
+                    pullRequest: marked(PlatformType.GITHUB, {
+                        suggestionIds: ['s-1'],
+                    }) as any,
+                    isReviewRunning: built.isReviewRunning,
+                    dismissal: async () => judge(),
+                }),
+            ).resolves.toBe(true);
+        });
+
         it('keeps the request when the list cannot be read', async () => {
             const built = build();
 

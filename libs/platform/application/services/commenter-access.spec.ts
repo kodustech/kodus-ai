@@ -373,7 +373,11 @@ describe('threadPersonOf', () => {
                     },
                 },
             },
-            { id: 'aad.ZGV2', handle: 'dev@example.com' },
+            {
+                id: 'aad.ZGV2',
+                handle: 'dev@example.com',
+                aliases: ['0000-guid'],
+            },
         ],
         [
             'Forgejo',
@@ -392,8 +396,17 @@ describe('threadPersonOf', () => {
         expect(
             threadPersonOf({
                 platformType: PlatformType.AZURE_REPOS,
-                payload: { resource: { comment: { author: { id: 'guid' } } } },
+                payload: { resource: { comment: { author: {} } } },
             }),
         ).toEqual({});
+    });
+
+    it('keeps the identity GUID of an Azure author with no descriptor as an alias', () => {
+        expect(
+            threadPersonOf({
+                platformType: PlatformType.AZURE_REPOS,
+                payload: { resource: { comment: { author: { id: 'guid' } } } },
+            }),
+        ).toEqual({ aliases: ['guid'] });
     });
 });

@@ -212,7 +212,8 @@ function threadReplies(thread: AzureRepoPRThread): AzureRepoPRComment[] {
 /**
  * The members list (Graph users) gives Azure people by subject descriptor
  * (`aad.…`), which the comment's IdentityRef carries beside its identity
- * GUID; team membership is checked by unique name.
+ * GUID; PR authors come by that GUID, so it rides along as an alias. Team
+ * membership is checked by unique name.
  */
 function azurePerson(
     identity: Partial<AzureRepoIdentity> | undefined,
@@ -221,6 +222,7 @@ function azurePerson(
     const person: ReviewThreadPerson = {};
     if (identity.descriptor) person.id = identity.descriptor;
     if (identity.uniqueName) person.handle = identity.uniqueName;
+    if (identity.id) person.aliases = [identity.id];
     return person.id !== undefined || person.handle ? person : null;
 }
 

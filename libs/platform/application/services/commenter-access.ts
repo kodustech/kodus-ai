@@ -72,12 +72,13 @@ export function eventSenderOf(params: CommentWebhook): {
 /**
  * Who wrote the comment, by the id each host's members list stores (what the
  * list of who can dismiss findings holds) and the handle team membership is
- * asked with. Azure's members list stores the Graph descriptor, not the
- * identity GUID, so a comment without one names nobody by id.
+ * asked with. Azure's members list stores the Graph descriptor, and its PR
+ * authors the identity GUID, which comes along as an alias.
  */
 export function threadPersonOf(params: CommentWebhook): {
     id?: string | number;
     handle?: string;
+    aliases?: string[];
 } {
     const payload = params.payload ?? {};
     const person = (id: unknown, handle: unknown) => ({
@@ -101,7 +102,11 @@ export function threadPersonOf(params: CommentWebhook): {
         }
         case PlatformType.AZURE_REPOS: {
             const author = payload.resource?.comment?.author;
-            return person(author?.descriptor, author?.uniqueName);
+            return {
+                ...person(author?.descriptor, author?.uniqueName),
+                ...(typeof author?.id === 'string' &&
+                    author.id && { aliases: [author.id] }),
+            };
         }
         default:
             return {};

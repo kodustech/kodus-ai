@@ -118,7 +118,11 @@ describe('AzureReposService.getAnsweredReviewThreads', () => {
         ]).getAnsweredReviewThreads(params);
 
         expect(answered?.get('100')).toEqual([
-            { id: 'aad.YW5h', handle: 'ana@acme.example' },
+            {
+                id: 'aad.YW5h',
+                handle: 'ana@acme.example',
+                aliases: ['22222222-2222-6222-8222-222222222222'],
+            },
         ]);
     });
 });

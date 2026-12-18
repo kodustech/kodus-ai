@@ -1054,6 +1054,8 @@ export type CodeReviewConfig = {
     riskAssessmentMayBeActive?: boolean;
     approvalSettingsMayVaryByDirectory?: boolean;
     reviewSettingsError?: string;
+    /** Invalid review settings dropped a list of who can dismiss findings. */
+    findingDismissalUnreadable?: boolean;
     approvalPolicySource?: 'legacy' | 'named';
     riskAssessmentSource?: 'legacy' | 'independent';
     reviewOptions: ReviewOptions;
