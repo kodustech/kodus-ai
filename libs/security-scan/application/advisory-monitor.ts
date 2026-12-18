@@ -22,6 +22,7 @@ import {
     DETAILS_KEPT,
     packageAlerts,
     packageKey,
+    reachIndex,
     upgradePrompt,
     urgencyOf,
 } from '../domain/advisory-details';
@@ -85,11 +86,19 @@ export class AdvisoryMonitor {
         const monitor = await this.monitors.findById(keyOf(scan)).lean().exec();
         if (!monitor) return { enabled: false };
         // A historical report must not expose packages from a different checkout.
+        // Where this scan found the code uses each one: see package-reach.ts.
+        const reach = reachIndex(
+            scan.applicationReport?.sources ?? [],
+            scan.repository,
+        );
         const packages =
             monitor.scanId === scan.uuid
                 ? packageAlerts(
                       (monitor.packages ?? []).map((p) => ({
                           ...p,
+                          reach: reach.get(
+                              packageKey(p.name, p.ecosystem) + '@' + p.version,
+                          ),
                           ids: p.ids.filter(
                               (id) => !monitor.withdrawn?.includes(id),
                           ),

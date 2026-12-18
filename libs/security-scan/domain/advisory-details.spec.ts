@@ -3,6 +3,7 @@ import {
     compareVersions,
     fixFor,
     packageAlerts,
+    reachIndex,
     upgradePrompt,
     urgencyOf,
 } from './advisory-details';
@@ -304,4 +305,76 @@ it('names the fix for semantic-version ecosystems only, and says which ecosystem
     );
     expect(prompt).toContain('(Go) stdlib@1.20.0 upgrade to 1.20.1 or later');
     expect(prompt).toContain('- Node.js 24.1.0 (.nvmrc:1): upgrade');
+});
+
+it('among equally urgent packages, puts the ones the code calls first and the unused last', () => {
+    const high = { id: 'GHSA-high', severity: 'high' as const, ranges: [] };
+    const p = (
+        name: string,
+        reach?: Parameters<typeof packageAlerts>[0][number]['reach'],
+    ) => ({
+        name,
+        version: '1.0.0',
+        ids: ['GHSA-high'],
+        direct: true as const,
+        ...(reach ? { reach } : {}),
+    });
+    const alerts = packageAlerts(
+        [
+            p('unused', { status: 'unused' }),
+            p('unknown'),
+            p('imported', { status: 'imported', file: 'a.ts', line: 1 }),
+            p('called', {
+                status: 'called',
+                file: 'b.go',
+                line: 3,
+                functions: ['ServeConn'],
+            }),
+        ],
+        [high],
+    );
+    expect(alerts.map((a) => a.name)).toEqual([
+        'called',
+        'imported',
+        'unknown',
+        'unused',
+    ]);
+    expect(alerts[0].reach).toMatchObject({ status: 'called' });
+    expect(alerts[2]).not.toHaveProperty('reach');
+});
+
+it('takes where the code uses a package from the scanned repository only', () => {
+    const used = { status: 'imported' as const, file: 'a.ts', line: 1 };
+    const index = reachIndex(
+        [
+            {
+                repository: { id: '1', host: 'github.com' },
+                packages: [
+                    { name: 'lodash', version: '4.17.20', reach: used },
+                    {
+                        name: 'golang.org/x/net',
+                        version: '0.1.0',
+                        ecosystem: 'Go',
+                        reach: { status: 'unused' },
+                    },
+                    { name: 'plain', version: '1.0.0' },
+                ],
+            },
+            {
+                repository: { id: '2', host: 'github.com' },
+                packages: [
+                    {
+                        name: 'other',
+                        version: '1.0.0',
+                        reach: { status: 'unused' },
+                    },
+                ],
+            },
+        ],
+        { id: '1', host: 'github.com' },
+    );
+    expect([...index.entries()]).toEqual([
+        ['npm:lodash@4.17.20', used],
+        ['Go:golang.org/x/net@0.1.0', { status: 'unused' }],
+    ]);
 });

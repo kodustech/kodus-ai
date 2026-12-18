@@ -2,6 +2,7 @@ import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
 import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './rabbit-contract';
+import type { PackageReach } from './advisory-details';
 import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 import {
     containerRisks,
@@ -28,6 +29,8 @@ type Component = {
     dev?: true;
     /** OSV ecosystem; absent means npm, as reports before it were. */
     ecosystem?: Ecosystem;
+    /** Where the code uses it, for a package with advisories; see package-reach.ts. */
+    reach?: PackageReach;
 };
 type Declaration = {
     path: string;

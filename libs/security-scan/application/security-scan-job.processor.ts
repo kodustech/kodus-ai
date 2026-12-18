@@ -18,6 +18,7 @@ import { maskCredentials } from '../domain/credential-shapes';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
+import { packageReach } from './package-reach';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -731,6 +732,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // found: read here, while the checkout is at hand.
         if (applicationReport?.accounts?.length)
             await resourceUsage(sandbox, applicationReport.accounts, signal);
+        // Where the code uses each package with advisories, the same way.
+        if (applicationReport)
+            await packageReach(
+                sandbox,
+                applicationReport.sources.find(
+                    (s) =>
+                        s.repository.id === scan.repository.id &&
+                        s.repository.host === scan.repository.host,
+                ),
+                signal,
+            );
         if (!code)
             return finishInventory(
                 applicationReport ?? scan.applicationReport,

@@ -139,3 +139,53 @@ it("shows a pinned Node version that missed a security release, and other ecosys
         screen.getByText("Upgrade to the fixed version each advisory names."),
     ).toBeTruthy();
 });
+it("says where the code uses each package, and never calls an unused one safe", () => {
+    const pkg = (name: string, reach: object) => ({
+        name,
+        version: "1.0.0",
+        direct: true as const,
+        urgency: "now" as const,
+        advisories: [{ id: "ID-" + name, severity: "high" as const }],
+        reach,
+    });
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                checkedAt: new Date().toISOString(),
+                tracked: 3,
+                packages: [
+                    pkg("net", {
+                        status: "called",
+                        file: "cmd/server.go",
+                        line: 5,
+                        functions: ["ServeConn"],
+                    }),
+                    pkg("web", {
+                        status: "imported",
+                        file: "src/a.ts",
+                        line: 1,
+                        functionsNotSeen: true,
+                    }),
+                    pkg("tool", { status: "unused" }),
+                ] as never,
+            }}
+        />,
+    );
+    expect(
+        screen.getByText(
+            "Your code calls ServeConn, which the advisory lists, in cmd/server.go:5.",
+        ),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            "Imported in src/a.ts:1. None of the functions the advisory lists was found by name.",
+        ),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            "Not imported by your code. It may still run as a tool or a build step.",
+        ),
+    ).toBeTruthy();
+});

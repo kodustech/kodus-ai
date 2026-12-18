@@ -93,3 +93,30 @@ it('titles an image item by what is wrong with it, never by the bare reference',
         'Base image not pinned to a digest: node:24-slim',
     ]);
 });
+
+it('says where the code uses a package with advisories', () => {
+    const pkg = (
+        name: string,
+        reach?: { status: string; file?: string; line?: number },
+    ) => ({
+        name,
+        version: '1.0.0',
+        urgency: 'now',
+        advisories: [{ severity: 'high' }],
+        ...(reach ? { reach } : {}),
+    });
+    const queue = fixQueue({
+        packages: [
+            pkg('a', { status: 'called', file: 'b.go', line: 3 }),
+            pkg('b', { status: 'imported', file: 'src/x.ts', line: 1 }),
+            pkg('c', { status: 'unused' }),
+            pkg('d'),
+        ],
+    });
+    expect(queue.map((i) => i.where)).toEqual([
+        'Called in b.go:3',
+        'Imported in src/x.ts:1',
+        'Not imported by the code (it may still run as a tool)',
+        undefined,
+    ]);
+});

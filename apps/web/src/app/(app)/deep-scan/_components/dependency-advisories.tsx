@@ -4,7 +4,10 @@ import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Switch } from "@components/ui/switch";
-import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type {
+    PackageAlert,
+    PackageReach,
+} from "@libs/security-scan/domain/advisory-details";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
@@ -282,6 +285,11 @@ function AdvisoryList({
                                     ? "Upgrade to the fixed version each advisory names."
                                     : "No fixed version yet."}
                         </p>
+                        {p.reach && (
+                            <p className="text-text-secondary break-all">
+                                {reachCopy(p.reach)}
+                            </p>
+                        )}
                         <ul className="text-text-secondary space-y-0.5">
                             {p.advisories.map((a) => (
                                 <li key={a.id}>
@@ -309,4 +317,19 @@ function AdvisoryList({
             )}
         </div>
     );
+}
+
+/** Where the scan found the code uses the package: a lead from a text search. */
+export function reachCopy(reach: PackageReach) {
+    if (reach.status === "called")
+        return reach.functions.length
+            ? `Your code calls ${reach.functions.join(", ")}, which the advisory lists, in ${reach.file}:${reach.line}.`
+            : `Your code calls a function the advisory lists, in ${reach.file}:${reach.line}.`;
+    if (reach.status === "imported")
+        return reach.affectedNotImported
+            ? `The module is imported in ${reach.file}:${reach.line}, but not the package the advisory names.`
+            : reach.functionsNotSeen
+              ? `Imported in ${reach.file}:${reach.line}. None of the functions the advisory lists was found by name.`
+              : `Imported in ${reach.file}:${reach.line}.`;
+    return "Not imported by your code. It may still run as a tool or a build step.";
 }

@@ -69,6 +69,8 @@ export function fixQueue(input: {
         ecosystem?: string;
         urgency: string;
         advisories: { severity: string }[];
+        /** See PackageReach in advisory-details.ts. */
+        reach?: { status: string; file?: string; line?: number };
     }[];
     cloud?: { title: string; findings: { severity: string }[] }[];
 }): QueueItem[] {
@@ -113,6 +115,21 @@ export function fixQueue(input: {
                 area: 'dependency',
                 severity: severityOf(p.advisories[0]?.severity ?? 'medium'),
                 title: p.name + '@' + p.version,
+                ...(p.reach?.file
+                    ? {
+                          where:
+                              (p.reach.status === 'called'
+                                  ? 'Called in '
+                                  : 'Imported in ') +
+                              p.reach.file +
+                              ':' +
+                              p.reach.line,
+                      }
+                    : p.reach?.status === 'unused'
+                      ? {
+                            where: 'Not imported by the code (it may still run as a tool)',
+                        }
+                      : {}),
                 sure: 'reported',
             })),
         ...(input.cloud ?? []).map((c): QueueItem => ({

@@ -268,6 +268,69 @@ const severityRank: Record<AdvisorySeverity, number> = {
 };
 const urgencyRank: Record<Urgency, number> = { now: 0, soon: 1, later: 2 };
 
+/**
+ * Whether the scanned code uses a package with advisories, as a text search
+ * of the checkout found it (see package-reach.ts). A lead, not a proof:
+ * - called: it imports the affected package and names one of the functions
+ *   the advisory lists (Go only: OSV publishes them for Go); `functions`
+ *   are the names the search saw, empty when it could not list them.
+ * - imported: the code imports it; `functionsNotSeen` when the advisory lists
+ *   its functions and none was found by name.
+ * - unused: a direct dependency the code never imports (it may still run as
+ *   a tool or a build step).
+ * Absent: not looked up, or a search cannot tell (such as an indirect one).
+ */
+export type PackageReach =
+    | { status: 'called'; file: string; line: number; functions: string[] }
+    | {
+          status: 'imported';
+          file: string;
+          line: number;
+          functionsNotSeen?: true;
+          /** Go: the module is imported, but not the package the advisory names. */
+          affectedNotImported?: true;
+      }
+    | { status: 'unused' };
+/**
+ * Where the scan found the code uses each package, by `packageKey@version`,
+ * from the scanned repository's own source only (a linked repository's
+ * packages are not its dependencies).
+ */
+export function reachIndex(
+    sources: {
+        repository: { id: string; host?: string };
+        packages: {
+            name: string;
+            version: string;
+            ecosystem?: Ecosystem;
+            reach?: PackageReach;
+        }[];
+    }[],
+    repository: { id: string; host?: string },
+): Map<string, PackageReach> {
+    const out = new Map<string, PackageReach>();
+    for (const s of sources)
+        if (
+            s.repository.id === repository.id &&
+            s.repository.host === repository.host
+        )
+            for (const p of s.packages)
+                if (p.reach)
+                    out.set(
+                        packageKey(p.name, p.ecosystem) + '@' + p.version,
+                        p.reach,
+                    );
+    return out;
+}
+const reachRank = (r?: PackageReach) =>
+    r?.status === 'called'
+        ? 0
+        : r?.status === 'imported'
+          ? 1
+          : r?.status === 'unused'
+            ? 3
+            : 2;
+
 export type PackageAlert = {
     name: string;
     version: string;
@@ -279,6 +342,8 @@ export type PackageAlert = {
     urgency: Urgency;
     /** The lowest version that fixes every advisory with a fix, when one is known. */
     upgradeTo?: string;
+    /** Where the scanned code uses it, when the scan looked. */
+    reach?: PackageReach;
     advisories: {
         id: string;
         severity: AdvisorySeverity;
@@ -303,6 +368,7 @@ export function packageAlerts(
         direct?: true;
         dev?: true;
         via?: string[];
+        reach?: PackageReach;
     }[],
     details: AdvisoryDetail[],
 ): PackageAlert[] {
@@ -348,6 +414,7 @@ export function packageAlerts(
                 ...(p.via?.length ? { via: p.via } : {}),
                 urgency: urgencyOf(found, !!p.dev),
                 ...(upgradeTo ? { upgradeTo } : {}),
+                ...(p.reach ? { reach: p.reach } : {}),
                 advisories,
             };
         })
@@ -355,7 +422,8 @@ export function packageAlerts(
             (a, b) =>
                 urgencyRank[a.urgency] - urgencyRank[b.urgency] ||
                 severityRank[a.advisories[0].severity] -
-                    severityRank[b.advisories[0].severity],
+                    severityRank[b.advisories[0].severity] ||
+                reachRank(a.reach) - reachRank(b.reach),
         );
 }
 
