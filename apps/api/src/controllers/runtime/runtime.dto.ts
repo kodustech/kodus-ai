@@ -16,6 +16,7 @@ import {
     IsString,
     Max,
     MaxLength,
+    Matches,
     Min,
     ValidateIf,
     IsObject,
@@ -721,4 +722,34 @@ export class SetSuiteQuarantinePolicyDto extends VersionedFlowDto {
     @IsInt() @Min(1) @Max(20) recoveryTarget!: number;
     @IsInt() @Min(1) @Max(20) entryFlakyCount!: number;
     @IsString() @IsNotEmpty() @MaxLength(500) reason!: string;
+}
+
+export class SuiteBenchmarkDto {
+    @IsUUID()
+    requestId!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(2147483647)
+    prNumber!: number;
+
+    @Matches(/^[0-9a-f]{40}$/)
+    headSha!: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(24)
+    maxShards!: number;
+
+    @IsOptional()
+    @IsBoolean()
+    reuseRunner?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMinSize(1)
+    @ArrayMaxSize(500)
+    @ArrayUnique()
+    @Matches(/^(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_][A-Za-z0-9_./@+-]{0,255}$/, { each: true })
+    specs?: string[];
 }

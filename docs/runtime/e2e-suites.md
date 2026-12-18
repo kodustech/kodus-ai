@@ -839,6 +839,23 @@ min each while the 6 builds ran at once, before any spec ran. A Run-mode shard a
   siblings pulled and booted in 1 to 2 min more, so the last shard ran 14m18s after the claims while a self-build is ready with
   the builder, about 7 min. The shared path pays only when the build is much longer than push plus pull. Set it to 1 to share.
 
+### 10.3b A private CI measurement: the benchmark (built 2026-12-18, unit and Postgres integration tests; not proven live)
+
+To measure a customer's suite on our machines without touching their PR: `POST /runtime/environments/:id/suite/benchmarks` with
+`{ requestId (uuid), prNumber, headSha, maxShards (1..24), reuseRunner?, specs? }`, by who manages the environment; read it back with
+`GET .../suite/benchmarks/:suiteRunId` (only a benchmark of that environment). It is a manual CI suite run with a `benchmark` field:
+
+- Pinned: the PR must be open and its head must still be `headSha` (else 409 `head_changed`). One run per `requestId` and settings.
+- Silent: no publish target is stored, no check opens or closes (`SuitePublisher` and `SuiteService` skip it), no merge-unavailable
+  check, and it neither cancels the PR's suites nor is cancelled by a new push or a close (`livePullRequestRuns`).
+- Leaves no trace on the PR's CI: it registers no spec with the quarantine and makes no quarantine decision, writes no spec times
+  (`runtime_suite_spec_stats`) or main observations, is never the PR's earlier run (`latestForPr`, the quarantine's latest head), is
+  not counted for the shadow check, and is absent from the environment's run history and from the re-run guard.
+- `maxShards` caps the recipe's shards (tokens and plan), never raises them. `specs` narrows the run to listed specs (an unlisted
+  one ends the run `unavailable`).
+- `reuseRunner`: each host runs its specs in one runner call (the fixed plan, `spreadOnto`, then `stealPending`) instead of pulling
+  batches from the queue (6.2), so the runner starts once per host. The two are compared by running the same head with and without it.
+
 ## 11. Run mode and CI mode: two triggers, one engine
 
 ```

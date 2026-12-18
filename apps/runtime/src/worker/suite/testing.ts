@@ -107,7 +107,7 @@ export class InMemorySuiteRuns implements Pick<PgSuiteRuns, 'create' | 'get' | '
         return r && r.organizationId === organizationId ? r : null;
     }
     async latestForPr(organizationId: string, environmentId: string, prNumber: number, before?: Date) {
-        return [...this.runs.values()].filter((r) => r.mode !== 'shadow' && r.organizationId === organizationId && r.environmentId === environmentId && r.prNumber === prNumber && (!before || r.requestedAt.getTime() < before.getTime())).sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())[0] ?? null;
+        return [...this.runs.values()].filter((r) => r.mode !== 'shadow' && !r.benchmark && r.organizationId === organizationId && r.environmentId === environmentId && r.prNumber === prNumber && (!before || r.requestedAt.getTime() < before.getTime())).sort((a, b) => b.requestedAt.getTime() - a.requestedAt.getTime())[0] ?? null;
     }
     async markRunning(organizationId: string, suiteRunId: string) {
         const r = this.runs.get(suiteRunId);

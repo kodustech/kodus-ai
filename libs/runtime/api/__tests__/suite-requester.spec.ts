@@ -283,6 +283,52 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         });
     });
 
+    describe('a benchmark (a private CI measurement on a pinned head)', () => {
+        const bench = (o: Parameters<typeof world>[0] = {}, patch: Partial<Parameters<RuntimeSuiteRequester['requestCi']>[0]> = {}) => {
+            const w = world(o);
+            return { w, out: w.step.requestCi({ environment: env(), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner: true, specs: ['cypress/e2e/a.cy.ts'] }, ...patch }) };
+        };
+
+        it('sends a manual CI command with the benchmark and its specs, stores no publish target and mints tokens for the capped shards only', async () => {
+            const { w, out } = bench();
+            expect(await out).toMatchObject({ status: 'requested' });
+            const [cmd] = commands(w.outbox);
+            expect(cmd).toMatchObject({ mode: 'ci', manualCi: true, prSha: HEAD, benchmark: { maxShards: 1, reuseRunner: true }, specs: ['cypress/e2e/a.cy.ts'] });
+            expect(await w.targets.get(cmd.suiteRunId)).toBeNull();
+            // The listing, one shard (the recipe asks two), the fresh host and six main re-run hosts.
+            expect(w.issued).toHaveLength(9);
+        });
+
+        it('never raises the shards past the recipe', async () => {
+            const { w, out } = bench({}, { benchmark: { maxShards: 24, reuseRunner: false } });
+            await out;
+            expect(w.issued).toHaveLength(10);
+        });
+
+        it('is its own run beside the PR CI and beside another benchmark of the same head', async () => {
+            const w = world();
+            await w.step.requestCi({ environment: env(), prNumber: 42 });
+            for (const reuseRunner of [true, false]) await w.step.requestCi({ environment: env(), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner } });
+            expect(new Set(commands(w.outbox).map((c) => c.suiteRunId)).size).toBe(3);
+        });
+
+        it('refuses a moved head, and a request without a pinned head or a worker that reads manual CI', async () => {
+            expect(await bench({ head: { headSha: 'e'.repeat(40) } }).out).toEqual({ status: 'skipped', reason: 'head_changed' });
+            expect(await bench({}, { expectedHead: undefined }).out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
+            const legacy = bench({ revisionCommands: false });
+            expect(await legacy.out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
+            expect(commands(legacy.w.outbox)).toEqual([]);
+        });
+
+        it('writes no merge-unavailable check on the PR', async () => {
+            const publish = jest.fn();
+            const w = world({ mergeCheck: { publish } });
+            expect(await w.step.requestCi({ environment: env({ suiteCiPolicy: { merge: true } }), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner: false } }))
+                .toEqual({ status: 'skipped', reason: 'merge_unavailable' });
+            expect(publish).not.toHaveBeenCalled();
+        });
+    });
+
     it('stores the publish target under the suite run id before the command, so the check can be written', async () => {
         const w = world();
         await w.step.requestCi({ environment: env(), prNumber: 42 });

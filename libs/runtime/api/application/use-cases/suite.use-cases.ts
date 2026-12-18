@@ -32,6 +32,7 @@ import { createLogger } from '@libs/core/log/logger';
 
 import { suiteSourceAt, suiteTuningHonored, type SuiteSetup, type SuiteSource } from '../suite-recipe';
 import { RuntimeSuiteRetrier } from '../suite-retrier.service';
+import { RuntimeSuiteRequester } from '../suite-requester.service';
 import { RuntimeSuiteSelection } from '../suite-selection.service';
 import { orgOf, validId } from './environment-view';
 
@@ -242,5 +243,37 @@ export class ResumeSuiteSelectionUseCase {
         const env = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
         await this.selection.set({ user: input.user, organizationId: env.organizationId, environmentId: env.environmentId, selection: 'on' });
         return { state: 'requested' };
+    }
+}
+
+/** A private CI measurement on a pinned PR head: no check, no supersede, no quarantine or timing writes. The result is read back from the same environment. */
+@Injectable()
+export class SuiteBenchmarkUseCase {
+    constructor(
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
+        @Inject(AuthorizationService) private readonly authorization: RuntimeAuthorization,
+        @Inject(RuntimeEnvironmentMembers) private readonly members: RuntimeEnvironmentMembers,
+        @Inject(RuntimeSuiteRequester) private readonly requester: Pick<RuntimeSuiteRequester, 'requestCi'>,
+        @Inject(RUNTIME_SUITE_READER) private readonly reader: Pick<RuntimeSuiteReader, 'get'>,
+    ) {}
+
+    async start(input: { user: Partial<IUser>; environmentId: string; body: {
+        requestId: string; prNumber: number; headSha: string; maxShards: number; reuseRunner?: boolean; specs?: string[];
+    } }) {
+        const environment = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
+        const { prNumber, headSha, requestId, maxShards, reuseRunner, specs } = input.body;
+        const outcome = await this.requester.requestCi({
+            environment, prNumber, expectedHead: headSha, askedBy: requestId,
+            benchmark: { maxShards, reuseRunner: reuseRunner ?? false, ...(specs ? { specs } : {}) },
+        });
+        if (outcome.status === 'skipped') throw new ConflictException(outcome.reason);
+        return { ...outcome, publish: false };
+    }
+
+    async result(input: { user: Partial<IUser>; environmentId: string; suiteRunId: string }) {
+        const env = await environmentFor(this.environments, this.authorization, this.members, input.user, input.environmentId, Action.Manage);
+        const stored = validId(input.suiteRunId) ? await this.reader.get(env.organizationId, input.suiteRunId) : null;
+        if (!stored?.run.benchmark || stored.run.organizationId !== env.organizationId || stored.run.environmentId !== env.environmentId || stored.run.repositoryId !== env.repositoryId) throw new NotFoundException('Benchmark not found');
+        return { ...runSuiteView(stored), benchmark: stored.run.benchmark, publish: false };
     }
 }

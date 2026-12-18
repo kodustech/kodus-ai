@@ -47,6 +47,41 @@ const wrongStats = async (w: ReturnType<typeof world>, paths: string[]) => {
     for (const spec of paths) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: 4 * MIN }]);
 };
 
+describe('a benchmark that reuses the runner', () => {
+    const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
+    const measured = async (w: ReturnType<typeof world>) => {
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const path of paths) await w.stats.record(key, 'x', [{ spec: path, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+    };
+    const bench = (reuseRunner: boolean) => request({ manualCi: true, benchmark: { maxShards: 8, reuseRunner } });
+
+    it("runs each host's specs in one runner call, never through the queue, and records no spec times", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const before = new Map(w.stats.rows);
+        const out = await w.engine.run(bench(true), w.inputs(paths));
+        expect(w.queue.pulls).toEqual([]);
+        const byClaim = Map.groupBy(w.cell.starts, (x) => x.claimId);
+        expect(byClaim.size).toBeGreaterThan(1);
+        for (const calls of byClaim.values()) expect(calls).toHaveLength(1);
+        expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(w.stats.rows).toEqual(before);
+    });
+
+    it("without it pulls from the queue as the PR's CI does", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const out = await w.engine.run(bench(false), w.inputs(paths));
+        expect(w.queue.pulls.length).toBeGreaterThan(0);
+        expect(w.cell.starts.length).toBeGreaterThan(new Set(w.cell.starts.map((x) => x.claimId)).size);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+});
+
 describe('short Cypress CI batches', () => {
     const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
     const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
