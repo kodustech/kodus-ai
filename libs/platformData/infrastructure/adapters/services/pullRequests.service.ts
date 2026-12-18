@@ -2280,6 +2280,17 @@ export class PullRequestsService implements IPullRequestsService {
                         platformType,
                     );
 
+                // Found no one (the host may refuse the credential): keep
+                // the author the webhook names.
+                if (!completeUser) {
+                    return {
+                        id: String(data?.id ?? ''),
+                        username: data?.username || data?.login || '',
+                        name: data?.name || '',
+                        email: null,
+                    };
+                }
+
                 return {
                     id: String(completeUser.id),
                     username:
