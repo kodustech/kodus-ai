@@ -155,6 +155,8 @@ const TIER0 = {
     // Qwen 4 (Alibaba Model Studio, Singapore workspace, OpenAI-compatible). Trial credit until 2026-12-19.
     'qwen4-max': { provider: 'openai_compatible', doModel: 'qwen4-max', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
     'qwen4-35b-a3b': { provider: 'openai_compatible', doModel: 'qwen4-35b-a3b', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
+    // Claude Fable 5.2 on the Anthropic API (own bench key), vendor-default effort.
+    'claude-fable-5-2': { provider: 'anthropic', keyEnvs: ['ANTHROPIC_API_KEY_BENCH_FABLE'] },
     // Mistral (La Plateforme). Reasoning models return content as typed parts, which the OpenAI-compatible adapter rejects;
     // the bench reaches them through kodus-eval-runs/tools/mistral_proxy.py (local shim that flattens the parts).
     'mistral-large-4': { provider: 'openai_compatible', doModel: 'mistral-large-4', keyEnvs: ['MISTRAL_BENCH_API_KEY'], baseURL: process.env.MISTRAL_BENCH_BASE_URL || 'http://127.0.0.1:8787/v1' },
