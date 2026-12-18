@@ -4660,6 +4660,7 @@ export class BitbucketCloudService implements Omit<
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
+        lastApprovedHeadSha?: string;
     }): Promise<OwnApprovalState | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         if (!repository?.id || !prNumber) return null;
@@ -4695,6 +4696,7 @@ export class BitbucketCloudService implements Omit<
                 kodyUuid,
                 participants: pullRequest?.data?.participants ?? [],
                 activities,
+                lastApprovedHeadSha: params.lastApprovedHeadSha,
             });
         } catch (error) {
             this.logger.warn({

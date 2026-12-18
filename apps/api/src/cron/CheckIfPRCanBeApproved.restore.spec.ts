@@ -367,7 +367,7 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         }
     });
 
-    it('reads the PR on the host once per run and cooldown, but again after an unreadable diff', async () => {
+    it('reads the PR on the host once per run and cooldown, whatever the outcome', async () => {
         const unread = build({ state: null });
         await restore(unread.provider);
         await restore(unread.provider);
@@ -387,11 +387,213 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             nothingMoved.codeManagement.getPullRequest,
         ).toHaveBeenCalledTimes(1);
 
-        const unreadDiff = build({ interdiff: null });
-        await restore(unreadDiff.provider);
-        await restore(unreadDiff.provider);
-        expect(unreadDiff.codeManagement.getPullRequest).toHaveBeenCalledTimes(
-            2,
+        const failed = build();
+        failed.codeManagement.getPullRequest
+            .mockReset()
+            .mockRejectedValue(
+                Object.assign(new Error('rate limited'), { status: 429 }),
+            );
+        await restore(failed.provider);
+        await restore(failed.provider);
+        expect(failed.codeManagement.getPullRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads an unreadable reviewed diff again later, each time a while longer', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const minutes = (n: number) => 1_000_000 + n * 60 * 1000;
+        try {
+            const { provider, pullRequestManager } = build({ interdiff: null });
+            const reads = () =>
+                pullRequestManager.getRebaseInterdiff.mock.calls.length;
+
+            await restore(provider);
+            expect(reads()).toBe(1);
+            now.mockReturnValue(minutes(13));
+            await restore(provider);
+            expect(reads()).toBe(2);
+            // The second failure waits 24 minutes, not 12.
+            now.mockReturnValue(minutes(26));
+            await restore(provider);
+            expect(reads()).toBe(2);
+            now.mockReturnValue(minutes(38));
+            await restore(provider);
+            expect(reads()).toBe(3);
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('spends no host call on Forgejo, which cannot read an earlier diff', async () => {
+        const { provider, codeManagement } = build();
+
+        await expect(
+            restore(provider, undefined, { provider: PlatformType.FORGEJO }),
+        ).resolves.toBe(false);
+
+        expect(codeManagement.getPullRequest).not.toHaveBeenCalled();
+    });
+
+    describe('on Bitbucket Cloud, which names commits with 12 characters', () => {
+        const short = (sha: string) => sha.slice(0, 12);
+        const FULL = {
+            head: 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0',
+            base: 'f0e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9',
+        };
+        const NEW_HEAD = '0123456789abcdef0123456789abcdef01234567';
+        const bitbucketRun = (data: Record<string, any> = {}) =>
+            reviewedRun({
+                lastAnalyzedCommit: { sha: FULL.head },
+                reviewedBaseSha: short(FULL.base),
+                kodyApproved: {
+                    headSha: short(FULL.head),
+                    baseSha: short(FULL.base),
+                },
+                ...data,
+            });
+        const bitbucket = { provider: PlatformType.BITBUCKET };
+
+        it('reads a plain approval at the short head as the reviewed one', async () => {
+            const { provider, codeManagement } = build({
+                runs: { reviewed: bitbucketRun() },
+                live: [
+                    livePr({
+                        head: { sha: short(NEW_HEAD), ref: 'feat' },
+                        base: { sha: short(FULL.base), ref: 'main' },
+                    }),
+                ],
+            });
+
+            await expect(restore(provider, undefined, bitbucket)).resolves.toBe(
+                true,
+            );
+            expect(codeManagement.approvePullRequest).toHaveBeenCalled();
+        });
+
+        it('reads the short live head of an unmoved PR as nothing moved', async () => {
+            const { provider, codeManagement } = build({
+                runs: { reviewed: bitbucketRun() },
+                live: [
+                    livePr({
+                        head: { sha: short(FULL.head), ref: 'feat' },
+                        base: { sha: short(FULL.base), ref: 'main' },
+                    }),
+                ],
+            });
+
+            await expect(restore(provider, undefined, bitbucket)).resolves.toBe(
+                false,
+            );
+            expect(codeManagement.getOwnApprovalState).not.toHaveBeenCalled();
+        });
+
+        it('does not restore an approval withdrawn at its head after the base moved', async () => {
+            const { provider, codeManagement } = build({
+                runs: {
+                    reviewed: bitbucketRun({
+                        approvalRecheck: {
+                            kind: 'approve',
+                            reason: APPROVAL_RESTORED_REASON,
+                            reviewedHeadSha: short(NEW_HEAD),
+                            reviewedBaseSha: short(FULL.base),
+                        },
+                    }),
+                },
+                live: [
+                    livePr({
+                        head: { sha: short(NEW_HEAD), ref: 'feat' },
+                        base: { sha: 'base-moved-again', ref: 'main' },
+                    }),
+                ],
+            });
+
+            await expect(restore(provider, undefined, bitbucket)).resolves.toBe(
+                false,
+            );
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
+        it('tells the host reader where Kody last approved', async () => {
+            const { provider, codeManagement } = build({
+                runs: {
+                    reviewed: bitbucketRun({
+                        approvalRecheck: {
+                            kind: 'hold',
+                            reason: 'The PR changed after it was reviewed.',
+                            lastApproved: {
+                                reviewedHeadSha: short(NEW_HEAD),
+                                reviewedBaseSha: short(FULL.base),
+                            },
+                        },
+                    }),
+                },
+                live: [
+                    livePr({
+                        head: { sha: 'feedfacefeed', ref: 'feat' },
+                        base: { sha: short(FULL.base), ref: 'main' },
+                    }),
+                ],
+            });
+
+            await restore(provider, undefined, bitbucket);
+
+            expect(codeManagement.getOwnApprovalState).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    lastApprovedHeadSha: short(NEW_HEAD),
+                }),
+                PlatformType.BITBUCKET,
+            );
+        });
+    });
+
+    it('still restores on GitHub when only the base moved under the last approval', async () => {
+        const { provider } = build({
+            runs: {
+                reviewed: reviewedRun({
+                    approvalRecheck: {
+                        kind: 'approve',
+                        reason: APPROVAL_RESTORED_REASON,
+                        reviewedHeadSha: LIVE.head,
+                        reviewedBaseSha: 'base-before',
+                    },
+                }),
+            },
+        });
+
+        await expect(restore(provider)).resolves.toBe(true);
+    });
+
+    it('records the restored decision on a newer skipped run too', async () => {
+        const { provider, executions } = build();
+        const reviewed = reviewedRun();
+        const skipped = {
+            uuid: 'run-3',
+            status: AutomationStatus.SKIPPED,
+            dataExecution: {
+                approvalRecheck: {
+                    kind: 'hold',
+                    reason: 'The PR changed after it was reviewed.',
+                },
+            },
+        };
+        executions.findLatestExecutionByFilters.mockImplementation(
+            async (filter: any) =>
+                filter.status?.includes(AutomationStatus.SKIPPED)
+                    ? skipped
+                    : reviewed,
+        );
+
+        await expect(restore(provider)).resolves.toBe(true);
+
+        expect(executions.update).toHaveBeenCalledWith(
+            { uuid: 'run-3' },
+            {
+                dataExecution: expect.objectContaining({
+                    approvalRecheck: expect.objectContaining({
+                        kind: 'approve',
+                        reason: APPROVAL_RESTORED_REASON,
+                    }),
+                }),
+            },
         );
     });
 

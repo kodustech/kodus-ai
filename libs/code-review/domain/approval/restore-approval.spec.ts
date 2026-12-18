@@ -1,4 +1,8 @@
-import { holdsReviewedCode, riskAtSnapshot } from './restore-approval';
+import {
+    holdsReviewedCode,
+    riskAtSnapshot,
+    sameCommit,
+} from './restore-approval';
 
 describe('holdsReviewedCode', () => {
     const same = {
@@ -76,6 +80,17 @@ describe('riskAtSnapshot', () => {
         });
     });
 
+    it('carries an assessment named by the short shas Bitbucket Cloud gives', () => {
+        const head = 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0';
+        const risk = riskAtSnapshot(
+            assessed({ headSha: head.slice(0, 12), baseSha: 'base-1-short' }),
+            { headSha: head, baseSha: 'base-1-short' },
+            live,
+        );
+
+        expect(risk).toBeDefined();
+    });
+
     it('carries nothing from an assessment of other commits', () => {
         expect(
             riskAtSnapshot(
@@ -98,5 +113,21 @@ describe('riskAtSnapshot', () => {
 
         expect(riskAtSnapshot(undefined, reviewed, live)).toBeUndefined();
         expect(riskAtSnapshot(disabled, reviewed, live)).toBe(disabled);
+    });
+});
+
+describe('sameCommit', () => {
+    const full = 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0';
+
+    it('matches a full sha with its 12-character prefix, both ways', () => {
+        expect(sameCommit(full, full.slice(0, 12))).toBe(true);
+        expect(sameCommit(full.slice(0, 12), full)).toBe(true);
+    });
+
+    it('does not match another commit, a too-short prefix or nothing', () => {
+        expect(sameCommit(full, 'b1b2c3d4e5f6')).toBe(false);
+        expect(sameCommit(full, 'a1b2c3')).toBe(false);
+        expect(sameCommit(full, undefined)).toBe(false);
+        expect(sameCommit(undefined, undefined)).toBe(false);
     });
 });

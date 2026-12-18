@@ -41,6 +41,7 @@ import {
     approvalRiskAtHead,
     holdsReviewedCode,
     riskAtSnapshot,
+    sameCommit,
 } from '@libs/code-review/domain/approval/restore-approval';
 import { currentApprovalDecision } from '@libs/code-review/domain/approval/pr-decision-view';
 import {
@@ -272,6 +273,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
     private riskReassessments = { total: 0, byOrg: new Map<string, number>() };
     /** When each PR snapshot was last read for #3101, and until when it waits. */
     private readonly restoreChecks = new Map<string, number>();
+    private readonly restoreUnreadable = new Map<string, number>();
 
     constructor(
         @Inject(TEAM_SERVICE_TOKEN)
@@ -1947,6 +1949,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
         const { organizationAndTeamData, pr, teamAutomationId } = input;
         if (!this.pullRequestManager) return false;
         const platformType = pr.provider as PlatformType;
+        // Forgejo cannot read the PR diff at an earlier head
+        // (getPullRequestFilesAtCommit), so it can never show the code is the
+        // one Kody reviewed: no host call is spent on it.
+        if (platformType === PlatformType.FORGEJO) return false;
         const repository = { id: pr.repository.id, name: pr.repository.name };
         const request = {
             organizationAndTeamData,
@@ -1967,8 +1973,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
             });
             return false;
         };
-        // Set once the run is known; an error or an unread diff clears it, so
-        // the next pass reads the PR again.
+        // Set once the run is known: whatever the outcome, the PR is read on
+        // the host again only after the cooldown.
         let pauseRun: (() => void) | undefined;
         try {
             const reviewed =
@@ -2027,7 +2033,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 })?.kind === 'approve' ||
                 !!lastApproval ||
                 (!data.approvalDecision &&
-                    data.kodyApproved?.headSha === reviewedHead);
+                    sameCommit(data.kodyApproved?.headSha, reviewedHead));
             if (!approvedHere) return false;
 
             const live = await runWithBoundedTimeout(
@@ -2042,13 +2048,18 @@ export class CheckIfPRCanBeApprovedCronProvider {
             const baseSha = live?.base?.sha;
             if (!headSha || !baseSha) return false;
             // Nothing moved: the checks below this pass own the PR.
-            if (headSha === reviewedHead && baseSha === reviewedBase)
-                return false;
-            // Kody's last approval was at this very code: no push took it
-            // away, Kody's account withdrew it.
             if (
-                lastApproval?.reviewedHeadSha === headSha &&
-                lastApproval?.reviewedBaseSha === baseSha
+                sameCommit(headSha, reviewedHead) &&
+                sameCommit(baseSha, reviewedBase)
+            )
+                return false;
+            // Kody's last approval was at this very head: no push took it
+            // away, Kody's account withdrew it. Only GitHub also dismisses
+            // when the base alone moves; the other hosts reset on a push.
+            if (
+                sameCommit(lastApproval?.reviewedHeadSha, headSha) &&
+                (platformType !== PlatformType.GITHUB ||
+                    sameCommit(lastApproval?.reviewedBaseSha, baseSha))
             )
                 return skip('the approval was withdrawn at the approved code');
             const checkKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewedHead}:${reviewedBase}:${headSha}:${baseSha}`;
@@ -2057,7 +2068,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
 
             const state = await runWithBoundedTimeout(
                 this.codeManagementService.getOwnApprovalState(
-                    request,
+                    {
+                        ...request,
+                        lastApprovedHeadSha: lastApproval?.reviewedHeadSha,
+                    },
                     platformType,
                 ),
                 FINAL_PROVIDER_TIMEOUT_MS,
@@ -2083,9 +2097,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 reviewedBase,
             );
             if (!holdsReviewedCode(interdiff)) {
-                // An unreadable diff is read again on the next pass.
+                // An unreadable diff (a host cap, a timeout) is read again
+                // later, each time a while longer, up to the settled wait.
                 if (interdiff) waitFor(RESTORE_RECHECK_SETTLED_MS);
-                else pauseRun = undefined;
+                else waitFor(this.unreadableDiffWait(checkKey));
                 return skip(
                     interdiff
                         ? 'the PR changed since the review'
@@ -2334,6 +2349,24 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 reviewedBaseSha: baseSha,
             };
             await this.recordRecheck(reviewed, restoredDecision);
+            // The app shows the newest finished run: a skipped one after the
+            // review may carry a hold from before the restore.
+            const newestFinished =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        status: [
+                            AutomationStatus.SUCCESS,
+                            AutomationStatus.PARTIAL_ERROR,
+                            AutomationStatus.ERROR,
+                            AutomationStatus.SKIPPED,
+                        ],
+                        teamAutomation: { uuid: teamAutomationId },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            if (newestFinished?.uuid && newestFinished.uuid !== reviewed.uuid)
+                await this.recordRecheck(newestFinished, restoredDecision);
             if (named || policyActive)
                 await this.postConditionalApprovalReason(
                     request,
@@ -2362,11 +2395,22 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 error,
                 metadata,
             });
-            pauseRun = undefined;
+            // A failed read (a 429 included) waits like any other pass.
             return false;
         } finally {
             pauseRun?.();
         }
+    }
+
+    /** 12 minutes, doubling with each unreadable read, up to 6 hours. */
+    private unreadableDiffWait(key: string): number {
+        if (this.restoreUnreadable.size >= 5000) this.restoreUnreadable.clear();
+        const failures = (this.restoreUnreadable.get(key) ?? 0) + 1;
+        this.restoreUnreadable.set(key, failures);
+        return Math.min(
+            RESTORE_RECHECK_APPROVED_MS * 2 ** (failures - 1),
+            RESTORE_RECHECK_SETTLED_MS,
+        );
     }
 
     private restoreCoolingDown(key: string): boolean {

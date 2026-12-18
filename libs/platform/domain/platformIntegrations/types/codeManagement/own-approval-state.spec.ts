@@ -330,6 +330,39 @@ describe('Bitbucket Cloud', () => {
         ).toBe('removed');
     });
 
+    it('reads an approval Kody withdrew after approving again at a later head as removed', () => {
+        // Approved at a, a push to b reset it, Kody approved again at b and
+        // withdrew there: the withdrawal deleted the b approval.
+        const a = 'aaaaaaaaaaaa';
+        const b = 'bbbbbbbbbbbb';
+        const left = [update(4, b), kodyApproval(2), update(1, a)];
+
+        expect(
+            bitbucketCloudOwnApprovalState({
+                kodyUuid: '{kody}',
+                participants: [],
+                activities: left,
+                lastApprovedHeadSha: b,
+            }),
+        ).toBe('removed');
+        // Without that record the history alone reads as a reset.
+        expect(read(left)).toBe('removed-on-push');
+        // Kody's record at the approved head, with the approval still listed
+        // after the push that brought it: a reset by the next push.
+        expect(
+            bitbucketCloudOwnApprovalState({
+                kodyUuid: '{kody}',
+                participants: [],
+                activities: [
+                    update(6, 'cccccccccccc'),
+                    kodyApproval(5),
+                    ...left,
+                ],
+                lastApprovedHeadSha: b,
+            }),
+        ).toBe('removed-on-push');
+    });
+
     it('reads an edit on the approved commit as no push', () => {
         expect(read([update(6, 'a'), kodyApproval(5), update(1, 'a')])).toBe(
             'removed',

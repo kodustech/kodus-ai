@@ -18,6 +18,23 @@ export const APPROVAL_RESTORED_REASON =
  */
 export const RESTORE_MAX_FILES = 300;
 
+/** Shorter than this, a sha prefix may match more than one commit. */
+const MIN_SHORT_SHA = 7;
+
+/**
+ * The same commit, by full sha or by prefix: Bitbucket Cloud names a PR's
+ * head and base with 12 characters, while the review stores the full sha.
+ */
+export function sameCommit(
+    a: string | undefined | null,
+    b: string | undefined | null,
+): boolean {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const [short, full] = a.length < b.length ? [a, b] : [b, a];
+    return short.length >= MIN_SHORT_SHA && full.startsWith(short);
+}
+
 /** A list the interdiff reported, and empty: a missing one is no evidence. */
 const none = (list: readonly unknown[] | undefined) =>
     Array.isArray(list) && list.length === 0;
@@ -70,8 +87,8 @@ export function riskAtSnapshot(
 ): RiskAssessmentResult | undefined {
     if (!risk || risk.status === 'disabled' || !risk.snapshot) return risk;
     if (
-        risk.snapshot.headSha !== reviewed.headSha ||
-        risk.snapshot.baseSha !== reviewed.baseSha
+        !sameCommit(risk.snapshot.headSha, reviewed.headSha) ||
+        !sameCommit(risk.snapshot.baseSha, reviewed.baseSha)
     )
         return undefined;
     return {

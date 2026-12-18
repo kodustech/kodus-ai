@@ -225,6 +225,8 @@ export function bitbucketCloudOwnApprovalState(input: {
         approval?: { date?: string; user?: { uuid?: string } };
         update?: { date?: string; source?: { commit?: { hash?: string } } };
     }>;
+    /** The head Kody last approved by our records. */
+    lastApprovedHeadSha?: string;
 }): OwnApprovalState {
     const me = input.participants.find(
         (participant) => participant.user?.uuid === input.kodyUuid,
@@ -251,6 +253,22 @@ export function bitbucketCloudOwnApprovalState(input: {
             at: time(activity.update?.date),
             hash: activity.update?.source?.commit?.hash,
         }));
+    // Withdrawing deletes the approval from the activity, so the approval
+    // a push reset still explains it. If our records say Kody approved again
+    // at a later head and the activity has no Kody approval since that head
+    // arrived, Kody's account withdrew that approval.
+    const prefix = (a?: string, b?: string) =>
+        !!a && !!b && a.length >= 7 && b.length >= 7
+            ? a.startsWith(b) || b.startsWith(a)
+            : false;
+    const arrived = updates
+        .filter(
+            (update) =>
+                update.at !== undefined &&
+                prefix(update.hash, input.lastApprovedHeadSha),
+        )
+        .map((update) => update.at as number);
+    if (arrived.length && newest < Math.min(...arrived)) return 'removed';
     const headWhenApproved = updates
         .filter((update) => update.at !== undefined && update.at <= newest)
         .sort((a, b) => (a.at as number) - (b.at as number))
