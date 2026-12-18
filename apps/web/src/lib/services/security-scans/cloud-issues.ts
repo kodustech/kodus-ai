@@ -47,6 +47,8 @@ export type Issue = {
     fix?: AccountFinding["fix"];
     /** What the copy button says when the command is a step, not the fix. */
     commandLabel?: string;
+    /** Public weakness IDs (CWE, OWASP LLM Top 10) of a repository check. */
+    standards?: string[];
     package?: string;
     fixedIn?: string;
     /** Each affected resource, with its own fix command when there is one. */

@@ -20,6 +20,7 @@ import {
     type Issue,
     type Kind,
 } from "@services/security-scans/cloud-issues";
+import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
 import { severityColorVar } from "src/core/components/system/issue-severity-level-badge";
@@ -502,6 +503,23 @@ export function IssueRow({
                     </span>
                 </summary>
                 <div className="space-y-3 px-3 pt-1 pb-3 pl-9 text-xs leading-5">
+                    {!!issue.standards?.length && (
+                        <p className="text-text-secondary flex flex-wrap gap-x-2">
+                            {issue.standards.map((id) => {
+                                const href = standardUrl(id);
+                                return href ? (
+                                    <a
+                                        key={id}
+                                        href={href}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-primary-light underline">
+                                        {id}
+                                    </a>
+                                ) : null;
+                            })}
+                        </p>
+                    )}
                     {issue.detail && issue.kind !== "account" && (
                         <p className="text-text-secondary">{issue.detail}</p>
                     )}

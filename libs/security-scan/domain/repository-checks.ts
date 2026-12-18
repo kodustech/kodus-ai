@@ -20,6 +20,8 @@ export type CheckIssue = {
     fix: { text: string; command?: string };
     /** What the copy button says when the command is a step, not the fix. */
     commandLabel?: string;
+    /** Public IDs of the weakness (CWE, OWASP LLM Top 10): see STANDARDS. */
+    standards?: string[];
     resources: {
         id: string;
         title: string;
@@ -168,6 +170,48 @@ export const CONTAINER_RULES: RuleCopy = {
     },
 };
 
+/**
+ * The public catalog entries each rule is an instance of, so a team can
+ * look the weakness up and map it in an audit. CWE IDs are the ones MITRE
+ * allows for mapping (CWE-269 and CWE-16 are discouraged or prohibited);
+ * LLMnn:2025 is the OWASP Top 10 for LLM Applications, 2025 edition.
+ */
+export const STANDARDS: Record<string, string[]> = {
+    'workflow-untrusted-input': ['CWE-1427', 'LLM01:2025'],
+    'hook-remote-script': ['CWE-494', 'LLM03:2025'],
+    'agent-unrestricted-shell': ['CWE-250', 'LLM06:2025'],
+    'mcp-unpinned': ['CWE-829', 'LLM03:2025'],
+    'mcp-plain-http': ['CWE-319'],
+    'mcp-literal-secret': ['CWE-798', 'LLM02:2025'],
+    'agent-file-secret': ['CWE-798', 'LLM02:2025'],
+    'skill-remote-script': ['CWE-494', 'LLM03:2025'],
+    'hidden-instructions': ['CWE-1427', 'LLM01:2025'],
+    'container-privileged': ['CWE-250'],
+    'container-docker-socket': ['CWE-250'],
+    'container-host-namespace': ['CWE-653'],
+    'container-host-path': ['CWE-653'],
+    'container-capabilities': ['CWE-250'],
+    'container-privilege-escalation': ['CWE-250'],
+    'container-runs-as-root': ['CWE-250'],
+    'container-no-limits': ['CWE-770'],
+    'dockerfile-remote-script': ['CWE-494'],
+    'dockerfile-add-url': ['CWE-494'],
+    'repository-secret': ['CWE-798'],
+    'repository-secret-sample': ['CWE-798'],
+    'repository-secret-live': ['CWE-798'],
+    'image': ['CWE-829'],
+};
+
+/** Where a standard ID is described, on its publisher's site. */
+export function standardUrl(id: string): string | undefined {
+    const cwe = /^CWE-(\d{1,5})$/.exec(id);
+    if (cwe)
+        return 'https://cwe.mitre.org/data/definitions/' + cwe[1] + '.html';
+    if (/^LLM(0[1-9]|10):2025$/.test(id))
+        return 'https://genai.owasp.org/llm-top-10/';
+    return undefined;
+}
+
 const place = (sources: CheckSource[], source: CheckSource, path: string) =>
     (sources.length > 1 && source.repository.fullName
         ? source.repository.fullName + '/'
@@ -196,6 +240,9 @@ export function ruleIssues(
                     severity: risk.severity,
                     source: copy.source,
                     fix: { text: copy.fix },
+                    ...(STANDARDS[risk.rule]
+                        ? { standards: STANDARDS[risk.rule] }
+                        : {}),
                     resources: [],
                 };
                 byRule.set(risk.rule, issue);
@@ -405,6 +452,7 @@ export function imageIssues(
                         command: digestCommand(r.name),
                     },
                     commandLabel: 'Copy digest command',
+                    standards: STANDARDS.image,
                     resources: [],
                 };
                 byRef.set(r.name, issue);
@@ -465,6 +513,7 @@ export type PromptIssue = {
     severity: string;
     source: string;
     fix?: { text?: string };
+    standards?: string[];
     resources: {
         id: string;
         note?: string;
@@ -511,6 +560,14 @@ function block(issue: PromptIssue, places: number): string[] {
         '<scan-issue>',
         'problem: ' + clean(issue.title, 200),
         'severity: ' + clean(issue.severity, 20),
+        ...(issue.standards?.length
+            ? [
+                  'weakness: ' +
+                      issue.standards
+                          .filter((id) => standardUrl(id))
+                          .join(', '),
+              ]
+            : []),
         'why it matters: ' + clean(issue.source, 300),
         'how to fix: ' +
             clean(issue.fix?.text ?? 'No recommendation was given.', 1200),
