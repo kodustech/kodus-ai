@@ -71,8 +71,8 @@ describe("failed sign-in keeps the return path", () => {
 
         const response = await POST(signInRequest(RETURN_PATH) as any);
 
-        expect(response.headers.get("Set-Cookie")).toContain(
-            "authjs.csrf-token",
+        expect(response.headers.get("Set-Cookie")).toBe(
+            "authjs.csrf-token=x; Path=/",
         );
     });
 
@@ -133,5 +133,21 @@ describe("failed sign-in keeps the return path", () => {
         const response = await POST(signInRequest(RETURN_PATH) as any);
 
         expect(await sentTo(response)).toBe(RETURN_PATH);
+    });
+
+    it.each([
+        ["a successful sign-in", Response.json({ url: RETURN_PATH })],
+        [
+            "an error page other than sign-in",
+            Response.json({ url: `${INTERNAL}/error?error=Configuration` }),
+        ],
+    ])("the form body is not read for %s", async (_, answer) => {
+        mockHandlers.POST.mockResolvedValue(answer);
+        const formData = jest.spyOn(Request.prototype, "formData");
+
+        await POST(signInRequest(RETURN_PATH) as any);
+
+        expect(formData).not.toHaveBeenCalled();
+        formData.mockRestore();
     });
 });

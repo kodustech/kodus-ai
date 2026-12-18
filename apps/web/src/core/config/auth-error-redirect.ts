@@ -16,12 +16,14 @@ export function keepReturnPathOnError<R extends Request>(
     handler: (request: R) => Promise<Response>,
 ): (request: R) => Promise<Response> {
     return async (request) => {
-        const sent = await returnPathSent(request);
+        // The body is read only when a failed sign-in needs its return path.
+        const copy = request.method === "POST" ? request.clone() : null;
         const response = await handler(request);
+        const sent = () => returnPathSent(request, copy);
 
         const location = response.headers.get("Location");
         if (location) {
-            const path = errorPath(location, sent);
+            const path = await errorPath(location, sent);
             if (!path) return response;
             const headers = new Headers(response.headers);
             headers.set("Location", path);
@@ -33,7 +35,8 @@ export function keepReturnPathOnError<R extends Request>(
             .clone()
             .json()
             .catch(() => null);
-        const path = typeof body?.url === "string" && errorPath(body.url, sent);
+        const path =
+            typeof body?.url === "string" && (await errorPath(body.url, sent));
         if (!path) return response;
         const headers = new Headers(response.headers);
         headers.delete("Content-Length");
@@ -44,12 +47,12 @@ export function keepReturnPathOnError<R extends Request>(
     };
 }
 
-async function returnPathSent(request: Request): Promise<string | null> {
-    if (request.method === "POST") {
-        const form = await request
-            .clone()
-            .formData()
-            .catch(() => null);
+async function returnPathSent(
+    request: Request,
+    copy: Request | null,
+): Promise<string | null> {
+    if (copy) {
+        const form = await copy.formData().catch(() => null);
         const value = form?.get("callbackUrl");
         if (typeof value === "string") return value;
     }
@@ -72,7 +75,10 @@ async function returnPathSent(request: Request): Promise<string | null> {
 }
 
 /** The path of an Auth.js error address, with the return path on sign-in. */
-function errorPath(value: string, sent: string | null): string | null {
+async function errorPath(
+    value: string,
+    sent: () => Promise<string | null>,
+): Promise<string | null> {
     let url: URL;
     try {
         url = new URL(value);
@@ -81,7 +87,7 @@ function errorPath(value: string, sent: string | null): string | null {
     }
     if (!url.searchParams.has("error")) return null;
     if (url.pathname === "/sign-in" && !url.searchParams.has("callbackUrl")) {
-        const back = sameSitePath(sent, url.origin);
+        const back = sameSitePath(await sent(), url.origin);
         if (back && back !== "/") url.searchParams.set("callbackUrl", back);
     }
     return sameSitePath(url.href, url.origin);
