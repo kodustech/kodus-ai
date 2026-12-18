@@ -1,8 +1,4 @@
 import { codeHostCredentialRefusal } from './code-host-credential-refusal';
-import {
-    forgejoOwnApprovalState,
-    type OwnApprovalState,
-} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
@@ -183,7 +179,6 @@ import {
     repoListHooks,
     repoListPullRequests,
     repoListPullReviews,
-    issueGetCommentsAndTimeline,
     repoMergePullRequest,
     userCurrentListRepos,
     userGet,
@@ -3785,67 +3780,6 @@ export class ForgejoService implements Omit<
         }
     }
 
-    /** Whether "Dismiss stale approvals" took Kody's approval away (#3101). */
-    async getOwnApprovalState(params: {
-        organizationAndTeamData: OrganizationAndTeamData;
-        repository: Partial<Repository>;
-        prNumber: number;
-    }): Promise<OwnApprovalState | null> {
-        try {
-            const authDetail = await this.getAuthDetails(
-                params.organizationAndTeamData,
-            );
-            if (!authDetail) return null;
-            const repoInfo = await this.resolveRepoPath(
-                params.organizationAndTeamData,
-                params.repository,
-                'getOwnApprovalState',
-            );
-            if (!repoInfo) return null;
-            const client = this.createForgejoClient(authDetail);
-            const path = {
-                owner: repoInfo.owner,
-                repo: repoInfo.repo,
-                index: params.prNumber,
-            };
-            const [reviews, me] = await Promise.all([
-                this.paginate<ForgejoPullReview>(async (page, limit) => {
-                    const result = await repoListPullReviews({
-                        client,
-                        throwOnError: true,
-                        path,
-                        query: { page, limit },
-                    });
-                    return result.data ?? [];
-                }),
-                userGetCurrent({ client, throwOnError: true }),
-            ]);
-            if (!me.data?.id) return null;
-            return await forgejoOwnApprovalState({
-                ownReviews: reviews.filter(
-                    (review) => review.user?.id === me.data.id,
-                ),
-                loadTimeline: () =>
-                    this.paginate(async (page, limit) => {
-                        const result = await issueGetCommentsAndTimeline({
-                            client,
-                            throwOnError: true,
-                            path,
-                            query: { page, limit },
-                        });
-                        return result.data ?? [];
-                    }),
-            });
-        } catch (error) {
-            this.logger.warn({
-                message: `Could not read Kody's approval history on PR #${params.prNumber}`,
-                context: ForgejoService.name,
-                error,
-            });
-            return null;
-        }
-    }
-
     async createReviewComment(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string; language?: string };
@@ -5539,9 +5473,7 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
-                                    ...(params.signal && {
-                                        signal: params.signal,
-                                    }),
+                                    ...(params.signal && { signal: params.signal }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5593,11 +5525,7 @@ export class ForgejoService implements Omit<
                             }
 
                             if (result?.error) return null;
-                            if (
-                                !params.prLevel &&
-                                thumbsUp === 0 &&
-                                thumbsDown === 0
-                            ) {
+                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
                                 return null;
                             }
 

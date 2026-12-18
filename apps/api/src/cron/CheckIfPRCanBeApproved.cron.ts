@@ -40,6 +40,7 @@ import {
     APPROVAL_RESTORED_REASON,
     approvalRiskAtHead,
     holdsReviewedCode,
+    lastKodyApproval,
     riskAtSnapshot,
     sameCommit,
 } from '@libs/code-review/domain/approval/restore-approval';
@@ -274,6 +275,23 @@ export class CheckIfPRCanBeApprovedCronProvider {
     /** When each PR snapshot was last read for #3101, and until when it waits. */
     private readonly restoreChecks = new Map<string, number>();
     private readonly restoreUnreadable = new Map<string, number>();
+    /**
+     * The proof that a snapshot holds the reviewed code, by reviewed run and
+     * the four shas: the host removed the approval on push, and the interdiff
+     * held. Neither changes until a sha does, so a PR waiting on a thread or
+     * a label does not read the history and both diffs on every pass.
+     */
+    private readonly restoreProofs = new Map<
+        string,
+        {
+            until: number;
+            interdiff: NonNullable<
+                Awaited<
+                    ReturnType<IPullRequestManagerService['getRebaseInterdiff']>
+                >
+            >;
+        }
+    >();
 
     constructor(
         @Inject(TEAM_SERVICE_TOKEN)
@@ -2007,6 +2025,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (this.restoreCoolingDown(runKey)) return false;
             pauseRun = () =>
                 this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
+            // A setting, not the PR, refuses: a push records a run and ends it.
+            const settled = (reason: string) => {
+                this.pauseRestore(runKey, RESTORE_RECHECK_SETTLED_MS);
+                return skip(reason);
+            };
             // Any newer run that failed, or is still going, speaks for the PR,
             // even with skipped ones (the rebase changed nothing) after it.
             const reviewedIsNewest = async () =>
@@ -2035,16 +2058,18 @@ export class CheckIfPRCanBeApprovedCronProvider {
             // written after the push ("the PR changed") does not erase it.
             const decided = currentApprovalDecision(data);
             const recheck = data.approvalRecheck;
-            const lastApproval =
-                recheck?.kind === 'approve' ? recheck : recheck?.lastApproved;
             const approvedHere =
                 currentApprovalDecision({
                     approvalDecision: data.approvalDecision,
                 })?.kind === 'approve' ||
-                !!lastApproval ||
+                recheck?.kind === 'approve' ||
+                !!recheck?.lastApproved ||
                 (!data.approvalDecision &&
                     sameCommit(data.kodyApproved?.headSha, reviewedHead));
             if (!approvedHere) return false;
+            // Where Kody's approval was last given, the review's own included:
+            // an approval withdrawn there was not taken away by a push.
+            const lastApproval = lastKodyApproval(data);
 
             const live = await runWithBoundedTimeout(
                 this.codeManagementService.getPullRequest(
@@ -2075,70 +2100,6 @@ export class CheckIfPRCanBeApprovedCronProvider {
             const checkKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewedHead}:${reviewedBase}:${headSha}:${baseSha}`;
             if (this.restoreCoolingDown(checkKey)) return false;
             const waitFor = (ms: number) => this.pauseRestore(checkKey, ms);
-
-            const state = await runWithBoundedTimeout(
-                this.codeManagementService.getOwnApprovalState(
-                    {
-                        ...request,
-                        lastApprovedHeadSha: lastApproval?.reviewedHeadSha,
-                    },
-                    platformType,
-                ),
-                FINAL_PROVIDER_TIMEOUT_MS,
-                'approval restore history',
-            );
-            if (state !== 'removed-on-push') {
-                // Unread (Bitbucket Data Center never reads it) waits as long
-                // as a run does.
-                if (state)
-                    waitFor(
-                        state === 'approved'
-                            ? RESTORE_RECHECK_APPROVED_MS
-                            : RESTORE_RECHECK_SETTLED_MS,
-                    );
-                return false;
-            }
-
-            const interdiff = await this.pullRequestManager.getRebaseInterdiff(
-                organizationAndTeamData,
-                pr.repository,
-                { ...live, number: pr.number },
-                reviewedHead,
-                reviewedBase,
-            );
-            if (!holdsReviewedCode(interdiff)) {
-                // An unreadable diff (a host cap, a timeout) is read again
-                // later, each time a while longer, up to the settled wait.
-                if (interdiff) waitFor(RESTORE_RECHECK_SETTLED_MS);
-                else waitFor(this.unreadableDiffWait(checkKey));
-                return skip(
-                    interdiff
-                        ? 'the PR changed since the review'
-                        : 'the PR diff could not be read',
-                    {
-                        reviewedHead,
-                        reviewedBase,
-                        headSha,
-                        baseSha,
-                        filesToReview: interdiff?.files.length,
-                        revertedFiles: interdiff?.revertedFiles.length,
-                        droppedFiles: interdiff?.droppedFiles.length,
-                        renamedFiles: interdiff?.renamedFiles?.length,
-                        statusChangedFiles:
-                            interdiff?.statusChangedFiles?.length,
-                        incompleteFiles: interdiff?.incompleteFiles?.length,
-                        reshapedFiles: interdiff?.reshapedFiles?.length,
-                        currentFiles: interdiff?.currentFiles?.length,
-                    },
-                );
-            }
-            const changedPaths = approvalPathsOf(interdiff.currentFiles);
-            const config = await input.configFor(changedPaths);
-            if (
-                !config?.pullRequestApprovalActive ||
-                config.reviewSettingsError
-            )
-                return false;
             if (
                 await this.hasInProgressReviewExecution({
                     teamAutomationId,
@@ -2147,6 +2108,85 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 })
             )
                 return false;
+
+            const proofKey = `${checkKey}:${reviewed.uuid}`;
+            const proven = this.restoreProofs.get(proofKey);
+            let interdiff =
+                proven && proven.until > Date.now()
+                    ? proven.interdiff
+                    : undefined;
+            if (!interdiff) {
+                const state = await runWithBoundedTimeout(
+                    this.codeManagementService.getOwnApprovalState(
+                        {
+                            ...request,
+                            lastApprovedHeadSha: lastApproval?.reviewedHeadSha,
+                        },
+                        platformType,
+                    ),
+                    FINAL_PROVIDER_TIMEOUT_MS,
+                    'approval restore history',
+                );
+                if (state !== 'removed-on-push') {
+                    // A host may list the reset a few minutes after the push:
+                    // a fresh answer is read again soon, a lasting one less
+                    // and less often. Unread (Bitbucket Data Center never
+                    // reads it) waits as long as a run does.
+                    if (state)
+                        waitFor(
+                            state === 'approved'
+                                ? RESTORE_RECHECK_APPROVED_MS
+                                : this.growingWait(`${checkKey}:state`),
+                        );
+                    return false;
+                }
+
+                const read = await this.pullRequestManager.getRebaseInterdiff(
+                    organizationAndTeamData,
+                    pr.repository,
+                    { ...live, number: pr.number },
+                    reviewedHead,
+                    reviewedBase,
+                );
+                if (!holdsReviewedCode(read)) {
+                    // A diff that differs waits for the next push; an
+                    // unreadable one (a host cap, a timeout) is read again
+                    // later, each time a while longer, up to the settled wait.
+                    waitFor(
+                        read
+                            ? RESTORE_RECHECK_SETTLED_MS
+                            : this.growingWait(checkKey),
+                    );
+                    return skip(
+                        read
+                            ? 'the PR changed since the review'
+                            : 'the PR diff could not be read',
+                        {
+                            reviewedHead,
+                            reviewedBase,
+                            headSha,
+                            baseSha,
+                            filesToReview: read?.files.length,
+                            revertedFiles: read?.revertedFiles.length,
+                            droppedFiles: read?.droppedFiles.length,
+                            renamedFiles: read?.renamedFiles?.length,
+                            statusChangedFiles:
+                                read?.statusChangedFiles?.length,
+                            incompleteFiles: read?.incompleteFiles?.length,
+                            reshapedFiles: read?.reshapedFiles?.length,
+                            currentFiles: read?.currentFiles?.length,
+                        },
+                    );
+                }
+                interdiff = read;
+                this.keepRestoreProof(proofKey, read);
+            }
+            const changedPaths = approvalPathsOf(interdiff.currentFiles);
+            const config = await input.configFor(changedPaths);
+            // A settings read that failed is read again on the next pass.
+            if (!config || config.reviewSettingsError) return false;
+            if (!config.pullRequestApprovalActive)
+                return settled('approvals are off');
 
             const loadComments = () =>
                 runWithBoundedTimeout(
@@ -2190,7 +2230,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
             );
             let decision: ApprovalDecision;
             if (named) {
-                if (!this.approvalPolicies) return false;
+                if (!this.approvalPolicies)
+                    return settled('approval policies are unavailable');
                 const summary = data.approvalReviewSummary;
                 if (!summary?.complete || summary.prFindings > 0)
                     return skip('the review has PR-level findings');
@@ -2225,14 +2266,14 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     platformType === PlatformType.AZURE_REPOS &&
                     configured.labels?.length
                 )
-                    return false;
+                    return settled('Azure Repos cannot read PR labels');
                 if (
                     policyActive &&
                     !(await this.conditionalApprovalAccess.isEnabled(
                         organizationAndTeamData,
                     ))
                 )
-                    return false;
+                    return settled('conditional approval is not enabled');
                 const delivered = (pr.suggestions ?? []).filter(
                     (suggestion) => suggestion?.comment?.id,
                 );
@@ -2352,8 +2393,42 @@ export class CheckIfPRCanBeApprovedCronProvider {
             let confirmed = await readStatus();
             if (!confirmed) confirmed = await readStatus();
             if (confirmed !== PullRequestReviewState.APPROVED) {
+                // The approval may have landed unseen: the history is read
+                // again before another one is given.
+                this.restoreProofs.delete(proofKey);
                 waitFor(RESTORE_RECHECK_APPROVED_MS);
                 return skip('the provider did not confirm the approval');
+            }
+            // GitLab, Azure Repos and Bitbucket approve without a sha: a push
+            // or a new run between the last read and the approval would leave
+            // it on code no check judged. Then Kody withdraws it.
+            const afterPr = await runWithBoundedTimeout(
+                this.codeManagementService.getPullRequest(
+                    request,
+                    platformType,
+                ),
+                FINAL_PROVIDER_TIMEOUT_MS,
+                'approval restore confirmation snapshot',
+            ).catch(() => undefined);
+            if (
+                afterPr?.head?.sha !== headSha ||
+                afterPr?.base?.sha !== baseSha ||
+                !(await reviewedIsNewest())
+            ) {
+                await this.codeManagementService
+                    .dismissOwnPullRequestApprovals({
+                        ...request,
+                        reason: 'The PR changed while Kody restored its approval.',
+                    })
+                    .catch((error) =>
+                        this.logger.warn({
+                            message: `Could not withdraw the approval restored on PR#${pr.number} after it changed`,
+                            context: CheckIfPRCanBeApprovedCronProvider.name,
+                            error,
+                            metadata,
+                        }),
+                    );
+                return skip('the PR changed while the approval was restored');
             }
             const restoredDecision: ApprovalDecision = {
                 ...decision,
@@ -2421,8 +2496,28 @@ export class CheckIfPRCanBeApprovedCronProvider {
         }
     }
 
-    /** 12 minutes, doubling with each unreadable read, up to 6 hours. */
-    private unreadableDiffWait(key: string): number {
+    private keepRestoreProof(
+        key: string,
+        interdiff: NonNullable<
+            Awaited<
+                ReturnType<IPullRequestManagerService['getRebaseInterdiff']>
+            >
+        >,
+    ): void {
+        const now = Date.now();
+        if (this.restoreProofs.size >= 500)
+            for (const [stored, proof] of this.restoreProofs)
+                if (proof.until <= now) this.restoreProofs.delete(stored);
+        if (this.restoreProofs.size >= 500)
+            this.restoreProofs.delete(this.restoreProofs.keys().next().value);
+        this.restoreProofs.set(key, {
+            until: now + RESTORE_RECHECK_SETTLED_MS,
+            interdiff,
+        });
+    }
+
+    /** 12 minutes, doubling with each read of the same answer, up to 6 hours. */
+    private growingWait(key: string): number {
         if (this.restoreUnreadable.size >= 5000) this.restoreUnreadable.clear();
         const failures = (this.restoreUnreadable.get(key) ?? 0) + 1;
         this.restoreUnreadable.set(key, failures);
@@ -3366,17 +3461,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
         // A skipped run may have stored no data at all.
         const data = (execution.dataExecution ??= {});
         const previous = data.approvalRecheck;
-        // A hold that replaces an approval keeps where Kody approved: the
-        // approval restore reads it after a push (#3101).
+        // A hold that replaces an approval, the check's or the review's own,
+        // keeps where Kody approved: the approval restore reads it after a
+        // push (#3101).
         const lastApproved =
-            decision.kind === 'approve'
-                ? undefined
-                : previous?.kind === 'approve'
-                  ? {
-                        reviewedHeadSha: previous.reviewedHeadSha,
-                        reviewedBaseSha: previous.reviewedBaseSha,
-                    }
-                  : previous?.lastApproved;
+            decision.kind === 'approve' ? undefined : lastKodyApproval(data);
         // Through JSON, so what is compared is what the database stores.
         const next = JSON.parse(
             JSON.stringify({

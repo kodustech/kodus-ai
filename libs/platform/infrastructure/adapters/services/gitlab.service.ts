@@ -4384,8 +4384,7 @@ export class GitlabService implements Omit<
                     reactions.thumbsUp > 0 ||
                     reactions.thumbsDown > 0 ||
                     (comment.notes[0].reactions &&
-                        (summaryIds.has(comment.id) ||
-                            summaryIds.has(comment.notes[0].id)))
+                        (summaryIds.has(comment.id) || summaryIds.has(comment.notes[0].id)))
                 );
             })
             .map((comment) => ({
@@ -6145,10 +6144,7 @@ export class GitlabService implements Omit<
             await this.getAuthDetails(params.organizationAndTeamData),
         );
         try {
-            const branch =
-                params.branch ??
-                (await gitlabAPI.Projects.show(params.repository.id))
-                    ?.default_branch;
+            const branch = params.branch ?? (await gitlabAPI.Projects.show(params.repository.id))?.default_branch;
             if (!branch) return null;
             const head = await gitlabAPI.Branches.show(
                 params.repository.id,

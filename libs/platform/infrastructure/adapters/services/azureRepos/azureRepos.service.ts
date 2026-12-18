@@ -2616,8 +2616,8 @@ export class AzureReposService implements Omit<
             : fetch;
         return send(url, {
             headers: {
-                Authorization: source.authorization,
-                Accept: accept,
+                'Authorization': source.authorization,
+                'Accept': accept,
                 ...AZURE_DEVOPS_AUTH_HEADERS,
             },
             // A redirect could carry the PAT to another host: none is followed.
@@ -2641,10 +2641,7 @@ export class AzureReposService implements Omit<
             );
         }
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.runtimeProjectIdOf(
-            organizationAndTeamData,
-            repository.id,
-        );
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         // Not in the team's repository listing: the repository is not there for this team.
         if (!projectId) return { status: 404 };
         const response = await this.runtimeFetch(
@@ -2683,10 +2680,7 @@ export class AzureReposService implements Omit<
     }): Promise<{ branch: string; sha: string } | null> {
         const { organizationAndTeamData, repository } = params;
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.runtimeProjectIdOf(
-            organizationAndTeamData,
-            repository.id,
-        );
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         if (!projectId) return null;
         const repo = await this.runtimeJson<{ defaultBranch?: string }>(
             source,
@@ -2723,10 +2717,7 @@ export class AzureReposService implements Omit<
             throw new Error('getFileContentAtRef needs a full commit SHA');
         }
         const source = await this.runtimeSourceOf(organizationAndTeamData);
-        const projectId = await this.runtimeProjectIdOf(
-            organizationAndTeamData,
-            repository.id,
-        );
+        const projectId = await this.runtimeProjectIdOf(organizationAndTeamData, repository.id);
         if (!projectId) return null;
         const item = await this.runtimeJson<{
             isFolder?: boolean;
@@ -2734,19 +2725,9 @@ export class AzureReposService implements Omit<
             content?: string;
         }>(
             source,
-            azureItemAtCommitUrl(
-                source.apiBase,
-                projectId,
-                repository.id,
-                path,
-                ref,
-            ),
+            azureItemAtCommitUrl(source.apiBase, projectId, repository.id, path, ref),
         );
-        if (
-            !item ||
-            item.isFolder ||
-            (item.gitObjectType && item.gitObjectType !== 'blob')
-        ) {
+        if (!item || item.isFolder || (item.gitObjectType && item.gitObjectType !== 'blob')) {
             return null;
         }
         const content = typeof item.content === 'string' ? item.content : '';
@@ -2776,11 +2757,7 @@ export class AzureReposService implements Omit<
         source: AzureRuntimeSource,
         url: string,
     ): Promise<T | null> {
-        const response = await this.runtimeFetch(
-            source,
-            url,
-            'application/json',
-        );
+        const response = await this.runtimeFetch(source, url, 'application/json');
         if (response.status === 404) {
             await response.body?.cancel().catch(() => undefined);
             return null;
@@ -4314,9 +4291,7 @@ export class AzureReposService implements Omit<
             const commentsWithNumberOfReactions = comments
                 .filter(
                     (comment: any) =>
-                        Array.isArray(comment.replies) &&
-                        (comment.replies.length > 0 ||
-                            summaryIds.has(comment.threadId)),
+                        Array.isArray(comment.replies) && (comment.replies.length > 0 || summaryIds.has(comment.threadId)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -4371,11 +4346,7 @@ export class AzureReposService implements Omit<
 
             const reactionsInComments: ReactionsInComments[] =
                 commentsWithNumberOfReactions
-                    .filter(
-                        (comment) =>
-                            comment.totalReactions > 0 ||
-                            summaryIds.has(comment.threadId),
-                    )
+                    .filter((comment) => comment.totalReactions > 0 || summaryIds.has(comment.threadId))
                     .map((comment: any) => ({
                         reactions: {
                             thumbsUp: comment.thumbsUp,
@@ -6481,9 +6452,7 @@ export class AzureReposService implements Omit<
                     token: authDetails.token,
                     projectId,
                     repositoryId: repository.id,
-                    ...(params.includeAgentLabels && {
-                        includeAgentLabels: true,
-                    }),
+                    ...(params.includeAgentLabels && { includeAgentLabels: true }),
                     prId: prNumber,
                 });
 
@@ -7121,11 +7090,8 @@ export class AzureReposService implements Omit<
                     // A PR from a fork names its source repository in forkSource: the
                     // head repo is then not the target's (the Runtime's fork policy reads it).
                     id:
-                        (
-                            pr as {
-                                forkSource?: { repository?: { id?: string } };
-                            }
-                        )?.forkSource?.repository?.id ??
+                        (pr as { forkSource?: { repository?: { id?: string } } })
+                            ?.forkSource?.repository?.id ??
                         pr?.repository?.id ??
                         '',
                     name: pr?.repository?.name ?? '',

@@ -35,6 +35,49 @@ export function sameCommit(
     return short.length >= MIN_SHORT_SHA && full.startsWith(short);
 }
 
+/** Where Kody approved: the head and base the approval was given on. */
+export type ApprovedAt = { reviewedHeadSha?: string; reviewedBaseSha?: string };
+
+/**
+ * Where Kody last approved on a run: the approval check's approval, the one a
+ * later hold replaced, or else the review's own. The review's approval counts
+ * only while no approval check approved after it.
+ */
+export function lastKodyApproval(
+    data:
+        | {
+              approvalRecheck?: {
+                  kind?: string;
+                  reviewedHeadSha?: string;
+                  reviewedBaseSha?: string;
+                  lastApproved?: ApprovedAt;
+              };
+              approvalDecision?: {
+                  kind?: string;
+                  reviewedHeadSha?: string;
+                  reviewedBaseSha?: string;
+              };
+              kodyApproved?: { headSha?: string; baseSha?: string };
+          }
+        | null
+        | undefined,
+): ApprovedAt | undefined {
+    const recheck = data?.approvalRecheck;
+    if (recheck?.kind === 'approve')
+        return {
+            reviewedHeadSha: recheck.reviewedHeadSha,
+            reviewedBaseSha: recheck.reviewedBaseSha,
+        };
+    if (recheck?.lastApproved) return recheck.lastApproved;
+    const own = data?.approvalDecision;
+    const kody = data?.kodyApproved;
+    if (own ? own.kind !== 'approve' : !kody?.headSha) return undefined;
+    return {
+        reviewedHeadSha: own?.reviewedHeadSha ?? kody?.headSha,
+        reviewedBaseSha: own?.reviewedBaseSha ?? kody?.baseSha,
+    };
+}
+
 /** A list the interdiff reported, and empty: a missing one is no evidence. */
 const none = (list: readonly unknown[] | undefined) =>
     Array.isArray(list) && list.length === 0;

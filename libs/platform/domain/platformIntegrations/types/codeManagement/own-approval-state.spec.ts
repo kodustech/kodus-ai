@@ -1,13 +1,11 @@
 import azureResetThenManual from './__fixtures__/own-approval/azure-reset-then-manual.json';
 import bitbucketCloudReset from './__fixtures__/own-approval/bitbucket-cloud-reset.json';
 import { withSourceCommits } from './__fixtures__/own-approval/with-source-commits';
-import forgejoDismissals from './__fixtures__/own-approval/forgejo-dismissals.json';
 import githubMergeBaseDismissal from './__fixtures__/own-approval/github-merge-base-dismissal.json';
 import githubPushDismissal from './__fixtures__/own-approval/github-push-dismissal.json';
 import {
     azureOwnApprovalState,
     bitbucketCloudOwnApprovalState,
-    forgejoOwnApprovalState,
     githubOwnApprovalState,
     gitlabOwnApprovalState,
 } from './own-approval-state';
@@ -405,31 +403,5 @@ describe('Bitbucket Cloud', () => {
                 activities: bitbucketCloudReset.activities,
             }),
         ).toBe('approved');
-    });
-});
-
-describe('Forgejo', () => {
-    const reviews = forgejoDismissals.reviews.filter(
-        (review) => review.user.id === 2,
-    );
-    const state = (upTo: number) =>
-        forgejoOwnApprovalState({
-            ownReviews: reviews.filter((review) => review.id <= upTo),
-            loadTimeline: async () => forgejoDismissals.timeline,
-        });
-
-    it('reads a review the push dismissed as removed on push', async () => {
-        await expect(state(1)).resolves.toBe('removed-on-push');
-        await expect(state(3)).resolves.toBe('removed-on-push');
-    });
-
-    it('reads a review dismissed by hand as removed, stale or not', async () => {
-        // Review 2 was dismissed by hand and went stale on the next push.
-        expect(reviews.find((review) => review.id === 2)?.stale).toBe(true);
-        await expect(state(2)).resolves.toBe('removed');
-    });
-
-    it('reads a standing approval as approved', async () => {
-        await expect(state(4)).resolves.toBe('approved');
     });
 });

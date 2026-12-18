@@ -210,8 +210,7 @@ export class BitbucketService implements Omit<
                 .filter(
                     (comment: any) =>
                         Array.isArray(comment.replies) &&
-                        (comment.replies.length > 0 ||
-                            summaryIds.has(comment.id)),
+                        (comment.replies.length > 0 || summaryIds.has(comment.id)),
                 )
                 .map((comment: any) => {
                     comment.totalReactions = 0;
@@ -262,8 +261,7 @@ export class BitbucketService implements Omit<
                 commentsWithNumberOfReactions
                     .filter(
                         (comment) =>
-                            comment.totalReactions > 0 ||
-                            summaryIds.has(comment.id),
+                            comment.totalReactions > 0 || summaryIds.has(comment.id),
                     )
                     .map((comment: any) => ({
                         reactions: {
@@ -557,9 +555,7 @@ export class BitbucketService implements Omit<
     async repositorySourceApiHost(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string> {
-        const impl = await this.getRuntimeImplementation(
-            organizationAndTeamData,
-        );
+        const impl = await this.getRuntimeImplementation(organizationAndTeamData);
         if (!impl.repositorySourceApiHost) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',

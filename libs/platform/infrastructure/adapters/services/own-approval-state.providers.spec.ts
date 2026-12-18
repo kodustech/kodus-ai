@@ -1,20 +1,6 @@
-jest.mock('@llamaduck/forgejo-ts', () => ({
-    ...jest.requireActual('@llamaduck/forgejo-ts'),
-    userGetCurrent: jest.fn(),
-    repoListPullReviews: jest.fn(),
-    issueGetCommentsAndTimeline: jest.fn(),
-}));
-
-import {
-    issueGetCommentsAndTimeline,
-    repoListPullReviews,
-    userGetCurrent,
-} from '@llamaduck/forgejo-ts';
-
 import azureResetThenManual from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/azure-reset-then-manual.json';
 import bitbucketCloudReset from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/bitbucket-cloud-reset.json';
 import { withSourceCommits } from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/with-source-commits';
-import forgejoDismissals from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/forgejo-dismissals.json';
 import githubMergeBaseDismissal from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/github-merge-base-dismissal.json';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
@@ -22,7 +8,6 @@ import { AzureReposService } from './azureRepos/azureRepos.service';
 import { BitbucketCloudService } from './bitbucket/bitbucket-cloud.service';
 import { BitbucketDataCenterService } from './bitbucket/bitbucket-data-center.service';
 import { BitbucketService } from './bitbucket.service';
-import { ForgejoService } from './forgejo.service';
 import { GithubService } from './github/github.service';
 import { GitlabService } from './gitlab.service';
 
@@ -301,6 +286,17 @@ describe('Bitbucket Cloud', () => {
         ).resolves.toBeNull();
     });
 
+    // The callers (the "already approved" short-circuit, the confirm after
+    // an approve) read NONE when Kody has no review on the PR, as before.
+    it('reads Kody as no review when it is not a participant', async () => {
+        const { service } = build([
+            { user: { uuid: '{someone}' }, approved: true },
+        ]);
+        await expect(
+            (service as any).getReviewStatusByPullRequest(params),
+        ).resolves.toBe(PullRequestReviewState.NONE);
+    });
+
     it.each([
         [{ approved: true }, PullRequestReviewState.APPROVED],
         [
@@ -347,67 +343,5 @@ describe('Bitbucket — the router', () => {
             (service as any).getOwnApprovalState(params),
         ).resolves.toBeNull();
         expect(cloud.getOwnApprovalState).not.toHaveBeenCalled();
-    });
-});
-
-describe('Forgejo — getOwnApprovalState', () => {
-    const configured = jest
-        .fn()
-        .mockResolvedValue([{ id: 'repo-1', name: 'alice/r' }]);
-    const build = () =>
-        make(ForgejoService, {
-            logger,
-            getAuthDetails: jest.fn().mockResolvedValue({}),
-            findOneByOrganizationAndTeamDataAndConfigKey: configured,
-            createForgejoClient: () => ({}),
-            paginate: async (fetchPage: (p: number, l: number) => unknown) =>
-                fetchPage(1, 50),
-        });
-
-    beforeEach(() => {
-        jest.clearAllMocks();
-        jest.mocked(userGetCurrent).mockResolvedValue({
-            data: { id: 2 },
-        } as any);
-        jest.mocked(issueGetCommentsAndTimeline).mockResolvedValue({
-            data: forgejoDismissals.timeline,
-        } as any);
-    });
-
-    it('reads the review a push dismissed as removed on push', async () => {
-        jest.mocked(repoListPullReviews).mockResolvedValue({
-            data: forgejoDismissals.reviews.filter((review) => review.id <= 3),
-        } as any);
-        await expect(
-            (build() as any).getOwnApprovalState(params),
-        ).resolves.toBe('removed-on-push');
-    });
-
-    it('reads a standing approval without the timeline', async () => {
-        jest.mocked(repoListPullReviews).mockResolvedValue({
-            data: forgejoDismissals.reviews,
-        } as any);
-        await expect(
-            (build() as any).getOwnApprovalState(params),
-        ).resolves.toBe('approved');
-        expect(issueGetCommentsAndTimeline).not.toHaveBeenCalled();
-    });
-
-    it('finds a repository given by its bare name through the configured ones', async () => {
-        jest.mocked(repoListPullReviews).mockResolvedValue({
-            data: forgejoDismissals.reviews,
-        } as any);
-        await expect(
-            (build() as any).getOwnApprovalState({
-                ...params,
-                repository: { id: 'repo-1', name: 'r' },
-            }),
-        ).resolves.toBe('approved');
-        expect(configured).toHaveBeenCalled();
-        expect(repoListPullReviews).toHaveBeenCalledWith(
-            expect.objectContaining({
-                path: { owner: 'alice', repo: 'r', index: 7 },
-            }),
-        );
     });
 });

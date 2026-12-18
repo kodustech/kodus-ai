@@ -1,5 +1,6 @@
 import {
     holdsReviewedCode,
+    lastKodyApproval,
     riskAtSnapshot,
     sameCommit,
 } from './restore-approval';
@@ -133,5 +134,52 @@ describe('sameCommit', () => {
         expect(sameCommit(full, 'a1b2c3')).toBe(false);
         expect(sameCommit(full, undefined)).toBe(false);
         expect(sameCommit(undefined, undefined)).toBe(false);
+    });
+});
+
+describe('lastKodyApproval', () => {
+    const at = (head: string) => ({
+        reviewedHeadSha: head,
+        reviewedBaseSha: 'base',
+    });
+
+    it('reads the approval check first, then what a hold kept', () => {
+        expect(
+            lastKodyApproval({
+                approvalRecheck: { kind: 'approve', ...at('h2') },
+                approvalDecision: { kind: 'approve', ...at('h1') },
+            }),
+        ).toEqual(at('h2'));
+        expect(
+            lastKodyApproval({
+                approvalRecheck: { kind: 'hold', lastApproved: at('h2') },
+                approvalDecision: { kind: 'approve', ...at('h1') },
+            }),
+        ).toEqual(at('h2'));
+    });
+
+    it('falls back to the review when no check approved after it', () => {
+        expect(
+            lastKodyApproval({
+                approvalRecheck: { kind: 'hold' },
+                approvalDecision: { kind: 'approve', ...at('h1') },
+            }),
+        ).toEqual(at('h1'));
+        expect(
+            lastKodyApproval({
+                kodyApproved: { headSha: 'h0', baseSha: 'b0' },
+            }),
+        ).toEqual({ reviewedHeadSha: 'h0', reviewedBaseSha: 'b0' });
+    });
+
+    it('finds none when neither the review nor a check approved', () => {
+        expect(
+            lastKodyApproval({
+                approvalDecision: { kind: 'hold' },
+                kodyApproved: { headSha: 'h0' },
+            }),
+        ).toBeUndefined();
+        expect(lastKodyApproval({})).toBeUndefined();
+        expect(lastKodyApproval(undefined)).toBeUndefined();
     });
 });

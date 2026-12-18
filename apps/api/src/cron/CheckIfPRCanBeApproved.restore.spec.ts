@@ -117,6 +117,7 @@ function build(
             .mockResolvedValue(options.threads ?? []),
         getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
         approvePullRequest: jest.fn().mockResolvedValue({}),
+        dismissOwnPullRequestApprovals: jest.fn().mockResolvedValue(1),
         getReviewStatusByPullRequest,
         createIssueComment: jest.fn().mockResolvedValue({ id: 1 }),
         getAllCommentsInPullRequest: jest.fn().mockResolvedValue([]),
@@ -423,6 +424,101 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         }
     });
 
+    it('reads a removal the host has not explained yet again soon, then less often', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const minutes = (n: number) => 1_000_000 + n * 60 * 1000;
+        try {
+            // GitLab drops the approval before it lists the reset note.
+            const { provider, codeManagement } = build({ state: 'removed' });
+            const reads = () =>
+                codeManagement.getOwnApprovalState.mock.calls.length;
+
+            await restore(provider);
+            now.mockReturnValue(minutes(13));
+            await restore(provider);
+            expect(reads()).toBe(2);
+            now.mockReturnValue(minutes(26));
+            await restore(provider);
+            expect(reads()).toBe(2);
+            now.mockReturnValue(minutes(38));
+            await restore(provider);
+            expect(reads()).toBe(3);
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('reads the history and both diffs once per snapshot while a thread is open', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            const { provider, codeManagement, pullRequestManager } = build({
+                threads: [{ fullDatabaseId: 101, isResolved: false }],
+            });
+            const pr = {
+                suggestions: [
+                    {
+                        comment: { id: 101 },
+                        implementationStatus: 'not_implemented',
+                    },
+                ],
+            };
+
+            await expect(restore(provider, undefined, pr)).resolves.toBe(false);
+            now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
+            await expect(restore(provider, undefined, pr)).resolves.toBe(false);
+
+            expect(
+                codeManagement.getPullRequestReviewThreads,
+            ).toHaveBeenCalledTimes(2);
+            expect(codeManagement.getOwnApprovalState).toHaveBeenCalledTimes(1);
+            expect(pullRequestManager.getRebaseInterdiff).toHaveBeenCalledTimes(
+                1,
+            );
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('leaves the host alone until the next push once approvals are off', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            const { provider, codeManagement } = build();
+            const off = { pullRequestApprovalActive: false };
+
+            await restore(provider, off);
+            now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
+            await restore(provider, off);
+
+            expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(1);
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('withdraws an approval the PR moved under while it was given', async () => {
+        const { provider, codeManagement, executions } = build({
+            live: [
+                livePr(),
+                livePr(),
+                livePr({ head: { sha: 'head-3', ref: 'feat' } }),
+            ],
+        });
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+        expect(
+            codeManagement.dismissOwnPullRequestApprovals,
+        ).toHaveBeenCalledWith({
+            organizationAndTeamData: ORG,
+            teamAutomationId: 'automation-1',
+            repository: { id: 'repo-1', name: 'api' },
+            prNumber: 7,
+            reason: 'The PR changed while Kody restored its approval.',
+        });
+        expect(executions.update).not.toHaveBeenCalled();
+    });
+
     it('spends no host call on Forgejo, which cannot read an earlier diff', async () => {
         const { provider, codeManagement } = build();
 
@@ -539,6 +635,27 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             expect(codeManagement.getOwnApprovalState).toHaveBeenCalledWith(
                 expect.objectContaining({
                     lastApprovedHeadSha: short(NEW_HEAD),
+                }),
+                PlatformType.BITBUCKET,
+            );
+        });
+
+        it('tells the host reader where the review approved, when no check approved after it', async () => {
+            const { provider, codeManagement } = build({
+                runs: { reviewed: bitbucketRun() },
+                live: [
+                    livePr({
+                        head: { sha: 'feedfacefeed', ref: 'feat' },
+                        base: { sha: short(FULL.base), ref: 'main' },
+                    }),
+                ],
+            });
+
+            await restore(provider, undefined, bitbucket);
+
+            expect(codeManagement.getOwnApprovalState).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    lastApprovedHeadSha: short(FULL.head),
                 }),
                 PlatformType.BITBUCKET,
             );
@@ -775,6 +892,44 @@ describe('Restoring an approval the host removed when the branch moved', () => {
                 },
             ],
         ]);
+    });
+
+    it('keeps where the review approved when a hold replaces it', async () => {
+        const { provider, executions } = build();
+        const run = {
+            uuid: 'run-1',
+            dataExecution: {
+                approvalDecision: {
+                    kind: 'approve',
+                    reason: 'Clean.',
+                    reviewedHeadSha: REVIEWED.head,
+                    reviewedBaseSha: REVIEWED.base,
+                },
+            },
+        };
+
+        await (provider as any).recordRecheck(run, {
+            kind: 'hold',
+            reason: 'The PR changed after it was reviewed.',
+        });
+
+        expect(executions.update).toHaveBeenCalledWith(
+            { uuid: 'run-1' },
+            {
+                dataExecution: {
+                    approvalDecision: run.dataExecution.approvalDecision,
+                    approvalRecheck: {
+                        lastApproved: {
+                            reviewedHeadSha: REVIEWED.head,
+                            reviewedBaseSha: REVIEWED.base,
+                        },
+                        kind: 'hold',
+                        reason: 'The PR changed after it was reviewed.',
+                        decidedAt: expect.any(String),
+                    },
+                },
+            },
+        );
     });
 
     it('approves again after an amend that kept the reviewed code on the same base', async () => {
