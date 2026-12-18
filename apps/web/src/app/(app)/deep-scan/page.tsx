@@ -190,7 +190,7 @@ export default function DeepScanPage() {
         <Page.Root>
             <Page.Header>
                 <div className="flex items-center gap-2">
-                    <Page.Title>Kodus Security</Page.Title>
+                    <Page.Title>Security</Page.Title>
                     <Badge>Alpha</Badge>
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">

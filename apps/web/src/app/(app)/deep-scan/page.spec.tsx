@@ -107,7 +107,7 @@ it("selects a repository on Overview and scopes the count and copy action", asyn
             <DeepScanPage />
         </NuqsTestingAdapter>,
     );
-    expect(screen.getByText("Kodus Security")).toBeTruthy();
+    expect(screen.getByText("Security")).toBeTruthy();
     expect(screen.getByText("2 open code findings")).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: "All repositories" }));
     fireEvent.click(await screen.findByRole("option", { name: "shop" }));

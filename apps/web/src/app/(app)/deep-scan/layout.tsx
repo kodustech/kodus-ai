@@ -5,8 +5,8 @@ import { notFound } from "next/navigation";
 import { isDeepScanEnabled } from "../_helpers/get-layout-data";
 
 export const metadata: Metadata = {
-    title: "Kodus Security",
-    openGraph: { title: "Kodus Security" },
+    title: "Security",
+    openGraph: { title: "Security" },
 };
 
 export default async function DeepScanLayout(props: { children: ReactNode }) {
