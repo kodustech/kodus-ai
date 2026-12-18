@@ -181,6 +181,202 @@ describe('CreateIntegrationUseCase — connections', () => {
         );
     });
 
+    describe('updating the credential of a connection', () => {
+        const connection = (platform: string, authDetails: object) => ({
+            uuid: 'conn-2',
+            platform,
+            authIntegration: { authDetails },
+        });
+        const sentToProvider = (
+            codeManagementService: ReturnType<
+                typeof build
+            >['codeManagementService'],
+        ) =>
+            (
+                codeManagementService.createAuthIntegration.mock
+                    .calls as unknown[][]
+            )[0][0] as Record<string, unknown>;
+
+        it('keeps the Azure organization the connection holds when the request leaves it blank', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('AZURE_REPOS', {
+                    orgName: 'acme',
+                    orgUrl: 'https://dev.azure.com/acme',
+                    token: 'stored-secret',
+                    authMode: 'token',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'AZURE_REPOS',
+                authMode: 'token',
+                token: 'new-pat',
+                orgName: '',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(sentToProvider(codeManagementService)).toEqual(
+                expect.objectContaining({
+                    token: 'new-pat',
+                    orgName: 'acme',
+                    orgUrl: 'https://dev.azure.com/acme',
+                }),
+            );
+        });
+
+        it('keeps the Bitbucket Cloud username and email, and a given email wins', async () => {
+            const stored = connection('BITBUCKET', {
+                username: 'build-bot',
+                email: 'old@example.test',
+                appPassword: 'stored-secret',
+                authMode: 'token',
+            });
+            const blank = build({ existingConnection: stored });
+            await blank.useCase.execute({
+                integrationType: 'BITBUCKET',
+                authMode: 'token',
+                token: 'new-api-token',
+                username: '',
+                email: '',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+            expect(sentToProvider(blank.codeManagementService)).toEqual(
+                expect.objectContaining({
+                    token: 'new-api-token',
+                    username: 'build-bot',
+                    email: 'old@example.test',
+                }),
+            );
+
+            const given = build({ existingConnection: stored });
+            await given.useCase.execute({
+                integrationType: 'BITBUCKET',
+                authMode: 'token',
+                token: 'new-api-token',
+                email: 'new@example.test',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+            expect(sentToProvider(given.codeManagementService)).toEqual(
+                expect.objectContaining({
+                    username: 'build-bot',
+                    email: 'new@example.test',
+                }),
+            );
+        });
+
+        it('keeps the Bitbucket Data Center host, so the update reaches Data Center', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('BITBUCKET', {
+                    host: 'https://bitbucket.example.test',
+                    username: 'svc-kodus',
+                    appPassword: 'stored-secret',
+                    authMode: 'basic',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'BITBUCKET',
+                authMode: 'basic',
+                token: 'new-password',
+                host: '',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(sentToProvider(codeManagementService)).toEqual(
+                expect.objectContaining({
+                    token: 'new-password',
+                    host: 'https://bitbucket.example.test',
+                    username: 'svc-kodus',
+                }),
+            );
+        });
+
+        it('keeps the GitHub Enterprise host of a token connection', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('GITHUB', {
+                    host: 'https://github.example.test',
+                    authToken: 'stored-secret',
+                    authMode: 'token',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'GITHUB',
+                authMode: 'token',
+                token: 'new-pat',
+                host: '',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(sentToProvider(codeManagementService)).toEqual(
+                expect.objectContaining({
+                    token: 'new-pat',
+                    host: 'https://github.example.test',
+                }),
+            );
+        });
+
+        it('never copies a stored secret or fills a field of another platform', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('BITBUCKET', {
+                    username: 'build-bot',
+                    appPassword: 'stored-secret',
+                    authMode: 'token',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'AZURE_REPOS',
+                authMode: 'token',
+                token: 'new-pat',
+                orgName: '',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            const sent = sentToProvider(codeManagementService);
+            expect(sent.orgName).toBe('');
+            expect(sent.username).toBeUndefined();
+            expect(JSON.stringify(sent)).not.toContain('stored-secret');
+        });
+
+        it('leaves an OAuth link and a new connection as they are', async () => {
+            const oauth = build({
+                existingConnection: connection('GITHUB', {
+                    host: 'https://github.example.test',
+                    authMode: 'oauth',
+                }),
+            });
+            await oauth.useCase.execute({
+                integrationType: 'GITHUB',
+                authMode: 'oauth',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+            expect(
+                sentToProvider(oauth.codeManagementService).host,
+            ).toBeUndefined();
+
+            const added = build();
+            await added.useCase.execute({
+                integrationType: 'AZURE_REPOS',
+                authMode: 'token',
+                token: 'new-pat',
+                orgName: '',
+                newConnection: true,
+                organizationAndTeamData: { teamId: TEAM },
+            });
+            expect(sentToProvider(added.codeManagementService).orgName).toBe(
+                '',
+            );
+        });
+    });
+
     it('refuses a connection id that is not in the workspace', async () => {
         const { useCase, codeManagementService } = build({
             existingConnection: undefined,

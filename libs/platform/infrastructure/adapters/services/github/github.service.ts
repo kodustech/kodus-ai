@@ -3387,6 +3387,9 @@ export class GithubService
                 config: {
                     hasRepositories: hasRepositories,
                     status: githubInstallation?.installationStatus,
+                    // The settings card offers a credential update only on a
+                    // token connection: the App has no credential to update.
+                    authMode,
                 },
                 category: IntegrationCategory.CODE_MANAGEMENT,
             };

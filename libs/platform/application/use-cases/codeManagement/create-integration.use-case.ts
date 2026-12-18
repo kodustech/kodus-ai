@@ -38,6 +38,8 @@ import {
     PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 
+import { withStoredConnectionFields } from './stored-connection-fields';
+
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 100;
 
@@ -83,6 +85,7 @@ export class CreateIntegrationUseCase implements IUseCase {
 
     public async execute(params: any): Promise<any> {
         const authMode = params?.authMode ?? AuthMode.OAUTH;
+        let request = params;
 
         const organizationAndTeamData: {
             organizationId: string;
@@ -112,6 +115,10 @@ export class CreateIntegrationUseCase implements IUseCase {
                 );
             }
             organizationAndTeamData.integrationId = connectionId;
+            // A credential update sends the new secret; what the credential
+            // is bound to (Azure organization, Bitbucket account and server,
+            // GitHub Enterprise host) stays the connection's.
+            request = withStoredConnectionFields(params, connection);
         }
         // A GitHub App link carries the request in its sealed state, tied
         // to this flow; the request's own flag serves the token paths.
@@ -144,7 +151,7 @@ export class CreateIntegrationUseCase implements IUseCase {
 
         const result = await this.codeManagementService.createAuthIntegration(
             {
-                ...params,
+                ...request,
                 newConnection,
                 organizationAndTeamData,
                 authMode,
@@ -204,6 +211,10 @@ export class CreateIntegrationUseCase implements IUseCase {
                     platform: params.integrationType?.toUpperCase(),
                     authMode,
                     actorUserId: this.request.user?.uuid,
+                    // Names only: which bound fields the update kept.
+                    keptStoredFields: Object.keys(request).filter(
+                        (field) => request[field] !== params?.[field],
+                    ),
                 },
             });
         }
