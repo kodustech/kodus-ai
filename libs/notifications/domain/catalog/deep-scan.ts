@@ -17,7 +17,7 @@ export function scanNotice(
             : '';
         const subject =
             count === 1 ? '1 new advisory' : count + ' new advisories';
-        const guidance = `OSV lists ${subject} that need action now for this repository: critical, high, malicious or not yet rated${ids ? ' (' + ids + (count > 3 ? ', …' : '') + ')' : ''}. Kodus shows the fixed version of each in the report.`;
+        const guidance = `Kodus found ${subject} that need action now in this repository's dependencies or the runtime it pins: critical, high, malicious, a missed Node.js security release, or not yet rated${ids ? ' (' + ids + (count > 3 ? ', …' : '') + ')' : ''}. The report shows what fixes each one.`;
         return {
             title,
             repoName,

@@ -5,6 +5,7 @@ import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Switch } from "@components/ui/switch";
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
@@ -67,12 +68,17 @@ export function DependencyAdvisories({
                 )}
             </div>
             <p className="text-text-secondary text-xs">
-                Every 15 minutes, Kodus sends npm package names and versions,
-                including private ones, from this repository’s latest Supply
-                Chain scan to OSV.dev, then reads each advisory by its ID for
-                its severity and fixed version. Alerts start after the first
-                check and go out only for what needs action now: critical, high
-                or malicious in code that ships. The rest stays here.
+                Every 15 minutes, Kodus sends the names and versions of the
+                packages this repository’s latest Supply Chain scan pinned (npm,
+                PyPI, Go, crates.io, RubyGems and Packagist, including private
+                names on those registries, never your own Go modules, workspace,
+                git or private-source entries) and the Go version it pins to
+                OSV.dev, then reads each advisory by its ID for its severity and
+                fixed version. It also reads Node.js’s public release list to
+                see if a pinned Node version missed a security release. Alerts
+                start after the first check and go out only for what needs
+                action now: critical, high or malicious in code that ships, or a
+                missed Node.js security release. The rest stays here.
             </p>
             {error && (
                 <p role="alert">
@@ -111,7 +117,7 @@ export function DependencyAdvisories({
                         </p>
                     )}
                     {state.tracked === 0 ? (
-                        <p>No supported npm versions found.</p>
+                        <p>No supported package versions found.</p>
                     ) : (
                         !!state.tracked &&
                         !state.packages?.length &&
@@ -119,15 +125,60 @@ export function DependencyAdvisories({
                             <p>No advisories for the versions checked.</p>
                         )
                     )}
+                    {!!state.runtimes?.length && (
+                        <RuntimeList runtimes={state.runtimes} />
+                    )}
                     {!!state.packages?.length && (
                         <AdvisoryList
                             packages={state.packages}
                             prompt={state.prompt}
                         />
                     )}
+                    {!state.packages?.length &&
+                        !!state.runtimes?.length &&
+                        !!state.prompt && <CopyPrompt prompt={state.prompt} />}
                 </>
             )}
         </section>
+    );
+}
+
+function CopyPrompt({ prompt }: { prompt: string }) {
+    return (
+        <div className="flex justify-end">
+            <Button
+                size="xs"
+                variant="helper"
+                leftIcon={<Copy />}
+                onClick={() => ClipboardHelpers.copyTextToClipboard(prompt)}>
+                Copy prompt
+            </Button>
+        </div>
+    );
+}
+
+/** The Node.js versions the repository pins that need an upgrade. */
+function RuntimeList({ runtimes }: { runtimes: RuntimeAlert[] }) {
+    return (
+        <ul className="space-y-2 text-xs">
+            {runtimes.map((r) => (
+                <li key={r.version + r.path} className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <IssueSeverityLevelBadge severity="high" />
+                        <code>Node.js {r.version}</code>
+                        <span className="text-text-secondary">
+                            Act now · {r.path}
+                            {r.line ? ":" + r.line : ""}
+                        </span>
+                    </div>
+                    <p>
+                        {r.endOfLife
+                            ? `This Node.js line stopped getting security fixes on ${r.endOfLife}. Move to a supported LTS line.`
+                            : `${r.securityReleases} security ${r.securityReleases === 1 ? "release" : "releases"} came out after this version. Upgrade to ${r.upgradeTo}, the latest of its line.`}
+                    </p>
+                </li>
+            ))}
+        </ul>
     );
 }
 
@@ -170,7 +221,7 @@ function AdvisoryList({
             <ul className="max-h-80 space-y-3 overflow-auto text-xs">
                 {shown.map((p) => (
                     <li
-                        key={p.name + "@" + p.version}
+                        key={(p.ecosystem ?? "npm") + p.name + "@" + p.version}
                         className="flex flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
                             {p.advisories[0].severity === "unknown" ? (
@@ -182,8 +233,13 @@ function AdvisoryList({
                                 />
                             )}
                             <code className="break-all">
-                                {p.name}@{p.version}
+                                {p.name === "stdlib" && p.ecosystem === "Go"
+                                    ? "Go " + p.version
+                                    : p.name + "@" + p.version}
                             </code>
+                            {p.ecosystem && (
+                                <Badge variant="helper">{p.ecosystem}</Badge>
+                            )}
                             <span className="text-text-secondary">
                                 {urgencyCopy[p.urgency]}
                                 {p.dev ? " · development only" : ""}
@@ -197,7 +253,10 @@ function AdvisoryList({
                                 ? "Malicious release: remove it and check what it ran."
                                 : p.upgradeTo
                                   ? `Upgrade to ${p.upgradeTo} or later${!p.direct && p.via?.length ? ", through " + p.via.join(", ") : ""}.`
-                                  : "No fixed version yet."}
+                                  : p.ecosystem &&
+                                      !["Go", "crates.io"].includes(p.ecosystem)
+                                    ? "Upgrade to the fixed version each advisory names."
+                                    : "No fixed version yet."}
                         </p>
                         <ul className="text-text-secondary space-y-0.5">
                             {p.advisories.map((a) => (

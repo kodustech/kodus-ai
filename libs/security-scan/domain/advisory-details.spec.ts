@@ -44,7 +44,8 @@ const osv = {
         },
     ],
 };
-const used = new Set(['lodash', 'lodash.template', 'lodash-rails']);
+// Keyed by ecosystem: the RubyGems package of the same name is another one.
+const used = new Set(['npm:lodash', 'npm:lodash.template', 'npm:lodash-rails']);
 
 it('keeps the severity, CVE and npm ranges of the packages in use, never another ecosystem', () => {
     const detail = advisoryDetail(osv, used)!;
@@ -228,4 +229,79 @@ it('never passes a fixed version with anything but a plain version into the prom
         ),
     );
     expect(prompt).not.toMatch(/curl|\| sh/);
+});
+it('names the fix for semantic-version ecosystems only, and says which ecosystem in the prompt', () => {
+    const go = {
+        id: 'GO-2023-1568',
+        affected: [
+            {
+                package: { name: 'stdlib', ecosystem: 'Go' },
+                ranges: [
+                    {
+                        type: 'SEMVER',
+                        events: [
+                            { introduced: '0' },
+                            { fixed: '1.19.6' },
+                            { introduced: '1.20.0-0' },
+                            { fixed: '1.20.1' },
+                        ],
+                    },
+                ],
+            },
+        ],
+    };
+    const py = {
+        id: 'PYSEC-2023-1',
+        database_specific: { severity: 'HIGH' },
+        affected: [
+            {
+                package: { name: 'django', ecosystem: 'PyPI' },
+                ranges: [
+                    {
+                        type: 'ECOSYSTEM',
+                        events: [{ introduced: '0' }, { fixed: '4.2.2rc1' }],
+                    },
+                ],
+            },
+        ],
+    };
+    const keys = new Set(['Go:stdlib', 'PyPI:django']);
+    const alerts = packageAlerts(
+        [
+            {
+                name: 'stdlib',
+                version: '1.20.0',
+                ecosystem: 'Go',
+                ids: [go.id],
+                direct: true,
+            },
+            {
+                name: 'django',
+                version: '4.2.1',
+                ecosystem: 'PyPI',
+                ids: [py.id],
+                direct: true,
+            },
+        ],
+        [advisoryDetail(go, keys)!, advisoryDetail(py, keys)!],
+    );
+    expect(
+        alerts.map((a) => [
+            a.name,
+            a.ecosystem,
+            a.upgradeTo,
+            a.advisories[0].noFix,
+        ]),
+    ).toEqual([
+        ['django', 'PyPI', undefined, undefined],
+        ['stdlib', 'Go', '1.20.1', undefined],
+    ]);
+    const prompt = upgradePrompt(alerts, [
+        '- Node.js 24.1.0 (.nvmrc:1): upgrade',
+    ]);
+    expect(prompt).toContain(
+        '(PyPI) django@4.2.1 upgrade to the fixed version the advisory names',
+    );
+    expect(prompt).toContain('(Go) stdlib@1.20.0 upgrade to 1.20.1 or later');
+    expect(prompt).toContain('- Node.js 24.1.0 (.nvmrc:1): upgrade');
 });

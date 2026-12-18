@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { Source } from './application-report';
+import type { Ecosystem } from './lockfiles';
 import {
     ADVISORY_ID,
+    packageKey,
     DETAILS_PER_CHECK,
     advisoryDetail,
     type AdvisoryDetail,
@@ -10,6 +12,8 @@ import {
 export type PackageNotices = {
     name: string;
     version: string;
+    /** Absent: npm. `stdlib` in Go is the Go toolchain itself. */
+    ecosystem?: Ecosystem;
     ids: string[];
     /** A dependency the repository declares itself, not one pulled in by another. */
     direct?: true;
@@ -41,8 +45,27 @@ const batchResponse = z.object({
     ),
 });
 
-// A query contains only a pinned npm package and version, never a path,
-// parent, registry URL, source file, organization or repository name.
+const NAMES: Record<Ecosystem, RegExp> = {
+    'npm': /^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,159}$/,
+    'PyPI': /^[a-z0-9][a-z0-9._-]{0,159}$/,
+    'Go': /^(stdlib|[a-z0-9.-]+\.[a-z]{2,}(\/[\w.~-]+){1,8})$/i,
+    'crates.io': /^[A-Za-z0-9][\w-]{0,63}$/,
+    'RubyGems': /^[A-Za-z0-9][\w.-]{0,127}$/,
+    'Packagist': /^[a-z0-9][\w.-]*\/[a-z0-9][\w.-]*$/,
+};
+const VERSIONS: Record<Ecosystem, RegExp> = {
+    'npm': /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i,
+    'Go': /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?$/i,
+    'crates.io': /^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i,
+    'PyPI': /^\d+(\.\d+)*([a-z0-9.+!-]*)$/i,
+    'RubyGems': /^\d+(\.\d+)*(\.[a-z0-9]+)*$/i,
+    'Packagist': /^\d+(\.\d+)*(-[a-z0-9.]+)?$/i,
+};
+
+// A query contains only a pinned package of a public registry, its
+// ecosystem and version, never a path, parent, registry URL, source file,
+// organization or repository name: lockfiles.ts drops the customer's own
+// modules and private sources before they get here.
 export async function publishedAdvisories(
     source: Source,
     signal: AbortSignal,
@@ -50,26 +73,49 @@ export async function publishedAdvisories(
 ): Promise<AdvisorySnapshot> {
     const versions = new Map<string, PackageNotices>();
     let partial = source.partial;
-    for (const { name, version } of source.packages) {
+    const entries = [
+        ...source.packages,
+        // The Go toolchain a repository pins is the `stdlib` package to OSV.
+        ...(source.runtimes ?? [])
+            .filter((r) => r.name === 'go')
+            .map((r) => ({
+                name: 'stdlib',
+                version: r.version,
+                ecosystem: 'Go' as const,
+                parent: 'root',
+                dev: undefined,
+            })),
+    ];
+    for (const { name, version, ecosystem } of entries) {
+        const kind = ecosystem ?? 'npm';
         if (
-            !/^(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]{0,159}$/.test(name) ||
+            !NAMES[kind]?.test(name) ||
             name.length > 160 ||
             version.length > 128 ||
-            !/^\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?$/i.test(version)
+            !VERSIONS[kind].test(version)
         ) {
             partial = true;
             continue;
         }
-        versions.set(name + '@' + version, { name, version, ids: [] });
+        versions.set(packageKey(name, ecosystem) + '@' + version, {
+            name,
+            version,
+            ...(ecosystem && ecosystem !== 'npm' ? { ecosystem } : {}),
+            ids: [],
+        });
     }
     // Where each version is used: declared directly, only in development,
     // or pulled in by which packages.
     for (const pkg of versions.values()) {
-        const uses = source.packages.filter(
-            (p) => p.name === pkg.name && p.version === pkg.version,
+        const uses = entries.filter(
+            (p) =>
+                p.name === pkg.name &&
+                p.version === pkg.version &&
+                (p.ecosystem ?? 'npm') === (pkg.ecosystem ?? 'npm'),
         );
         if (uses.some((p) => p.parent === 'root')) pkg.direct = true;
-        else {
+        // Other lockfiles do not say what pulls a package in.
+        else if (!pkg.ecosystem) {
             const via = [
                 ...new Set(uses.map((p) => p.parent.replace(/@[^@]*$/, ''))),
             ]
@@ -95,7 +141,10 @@ export async function publishedAdvisories(
                     redirect: 'error',
                     body: JSON.stringify({
                         queries: pending.map(({ pkg, token }) => ({
-                            package: { name: pkg.name, ecosystem: 'npm' },
+                            package: {
+                                name: pkg.name,
+                                ecosystem: pkg.ecosystem ?? 'npm',
+                            },
                             version: pkg.version,
                             ...(token && { page_token: token }),
                         })),
@@ -127,6 +176,11 @@ export function newAdvisoryIds(
     // cover several versions of the same dependency.
     if (!previous) return [];
     const before = new Set(previous.flatMap((p) => p.ids));
+    // Ecosystems added later get a baseline of their own, not a burst of
+    // alerts for advisories that are years old.
+    const seen = new Set(previous.map((p) => p.ecosystem ?? 'npm'));
+    if (previous.length)
+        current = current.filter((p) => seen.has(p.ecosystem ?? 'npm'));
     return [
         ...new Set(
             current.flatMap((p) => p.ids).filter((id) => !before.has(id)),

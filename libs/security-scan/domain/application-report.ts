@@ -7,6 +7,15 @@ import {
     DOCKERFILE,
     type ContainerRisk,
 } from './container-surface';
+import {
+    imageRuntime,
+    lockfileEcosystem,
+    lockfilePackages,
+    RUNTIME_FILE,
+    runtimeOf,
+    type Ecosystem,
+    type Runtime,
+} from './lockfiles';
 
 type Component = {
     name: string;
@@ -16,6 +25,8 @@ type Component = {
     advisories: string[];
     /** Only a development dependency where the lockfile says so. */
     dev?: true;
+    /** OSV ecosystem; absent means npm, as reports before it were. */
+    ecosystem?: Ecosystem;
 };
 type Declaration = {
     path: string;
@@ -49,6 +60,8 @@ export type Source = {
     }[];
     /** The checkout had more credential places than the sweep keeps. */
     secretsMore?: true;
+    /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
+    runtimes?: Runtime[];
 };
 /**
  * What the connected account says about a key found in a repository:
@@ -183,6 +196,7 @@ export function inventory(
         name: string,
         version: string,
         dev?: boolean,
+        ecosystem?: Ecosystem,
     ) {
         if (
             !valid(name) ||
@@ -200,8 +214,27 @@ export function inventory(
             version,
             advisories: catalog.get(name + '@' + version) ?? [],
             ...(dev ? { dev: true as const } : {}),
+            ...(ecosystem && ecosystem !== 'npm' ? { ecosystem } : {}),
         });
     }
+    function pinRuntime(runtime: Runtime | undefined) {
+        if (!runtime) return;
+        source.runtimes ??= [];
+        if (
+            source.runtimes.length < 20 &&
+            !source.runtimes.some(
+                (r) =>
+                    r.name === runtime.name &&
+                    r.version === runtime.version &&
+                    r.path === runtime.path,
+            )
+        )
+            source.runtimes.push(runtime);
+    }
+    // The repository owner's path, so its own Go modules never leave.
+    const owner = repository.fullName.includes('/')
+        ? repository.host + '/' + repository.fullName.split('/')[0]
+        : undefined;
     function declare(
         path: string,
         kind: string,
@@ -247,15 +280,38 @@ export function inventory(
                 );
             }
             // Dockerfile FROM lines are declared below, with their stages.
-            for (const image of images)
+            for (const image of images) {
                 declare(path, 'image', image.name, undefined, image.line);
+                pinRuntime(imageRuntime(image.name, path, image.line));
+            }
         }
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
             source.partial = true;
             continue;
         }
+        if (RUNTIME_FILE.test(path)) {
+            for (const r of runtimeOf(path, body)) pinRuntime(r);
+            continue;
+        }
         try {
-            if (path.endsWith('package-lock.json')) {
+            const ecosystem = lockfileEcosystem(path);
+            if (ecosystem) {
+                const lock = lockfilePackages(path, body, owner)!;
+                if (path.endsWith('go.mod'))
+                    for (const r of runtimeOf(path, body)) pinRuntime(r);
+                if (lock.skipped) source.partial = true;
+                for (const p of lock.packages) {
+                    if (--remaining <= 0) throw Error();
+                    add(
+                        path,
+                        p.direct ? 'root' : 'lockfile',
+                        p.name,
+                        p.version,
+                        p.dev,
+                        ecosystem,
+                    );
+                }
+            } else if (path.endsWith('package-lock.json')) {
                 const packages = JSON.parse(body).packages;
                 if (!packages?.['']) throw Error();
                 for (const [location, pkg] of Object.entries<any>(packages)) {
@@ -399,14 +455,11 @@ export function inventory(
                 for (const m of body.matchAll(
                     /^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim,
                 )) {
-                    if (!stages.has(m[1].toLowerCase()))
-                        declare(
-                            path,
-                            'image',
-                            m[1],
-                            undefined,
-                            body.slice(0, m.index).split('\n').length,
-                        );
+                    if (!stages.has(m[1].toLowerCase())) {
+                        const line = body.slice(0, m.index).split('\n').length;
+                        declare(path, 'image', m[1], undefined, line);
+                        pinRuntime(imageRuntime(m[1], path, line));
+                    }
                     if (m[2]) stages.add(m[2].toLowerCase());
                 }
             } else {

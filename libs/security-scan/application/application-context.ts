@@ -45,9 +45,11 @@ function catalog(): Catalog {
     return result;
 }
 // A repository can have hundreds of unrelated CI workflows before its first lockfile.
+const SUPPLY_FILE =
+    /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|go\.mod|Cargo\.lock|Gemfile\.lock|composer\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
 function priority(path: string) {
-    if (/^(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 0;
-    if (/(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path)) return 1;
+    if (SUPPLY_FILE.test(path) && !path.includes('/')) return 0;
+    if (SUPPLY_FILE.test(path)) return 1;
     if (path.endsWith('.tf')) return 2;
     if (
         /(^|\/)(Dockerfile(\..*)?|Chart\.yaml|(docker-)?compose(\.[\w-]+)?\.ya?ml)$/.test(
@@ -124,7 +126,7 @@ export async function readContext(
             }
             if (
                 (!analyses || analyses.includes('supply')) &&
-                /(^|\/)(yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock|go\.sum|packages\.lock\.json)$/.test(
+                /(^|\/)(bun\.lockb?|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile|pom\.xml)$/.test(
                     path,
                 )
             )
@@ -135,9 +137,8 @@ export async function readContext(
             )
                 partial = true;
             if (
-                !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(
-                    path,
-                )
+                !SUPPLY_FILE.test(path) &&
+                !/(^|\/)(Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(path)
             )
                 continue;
             if (

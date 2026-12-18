@@ -17,9 +17,19 @@ import {
 import {
     DETAILS_KEPT,
     packageAlerts,
+    packageKey,
     upgradePrompt,
     urgencyOf,
 } from '../domain/advisory-details';
+import {
+    NODE_INDEX,
+    NODE_SCHEDULE,
+    nodeAlerts,
+    nodeIndex,
+    nodeSchedule,
+    runtimePromptLines,
+    type NodeReleases,
+} from '../domain/node-releases';
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
 import { SecurityScanModel } from '../infrastructure/security-scan.model';
 import { DeepScanGate } from './deep-scan.gate';
@@ -28,6 +38,27 @@ import {
     sameContractRepo,
 } from './linked-rabbit-contracts';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
+
+// One copy of Node's public release files per API instance, an hour old at most.
+let nodeReleases: { at: number; data: Promise<NodeReleases> } | undefined;
+export function readNodeReleases(signal: AbortSignal, request = fetch) {
+    if (!nodeReleases || Date.now() - nodeReleases.at > 3_600_000) {
+        const get = async (url: string) => {
+            const response = await request(url, { signal, redirect: 'error' });
+            if (!response.ok) throw new Error('Node releases unavailable');
+            return response.json();
+        };
+        const data = Promise.all([get(NODE_INDEX), get(NODE_SCHEDULE)]).then(
+            ([index, schedule]) => ({
+                index: nodeIndex.parse(index),
+                schedule: nodeSchedule.parse(schedule),
+            }),
+        );
+        nodeReleases = { at: Date.now(), data };
+        data.catch(() => (nodeReleases = undefined));
+    }
+    return nodeReleases.data;
+}
 
 const keyOf = ({ organizationId, teamId, repository: r }: SecurityScanRecord) =>
     createHash('sha256')
@@ -66,6 +97,8 @@ export class AdvisoryMonitor {
                       monitor.details ?? [],
                   )
                 : [];
+        const runtimes =
+            monitor.scanId === scan.uuid ? (monitor.runtimes ?? []) : [];
         // Built here, from our own words: the page only copies it.
         const fixable = packages.filter((p) => p.urgency !== 'later');
         return {
@@ -77,8 +110,14 @@ export class AdvisoryMonitor {
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
                       packages,
-                      ...(fixable.length
-                          ? { prompt: upgradePrompt(fixable) }
+                      ...(runtimes.length ? { runtimes } : {}),
+                      ...(fixable.length || runtimes.length
+                          ? {
+                                prompt: upgradePrompt(
+                                    fixable,
+                                    runtimePromptLines(runtimes),
+                                ),
+                            }
                           : {}),
                   }
                 : { otherScan: !!monitor.scanId }),
@@ -209,7 +248,7 @@ export class AdvisoryMonitor {
                       new Set(
                           snapshot.packages
                               .filter((p) => p.ids.length)
-                              .map((p) => p.name),
+                              .map((p) => packageKey(p.name, p.ecosystem)),
                       ),
                       AbortSignal.timeout(20_000),
                   )
@@ -237,8 +276,43 @@ export class AdvisoryMonitor {
                             urgencyOf([byId.get(id)], !!p.dev) === 'now'),
                 ),
             );
+            // The Node versions the repository pins, against Node's own
+            // release index. A failed read keeps what the last one said.
+            const pinned = (source.runtimes ?? []).filter(
+                (r) => r.name === 'node',
+            );
+            let runtimes = watch.runtimes ?? [];
+            let runtimesFailed = false;
+            if (pinned.length)
+                try {
+                    runtimes = nodeAlerts(
+                        pinned,
+                        await readNodeReleases(AbortSignal.timeout(20_000)),
+                        now,
+                    );
+                } catch {
+                    runtimesFailed = true;
+                }
+            else runtimes = [];
+            const runtimeKey = (r: {
+                version: string;
+                securityReleases: number;
+                endOfLife?: string;
+            }) =>
+                'node@' +
+                r.version +
+                '#' +
+                r.securityReleases +
+                (r.endOfLife ? '#eol' : '');
+            const before = new Set((watch.runtimes ?? []).map(runtimeKey));
+            const newRuntimes = watch.checkedAt
+                ? runtimes.filter((r) => !before.has(runtimeKey(r)))
+                : [];
             const scanId = String(scan._id);
-            if (urgent.length && (await this.monitors.exists(owned))) {
+            if (
+                (urgent.length || newRuntimes.length) &&
+                (await this.monitors.exists(owned))
+            ) {
                 await this.notifications.emit({
                     event: NotificationEvent.DEEP_SCAN_ADVISORIES,
                     organizationId,
@@ -251,15 +325,19 @@ export class AdvisoryMonitor {
                         scanId,
                         repoName: repository.fullName,
                         scheduled: !!scan.scheduleId,
-                        count: urgent.length,
-                        ids: urgent.slice(0, 3),
+                        count: urgent.length + newRuntimes.length,
+                        ids: [
+                            ...newRuntimes.map((r) => 'Node.js ' + r.version),
+                            ...urgent,
+                        ].slice(0, 3),
                     },
                 });
             }
             await this.monitors.updateOne(owned, {
                 $set: {
                     ...snapshot,
-                    partial: snapshot.partial || fetched.more,
+                    partial: snapshot.partial || fetched.more || runtimesFailed,
+                    runtimes,
                     details,
                     withdrawn,
                     scanId,

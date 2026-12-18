@@ -26,7 +26,7 @@ it("requires opt-in and shows published IDs for the checked version", async () =
         ],
     });
     render(<DependencyAdvisories scan={scan} initial={{ enabled: false }} />);
-    expect(screen.getByText(/including private ones/)).toBeTruthy();
+    expect(screen.getByText(/including private names/)).toBeTruthy();
     expect(configureAdvisories).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("switch"));
     expect((await screen.findByRole("link")).getAttribute("href")).toBe(
@@ -87,4 +87,55 @@ it("shows what to fix first with its fixed version, and folds the low-priority o
     expect(screen.queryByText(/test-tool/)).toBeNull();
     fireEvent.click(screen.getByText("Show 1 low-priority"));
     expect(screen.getByText(/test-tool/)).toBeTruthy();
+});
+it("shows a pinned Node version that missed a security release, and other ecosystems by name", () => {
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                tracked: 2,
+                checkedAt: "2026-12-18T10:00:00Z",
+                prompt: "prompt",
+                runtimes: [
+                    {
+                        name: "node",
+                        version: "24.1.0",
+                        path: ".nvmrc",
+                        line: 1,
+                        urgency: "now",
+                        securityReleases: 2,
+                        upgradeTo: "24.3.0",
+                    },
+                ],
+                packages: [
+                    {
+                        name: "django",
+                        version: "4.2.1",
+                        ecosystem: "PyPI",
+                        direct: true,
+                        urgency: "now",
+                        advisories: [{ id: "PYSEC-1", severity: "high" }],
+                    },
+                    {
+                        name: "stdlib",
+                        version: "1.20.0",
+                        ecosystem: "Go",
+                        direct: true,
+                        urgency: "soon",
+                        advisories: [{ id: "GO-1", severity: "unknown" }],
+                    },
+                ],
+            }}
+        />,
+    );
+    expect(screen.getByText("Node.js 24.1.0")).toBeTruthy();
+    expect(
+        screen.getByText(/Upgrade to 24\.3\.0, the latest of its line/),
+    ).toBeTruthy();
+    expect(screen.getByText("PyPI")).toBeTruthy();
+    expect(screen.getByText("Go 1.20.0")).toBeTruthy();
+    expect(
+        screen.getByText("Upgrade to the fixed version each advisory names."),
+    ).toBeTruthy();
 });

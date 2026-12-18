@@ -1,4 +1,6 @@
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
+import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
@@ -188,6 +190,8 @@ export type SecurityScan = {
                 path: string;
                 parent: string;
                 advisories: string[];
+                /** Absent: npm. */
+                ecosystem?: Ecosystem;
             }[];
             resources: {
                 kind: string;
@@ -350,6 +354,8 @@ export type AdvisoryMonitoring = {
     otherScan?: boolean;
     /** Packages with advisories, most urgent first; see advisory-details.ts. */
     packages?: PackageAlert[];
+    /** Pinned Node versions behind a security release or past end of life. */
+    runtimes?: RuntimeAlert[];
     /** The upgrade prompt for what needs action, built by the API. */
     prompt?: string;
 };

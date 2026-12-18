@@ -234,3 +234,39 @@ it('reports invalid cloud configuration without exposing its contents', () => {
         else process.env.DEEP_SCAN_AWS_PROFILES = previous;
     }
 });
+it('reads other ecosystems and pinned runtimes, never the owner’s own Go modules', () => {
+    const source = inventory(
+        repo,
+        new Map([
+            [
+                'api/go.mod',
+                [
+                    'module github.com/example/app/api',
+                    'go 1.22.1',
+                    'require (',
+                    '\tgolang.org/x/net v0.1.0',
+                    '\tgithub.com/example/shared v1.0.0',
+                    ')',
+                ].join('\n'),
+            ],
+            ['requirements.txt', 'django==4.2.1\nflask>=2\n'],
+            ['.nvmrc', 'v24.1.0\n'],
+            ['Dockerfile', 'FROM node:22.3.0-alpine\nFROM golang:1.21.0'],
+        ]),
+        new Map(),
+    );
+    expect(
+        source.packages.map((p) => [p.ecosystem, p.parent, p.name, p.version]),
+    ).toEqual([
+        ['Go', 'root', 'golang.org/x/net', '0.1.0'],
+        ['PyPI', 'root', 'django', '4.2.1'],
+    ]);
+    expect(source.runtimes).toEqual([
+        { name: 'go', version: '1.22.1', path: 'api/go.mod', line: 2 },
+        { name: 'node', version: '24.1.0', path: '.nvmrc', line: 1 },
+        { name: 'node', version: '22.3.0', path: 'Dockerfile', line: 1 },
+        { name: 'go', version: '1.21.0', path: 'Dockerfile', line: 2 },
+    ]);
+    // The private module and the unpinned requirement were left out.
+    expect(source.partial).toBe(true);
+});

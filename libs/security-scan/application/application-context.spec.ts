@@ -221,7 +221,7 @@ it('reads the MCP config before a long list of skills', async () => {
     // 41 files fit the agent budget of 40 only by leaving skills out.
     expect(output.partial).toBe(true);
 });
-it.each(['yarn.lock', 'chart/templates/helper.tpl'])(
+it.each(['bun.lockb', 'gradle.lockfile', 'chart/templates/helper.tpl'])(
     'marks uncovered input %s partial',
     async (path) => {
         const hash = 'a'.repeat(40);
