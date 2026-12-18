@@ -2022,7 +2022,8 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
-        await replayProbes(run, ready, t, behavior, securityOf);
+        // The kept checks play after the plan's probes (none on an external finding's closed plan): the replay phase counts them.
+        await replayProbes(run, ready, t, behavior, securityOf, providedPlan ? 0 : (req.keptChecks?.length ?? 0));
         // A side that never answers stops the replay (the kept checks and intent probes would only wait for it), but what the probes
         // before the cutoff decided is still classified: a finding does not keep its default 'unintended'.
         if (!t.unreachable && !providedPlan) await replayKeptChecks(run, ready, t, securityOf);

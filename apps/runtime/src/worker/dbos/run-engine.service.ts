@@ -5,7 +5,7 @@ import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit, Option
 
 import type { RuntimeEnvironmentSetupRequested, RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-commands';
 
-import { isForkApprovalRequired, isTerminal, RunProjectionStore, RuntimeRunProjection, RuntimeRunRequested } from '@libs/runtime/run';
+import { isForkApprovalRequired, isTerminal, RunProjectionStore, RuntimeRunProjection, RuntimeRunRequested, type RunQueueWait } from '@libs/runtime/run';
 import { ATTR, RuntimeMetrics, withRunSpan } from '@libs/runtime/telemetry';
 
 import { COMMAND_STORE, RUNTIME_CONFIG, RUNTIME_RUN_PROJECTION_STORE, WorkerConfig } from '../../shared/config';
@@ -23,7 +23,7 @@ import { RUN_DEPS_FACTORY, RunDepsFactory } from './run-deps.factory';
 import { ADMISSION_COORDINATOR, AdmissionCoordinator, admissionRefOf } from './admission-coordinator';
 import type { StuckDetector } from '../maintenance/stuck-detector';
 import { queueRegistrations } from './queue-limits';
-import { releasableRuns } from './queue-line';
+import { queueWaits, releasableRuns } from './queue-line';
 import { setupTurn, type SetupTurn } from './setup-turn';
 import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type WorkflowRetentionOptions } from '../../shared/persistence/workflow-retention';
 import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
@@ -136,6 +136,8 @@ export const QUEUE_LINE_LOCK = 'runtime-worker/queue-line';
 export const QUEUE_LINE_EVERY_MS = 2_000;
 /** What a released Run's delay is set to: DBOS moves it to ENQUEUED on its next pass over delayed workflows (1 s). */
 const RELEASE_DELAY_SECONDS = 0.001;
+/** A held Run's queue wait is written again after this long even when unchanged: replicas take turns at the line, and one may hold an older copy. */
+export const QUEUE_WAIT_REWRITE_MS = 60_000;
 export const RUN_ENGINE_LOCKS = Symbol('RUN_ENGINE_LOCKS');
 export const RUN_ENGINE_RETENTION = Symbol('RUN_ENGINE_RETENTION');
 export const RUN_ENGINE_STUCK = Symbol('RUN_ENGINE_STUCK');
@@ -188,6 +190,8 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
     /** The queue line pass in flight on this replica, and the one queued behind it (releaseQueue). */
     private queueLinePass?: Promise<string[]>;
     private queueLineNext?: Promise<string[]>;
+    /** The queue wait this replica last wrote to each held Run's projection, and when (recordQueueWaits). */
+    private readonly queueWaitsWritten = new Map<string, { key: string; at: number }>();
     private lastRetentionAt = 0;
     launched = false;
 
@@ -461,19 +465,48 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown, Dr
             const released = await this.locks.tryWithLock(QUEUE_LINE_LOCK, async () => {
                 const listed = await DBOS.listWorkflows({ queueName: RUN_QUEUE, status: ['PENDING', 'ENQUEUED', 'DELAYED'], loadInput: false, loadOutput: false });
                 const global = this.config.globalConcurrency;
-                const ids = releasableRuns(
-                    listed.map((w) => ({ workflowID: w.workflowID, organizationId: w.queuePartitionKey, createdAt: w.createdAt, status: String(w.status), delayUntilEpochMS: w.delayUntilEpochMS })),
-                    { global, perOrg: Math.min(this.config.partitionConcurrency, global) },
-                    now.getTime(),
-                );
+                const entries = listed.map((w) => ({ workflowID: w.workflowID, organizationId: w.queuePartitionKey, createdAt: w.createdAt, status: String(w.status), delayUntilEpochMS: w.delayUntilEpochMS }));
+                const limits = { global, perOrg: Math.min(this.config.partitionConcurrency, global) };
+                const ids = releasableRuns(entries, limits, now.getTime());
                 for (const id of ids) await DBOS.setWorkflowDelay(id, RELEASE_DELAY_SECONDS);
                 if (ids.length) this.logger.log({ msg: 'queue.released', runs: ids.length, waiting: listed.length - ids.length });
+                await this.recordQueueWaits(queueWaits(entries, limits, now.getTime(), ids), ids, now.getTime());
                 return ids;
             });
             return released ?? [];
         } catch (e) {
             this.logger.warn({ msg: 'queue.release_failed', error: (e as Error)?.message });
             return [];
+        }
+    }
+
+    /**
+     * Writes why each held Run still waits (queue-line.ts queueWaits) to its projection, for the Run page: only
+     * when it changed since this replica last wrote it, or QUEUE_WAIT_REWRITE_MS ago (another replica may have
+     * written a newer one since). A Run the pass released gets null, as the reason no longer holds. Best effort:
+     * a write that fails is logged and tried again on the next pass; the line never waits on it.
+     */
+    private async recordQueueWaits(waits: Map<string, RunQueueWait>, released: readonly string[], now: number): Promise<void> {
+        const writes: Array<[string, RunQueueWait | null]> = released.map((id) => [id, null]);
+        for (const id of [...this.queueWaitsWritten.keys()]) if (!waits.has(id)) this.queueWaitsWritten.delete(id);
+        for (const [id, wait] of waits) {
+            const key = JSON.stringify(wait);
+            const last = this.queueWaitsWritten.get(id);
+            if (last?.key === key && now - last.at < QUEUE_WAIT_REWRITE_MS) continue;
+            this.queueWaitsWritten.set(id, { key, at: now });
+            writes.push([id, wait]);
+        }
+        for (const [id, queueWait] of writes) {
+            // An approved fork Run waits under `<runId>:run`; its projection row is the Run's. A row this pass cannot
+            // find is never created here (an upsert would insert one with no organization).
+            const runId = id.endsWith(':run') ? id.slice(0, -':run'.length) : id;
+            await (async () => {
+                if (!(await this.projection.get(runId))) return;
+                await this.projection.upsert(runId, { queueWait });
+            })().catch((e) => {
+                this.queueWaitsWritten.delete(id);
+                this.logger.warn({ msg: 'queue.wait_write_failed', runId, error: (e as Error)?.message });
+            });
         }
     }
 

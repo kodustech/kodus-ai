@@ -149,6 +149,13 @@ export interface RuntimeRunProjection {
         /** When the first of those machines is given back at the latest (an upper bound). */
         nextFreeAt?: string;
     } | null;
+    /**
+     * While the Run waits in the Runs queue for a slot (state `queued`): the limit that holds it, written by the
+     * worker's queue line (run-engine.service.ts) when it changes. `organization`: the org's Runs in progress
+     * hold all RUNTIME_ORG_CONCURRENCY slots; `global`: all RUNTIME_GLOBAL_CONCURRENCY slots are taken. null once
+     * the line released the Run; absent where the line never wrote one (durable admission, older Runs).
+     */
+    queueWait?: RunQueueWait | null;
     /** How long the Run waited for room before its machines booted, in ms (ADR-070). */
     capacityWaitMs?: number;
     /** When each side waited and was admitted (`SideCapacityTimeline`); in `report`. */
@@ -301,6 +308,9 @@ export interface RunPlanReport {
     candidates?: Record<string, Array<{ route: string; calls: 'yes' | 'no' | 'unknown' }>>;
     exploration: Array<{ index: number; command: string; exitCode?: number; error?: string; stepId: string }>;
 }
+
+/** Why a queued Run waits for a slot (see `queueWait`); the global case names no count of other orgs' Runs. */
+export type RunQueueWait = { limit: 'organization'; running: number; max: number } | { limit: 'global'; max: number };
 
 /** One side's wait for room and admission, as the worker knows it (see `capacity`). */
 export interface SideCapacityTimeline {

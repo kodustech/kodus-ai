@@ -3,7 +3,7 @@ import { DBOS } from '@dbos-inc/dbos-sdk';
 import { InMemoryRunProjectionStore } from '@libs/runtime/run/testing';
 
 import { InMemoryDistributedLocks } from '../../shared/persistence/testing';
-import { RUN_QUEUE, RUN_WORKFLOW, RunEngineService, stopOfStuckWorkflow } from './run-engine.service';
+import { approvedRunWorkflowId, RUN_QUEUE, RUN_WORKFLOW, RunEngineService, stopOfStuckWorkflow } from './run-engine.service';
 
 // The Runs queue holds every Run (DBOS DELAYED) and the line releases them oldest first (queue-line.ts):
 // DBOS's own order across orgs is random.
@@ -42,6 +42,56 @@ describe('RunEngineService: the Runs wait in a line, oldest first', () => {
         expect(list).toHaveBeenCalledWith(expect.objectContaining({ queueName: RUN_QUEUE, status: ['PENDING', 'ENQUEUED', 'DELAYED'], loadInput: false, loadOutput: false }));
         expect(release).toHaveBeenCalledTimes(1);
         expect(release).toHaveBeenCalledWith('old', expect.any(Number));
+    });
+
+    it('writes why each held Run waits to its projection once, again only when it changes, and clears it when the Run leaves the line', async () => {
+        const now = Date.now();
+        const projection = new InMemoryRunProjectionStore();
+        for (const runId of ['a1', 'a2', 'a3'])
+            await projection.upsert(runId, { organizationId: 'org-a', state: 'queued', requestedAt: new Date(now).toISOString(), attempt: 1, correlationId: 'c', headSha: 'a'.repeat(40) } as any);
+        const writes = jest.spyOn(projection, 'upsert');
+        const held = (workflowID: string, createdAt: number) => ({ workflowID, status: 'DELAYED', createdAt, delayUntilEpochMS: now + HOUR, queuePartitionKey: 'org-a' });
+        const listed = jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([
+            { workflowID: 'busy', status: 'PENDING', createdAt: now - 90_000, queuePartitionKey: 'org-a' },
+            held('a1', now - 3_000),
+            held('a2', now - 2_000),
+        ] as any);
+        jest.spyOn(DBOS, 'setWorkflowDelay').mockResolvedValue(undefined);
+        const engine = new RunEngineService(config, {} as any, projection, {} as any, {} as any, new InMemoryDistributedLocks());
+
+        // partitionConcurrency 1: org-a's one slot is taken.
+        expect(await engine.releaseQueue(new Date(now))).toEqual([]);
+        expect((await projection.get('a1'))!.queueWait).toEqual({ limit: 'organization', running: 1, max: 1 });
+        expect(writes).toHaveBeenCalledTimes(2);
+
+        await engine.releaseQueue(new Date(now + 2_000));
+        expect(writes).toHaveBeenCalledTimes(2);
+
+        // The busy Run ended: a1 leaves the line, a2 still waits behind it.
+        listed.mockResolvedValue([held('a1', now - 3_000), held('a2', now - 2_000)] as any);
+        expect(await engine.releaseQueue(new Date(now + 4_000))).toEqual(['a1']);
+        expect((await projection.get('a1'))!.queueWait).toBeNull();
+        expect((await projection.get('a2'))!.queueWait).toEqual({ limit: 'organization', running: 1, max: 1 });
+        expect((await projection.get('a3'))!.queueWait).toBeUndefined();
+    });
+
+    it("writes an approved fork Run's queue wait to the Run, and never creates a projection row for a workflow it cannot find", async () => {
+        const now = Date.now();
+        const projection = new InMemoryRunProjectionStore();
+        await projection.upsert('fork', { organizationId: 'org-a', state: 'queued', requestedAt: new Date(now).toISOString(), attempt: 1, correlationId: 'c', headSha: 'a'.repeat(40) } as any);
+        const held = (workflowID: string, createdAt: number) => ({ workflowID, status: 'DELAYED', createdAt, delayUntilEpochMS: now + HOUR, queuePartitionKey: 'org-a' });
+        jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([
+            { workflowID: 'busy', status: 'PENDING', createdAt: now - 90_000, queuePartitionKey: 'org-a' },
+            held(approvedRunWorkflowId('fork'), now - 3_000),
+            held('ghost', now - 2_000),
+        ] as any);
+        jest.spyOn(DBOS, 'setWorkflowDelay').mockResolvedValue(undefined);
+        const engine = new RunEngineService(config, {} as any, projection, {} as any, {} as any, new InMemoryDistributedLocks());
+
+        await engine.releaseQueue(new Date(now));
+        expect((await projection.get('fork'))!.queueWait).toEqual({ limit: 'organization', running: 1, max: 1 });
+        expect(await projection.get(approvedRunWorkflowId('fork'))).toBeNull();
+        expect(await projection.get('ghost')).toBeNull();
     });
 
     it('one replica releases at a time: a pass that finds the line busy does nothing', async () => {

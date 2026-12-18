@@ -66,12 +66,17 @@ function firstBaseRoundOf(run: RunScope, ready: ReadySides, index: number): Roun
     return ahead.rounds[index];
 }
 
-/** Each planned probe on both sides, in plan order: its gate decision, and what it covered from the observer's request log. */
-export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, behavior: TestedRun['entryPoints'], securityOf: (claimId: string) => Promise<string | undefined>): Promise<void> {
+/**
+ * Each planned probe on both sides, in plan order: its gate decision, and what it covered from the observer's request log.
+ * `keptChecks`: how many of the repository's kept checks play after them; the phase event carries it so the Run page counts
+ * every check the test plans to send, not the plan's alone.
+ */
+export async function replayProbes(run: RunScope, ready: ReadySides, t: TestedRun, behavior: TestedRun['entryPoints'], securityOf: (claimId: string) => Promise<string | undefined>, keptChecks = 0): Promise<void> {
     const { deps, req, canaries, ctx } = run;
     const { plan } = t;
     await phase(deps, req, 'replay', {
         probes: plan.probes.length,
+        keptChecks,
         explored: plan.explored,
         exploreFailed: run.tally.exploreFailed,
         viaRoutes: plan.probes.filter((p) => p.via).length,

@@ -134,6 +134,7 @@ import type {
 import type {
     ExploredCommand as LibExploredCommand,
     RunBuildSteps as LibRunBuildSteps,
+    RunQueueWait as LibRunQueueWait,
 } from "@libs/runtime/run/run-projection";
 import type { Uncovered } from "@libs/runtime/run/run-report";
 import type {
@@ -190,6 +191,9 @@ export type RunCapacityWait = {
     /** When the first of those machines frees at the latest. */
     nextFreeAt?: string;
 };
+
+/** Why a queued Run waits for a slot: its organization's limit, or the limit across Kodus (libs/runtime/run RunQueueWait). */
+export type RunQueueWait = LibRunQueueWait;
 
 export type RunBootFailure = {
     side: "base" | "pr";
@@ -253,6 +257,8 @@ export type RuntimeRun = {
     phase?: string;
     /** While a side waits for room on a host (phase `capacity`), and kept when the wait ended the Run; older Runs omit the numbers. */
     capacityWait?: RunCapacityWait | null;
+    /** While queued: the queue limit that holds the Run; null once the queue released it; absent on older Runs. */
+    queueWait?: RunQueueWait | null;
     reason?: string;
     /** An errored Run stopped by a spent LLM budget: which one (libs/runtime/contracts/enums.ts BUDGET_CAUSES). */
     budgetCause?: "run" | "pull_request" | "org_day";
