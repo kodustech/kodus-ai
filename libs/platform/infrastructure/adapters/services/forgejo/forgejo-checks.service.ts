@@ -18,7 +18,17 @@ import {
     repoCreateStatus,
     repoGetCombinedStatusByRef,
 } from '@llamaduck/forgejo-ts';
+import type { Client } from '@llamaduck/forgejo-ts/client';
 import { ForgejoService } from '../forgejo.service';
+
+/** One read of the review's status on a commit. */
+interface StatusRead {
+    client: Client;
+    repository: GetCheckRunParams['repository'];
+    sha: string;
+    context: string;
+    checkRunId: GetCheckRunParams['checkRunId'];
+}
 
 /**
  * Forgejo commit status states per the Forgejo API.
@@ -42,6 +52,8 @@ const CHECK_ID_PREFIX = 'sha:';
 const STATUS_READ_PAGE_SIZE = 50;
 // 1000 contexts on one commit. Past that the read answers "cannot tell".
 const STATUS_READ_MAX_PAGES = 20;
+// Per read, so one commit cannot hold the watchdog pass past its lock.
+const STATUS_READ_BUDGET_MS = 30_000;
 // Forgejo's states other than `pending`; any other reads as "cannot tell".
 const FINAL_STATUS_STATES = new Set<string | undefined>([
     'success',
@@ -197,65 +209,54 @@ export class ForgejoChecksService implements IChecksAdapter {
             }
 
             const client = this.forgejoService.createForgejoClient(authDetail);
+            const read = {
+                client,
+                repository,
+                sha: target.sha,
+                context: target.context,
+                checkRunId,
+            };
+            const startedAt = Date.now();
+            let statusesRead = 0;
 
             // Ends on an empty page, not a short one: a server with a lower
             // MAX_RESPONSE_ITEMS returns short pages before the last.
             for (let page = 1; page <= STATUS_READ_MAX_PAGES; page++) {
-                const { data } = await repoGetCombinedStatusByRef({
-                    client,
-                    throwOnError: true,
-                    path: {
-                        owner: repository.owner,
-                        repo: repository.name,
-                        ref: target.sha,
-                    },
-                    query: { page, limit: STATUS_READ_PAGE_SIZE },
-                });
-
-                const statuses = this.pageStatuses(data);
-
-                if (statuses === undefined) {
+                if (
+                    page > 1 &&
+                    Date.now() - startedAt > STATUS_READ_BUDGET_MS
+                ) {
                     this.logger.warn({
-                        message: 'Unreadable Forgejo combined status page',
+                        message:
+                            'Reading the Forgejo commit statuses ran out of time',
                         context: ForgejoChecksService.name,
                         metadata: {
                             checkRunId,
                             repository: repository.name,
-                            page,
+                            pagesRead: page - 1,
+                            statusesRead,
+                            budgetMs: STATUS_READ_BUDGET_MS,
                         },
                     });
+                    return null;
+                }
+
+                const statuses = await this.readStatusPage(read, page);
+                if (statuses === undefined) {
                     return null;
                 }
 
                 const status = statuses.find(
                     (entry) => entry.context === target.context,
                 );
-
                 if (status) {
-                    if (
-                        status.status ===
-                        statusStateMap[CheckStatus.IN_PROGRESS]
-                    ) {
-                        return true;
-                    }
-                    if (FINAL_STATUS_STATES.has(status.status)) {
-                        return false;
-                    }
-                    this.logger.warn({
-                        message: 'Unknown Forgejo commit status state',
-                        context: ForgejoChecksService.name,
-                        metadata: {
-                            checkRunId,
-                            repository: repository.name,
-                            state: status.status ?? null,
-                        },
-                    });
-                    return null;
+                    return this.isOpenState(status, read);
                 }
 
                 if (!statuses.length) {
-                    return false;
+                    return page === 1 ? false : this.recheckFirstPage(read);
                 }
+                statusesRead += statuses.length;
             }
 
             this.logger.warn({
@@ -266,7 +267,7 @@ export class ForgejoChecksService implements IChecksAdapter {
                     checkRunId,
                     repository: repository.name,
                     pagesRead: STATUS_READ_MAX_PAGES,
-                    pageSize: STATUS_READ_PAGE_SIZE,
+                    statusesRead,
                 },
             });
             return null;
@@ -434,6 +435,69 @@ export class ForgejoChecksService implements IChecksAdapter {
         }
 
         return 'Code Review In Progress';
+    }
+
+    // Statuses are never deleted, so the context can only leave the pages
+    // already read by being re-posted, which moves it to page 1.
+    private async recheckFirstPage(read: StatusRead): Promise<boolean | null> {
+        const statuses = await this.readStatusPage(read, 1);
+        if (statuses === undefined) {
+            return null;
+        }
+        const status = statuses.find((entry) => entry.context === read.context);
+        return status ? this.isOpenState(status, read) : false;
+    }
+
+    private async readStatusPage(
+        read: StatusRead,
+        page: number,
+    ): Promise<CommitStatus[] | undefined> {
+        const { data } = await repoGetCombinedStatusByRef({
+            client: read.client,
+            throwOnError: true,
+            path: {
+                owner: read.repository.owner,
+                repo: read.repository.name,
+                ref: read.sha,
+            },
+            query: { page, limit: STATUS_READ_PAGE_SIZE },
+        });
+
+        const statuses = this.pageStatuses(data);
+        if (statuses === undefined) {
+            this.logger.warn({
+                message: 'Unreadable Forgejo combined status page',
+                context: ForgejoChecksService.name,
+                metadata: {
+                    checkRunId: read.checkRunId,
+                    repository: read.repository.name,
+                    page,
+                },
+            });
+        }
+        return statuses;
+    }
+
+    private isOpenState(
+        status: CommitStatus,
+        read: StatusRead,
+    ): boolean | null {
+        if (status.status === statusStateMap[CheckStatus.IN_PROGRESS]) {
+            return true;
+        }
+        if (FINAL_STATUS_STATES.has(status.status)) {
+            return false;
+        }
+        this.logger.warn({
+            message: 'Unknown Forgejo commit status state',
+            context: ForgejoChecksService.name,
+            metadata: {
+                checkRunId: read.checkRunId,
+                repository: read.repository.name,
+                state: status.status ?? null,
+            },
+        });
+        return null;
     }
 
     /**

@@ -155,6 +155,9 @@ describe('ForgejoChecksService', () => {
         // Queued pages must not leak into the next test.
         beforeEach(() => mockRepoGetCombinedStatusByRef.mockReset());
 
+        const logger = () =>
+            (service as unknown as { logger: { warn: jest.Mock } }).logger;
+
         const statuses = (...entries: Array<[string, string]>) => ({
             data: {
                 statuses: entries.map(([context, status]) => ({
@@ -259,14 +262,69 @@ describe('ForgejoChecksService', () => {
                 mockRepoGetCombinedStatusByRef
                     .mockResolvedValueOnce(otherContexts(1))
                     .mockResolvedValueOnce(statuses(['ci/build', 'pending']))
-                    .mockResolvedValueOnce({ data: endOfPages });
+                    .mockResolvedValueOnce({ data: endOfPages })
+                    .mockResolvedValueOnce(otherContexts(1));
 
                 await expect(service.isCheckRunOpen(params)).resolves.toBe(
                     false,
                 );
-                expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(3);
+                // Page 1 again before concluding the status is absent.
+                expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(4);
+                expect(mockRepoGetCombinedStatusByRef).toHaveBeenLastCalledWith(
+                    readOfPage(1),
+                );
             },
         );
+
+        it('reads a commit without other statuses as closed in one call', async () => {
+            mockRepoGetCombinedStatusByRef.mockResolvedValueOnce({
+                data: { statuses: null, total_count: 0 },
+            });
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBe(false);
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(1);
+        });
+
+        // Re-posting a context moves it to page 1, behind the scan.
+        it('finds a Kodus status re-posted while later pages were read', async () => {
+            mockRepoGetCombinedStatusByRef
+                .mockResolvedValueOnce(otherContexts(1))
+                .mockResolvedValueOnce({ data: { statuses: null } })
+                .mockResolvedValueOnce(
+                    statuses(
+                        ['Kodus Code Review', 'pending'],
+                        ['ci/lint', 'success'],
+                    ),
+                );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBe(true);
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(3);
+        });
+
+        it('cannot tell once reading the pages takes longer than 30 seconds', async () => {
+            const now = jest
+                .spyOn(Date, 'now')
+                .mockReturnValueOnce(0)
+                .mockReturnValue(30_001);
+            mockRepoGetCombinedStatusByRef.mockImplementation(
+                async ({ query }: { query: { page: number } }) =>
+                    otherContexts(query.page),
+            );
+
+            await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
+            expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(1);
+            expect(logger().warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message:
+                        'Reading the Forgejo commit statuses ran out of time',
+                    metadata: expect.objectContaining({
+                        pagesRead: 1,
+                        statusesRead: 50,
+                    }),
+                }),
+            );
+            now.mockRestore();
+        });
 
         it.each([
             ['no statuses field', {}],
@@ -289,6 +347,16 @@ describe('ForgejoChecksService', () => {
 
             await expect(service.isCheckRunOpen(params)).resolves.toBeNull();
             expect(mockRepoGetCombinedStatusByRef).toHaveBeenCalledTimes(20);
+            expect(logger().warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message:
+                        'Forgejo commit status not found within the pages read',
+                    metadata: expect.objectContaining({
+                        pagesRead: 20,
+                        statusesRead: 1000,
+                    }),
+                }),
+            );
         });
 
         it('cannot tell when a later page fails', async () => {
