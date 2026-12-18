@@ -13,6 +13,7 @@ export interface StoredSuiteRunRecord {
     environmentId: string;
     repositoryId: string;
     mode: StoredSuiteMode;
+    benchmark?: { maxShards: number; reuseRunner: boolean };
     state: StoredSuiteState;
     prNumber?: number;
     prSha?: string;

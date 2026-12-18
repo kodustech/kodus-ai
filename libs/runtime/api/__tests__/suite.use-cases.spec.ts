@@ -11,7 +11,7 @@ import { RuntimeRunAccessService } from '../application/run-access.service';
 import { RuntimeSuiteInputs } from '../application/suite-inputs.service';
 import { RuntimeSuiteRetrier } from '../application/suite-retrier.service';
 import { RuntimeSuiteSelection } from '../application/suite-selection.service';
-import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase } from '../application/use-cases/suite.use-cases';
+import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase, SuiteBenchmarkUseCase } from '../application/use-cases/suite.use-cases';
 import type { ProductEnvironment, RuntimeGitPort } from '../domain/ports';
 import type { RuntimeSuiteReader, StoredSelectionState, StoredSpecStatsSummary, StoredSuiteResultRecord, StoredSuiteRun } from '../domain/suite';
 import { clock, config, FakeOutbox, NOW, openSealed, ORG, OTHER_ORG, OTHER_REPO, REPO, realAuthorization, run, storeWith, TEAM, user } from './fixtures';
@@ -81,7 +81,7 @@ class FakeSuiteReader implements RuntimeSuiteReader {
 
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null; runs?: typeof RUN[]; env?: ProductEnvironment | null; setup?: Record<string, unknown> } = {}) {
+async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null; runs?: typeof RUN[]; env?: ProductEnvironment | null; setup?: Record<string, unknown>; benchmarkOutcome?: { status: 'skipped'; reason: 'head_changed' } } = {}) {
     const reader = new FakeSuiteReader();
     if (o.suite !== null) reader.runs.push(o.suite ?? stored());
     const runs = await storeWith(...(o.runs ?? [RUN]));
@@ -97,7 +97,10 @@ async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null;
     const environments = { get: async (org: string, id: string) => (o.env === null ? null : [o.env ?? env()].find((e) => e.organizationId === org && e.environmentId === id) ?? null), findByRepository: async () => null } as any;
     const members = new RuntimeEnvironmentMembers(environments, { listByEnvironment: async () => [], listByRepository: async () => [] } as any);
     const selection = new RuntimeSuiteSelection(outbox as any, clock);
+    const requestCi = jest.fn(async (_input: unknown) => o.benchmarkOutcome ?? ({ status: 'requested', suiteRunId: 'bench-1' } as const));
     return {
+        requestCi,
+        benchmark: new SuiteBenchmarkUseCase(environments, authorization, members, { requestCi } as any, reader),
         reader,
         outbox,
         targets,
@@ -290,5 +293,38 @@ describe('POST /runtime/environments/:id/suite/selection/resume', () => {
         await expect(w.resume.execute({ user: contributor, environmentId: 'env-1' })).rejects.toBeInstanceOf(ForbiddenException);
         await expect(w.resume.execute({ user: outsider, environmentId: 'env-1' })).rejects.toBeInstanceOf(NotFoundException);
         expect(w.outbox.rows).toEqual([]);
+    });
+});
+
+describe('POST and GET /runtime/environments/:id/suite/benchmarks', () => {
+    const body = { requestId: '0b5c2f6e-6f1d-4c53-9a43-1d1f5f3a9c11', prNumber: 7, headSha: HEAD, maxShards: 3, specs: ['e2e/a.spec.ts'] };
+    const BENCH = { maxShards: 3, reuseRunner: false };
+
+    it('asks for a CI suite pinned to the head, keyed by the request, with the benchmark; it answers that nothing is published', async () => {
+        const w = await world();
+        expect(await w.benchmark.start({ user: owner, environmentId: 'env-1', body })).toEqual({ status: 'requested', suiteRunId: 'bench-1', publish: false });
+        expect(w.requestCi).toHaveBeenCalledWith({ environment: expect.objectContaining({ environmentId: 'env-1' }), prNumber: 7, expectedHead: HEAD, askedBy: body.requestId, benchmark: { ...BENCH, specs: body.specs } });
+    });
+
+    it('answers a skipped request as a conflict with its reason', async () => {
+        const w = await world({ benchmarkOutcome: { status: 'skipped', reason: 'head_changed' } });
+        await expect(w.benchmark.start({ user: owner, environmentId: 'env-1', body })).rejects.toThrow(new ConflictException('head_changed'));
+    });
+
+    it('needs the right to manage the environment, and another organization\'s environment is 404', async () => {
+        const w = await world();
+        await expect(w.benchmark.start({ user: contributor, environmentId: 'env-1', body })).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(w.benchmark.start({ user: outsider, environmentId: 'env-1', body })).rejects.toBeInstanceOf(NotFoundException);
+        expect(w.requestCi).not.toHaveBeenCalled();
+    });
+
+    it('reads back a benchmark of the environment only: a suite run that is no benchmark, or one of another environment, is 404', async () => {
+        const w = await world({ suite: stored({ run: { suiteRunId: 'bench-1', mode: 'ci', benchmark: BENCH } }) });
+        w.reader.runs.push(stored({ run: { suiteRunId: 'plain-ci', mode: 'ci' } }), stored({ run: { suiteRunId: 'bench-other-env', mode: 'ci', benchmark: BENCH, environmentId: 'env-2' } }));
+        expect(await w.benchmark.result({ user: owner, environmentId: 'env-1', suiteRunId: 'bench-1' })).toMatchObject({ benchmark: BENCH, publish: false });
+        for (const id of ['plain-ci', 'bench-other-env', 'unknown']) {
+            await expect(w.benchmark.result({ user: owner, environmentId: 'env-1', suiteRunId: id })).rejects.toBeInstanceOf(NotFoundException);
+        }
+        await expect(w.benchmark.result({ user: contributor, environmentId: 'env-1', suiteRunId: 'bench-1' })).rejects.toBeInstanceOf(ForbiddenException);
     });
 });

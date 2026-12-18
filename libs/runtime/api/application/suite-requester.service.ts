@@ -80,8 +80,10 @@ export class RuntimeSuiteRequester {
     private readonly inputs: RuntimeSuiteInputs;
 
     /** `askedBy`: the comment that asked for it by hand (`@kody proof --all`), a run of its own even on a head CI mode already ran. */
-    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; eventHead?: string; expectedHead?: string }): Promise<SuiteCiOutcome> {
+    async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; eventHead?: string; expectedHead?: string; benchmark?: { maxShards: number; reuseRunner: boolean; specs?: string[] } }): Promise<SuiteCiOutcome> {
         const env = input.environment;
+        const bench = input.benchmark;
+        if (bench && (!input.askedBy || !input.expectedHead || !this.config.revisionCommands)) return { status: 'skipped', reason: 'worker_upgrade_required' };
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
@@ -104,7 +106,7 @@ export class RuntimeSuiteRequester {
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         const mergeSha = policy?.merge ? head.mergeSha : undefined;
         if (policy?.merge && !mergeSha && head.mergePending) return { status: 'skipped', reason: 'merge_pending' };
-        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
+        const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, bench ? `benchmark:${input.askedBy}:${sha256(JSON.stringify(bench))}` : input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
         // checked for an existing run before handing us an expected head.
@@ -145,7 +147,7 @@ export class RuntimeSuiteRequester {
             if (outsideSuitePaths(paths, diff, head.changedFilesCount)) return { status: 'skipped', reason: 'outside_paths' };
         }
         if (policy?.merge && !mergeSha) {
-            if (platform === PlatformType.GITHUB) {
+            if (!bench && platform === PlatformType.GITHUB) {
                 await this.mergeCheck?.publish(env, head.headSha);
             }
             return { status: 'skipped', reason: 'merge_unavailable' };
@@ -157,7 +159,7 @@ export class RuntimeSuiteRequester {
         const standing = await this.inputs.standingOf({ ...orgTeam, ...repo }, mainSha, mergeSha ?? head.headSha);
 
         // One token per claim: the spec listing, each shard, the fresh host and the main host.
-        const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, suite.shards, suiteRunId, { commits: [mainSha, head.headSha, ...(mergeSha ? [mergeSha] : [])], setup });
+        const tokens = await this.inputs.tokensFor({ ...orgTeam, ...repo }, Math.min(suite.shards, bench?.maxShards ?? suite.shards), suiteRunId, { commits: [mainSha, head.headSha, ...(mergeSha ? [mergeSha] : [])], setup });
         const { mainSpecs } = await this.inputs.mainSpecsOf({ ...orgTeam, ...repo }, mainSha, suite);
         // The recipe's PR selection, read at the PR head; absent, the worker selects as usual.
         const { prSelection } = await this.inputs.prSelectionOf({ ...orgTeam, ...repo }, mergeSha ?? head.headSha, suite, changedFiles);
@@ -175,7 +177,7 @@ export class RuntimeSuiteRequester {
             headSha: head.headSha,
             fork: false,
         };
-        await this.targets.record(target);
+        if (!bench) await this.targets.record(target);
         const bindings = (await this.bindings?.pin(env, suiteRunId, !botAuthored(head), setup?.configurationRevision))?.suite;
         await this.outbox.create(
             runtimeCommandOutboxMessage(
@@ -187,6 +189,7 @@ export class RuntimeSuiteRequester {
                     repositoryId: env.repositoryId,
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
+                    ...(bench ? { benchmark: { maxShards: bench.maxShards, reuseRunner: bench.reuseRunner }, ...(bench.specs ? { specs: bench.specs } : {}) } : {}),
                     ...(input.askedBy && this.config.revisionCommands ? { manualCi: true as const } : {}),
                     ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,

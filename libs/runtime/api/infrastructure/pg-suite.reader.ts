@@ -59,7 +59,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
 
     async get(organizationId: string, suiteRunId: string): Promise<StoredSuiteRun | null> {
         const runs = await this.db.query(
-            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection - 'mergeSha' - 'manualCi' AS selection,
+            `SELECT suite_run_id, organization_id, environment_id, repository_id, mode, state, pr_number, pr_sha, merge_base, main_sha, selection->'benchmark' AS benchmark, selection - 'mergeSha' - 'manualCi' - 'benchmark' AS selection,
                     quarantine_decisions, classification, baseline_sha, base_drift, first_pass_ms, rerun_ms, requested_at, finished_at
                FROM runtime.runtime_suite_runs WHERE organization_id = $1 AND suite_run_id = $2`,
             [organizationId, suiteRunId],
@@ -88,6 +88,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
             environmentId: x.environment_id,
             repositoryId: x.repository_id,
             mode: x.mode,
+            ...(x.benchmark ? { benchmark: x.benchmark } : {}),
             state: x.state,
             ...(x.pr_number !== null ? { prNumber: x.pr_number } : {}),
             ...(x.pr_sha ? { prSha: x.pr_sha } : {}),
@@ -126,7 +127,7 @@ export class PgSuiteReader implements RuntimeSuiteReader {
     async liveRunAfter(organizationId: string, environmentId: string, prNumber: number, after: string, withinMs: number): Promise<boolean> {
         const r = await this.db.query(
             `SELECT 1 FROM runtime.runtime_suite_runs
-              WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND mode <> 'shadow'
+              WHERE organization_id = $1 AND environment_id = $2 AND pr_number = $3 AND mode <> 'shadow' AND selection->'benchmark' IS NULL
                 AND requested_at > $4 AND requested_at > now() - make_interval(secs => $5::double precision / 1000) AND finished_at IS NULL
               LIMIT 1`,
             [organizationId, environmentId, prNumber, after, withinMs],
