@@ -2101,6 +2101,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         renamedFiles: interdiff?.renamedFiles?.length,
                         statusChangedFiles:
                             interdiff?.statusChangedFiles?.length,
+                        incompleteFiles: interdiff?.incompleteFiles?.length,
+                        reshapedFiles: interdiff?.reshapedFiles?.length,
                     },
                 );
             }

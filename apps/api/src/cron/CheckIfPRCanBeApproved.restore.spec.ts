@@ -64,6 +64,7 @@ const sameCode = {
     renamedFiles: [],
     statusChangedFiles: [],
     incompleteFiles: [],
+    reshapedFiles: [],
     hunksKept: 0,
     hunksDropped: 1,
     currentFiles: [{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],

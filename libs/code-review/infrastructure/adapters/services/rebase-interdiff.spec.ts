@@ -283,6 +283,58 @@ describe('rebaseInterdiff', () => {
         ).toEqual([]);
     });
 
+    it('names no reshaped file when a rebase only moved the line numbers', () => {
+        const moved = (patch: string) =>
+            patch.replace(/@@ -(\d+)/g, (_m, n) => `@@ -${Number(n) + 7}`);
+        const result = rebaseInterdiff(
+            [file('src/a.ts', moved(`${hunkA}\n${hunkB}`))],
+            [file('src/a.ts', `${hunkA}\n${hunkB}`)],
+        );
+
+        expect(result.unchangedFiles).toEqual(['src/a.ts']);
+        expect(result.reshapedFiles).toEqual([]);
+    });
+
+    it('names a file whose change moved to a spot with the same neighbours', () => {
+        // Two identical blocks: the change was in the first, now the second.
+        const reviewed = hunk(
+            '@@ -1,6 +1,7 @@',
+            ' if (a) {',
+            '   go();',
+            '+  log();',
+            ' }',
+            ' if (a) {',
+            '   go();',
+            ' }',
+        );
+        const now = hunk(
+            '@@ -1,6 +1,7 @@',
+            ' if (a) {',
+            '   go();',
+            ' }',
+            ' if (a) {',
+            '   go();',
+            '+  log();',
+            ' }',
+        );
+
+        const result = rebaseInterdiff(
+            [file('src/a.ts', now)],
+            [file('src/a.ts', reviewed)],
+        );
+
+        expect(result.reshapedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names a file whose change has other lines around it', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA.replace(' const x = 1;', ' const x = 2;'))],
+            [file('src/a.ts', hunkA)],
+        );
+
+        expect(result.reshapedFiles).toEqual(['src/a.ts']);
+    });
+
     it('names no status change when the host lists the file as before', () => {
         const result = rebaseInterdiff(
             [file('src/a.ts', hunkA)],

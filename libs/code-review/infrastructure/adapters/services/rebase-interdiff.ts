@@ -51,6 +51,10 @@ export interface RebaseInterdiffResult {
     /** Files whose patch, now or in the reviewed diff, has a hunk with fewer
      *  or more lines than its header counts: a cut patch can hide a change. */
     incompleteFiles: string[];
+    /** Files whose hunks are not the reviewed ones in full, line numbers
+     *  aside: other context around a change, another scope, other hunk
+     *  bounds. The changes may read as reviewed while they sit elsewhere. */
+    reshapedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -281,6 +285,22 @@ function narrow(hunk: Hunk, reviewed: () => boolean): Hunk | null {
     };
 }
 
+/** A hunk as it reads without its line numbers: the scope Git names in the
+ *  header, then every line, context included. */
+const hunkBody = (hunk: Hunk) =>
+    [hunk.header.match(HUNK_HEADER)?.[3]?.trim() ?? '', ...hunk.lines].join(
+        '\n',
+    );
+
+function sameHunks(current: Hunk[], previous: Hunk[]): boolean {
+    return (
+        current.length === previous.length &&
+        current.every(
+            (hunk, i) => hunkBody(hunk) === hunkBody(previous[i] as Hunk),
+        )
+    );
+}
+
 const render = (hunks: Hunk[]) =>
     hunks.map((h) => [h.header, ...h.lines].join('\n')).join('\n');
 
@@ -304,6 +324,7 @@ export function rebaseInterdiff(
         renamedFiles: [],
         statusChangedFiles: [],
         incompleteFiles: [],
+        reshapedFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
@@ -325,6 +346,8 @@ export function rebaseInterdiff(
             result.incompleteFiles.push(file.filename);
         const hunks = file.patch ? splitHunks(file.patch) : [];
         const previousHunks = before?.patch ? splitHunks(before.patch) : [];
+        if (before && !sameHunks(hunks, previousHunks))
+            result.reshapedFiles.push(file.filename);
         // #2319: a reviewed change line the current diff no longer carries is
         // either reverted or edited by the push, or absorbed by the base
         // branch, and the two diffs look alike. An interdiff cannot show the

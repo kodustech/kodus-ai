@@ -28,6 +28,7 @@ export function holdsReviewedCode(
               renamedFiles?: readonly unknown[];
               statusChangedFiles?: readonly unknown[];
               incompleteFiles?: readonly unknown[];
+              reshapedFiles?: readonly unknown[];
           }
         | null
         | undefined,
@@ -39,7 +40,8 @@ export function holdsReviewedCode(
         interdiff.droppedFiles.length === 0 &&
         none(interdiff.renamedFiles) &&
         none(interdiff.statusChangedFiles) &&
-        none(interdiff.incompleteFiles)
+        none(interdiff.incompleteFiles) &&
+        none(interdiff.reshapedFiles)
     );
 }
 

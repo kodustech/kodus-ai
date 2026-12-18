@@ -8,6 +8,7 @@ describe('holdsReviewedCode', () => {
         renamedFiles: [],
         statusChangedFiles: [],
         incompleteFiles: [],
+        reshapedFiles: [],
     };
 
     it('holds when the interdiff found nothing new, gone or moved', () => {
@@ -32,6 +33,11 @@ describe('holdsReviewedCode', () => {
             { ...same, statusChangedFiles: undefined },
         ],
         ['no word on cut patches', { ...same, incompleteFiles: undefined }],
+        [
+            'a change that sits elsewhere or among other lines',
+            { ...same, reshapedFiles: ['a.ts'] },
+        ],
+        ['no word on hunk shapes', { ...same, reshapedFiles: undefined }],
     ])('does not hold with %s', (_label, interdiff) => {
         expect(holdsReviewedCode(interdiff)).toBe(false);
     });
