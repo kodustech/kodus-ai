@@ -1674,6 +1674,7 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
         options: {
             config?: () => Promise<unknown>;
             membership?: string;
+            comments?: unknown[];
         } = {},
     ) {
         const conversationAgentUseCase = {
@@ -1703,21 +1704,23 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                         team: { uuid: 'team-1' },
                     }),
                 addReactionToComment: jest.fn().mockResolvedValue(undefined),
-                getPullRequestReviewComment: jest.fn().mockResolvedValue([
-                    {
-                        id: KODY_COMMENT_ID,
-                        body: 'Wrap the call in a try/catch. <!-- kody-codereview -->',
-                        user: { login: 'kody-codereview' },
-                        diff_hunk: '@@ -1 +1 @@',
-                    },
-                    {
-                        id: 900,
-                        in_reply_to_id: KODY_COMMENT_ID,
-                        body: '@kody this is a false positive',
-                        path: 'src/worker/invoice.ts',
-                        user: { login: 'dev-one' },
-                    },
-                ]),
+                getPullRequestReviewComment: jest.fn().mockResolvedValue(
+                    options.comments ?? [
+                        {
+                            id: KODY_COMMENT_ID,
+                            body: 'Wrap the call in a try/catch. <!-- kody-codereview -->',
+                            user: { login: 'kody-codereview' },
+                            diff_hunk: '@@ -1 +1 @@',
+                        },
+                        {
+                            id: 900,
+                            in_reply_to_id: KODY_COMMENT_ID,
+                            body: '@kody this is a false positive',
+                            path: 'src/worker/invoice.ts',
+                            user: { login: 'dev-one' },
+                        },
+                    ],
+                ),
                 createResponseToComment: jest
                     .fn()
                     .mockResolvedValue({ id: 999 }),
@@ -1886,6 +1889,50 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
             const [{ prepareContext }] =
                 conversationAgentUseCase.execute.mock.calls[0];
             expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('treats a list dropped with invalid review settings as not confirmed', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: async () => ({
+                    reviewSettingsError:
+                        'Risk or approval settings are invalid: bad policy',
+                }),
+            });
+
+            await useCase.execute(replier());
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: { standing: 'unavailable' },
+                    }),
+                }),
+            );
+        });
+
+        it('judges a reply whose parent comment did not load', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: listing({ users: ['42'] }),
+                comments: [
+                    {
+                        id: 900,
+                        in_reply_to_id: KODY_COMMENT_ID,
+                        body: '@kody this is a false positive',
+                        path: 'src/worker/invoice.ts',
+                        user: { login: 'dev-one' },
+                    },
+                ],
+            });
+
+            await useCase.execute(replier());
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: { standing: 'not-allowed' },
+                    }),
+                }),
+            );
         });
 
         it('treats a list it cannot read as not confirmed', async () => {
