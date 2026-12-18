@@ -114,6 +114,136 @@ describe('MongoDBExporter (log flush resilience)', () => {
         expect(buffered[0].message).toBe('newer-log');
     });
 
+    describe('when the log buffer is full', () => {
+        // The real logger hands every log, the exporter's own included, back
+        // to this exporter. Wire the mocked logger the same way so a warning
+        // about dropped items lands in the same full buffer.
+        function exporterWithFullBuffer() {
+            const exporter = new MongoDBExporter({
+                batchSize: 99_999,
+                flushIntervalMs: 60_000,
+            });
+            const maxBufferSize = (exporter as any).maxBufferSize as number;
+            (exporter as any).logBuffer = Array.from(
+                { length: maxBufferSize },
+                (_, i) => buildLog(`buffered-${i}`),
+            );
+            let warnCalls = 0;
+            (exporter as any).logger.warn = jest.fn((entry: any) => {
+                warnCalls++;
+                if (warnCalls > 50) {
+                    throw new Error('drop warning re-entered the exporter');
+                }
+                exporter.process('warn', entry.message, {
+                    component: 'mongodb-exporter',
+                    ...entry.metadata,
+                });
+            });
+            return { exporter, maxBufferSize };
+        }
+
+        it('warns once and does not feed its own warning back into the buffer', () => {
+            const { exporter, maxBufferSize } = exporterWithFullBuffer();
+
+            expect(() =>
+                exporter.process('info', 'one more', {
+                    component: 'test-component',
+                }),
+            ).not.toThrow();
+
+            const warn = (exporter as any).logger.warn as jest.Mock;
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0][0].metadata.droppedCount).toBe(1);
+            const buffered = (exporter as any).logBuffer;
+            expect(buffered).toHaveLength(maxBufferSize);
+            expect(buffered[buffered.length - 1].message).toBe('one more');
+        });
+
+        it('reports later drops as one total per interval', () => {
+            const { exporter } = exporterWithFullBuffer();
+            const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+            try {
+                for (let i = 0; i < 5; i++) {
+                    exporter.process('info', `burst-${i}`, {
+                        component: 'test-component',
+                    });
+                }
+                const warn = (exporter as any).logger.warn as jest.Mock;
+                expect(warn).toHaveBeenCalledTimes(1);
+
+                now.mockReturnValue(1_000_000 + 60_000);
+                exporter.process('info', 'after the interval', {
+                    component: 'test-component',
+                });
+
+                expect(warn).toHaveBeenCalledTimes(2);
+                expect(warn.mock.calls[1][0].metadata.droppedCount).toBe(5);
+            } finally {
+                now.mockRestore();
+            }
+        });
+    });
+
+    it('warns once about an oversized message without making the warning oversized too', () => {
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        (exporter as any).maxLogDocumentBytes = 1024;
+        // Same wiring as the real logger: the warning comes back through the
+        // exporter, with its metadata as the log context.
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'x'.repeat(4 * 1024), {
+            component: 'test-component',
+        });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0][0].metadata).toEqual({
+            maxLogDocumentBytes: (exporter as any).maxLogDocumentBytes,
+            messageLength: 4 * 1024,
+            component: 'test-component',
+        });
+        expect((exporter as any).logBuffer).toHaveLength(0);
+    });
+
+    it('does not recurse when its own oversized warning also measures as oversized', () => {
+        // Serialization failures count as oversized. Near the stack limit
+        // JSON.stringify throws for any item, the warning included.
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        jest.spyOn(exporter as any, 'isLogItemOversized').mockReturnValue(true);
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'any message', { component: 'test' });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+    });
+
     it('drops a single log entry that exceeds the per-document byte safety limit', async () => {
         const exporter = new MongoDBExporter({
             batchSize: 9999,
