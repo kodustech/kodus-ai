@@ -2237,25 +2237,27 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     kind: 'approve',
                     reason: APPROVAL_RESTORED_REASON,
                 };
+                // Risk is judged whenever it is on, whatever else the team set
+                // (turning risk on already makes the policy active).
+                const needsSharedRisk =
+                    config.riskAssessmentActive === true &&
+                    (config.riskAssessmentSource !== 'legacy' ||
+                        !!data.riskAssessment);
+                if (needsSharedRisk && (await riskStillHolds()))
+                    return skip(
+                        'the PR description or the risk settings changed',
+                    );
+                const veto = risk
+                    ? riskApprovalVeto(
+                          config.riskAssessmentActive === true,
+                          risk,
+                          { headSha, baseSha, description: live },
+                      )
+                    : undefined;
+                if (veto) return skip(veto);
                 if (policyActive) {
                     if (policy.labels?.length && !live.labels)
                         return skip('the PR labels could not be read');
-                    const needsSharedRisk =
-                        config.riskAssessmentActive === true &&
-                        (config.riskAssessmentSource !== 'legacy' ||
-                            !!data.riskAssessment);
-                    if (needsSharedRisk && (await riskStillHolds()))
-                        return skip(
-                            'the PR description or the risk settings changed',
-                        );
-                    const veto = risk
-                        ? riskApprovalVeto(
-                              config.riskAssessmentActive === true,
-                              risk,
-                              { headSha, baseSha, description: live },
-                          )
-                        : undefined;
-                    if (veto) return skip(veto);
                     const evaluated = evaluateReviewedHeadApproval({
                         approvalActive: true,
                         reviewedDecision: decided,
