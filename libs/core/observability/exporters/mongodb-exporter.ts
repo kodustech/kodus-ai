@@ -128,6 +128,16 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     // practical command-payload limits with margin.
     private maxLogDocumentBytes = 12 * 1024 * 1024;
     private maxLogInsertBatchBytes = 14 * 1024 * 1024;
+    // The drop warning goes through the logger, and the logger feeds this
+    // exporter: with the buffer full, each warning would drop one more item
+    // and log again, synchronously, until the main thread stalls. While the
+    // warning is written the exporter ignores its own log, and the drops are
+    // reported once per interval as totals instead of once per item.
+    private writingOwnDropWarning = false;
+    private readonly dropWarningIntervalMs = 60_000;
+    private lastDropWarningAt = 0;
+    private pendingDroppedCount = 0;
+    private pendingDroppedBytes = 0;
     private maxLogBufferBytes = 64 * 1024 * 1024;
     // Memoized serialized size per log item. Items are stable references
     // (never mutated after creation) and flow unchanged through screening,
@@ -1210,6 +1220,9 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
         context?: LogContext,
         error?: Error,
     ): void {
+        if (this.writingOwnDropWarning) {
+            return;
+        }
         void this.exportLog(level, message, context, error);
     }
 
@@ -1415,20 +1428,43 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
             droppedCount++;
         }
 
-        if (droppedCount > 0) {
+        if (droppedCount === 0) {
+            return;
+        }
+
+        this.pendingDroppedCount += droppedCount;
+        this.pendingDroppedBytes += droppedBytes;
+        const now = Date.now();
+        if (
+            this.writingOwnDropWarning ||
+            now - this.lastDropWarningAt < this.dropWarningIntervalMs
+        ) {
+            return;
+        }
+
+        const reportedCount = this.pendingDroppedCount;
+        const reportedBytes = this.pendingDroppedBytes;
+        this.pendingDroppedCount = 0;
+        this.pendingDroppedBytes = 0;
+        this.lastDropWarningAt = now;
+        this.writingOwnDropWarning = true;
+        try {
             this.logger.warn({
                 message:
                     'Log buffer capacity exceeded; dropping oldest buffered log items',
                 context: this.constructor.name,
                 metadata: {
-                    droppedCount,
-                    droppedBytes,
+                    droppedCount: reportedCount,
+                    droppedBytes: reportedBytes,
+                    reportIntervalMs: this.dropWarningIntervalMs,
                     maxBufferSize: this.maxBufferSize,
                     maxLogBufferBytes: this.maxLogBufferBytes,
                     bufferedItems: this.logBuffer.length,
                     bufferedBytes: totalBytes,
                 },
             });
+        } finally {
+            this.writingOwnDropWarning = false;
         }
     }
 

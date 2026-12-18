@@ -114,6 +114,76 @@ describe('MongoDBExporter (log flush resilience)', () => {
         expect(buffered[0].message).toBe('newer-log');
     });
 
+    describe('when the log buffer is full', () => {
+        // The real logger hands every log, the exporter's own included, back
+        // to this exporter. Wire the mocked logger the same way so a warning
+        // about dropped items lands in the same full buffer.
+        function exporterWithFullBuffer() {
+            const exporter = new MongoDBExporter({
+                batchSize: 99_999,
+                flushIntervalMs: 60_000,
+            });
+            const maxBufferSize = (exporter as any).maxBufferSize as number;
+            (exporter as any).logBuffer = Array.from(
+                { length: maxBufferSize },
+                (_, i) => buildLog(`buffered-${i}`),
+            );
+            let warnCalls = 0;
+            (exporter as any).logger.warn = jest.fn((entry: any) => {
+                warnCalls++;
+                if (warnCalls > 50) {
+                    throw new Error('drop warning re-entered the exporter');
+                }
+                exporter.process('warn', entry.message, {
+                    component: 'mongodb-exporter',
+                    ...entry.metadata,
+                });
+            });
+            return { exporter, maxBufferSize };
+        }
+
+        it('warns once and does not feed its own warning back into the buffer', () => {
+            const { exporter, maxBufferSize } = exporterWithFullBuffer();
+
+            expect(() =>
+                exporter.process('info', 'one more', {
+                    component: 'test-component',
+                }),
+            ).not.toThrow();
+
+            const warn = (exporter as any).logger.warn as jest.Mock;
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn.mock.calls[0][0].metadata.droppedCount).toBe(1);
+            const buffered = (exporter as any).logBuffer;
+            expect(buffered).toHaveLength(maxBufferSize);
+            expect(buffered[buffered.length - 1].message).toBe('one more');
+        });
+
+        it('reports later drops as one total per interval', () => {
+            const { exporter } = exporterWithFullBuffer();
+            const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+            try {
+                for (let i = 0; i < 5; i++) {
+                    exporter.process('info', `burst-${i}`, {
+                        component: 'test-component',
+                    });
+                }
+                const warn = (exporter as any).logger.warn as jest.Mock;
+                expect(warn).toHaveBeenCalledTimes(1);
+
+                now.mockReturnValue(1_000_000 + 60_000);
+                exporter.process('info', 'after the interval', {
+                    component: 'test-component',
+                });
+
+                expect(warn).toHaveBeenCalledTimes(2);
+                expect(warn.mock.calls[1][0].metadata.droppedCount).toBe(5);
+            } finally {
+                now.mockRestore();
+            }
+        });
+    });
+
     it('drops a single log entry that exceeds the per-document byte safety limit', async () => {
         const exporter = new MongoDBExporter({
             batchSize: 9999,
