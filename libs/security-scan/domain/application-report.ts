@@ -50,13 +50,25 @@ export type AccountSummary = {
         title: string;
         resource: string;
         source: string;
+        package?: string;
         code?: {
             repository: string;
             file: string;
             line: number;
             address: string;
         };
+        /** Where the repository's code names the resource; see resource-usage.ts. */
+        usedIn?: { file: string; line: number; text: string }[];
     }[];
+};
+/** One thing to act on first in the cloud, as the review ranks it. */
+export type CloudPriority = {
+    title: string;
+    why: string;
+    impact: string;
+    fix: string;
+    /** The account findings it covers: always ones the read found. */
+    findings: (AccountSummary['findings'][number] & { account: string })[];
 };
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
@@ -64,6 +76,8 @@ export type ApplicationReport = {
     partial: boolean;
     catalog: boolean;
     accounts?: AccountSummary[];
+    /** The cloud review's ranking of the account findings; account data too. */
+    cloudPriorities?: CloudPriority[];
     buckets: {
         name: string;
         provider?: string;

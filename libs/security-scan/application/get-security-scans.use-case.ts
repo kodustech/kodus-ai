@@ -239,15 +239,18 @@ export class GetSecurityScansUseCase {
         const report = scan.contractReport;
         // What the scan read of a cloud account, and the review written from
         // it, are shown only to who may see the account check itself.
+        // The policy review cites the account too.
         if (scan.applicationReport?.accounts && !cloudAccounts) {
             const {
                 accounts: _accounts,
+                cloudPriorities: _priorities,
                 review,
                 ...application
             } = scan.applicationReport;
             const { cloud: _cloud, ...kept } = review ?? {};
+            const { instructionReview: _instructions, ...rest } = scan;
             scan = {
-                ...scan,
+                ...rest,
                 applicationReport: {
                     ...application,
                     ...(review ? { review: kept } : {}),

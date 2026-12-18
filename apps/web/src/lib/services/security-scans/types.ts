@@ -120,6 +120,23 @@ export type SecurityScan = {
             status: "read" | "partial" | "failed";
             total: number;
         }[];
+        /** The review's ranking of the account findings; plugin managers only. */
+        cloudPriorities?: {
+            title: string;
+            why: string;
+            impact: string;
+            fix: string;
+            findings: {
+                account: string;
+                severity: "critical" | "high" | "medium" | "low";
+                kind?: string;
+                title: string;
+                resource: string;
+                source: string;
+                package?: string;
+                code?: { file: string; line: number };
+            }[];
+        }[];
         buckets: {
             provider?: string;
             environment?: string;

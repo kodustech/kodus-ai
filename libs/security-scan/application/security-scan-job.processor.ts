@@ -1,5 +1,7 @@
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
+import { triageCloud } from './cloud-triage';
+import { resourceUsage } from './resource-usage';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
@@ -407,8 +409,36 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 });
                 return false;
             }
+            // The cloud ranking is a bonus: a failure leaves the review and
+            // the account findings as they are.
+            let cloudPriorities: Report['cloudPriorities'];
+            if (report.accounts?.some((a) => a.findings.length)) {
+                cloudPriorities = await runWithUsageMeter(
+                    meter,
+                    () =>
+                        triageCloud(
+                            report.accounts!,
+                            scan.businessPolicies,
+                            slot,
+                            scan.organizationId,
+                            signal,
+                        ),
+                    {
+                        organizationId: scan.organizationId,
+                        teamId: scan.teamId,
+                        repositoryId: scan.repository.id,
+                    },
+                ).catch(() => {
+                    signal?.throwIfAborted();
+                    return undefined;
+                });
+            }
             await this.ownedUpdate(scan, jobId, {
-                applicationReport: { ...report, review },
+                applicationReport: {
+                    ...report,
+                    review,
+                    ...(cloudPriorities?.length && { cloudPriorities }),
+                },
                 spend: meter.committedSpend(),
             });
             return true;
@@ -583,6 +613,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       this.cloudConnections,
                   )
                 : undefined;
+        // Where the repository's code names the resources the account read
+        // found: read here, while the checkout is at hand.
+        if (applicationReport?.accounts?.length)
+            await resourceUsage(sandbox, applicationReport.accounts, signal);
         if (!code)
             return finishInventory(
                 applicationReport ?? scan.applicationReport,

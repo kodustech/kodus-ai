@@ -1,0 +1,68 @@
+import { redactSecrets } from '@libs/llm/review-error-diagnostics';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import type { AccountSummary } from '../domain/application-report';
+
+/** Resources looked up per scan, and places kept per resource. */
+export const USAGE_RESOURCES = 15;
+export const USAGE_PLACES = 3;
+// Bucket-like names only: long enough not to match everywhere, and nothing a
+// shell or git could read as an option.
+const NAME = /^[a-z0-9][a-z0-9._-]{4,62}$/;
+// oxlint-disable-next-line no-control-regex -- strip C0 controls from repository lines
+const CONTROLS = /[\x00-\x1f\x7f]/g;
+
+/**
+ * Where the repository's own code (not its Terraform) names the cloud
+ * resources the account read found, so the review can say what each one is
+ * for. Deterministic, read-only, capped; a line is kept redacted and short.
+ */
+export async function resourceUsage(
+    sandbox: Pick<SandboxInstance, 'run' | 'repoDir'>,
+    accounts: AccountSummary[],
+    signal?: AbortSignal,
+): Promise<void> {
+    const names = [
+        ...new Set(
+            accounts.flatMap((a) =>
+                a.findings.map((f) => f.resource).filter((r) => NAME.test(r)),
+            ),
+        ),
+    ].slice(0, USAGE_RESOURCES);
+    const found = new Map<
+        string,
+        { file: string; line: number; text: string }[]
+    >();
+    for (const name of names) {
+        signal?.throwIfAborted();
+        const result = await sandbox
+            .run(
+                'git -C ' +
+                    shSingleQuote(sandbox.repoDir) +
+                    ' grep -n -I -F --max-count=1 -e ' +
+                    shSingleQuote(name) +
+                    " -- . ':!*.tf' ':!*.tfvars' ':!*.tfstate*' | head -n " +
+                    USAGE_PLACES,
+                { timeoutMs: 10_000, signal },
+            )
+            .catch(() => undefined);
+        const places = (result?.stdout ?? '')
+            .split('\n')
+            .map((row) => /^([^:]{1,200}):(\d{1,7}):(.*)$/.exec(row))
+            .filter((m): m is RegExpExecArray => !!m)
+            .map(([, file, line, text]) => ({
+                file: file.replace(CONTROLS, ' '),
+                line: Number(line),
+                text: redactSecrets(text.replace(CONTROLS, ' ').trim()).slice(
+                    0,
+                    160,
+                ),
+            }));
+        if (places.length) found.set(name, places);
+    }
+    for (const account of accounts)
+        for (const finding of account.findings) {
+            const places = found.get(finding.resource);
+            if (places) finding.usedIn = places;
+        }
+}

@@ -96,6 +96,18 @@ export function policyEvidence(
                 'cloud',
             );
         }
+    // What the account read found: the policies can cite the account.
+    if (analyses.includes('cloud'))
+        for (const a of report?.accounts ?? [])
+            for (const f of a.findings)
+                add(
+                    [f.severity, f.title, f.resource].join(' · '),
+                    a.name +
+                        (f.code
+                            ? ' · ' + clean(f.code.file) + ':' + f.code.line
+                            : ''),
+                    'cloud',
+                );
     if (scan.includeLinkedRepositories && analyses.includes('code'))
         for (const f of contracts?.findings ?? []) {
             const locations = [f.publisher, f.subscriber];

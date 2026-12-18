@@ -1,7 +1,18 @@
 /** @jest-environment jsdom */
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render as rtl, screen } from "@testing-library/react";
 
 import { CloudAccounts } from "./cloud-accounts";
+
+const render = (ui: React.ReactElement) =>
+    rtl(
+        <QueryClientProvider client={new QueryClient()}>
+            {ui}
+        </QueryClientProvider>,
+    );
+jest.mock("@services/security-scans/fetch", () => ({
+    getSecurityScan: jest.fn(),
+}));
 
 const mockPermission = jest.fn(() => true);
 const mockConnections = jest.fn();

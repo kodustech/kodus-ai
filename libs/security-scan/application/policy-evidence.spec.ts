@@ -100,3 +100,65 @@ it('shares a bounded sample across large and small repositories', () => {
         expect.objectContaining({ origin: 'R2', label: 'image node:22' }),
     );
 });
+
+it('lets a policy cite what the account read found, under Cloud Environment', () => {
+    const cloud = {
+        ...scan,
+        analyses: ['cloud'],
+        includeLinkedRepositories: false,
+        businessPolicies: ['Customer data is never public'],
+    } as SecurityScanRecord;
+    const withAccount = {
+        ...report,
+        sources: [],
+        accounts: [
+            {
+                connectionId: 'c_' + 'a'.repeat(32),
+                name: 'Prod',
+                status: 'read',
+                total: 1,
+                findings: [
+                    {
+                        severity: 'critical',
+                        title: 'Bucket is public',
+                        resource: 'uploads',
+                        source: 'S3',
+                        code: {
+                            repository: 'infra',
+                            file: 's3.tf',
+                            line: 3,
+                            address: 'aws_s3_bucket.uploads',
+                        },
+                    },
+                ],
+            },
+        ],
+    } as NonNullable<SecurityScanRecord['applicationReport']>;
+    const evidence = policyEvidence(cloud, [], withAccount);
+    expect(evidence.input.policies[0].sample).toEqual([
+        {
+            id: 0,
+            label: 'critical · Bucket is public · uploads',
+            origin: 'cloud',
+        },
+    ]);
+    expect(
+        evidence.resolve({
+            summary: 'Broken',
+            limitations: 'One account',
+            policies: [
+                {
+                    index: 0,
+                    summary: 'The uploads bucket is public',
+                    limitations: 'Read once',
+                    citations: [0],
+                },
+            ],
+        }).policies[0].evidence,
+    ).toEqual([
+        {
+            label: 'critical · Bucket is public · uploads',
+            source: 'Prod · s3.tf:3',
+        },
+    ]);
+});

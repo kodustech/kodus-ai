@@ -245,7 +245,15 @@ export default function DeepScanPage() {
                                 />
                             </>
                         )}
-                        {view === "cloud" && <CloudAccounts />}
+                        {view === "cloud" && (
+                            <CloudAccounts
+                                scan={scans.find(
+                                    (s) =>
+                                        s.analyses?.includes("cloud") &&
+                                        s.status === "completed",
+                                )}
+                            />
+                        )}
                         {view !== "code" && (
                             <ApplicationResults
                                 key={view}

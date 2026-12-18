@@ -401,12 +401,25 @@ describe('cloud account findings on a scan', () => {
         organizationId: 'org',
         repository,
         contextProfile: 'c_' + 'a'.repeat(32),
+        instructionReview: {
+            summary: 'Policy 1 broken by the public uploads bucket',
+            limitations: 'Sample',
+        },
         applicationReport: {
             sources: [],
             buckets: [],
             partial: false,
             catalog: false,
             review: { cloud: 'The uploads bucket is public', supply: 'ok' },
+            cloudPriorities: [
+                {
+                    title: 'Public uploads bucket',
+                    why: 'Customer files',
+                    impact: 'Anyone reads them',
+                    fix: 'Block public access',
+                    findings: [],
+                },
+            ],
             accounts: [
                 {
                     connectionId: 'c_' + 'a'.repeat(32),
@@ -431,6 +444,8 @@ describe('cloud account findings on a scan', () => {
         scans.findById.mockResolvedValue(scanWithAccount() as never);
         const scan = await useCase.get('org', id, undefined, null);
         expect(scan.applicationReport?.accounts).toBeUndefined();
+        expect(scan.applicationReport?.cloudPriorities).toBeUndefined();
+        expect(scan.instructionReview).toBeUndefined();
         expect(scan.applicationReport?.review).toEqual({ supply: 'ok' });
     });
 
@@ -442,5 +457,7 @@ describe('cloud account findings on a scan', () => {
         });
         expect(scan.applicationReport?.accounts?.[0].findings).toHaveLength(1);
         expect(scan.applicationReport?.review?.cloud).toMatch(/public/);
+        expect(scan.applicationReport?.cloudPriorities).toHaveLength(1);
+        expect(scan.instructionReview).toBeDefined();
     });
 });

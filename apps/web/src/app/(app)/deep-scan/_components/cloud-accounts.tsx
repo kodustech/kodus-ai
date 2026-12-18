@@ -4,22 +4,34 @@ import Link from "next/link";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
+import { getSecurityScan } from "@services/security-scans/fetch";
+import type { SecurityScan } from "@services/security-scans/types";
+import { useQuery } from "@tanstack/react-query";
 import { Cloud } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { AccountCheckPanel } from "../../settings/plugins/_components/cloud-account-check";
+import { CloudPriorities } from "./cloud-priorities";
 
 /**
  * The team's connected cloud accounts, as the last deep scan with Cloud
  * Environment read them. Seeing them needs the same permission as managing
  * the connections.
  */
-export function CloudAccounts() {
+export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
     const { teamId } = useSelectedTeamId();
     const manage = usePermission(Action.Update, ResourceType.PluginSettings);
     const { data, isLoading } = useCloudConnections(
         manage ? teamId : undefined,
     );
+    // The AI ranking lives on the scan; the API sends it to plugin managers only.
+    const detail = useQuery({
+        queryKey: ["security-scan", scan?.uuid],
+        queryFn: () => getSecurityScan(scan!.uuid),
+        enabled: manage && !!scan,
+    });
+    const priorities = detail.data?.applicationReport?.cloudPriorities ?? [];
+    const codeRead = !!scan?.analyses?.some((a) => a !== "cloud");
     if (!manage || !teamId || isLoading) return null;
     const verified = (data ?? []).filter((c) => c.verified);
     if (!verified.length)
@@ -40,6 +52,7 @@ export function CloudAccounts() {
         );
     return (
         <div className="space-y-4">
+            <CloudPriorities priorities={priorities} codeRead={codeRead} />
             {verified.map((c) => (
                 <section
                     key={c.id}

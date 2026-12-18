@@ -408,13 +408,24 @@ function accountSummary(
         total: report.findings.length,
         findings: report.findings
             .slice(0, ACCOUNT_FINDINGS_LIMIT)
-            .map(({ severity, kind, title, resource, source, code }) => ({
-                severity,
-                ...(kind ? { kind } : {}),
-                title,
-                resource,
-                source,
-                ...(code ? { code } : {}),
-            })),
+            .map(
+                ({
+                    severity,
+                    kind,
+                    title,
+                    resource,
+                    source,
+                    package: pkg,
+                    code,
+                }) => ({
+                    severity,
+                    ...(kind ? { kind } : {}),
+                    title,
+                    resource,
+                    source,
+                    ...(pkg ? { package: pkg } : {}),
+                    ...(code ? { code } : {}),
+                }),
+            ),
     };
 }
