@@ -4,10 +4,7 @@ import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Switch } from "@components/ui/switch";
-import {
-    upgradePrompt,
-    type PackageAlert,
-} from "@libs/security-scan/domain/advisory-details";
+import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
@@ -123,7 +120,10 @@ export function DependencyAdvisories({
                         )
                     )}
                     {!!state.packages?.length && (
-                        <AdvisoryList packages={state.packages} />
+                        <AdvisoryList
+                            packages={state.packages}
+                            prompt={state.prompt}
+                        />
                     )}
                 </>
             )}
@@ -142,23 +142,26 @@ const urgencyCopy: Record<PackageAlert["urgency"], string> = {
  * low-priority ones (low severity, or only in tests and build tools) fold
  * away, so the list is what to fix, not everything OSV lists.
  */
-function AdvisoryList({ packages }: { packages: PackageAlert[] }) {
+function AdvisoryList({
+    packages,
+    prompt,
+}: {
+    packages: PackageAlert[];
+    prompt?: string;
+}) {
     const [all, setAll] = useState(false);
     const focus = packages.filter((p) => p.urgency !== "later");
     const shown = all || !focus.length ? packages : focus;
-    const fixable = packages.filter((p) => p.urgency !== "later");
     return (
         <div className="flex flex-col gap-2">
-            {!!fixable.length && (
+            {!!prompt && (
                 <div className="flex justify-end">
                     <Button
                         size="xs"
                         variant="helper"
                         leftIcon={<Copy />}
                         onClick={() =>
-                            ClipboardHelpers.copyTextToClipboard(
-                                upgradePrompt(fixable),
-                            )
+                            ClipboardHelpers.copyTextToClipboard(prompt)
                         }>
                         Copy prompt
                     </Button>

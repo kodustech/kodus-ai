@@ -130,6 +130,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
                         ],
                     },
                 ],
+                prompt: expect.stringContaining('NEW-A'),
             });
             scope.mockResolvedValueOnce([]);
             await tick();

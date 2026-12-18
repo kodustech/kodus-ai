@@ -346,4 +346,6 @@ export type AdvisoryMonitoring = {
     otherScan?: boolean;
     /** Packages with advisories, most urgent first; see advisory-details.ts. */
     packages?: PackageAlert[];
+    /** The upgrade prompt for what needs action, built by the API. */
+    prompt?: string;
 };

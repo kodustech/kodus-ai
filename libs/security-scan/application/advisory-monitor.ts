@@ -17,6 +17,7 @@ import {
 import {
     DETAILS_KEPT,
     packageAlerts,
+    upgradePrompt,
     urgencyOf,
 } from '../domain/advisory-details';
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
@@ -53,6 +54,20 @@ export class AdvisoryMonitor {
         const monitor = await this.monitors.findById(keyOf(scan)).lean().exec();
         if (!monitor) return { enabled: false };
         // A historical report must not expose packages from a different checkout.
+        const packages =
+            monitor.scanId === scan.uuid
+                ? packageAlerts(
+                      (monitor.packages ?? []).map((p) => ({
+                          ...p,
+                          ids: p.ids.filter(
+                              (id) => !monitor.withdrawn?.includes(id),
+                          ),
+                      })),
+                      monitor.details ?? [],
+                  )
+                : [];
+        // Built here, from our own words: the page only copies it.
+        const fixable = packages.filter((p) => p.urgency !== 'later');
         return {
             enabled: true,
             failed: !!monitor.failed,
@@ -61,15 +76,10 @@ export class AdvisoryMonitor {
                       tracked: monitor.packages?.length,
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
-                      packages: packageAlerts(
-                          (monitor.packages ?? []).map((p) => ({
-                              ...p,
-                              ids: p.ids.filter(
-                                  (id) => !monitor.withdrawn?.includes(id),
-                              ),
-                          })),
-                          monitor.details ?? [],
-                      ),
+                      packages,
+                      ...(fixable.length
+                          ? { prompt: upgradePrompt(fixable) }
+                          : {}),
                   }
                 : { otherScan: !!monitor.scanId }),
         };
