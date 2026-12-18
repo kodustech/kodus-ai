@@ -217,7 +217,7 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
                 'Reviews stopped: Bitbucket rejected the credential',
             );
             expect(html).toContain(
-                'https://app.example.com/settings/git?updateCredential=conn-1',
+                'href="https://app.example.com/settings/git?updateCredential=conn-1"',
             );
             expect(html).toContain('Open Git settings');
             expect(html).not.toContain('Reconnect');

@@ -219,10 +219,20 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             });
         });
 
-        it('tells Bitbucket owners that API tokens expire', () => {
+        it('tells Bitbucket Cloud owners that API tokens expire', () => {
+            expect(
+                build({ platform: 'Bitbucket Cloud', httpStatus: 401 }),
+            ).toEqual({
+                title: 'Reviews stopped: Bitbucket Cloud rejected the credential',
+                body: 'Bitbucket Cloud answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('gives no Cloud advice when the Bitbucket product is not known', () => {
             expect(build({ platform: 'Bitbucket', httpStatus: 401 })).toEqual({
                 title: 'Reviews stopped: Bitbucket rejected the credential',
-                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
+                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git.',
                 ctaUrl: '/settings/git',
             });
         });

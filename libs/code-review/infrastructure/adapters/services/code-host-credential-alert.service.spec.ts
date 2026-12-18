@@ -128,7 +128,7 @@ describe('CodeHostCredentialAlertService', () => {
             event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
             organizationId: 'org-1',
             payload: {
-                platform: 'Bitbucket',
+                platform: 'Bitbucket Cloud',
                 httpStatus: 401,
                 repoName: 'acme/api',
                 prUrl: 'https://bitbucket.org/acme/api/pull-requests/7',
@@ -310,8 +310,20 @@ describe('CodeHostCredentialAlertService', () => {
         );
     });
 
-    it('names Bitbucket Cloud when the auth record has no server or cannot be read', async () => {
-        for (const authDetails of [undefined, 'throws'] as const) {
+    it('names Bitbucket Cloud when the auth record has no server', async () => {
+        const { service, notificationService } = makeService({
+            integrationId: 'int-1',
+        });
+
+        await report(service);
+
+        expect(notificationService.emit.mock.calls[0][0].payload.platform).toBe(
+            'Bitbucket Cloud',
+        );
+    });
+
+    it('names neither Cloud nor Data Center when the auth record is missing or cannot be read', async () => {
+        for (const authDetails of ['missing', 'throws'] as const) {
             const { service, notificationService } = makeService({
                 integrationId: 'int-1',
                 authDetails,
@@ -319,11 +331,9 @@ describe('CodeHostCredentialAlertService', () => {
 
             await report(service);
 
-            expect(notificationService.emit).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    payload: expect.objectContaining({ platform: 'Bitbucket' }),
-                }),
-            );
+            expect(
+                notificationService.emit.mock.calls[0][0].payload.platform,
+            ).toBe('Bitbucket');
         }
     });
 

@@ -220,8 +220,8 @@ export class CodeHostCredentialAlertService {
 
     /**
      * The host as the notice names it: a Bitbucket connection with a server
-     * of its own is Data Center, whose owners Cloud's token advice misleads.
-     * Cloud when its record can't be read.
+     * of its own is Data Center, one without is Cloud. A record that can't be
+     * read names neither, so no product's advice reaches the wrong owners.
      */
     private async platformLabelOf(
         input: CodeHostCredentialRefusalReport,
@@ -238,9 +238,12 @@ export class CodeHostCredentialAlertService {
                     { ...input.organizationAndTeamData, integrationId },
                     PlatformType.BITBUCKET,
                 );
-            return authDetails?.host?.trim()
+            if (!authDetails) {
+                return codeHostLabel(input.platformType);
+            }
+            return authDetails.host?.trim()
                 ? 'Bitbucket Data Center'
-                : codeHostLabel(input.platformType);
+                : 'Bitbucket Cloud';
         } catch (error) {
             this.logger.warn({
                 message:

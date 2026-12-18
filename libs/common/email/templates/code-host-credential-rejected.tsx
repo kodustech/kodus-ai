@@ -56,8 +56,8 @@ function CodeHostCredentialRejectedEmail({
 }
 
 CodeHostCredentialRejectedEmail.PreviewProps = {
-    title: 'Reviews stopped: Bitbucket rejected the credential',
-    body: 'Bitbucket answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
+    title: 'Reviews stopped: Bitbucket Cloud rejected the credential',
+    body: 'Bitbucket Cloud answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
     settingsUrl: 'https://app.kodus.io/settings/git?updateCredential=conn-1',
     prUrl: 'https://bitbucket.org/acme/api/pull-requests/1',
 } satisfies CodeHostCredentialRejectedEmailProps;

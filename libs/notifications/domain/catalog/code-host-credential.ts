@@ -26,9 +26,9 @@ export function describeCodeHostRefusal(m: Record<string, unknown>): {
     }
 
     // Atlassian API tokens expire after at most a year; a Data Center
-    // server's tokens are its own.
+    // server's tokens are its own, and an unknown product gets no advice.
     const bitbucketHint =
-        platform === 'Bitbucket'
+        platform === 'Bitbucket Cloud'
             ? ' Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.'
             : '';
 
