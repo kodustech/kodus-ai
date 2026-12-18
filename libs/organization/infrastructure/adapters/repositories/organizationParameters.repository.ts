@@ -299,6 +299,22 @@ export class OrganizationParametersRepository implements IOrganizationParameters
         );
     }
 
+    async removeConfigValueConnection(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        connectionId: string,
+    ): Promise<void> {
+        await this.organizationParametersRepository.manager.query(
+            `UPDATE "organization_parameters" op
+                SET "configValue" = COALESCE(op."configValue", '{}'::jsonb) #- ARRAY['connections', $3::text],
+                    "updatedAt" = now()
+              WHERE op."organization_id" = $1
+                AND op."configKey" = $2
+                AND COALESCE(op."configValue"->'connections', '{}'::jsonb) ? $3::text`,
+            [organizationId, configKey, connectionId],
+        );
+    }
+
     async seedBotIds(
         organizationId: string,
         botIds: string[],

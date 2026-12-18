@@ -234,6 +234,69 @@ const KEY = OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT;
             ]);
         });
 
+        describe('removeConfigValueConnection', () => {
+            it("removes only the named connection and keeps another writer's change", async () => {
+                if (!ds) return;
+                const organizationId = await organizationWith({
+                    enabled: true,
+                    connections: {
+                        'gh-a': { ignoredUsers: ['1'] },
+                        'gl-b': { ignoredUsers: ['2'] },
+                    },
+                });
+
+                await Promise.all([
+                    repository.removeConfigValueConnection(
+                        KEY,
+                        organizationId,
+                        'gh-a',
+                    ),
+                    repository.mergeConfigValue(
+                        KEY,
+                        organizationId,
+                        { allowedUsers: ['new'] },
+                        { connectionId: 'gl-b' },
+                    ),
+                ]);
+
+                expect(await stored(organizationId)).toEqual([
+                    {
+                        enabled: true,
+                        connections: {
+                            'gl-b': {
+                                ignoredUsers: ['2'],
+                                allowedUsers: ['new'],
+                            },
+                        },
+                    },
+                ]);
+            });
+
+            it('does nothing when the connection entry or the row is absent', async () => {
+                if (!ds) return;
+                const organizationId = await organizationWith({
+                    connections: { 'gh-a': { ignoredUsers: ['1'] } },
+                });
+                const fresh = await organizationWith();
+
+                await repository.removeConfigValueConnection(
+                    KEY,
+                    organizationId,
+                    'gl-b',
+                );
+                await repository.removeConfigValueConnection(
+                    KEY,
+                    fresh,
+                    'gh-a',
+                );
+
+                expect(await stored(organizationId)).toEqual([
+                    { connections: { 'gh-a': { ignoredUsers: ['1'] } } },
+                ]);
+                expect(await stored(fresh)).toEqual([]);
+            });
+        });
+
         describe('seedBotIds', () => {
             it('adds only bots never seeded before, and leaves the allow list as a concurrent save left it', async () => {
                 if (!ds) return;
