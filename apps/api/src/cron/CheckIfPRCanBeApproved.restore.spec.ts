@@ -591,6 +591,21 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         }
     });
 
+    it('judges risk when the team turned risk on and set no other rule', async () => {
+        // Risk on is itself an approval rule: with no assessment of the
+        // reviewed code to carry, the approval does not come back.
+        const { provider, codeManagement } = build();
+
+        await expect(
+            restore(provider, {
+                pullRequestApprovalActive: true,
+                riskAssessmentActive: true,
+            }),
+        ).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
     it('does nothing when approval is off', async () => {
         const { provider, codeManagement } = build();
 
