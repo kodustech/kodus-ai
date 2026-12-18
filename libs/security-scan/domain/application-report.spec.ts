@@ -267,6 +267,8 @@ it('reads other ecosystems and pinned runtimes, never the owner’s own Go modul
         { name: 'node', version: '22.3.0', path: 'Dockerfile', line: 1 },
         { name: 'go', version: '1.21.0', path: 'Dockerfile', line: 2 },
     ]);
-    // The private module and the unpinned requirement were left out.
-    expect(source.partial).toBe(true);
+    // The private module and the unpinned requirement were left out: counted,
+    // not a read failure.
+    expect(source.uncheckedDeps).toBe(2);
+    expect(source.partial).toBe(false);
 });

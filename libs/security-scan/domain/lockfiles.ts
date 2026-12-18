@@ -104,6 +104,10 @@ export function lockfilePackages(
         if (!packages.length && !skipped && body.trim())
             throw Error('yarn.lock');
     } else if (/^requirements/.test(file)) {
+        // Another index: every name may be the customer's own package.
+        const privateIndex = /^\s*--?(index-url|extra-index-url|i)\b/m.test(
+            body,
+        );
         for (const line of body.split('\n')) {
             if (/^\s*(-|#|$)/.test(line)) continue;
             const m =
@@ -112,11 +116,14 @@ export function lockfilePackages(
                 );
             // A range or a URL pins nothing OSV can be asked about.
             if (m)
-                keep({
-                    name: m[1].toLowerCase(),
-                    version: m[2],
-                    direct: true,
-                });
+                keep(
+                    {
+                        name: m[1].toLowerCase(),
+                        version: m[2],
+                        direct: true,
+                    },
+                    !privateIndex,
+                );
             else skipped++;
         }
     } else if (file === 'Pipfile.lock') {
@@ -154,17 +161,26 @@ export function lockfilePackages(
                 ...body.matchAll(/^\s*(?:replace\s+)?(\S+)(?:\s+v\S+)?\s+=>/gm),
             ].map((m) => m[1]),
         );
-        const self = /^module\s+(\S+)/m.exec(body)?.[1];
+        const self = /^module\s+(\S+)/m.exec(body)?.[1]?.toLowerCase();
+        // The module's own owner on a public forge: its sibling modules are
+        // the customer's too, whatever host the integration reports.
+        const forgeOwner =
+            /^((?:github\.com|gitlab\.com|bitbucket\.org)\/[^/]+)\//.exec(
+                self ?? '',
+            )?.[1];
+        const mine = (path: string) =>
+            [owner?.toLowerCase(), forgeOwner, self].some(
+                (prefix) =>
+                    !!prefix &&
+                    (path.toLowerCase() + '/').startsWith(prefix + '/'),
+            );
         for (const line of lines) {
             const m =
                 /^\s*([^\s/]+\.[^\s/]+\/\S+)\s+v(\d\S*)(\s*\/\/\s*indirect)?/.exec(
                     line,
                 );
             if (!m) continue;
-            const own =
-                (owner && (m[1] + '/').startsWith(owner + '/')) ||
-                (self && (m[1] + '/').startsWith(self + '/')) ||
-                replaced.has(m[1]);
+            const own = mine(m[1]) || replaced.has(m[1]);
             keep(
                 {
                     name: m[1],

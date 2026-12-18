@@ -68,19 +68,21 @@ export function DependencyAdvisories({
                 )}
             </div>
             <p className="text-text-secondary text-xs">
-                Every 15 minutes, Kodus sends the names and versions of the
-                packages this repository’s latest Supply Chain scan pinned (npm,
-                PyPI, Go, crates.io, RubyGems and Packagist, including private
-                names on those registries, never your own Go modules, workspace,
-                git or private-source entries) and the Go version it pins to
-                OSV.dev, then reads each advisory by its ID for its severity and
-                fixed version. It also reads Node.js’s public release list to
-                see if a pinned Node version missed a security release. Alerts
-                start after the first check and go out only for what needs
-                action now: critical, high or malicious in code that ships, or a
-                missed Node.js security release. The rest stays here. While it
-                is on, this repository’s Supply Chain scans check the same list
-                on OSV.dev too.
+                Every 15 minutes, Kodus sends to OSV.dev the names and versions
+                of the packages this repository’s latest Supply Chain scan
+                pinned (npm, PyPI, Go, crates.io, RubyGems and Packagist), and
+                the Go version it pins. npm names go as the lockfile has them,
+                private ones included. For the other ecosystems Kodus sends only
+                packages from the public registry: never your own Go modules,
+                workspace, path or git entries, or packages from another index.
+                It then reads each advisory by its ID for its severity and fixed
+                version, and reads Node.js’s public release list to see if a
+                pinned Node version missed a security release. Alerts start
+                after the first check and go out only for what needs action now:
+                critical, high or malicious in code that ships, or a missed
+                Node.js security release. The rest stays here. While it is on,
+                this repository’s Supply Chain scans check the same list on
+                OSV.dev too.
             </p>
             {error && (
                 <p role="alert">

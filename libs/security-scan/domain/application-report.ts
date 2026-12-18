@@ -60,6 +60,8 @@ export type Source = {
     }[];
     /** The checkout had more credential places than the sweep keeps. */
     secretsMore?: true;
+    /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
+    uncheckedDeps?: number;
     /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
     advisoriesChecked?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
@@ -301,7 +303,11 @@ export function inventory(
                 const lock = lockfilePackages(path, body, owner)!;
                 if (path.endsWith('go.mod'))
                     for (const r of runtimeOf(path, body)) pinRuntime(r);
-                if (lock.skipped) source.partial = true;
+                // Left out on purpose (private) or unpinned: counted, not a
+                // read failure, so a clean report can still be clean.
+                if (lock.skipped)
+                    source.uncheckedDeps =
+                        (source.uncheckedDeps ?? 0) + lock.skipped;
                 for (const p of lock.packages) {
                     if (--remaining <= 0) throw Error();
                     add(

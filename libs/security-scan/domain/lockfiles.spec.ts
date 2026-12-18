@@ -102,6 +102,32 @@ it('keeps Go modules of other owners, never the repository owner, its module or 
     ]);
 });
 
+it('keeps a module owner’s siblings private whatever the host says, in any case', () => {
+    const gomod = [
+        'module github.com/Acme/api',
+        'require (',
+        '\tgithub.com/acme/shared v1.0.0',
+        '\tgithub.com/gin-gonic/gin v1.9.0',
+        ')',
+    ].join('\n');
+    expect(
+        lockfilePackages(
+            'go.mod',
+            gomod,
+            'git.acme.internal/acme',
+        )!.packages.map((p) => p.name),
+    ).toEqual(['github.com/gin-gonic/gin']);
+});
+
+it('treats every requirement as private when the file names another index', () => {
+    const read = lockfilePackages(
+        'requirements.txt',
+        '--extra-index-url https://pypi.acme.internal/simple\ncorp-lib==1.0.0\ndjango==4.2.1\n',
+    )!;
+    expect(read.packages).toEqual([]);
+    expect(read.skipped).toBe(2);
+});
+
 it('reads crates.io packages only, not workspace or git crates', () => {
     const cargo = [
         '[[package]]',

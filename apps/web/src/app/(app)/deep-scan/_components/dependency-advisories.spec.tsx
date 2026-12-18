@@ -26,7 +26,7 @@ it("requires opt-in and shows published IDs for the checked version", async () =
         ],
     });
     render(<DependencyAdvisories scan={scan} initial={{ enabled: false }} />);
-    expect(screen.getByText(/including private names/)).toBeTruthy();
+    expect(screen.getByText(/private ones included/)).toBeTruthy();
     expect(configureAdvisories).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("switch"));
     expect((await screen.findByRole("link")).getAttribute("href")).toBe(
