@@ -137,6 +137,24 @@ export type SecurityScan = {
                 code?: { file: string; line: number };
             }[];
         }[];
+        /** Attacks that combine code, cloud, credentials and agent files. */
+        attackChains?: {
+            title: string;
+            story: string;
+            impact: string;
+            breakingFix: string;
+            fixFile?: string;
+            severity: "critical" | "high" | "medium" | "low";
+            rationale: string;
+            assumption?: string;
+            evidence: {
+                id: string;
+                kind: "cloud" | "code" | "secret" | "agent";
+                label: string;
+                place?: string;
+                account?: string;
+            }[];
+        }[];
         buckets: {
             provider?: string;
             environment?: string;

@@ -397,6 +397,18 @@ describe('repository checks', () => {
 });
 
 describe('cloud account findings on a scan', () => {
+    const chain = (title: string, kind: string) => ({
+        title,
+        story: 's',
+        impact: 'i',
+        breakingFix: 'f',
+        severity: 'high',
+        rationale: 'r',
+        evidence: [
+            { id: 'F0', kind: 'code', label: 'x' },
+            { id: kind[0].toUpperCase() + '0', kind, label: 'y' },
+        ],
+    });
     const scanWithAccount = () => ({
         organizationId: 'org',
         repository,
@@ -419,6 +431,10 @@ describe('cloud account findings on a scan', () => {
                     fix: 'Block public access',
                     findings: [],
                 },
+            ],
+            attackChains: [
+                chain('Public bucket read through upload route', 'cloud'),
+                chain('Leaked key used by the export job', 'secret'),
             ],
             accounts: [
                 {
@@ -447,6 +463,10 @@ describe('cloud account findings on a scan', () => {
         expect(scan.applicationReport?.cloudPriorities).toBeUndefined();
         expect(scan.instructionReview).toBeUndefined();
         expect(scan.applicationReport?.review).toEqual({ supply: 'ok' });
+        // A chain that cites the account goes too; one that does not stays.
+        expect(
+            scan.applicationReport?.attackChains?.map((c) => c.title),
+        ).toEqual(['Leaked key used by the export job']);
     });
 
     it('are shown to who may see the account check', async () => {
@@ -458,6 +478,7 @@ describe('cloud account findings on a scan', () => {
         expect(scan.applicationReport?.accounts?.[0].findings).toHaveLength(1);
         expect(scan.applicationReport?.review?.cloud).toMatch(/public/);
         expect(scan.applicationReport?.cloudPriorities).toHaveLength(1);
+        expect(scan.applicationReport?.attackChains).toHaveLength(2);
         expect(scan.instructionReview).toBeDefined();
     });
 

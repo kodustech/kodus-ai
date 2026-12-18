@@ -11,6 +11,7 @@ import { Cloud } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { AccountCheckPanel } from "../../settings/plugins/_components/cloud-account-check";
+import { AttackChains } from "./attack-chains";
 import { CloudPriorities } from "./cloud-priorities";
 
 /**
@@ -31,6 +32,7 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
         enabled: manage && !!scan,
     });
     const priorities = detail.data?.applicationReport?.cloudPriorities ?? [];
+    const chains = detail.data?.applicationReport?.attackChains ?? [];
     const codeRead = !!scan?.analyses?.some((a) => a !== "cloud");
     if (!manage || !teamId || isLoading) return null;
     const verified = (data ?? []).filter((c) => c.verified);
@@ -52,6 +54,7 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
         );
     return (
         <div className="space-y-4">
+            <AttackChains chains={chains} />
             <CloudPriorities priorities={priorities} codeRead={codeRead} />
             {verified.map((c) => (
                 <section

@@ -1,6 +1,14 @@
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { triageCloud } from './cloud-triage';
+import {
+    buildChainVerifyPrompt,
+    chainFiles,
+    CHAIN_VERIFY_SYSTEM_PROMPT,
+    keptChain,
+    proposeChains,
+} from './attack-chains';
+import type { AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type SecretRisk } from './secret-sweep';
 import { cloudFactsByFile } from '../domain/cloud-facts';
@@ -68,8 +76,10 @@ import {
 } from '../infrastructure/security-scan.repository';
 import {
     SecurityScanEngine,
+    type SecurityScanEngineParams,
     type SecurityScanModel,
 } from './security-scan-engine';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import {
     LinkedRabbitContracts,
     sameContractRepo,
@@ -302,6 +312,73 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
      * lost it (timed out, failed, its claim taken) changes nothing, and is
      * told so.
      */
+    private async attackChains(
+        engine: SecurityScanEngine,
+        scan: SecurityScanRecord,
+        report: NonNullable<SecurityScanRecord['applicationReport']>,
+        findings: ScanReportedFinding[],
+        run: {
+            sandbox: SandboxInstance;
+            model: SecurityScanModel;
+            meter: ScanBudgetMeter;
+            signal?: AbortSignal;
+        },
+    ): Promise<AttackChain[]> {
+        const seen = new Set<string>();
+        const unique = findings.filter((f) => {
+            const key =
+                f.fingerprint ?? `${f.filePath}:${f.startLine}:${f.title}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+        const scope = {
+            organizationId: scan.organizationId,
+            teamId: scan.teamId,
+            repositoryId: scan.repository.id,
+        };
+        const proposed = await runWithUsageMeter(
+            run.meter,
+            () =>
+                proposeChains({
+                    report,
+                    findings: unique,
+                    repositoryId: scan.repository.id,
+                    policies: scan.businessPolicies,
+                    slot: run.model.slot!,
+                    organizationId: scan.organizationId,
+                    signal: run.signal,
+                }),
+            scope,
+        );
+        const params = {
+            ...scope,
+            repositoryFullName: scan.repository.fullName,
+            sandbox: run.sandbox,
+            model: run.model,
+            meter: run.meter,
+            signal: run.signal,
+            maxUnits: 0,
+            reproduce: false,
+        } as SecurityScanEngineParams;
+        const kept: AttackChain[] = [];
+        for (const chain of proposed) {
+            if (run.meter.isExhausted()) break;
+            run.signal?.throwIfAborted();
+            const verdict = await engine
+                .verifyChain(
+                    params,
+                    chainFiles(chain),
+                    CHAIN_VERIFY_SYSTEM_PROMPT,
+                    buildChainVerifyPrompt(chain),
+                )
+                .catch(() => undefined);
+            const chainKept = verdict && keptChain(chain, verdict);
+            if (chainKept) kept.push(chainKept);
+        }
+        return kept;
+    }
+
     private async ownedUpdate(
         scan: SecurityScanRecord,
         jobId: string,
@@ -369,6 +446,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             return { model, rates, meter };
         };
         type Report = NonNullable<SecurityScanRecord['applicationReport']>;
+        // The report as this job last stored it: what a later write builds on.
+        let storedReport: Report | undefined;
         const analyze = async (
             report: Report | undefined,
             model: SecurityScanModel,
@@ -435,12 +514,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     return undefined;
                 });
             }
+            storedReport = {
+                ...report,
+                review,
+                ...(cloudPriorities?.length && { cloudPriorities }),
+            };
             await this.ownedUpdate(scan, jobId, {
-                applicationReport: {
-                    ...report,
-                    review,
-                    ...(cloudPriorities?.length && { cloudPriorities }),
-                },
+                applicationReport: storedReport,
                 spend: meter.committedSpend(),
             });
             return true;
@@ -726,6 +806,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             }
         };
         const engine = new SecurityScanEngine();
+        // What this job reported, beside what earlier jobs of the scan did.
+        const jobReported: ScanReportedFinding[] = [];
         const result = await engine.run({
             organizationId: scan.organizationId,
             teamId: scan.teamId,
@@ -925,6 +1007,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         return true;
                     }),
                 ];
+                jobReported.push(...reported);
                 const recorded = await this.scans.recordUnit(
                     scan.uuid,
                     progress,
@@ -1144,6 +1227,24 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             .clearIssuesCache(scan.organizationId)
             .catch(() => undefined);
 
+        // Attacks that combine what the scan saw: proposed, then each one
+        // tested in the code by an independent agent. A bonus: a failure
+        // or the limit leaves the findings as they are.
+        const chainBase =
+            storedReport ?? scan.applicationReport ?? applicationReport;
+        const attackChains =
+            result.stoppedByBudget || !chainBase || !model.slot
+                ? undefined
+                : await this.attackChains(
+                      engine,
+                      scan,
+                      chainBase,
+                      [...(scan.reported ?? []), ...jobReported],
+                      { sandbox, model, meter: foldingMeter, signal },
+                  ).catch(() => {
+                      signal?.throwIfAborted();
+                      return undefined;
+                  });
         const instructionReview = result.stoppedByBudget
             ? undefined
             : await reviewInstructions({
@@ -1157,6 +1258,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
               });
         await this.ownedUpdate(scan, jobId, {
             ...(instructionReview && { instructionReview }),
+            ...(chainBase &&
+                attackChains?.length && {
+                    applicationReport: { ...chainBase, attackChains },
+                }),
             status: result.stoppedByBudget
                 ? SecurityScanStatus.STOPPED_BY_BUDGET
                 : SecurityScanStatus.COMPLETED,

@@ -253,15 +253,21 @@ export class GetSecurityScansUseCase {
                 const {
                     accounts: _accounts,
                     cloudPriorities: _priorities,
+                    attackChains,
                     review,
                     ...application
                 } = scan.applicationReport;
                 const { cloud: _cloud, ...kept } = review ?? {};
+                // A chain that cites the account is account data too.
+                const chains = attackChains?.filter((c) =>
+                    c.evidence.every((e) => e.kind !== 'cloud'),
+                );
                 scan = {
                     ...scan,
                     applicationReport: {
                         ...application,
                         ...(review ? { review: kept } : {}),
+                        ...(chains?.length ? { attackChains: chains } : {}),
                     },
                 };
             }

@@ -45,7 +45,11 @@ import {
     buildVerifyUserPrompt,
     VERIFY_SYSTEM_PROMPT,
 } from '../domain/scan-prompts';
-import { verifyScanFinding, type ScanVerifier } from './scan-verifier';
+import {
+    verifyScanFinding,
+    type ScanVerdict,
+    type ScanVerifier,
+} from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import {
     heuristicUnits,
@@ -1079,6 +1083,57 @@ export class SecurityScanEngine {
         return (
             repeats.every((r) => this.known.has(r)) &&
             (!!finding.storedAs || !!repeats[0]?.fingerprint)
+        );
+    }
+
+    /**
+     * The independent check of an attack chain the review proposed: a fresh
+     * agent with the lens's tools reads each link in the files it runs
+     * through. Same model, sandbox and meter as the scan.
+     */
+    async verifyChain(
+        params: SecurityScanEngineParams,
+        files: string[],
+        systemPrompt: string,
+        userPrompt: string,
+    ): Promise<ScanVerdict> {
+        const unit: ScanUnit = {
+            id: `chain:${files[0] ?? ''}`,
+            file: files[0] ?? '.',
+            relatedFiles: files.slice(1, 6),
+            language: '',
+            classes: ['data_exposure'],
+            priority: 0,
+            reasons: [],
+        };
+        const signal = params.signal ?? new AbortController().signal;
+        return runWithUsageMeter(
+            params.meter,
+            () =>
+                scanAwait(
+                    this.verifier({
+                        lensInput: this.lensInput(
+                            params,
+                            unit,
+                            'data_exposure',
+                            [],
+                            signal,
+                        ),
+                        secrets: {
+                            remoteCommands: params.sandbox.remoteCommands,
+                            byokConfig: params.model.slot,
+                        },
+                        systemPrompt,
+                        userPrompt,
+                        signal,
+                    }),
+                    signal,
+                ),
+            {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+            },
         );
     }
 

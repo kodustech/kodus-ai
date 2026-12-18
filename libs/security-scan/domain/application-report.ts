@@ -86,6 +86,34 @@ export type CloudPriority = {
     /** The account findings it covers: always ones the read found. */
     findings: (AccountSummary['findings'][number] & { account: string })[];
 };
+/** One observation an attack chain is built from, in Kodus's words. */
+export type ChainEvidence = {
+    id: string;
+    kind: 'cloud' | 'code' | 'secret' | 'agent';
+    label: string;
+    /** file:line in the repository, when the observation has one. */
+    place?: string;
+    /** The cloud account, for cloud observations: account data. */
+    account?: string;
+};
+/**
+ * How observations of different kinds combine into one attack, proposed by
+ * the review and kept only when an independent agent confirmed every link
+ * in the code.
+ */
+export type AttackChain = {
+    title: string;
+    story: string;
+    impact: string;
+    /** The one change that breaks the chain. */
+    breakingFix: string;
+    fixFile?: string;
+    severity: 'critical' | 'high' | 'medium' | 'low';
+    /** What the verifier read, with files and lines. */
+    rationale: string;
+    assumption?: string;
+    evidence: ChainEvidence[];
+};
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
     sources: Source[];
@@ -94,6 +122,8 @@ export type ApplicationReport = {
     accounts?: AccountSummary[];
     /** The cloud review's ranking of the account findings; account data too. */
     cloudPriorities?: CloudPriority[];
+    /** Attacks that combine code, cloud, credentials and agent files. */
+    attackChains?: AttackChain[];
     buckets: {
         name: string;
         provider?: string;
