@@ -59,6 +59,11 @@ describe('extractEntryPoints', () => {
         expect(ids([{ path: 'src/things.controller.ts', content, patch }])).toEqual(['http_route|POST /things/events/changed']);
     });
 
+    it('reads a constant prefix whose name has a $ as that name only', () => {
+        const content = ["export const $PATH = '/things/events';", "export const xPATH = '/other';", '@Controller($PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -7,1 +7,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
     it.each([
         ["export const THINGS_PATH = 'api' + VERSION;"],
         ["// const THINGS_PATH = '/old';"],
