@@ -22,7 +22,7 @@ import {
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import { untrusted, type AccountReport } from './cloud-account';
 import type { AccountSummary } from '../domain/application-report';
-import type { CloudConnection } from '../domain/cloud-connection';
+import { modulesOf, type CloudConnection } from '../domain/cloud-connection';
 
 // Local exact-version index. No network calls for advisory lookup.
 function catalog(): Catalog {
@@ -332,11 +332,17 @@ export async function buildReport(
         store,
     );
     const compare = !scan.analyses || scan.analyses.includes('infrastructure');
-    // The full account read (S3 posture, Security Hub, GuardDuty) of each
-    // connection made in Plugins, beside the storage comparison below.
+    // The full account read (S3 posture, Security Hub, GuardDuty, account
+    // governance on AWS and Google Cloud) of each connection made in Plugins, beside the storage comparison below.
     const accounts = Promise.all(
         profiles
-            .filter((p) => p.provider === 'aws' && p.id !== 'legacy' && store)
+            .filter(
+                (p) =>
+                    (p.provider === 'aws' ||
+                        modulesOf(p).includes('governance')) &&
+                    p.id !== 'legacy' &&
+                    store,
+            )
             .map(async (profile) =>
                 accountSummary(
                     profile,
@@ -470,6 +476,14 @@ export const ACCOUNT_FINDINGS_LIMIT = 50;
  * provider's recommendation as plain text but never its links or commands. A read that failed, or that the cloud refused
  * in part, says so and is never clean.
  */
+/**
+ * The summary feeds the agents: a person's address in an IAM member
+ * (user:alice@…) stays in the account check the team sees, never here.
+ */
+export function withoutPeople(resource: string) {
+    return resource.replace(/\buser:[^\s·,]+/g, 'user:(a person)');
+}
+
 function accountSummary(
     profile: CloudConnection,
     report: AccountReport | undefined,
@@ -503,7 +517,7 @@ function accountSummary(
                     ...(kind ? { kind } : {}),
                     module,
                     title,
-                    resource,
+                    resource: withoutPeople(resource),
                     source,
                     ...(detail ? { detail: untrusted(detail) } : {}),
                     ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),

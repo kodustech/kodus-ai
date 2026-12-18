@@ -5,7 +5,11 @@ import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
 import { RadioGroup } from "@components/ui/radio-group";
 import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
-import type { Connection, Provider } from "@services/security-scans/cloud";
+import type {
+    CloudModule,
+    Connection,
+    Provider,
+} from "@services/security-scans/cloud";
 
 function Choice({
     id,
@@ -57,42 +61,51 @@ export function ModuleFields({
                     />
                 }
             />
-            {provider === "aws" &&
-                (
-                    [
-                        [
-                            "threats",
-                            "Threats",
-                            "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
-                        ],
-                        [
-                            "governance",
-                            "Account governance",
-                            "Whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
-                        ],
-                        [
-                            "keys",
-                            "Leaked keys",
-                            "When a scan finds an AWS access key written in your code, Kodus asks this account whether the key is yours, still active, which user owns it and when it was last used. Only the key ID (AKIA…) is sent, never the secret. Kodus never signs in with the key and cannot change keys or users.",
-                        ],
-                    ] as const
-                ).map(([name, label, hint]) => (
-                    <Choice
-                        key={name}
-                        id={"module-" + name}
-                        label={label}
-                        hint={hint}
-                        control={
-                            <Checkbox
-                                id={"module-" + name}
-                                name={name}
-                                value="on"
-                                size="icon-xs"
-                                defaultChecked={initial.includes(name)}
-                            />
-                        }
-                    />
-                ))}
+            {(
+                (provider === "aws"
+                    ? [
+                          [
+                              "threats",
+                              "Threats",
+                              "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
+                          ],
+                          [
+                              "governance",
+                              "Account governance",
+                              "Whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
+                          ],
+                          [
+                              "keys",
+                              "Leaked keys",
+                              "When a scan finds an AWS access key written in your code, Kodus asks this account whether the key is yours, still active, which user owns it and when it was last used. Only the key ID (AKIA…) is sent, never the secret. Kodus never signs in with the key and cannot change keys or users.",
+                          ],
+                      ]
+                    : provider === "gcp"
+                      ? [
+                            [
+                                "governance",
+                                "Account governance",
+                                "Project roles granted to everyone or basic roles (Owner, Editor), service account keys and their age, and firewall rules open to the internet. A custom role with only resourcemanager.projects.getIamPolicy, iam.serviceAccounts.list, iam.serviceAccountKeys.list and compute.firewalls.list: Kodus never reads a key and cannot change roles or rules.",
+                            ],
+                        ]
+                      : []) as [CloudModule, string, string][]
+            ).map(([name, label, hint]) => (
+                <Choice
+                    key={name}
+                    id={"module-" + name}
+                    label={label}
+                    hint={hint}
+                    control={
+                        <Checkbox
+                            id={"module-" + name}
+                            name={name}
+                            value="on"
+                            size="icon-xs"
+                            defaultChecked={initial.includes(name)}
+                        />
+                    }
+                />
+            ))}
         </fieldset>
     );
 }

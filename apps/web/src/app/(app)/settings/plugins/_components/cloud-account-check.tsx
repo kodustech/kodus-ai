@@ -30,7 +30,7 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 /** The modules whose read can fill each section. */
 const moduleOf: Record<Kind, CloudModule[]> = {
     threat: ["threats"],
-    exposure: ["posture"],
+    exposure: ["posture", "governance"],
     account: ["threats", "governance"],
     vulnerability: ["threats"],
     hygiene: ["posture"],
@@ -79,8 +79,10 @@ export function AccountCheckPanel({
     connection,
 }: {
     teamId: string;
-    connection: Pick<Connection, "id" | "modules">;
+    connection: Pick<Connection, "id" | "modules"> &
+        Partial<Pick<Connection, "provider">>;
 }) {
+    const cloud = connection.provider === "gcp" ? "Google Cloud" : "AWS";
     const [error, setError] = useState("");
     const [now] = useState(Date.now);
     const [open, setOpen] = useState<string[]>([]);
@@ -121,6 +123,31 @@ export function AccountCheckPanel({
           )
         : [];
     const hub = report?.threats?.source !== "none";
+    // Only the modules the connection asks for; Google Cloud reads only
+    // governance here, its storage is compared elsewhere.
+    const sources = (k: Kind) =>
+        moduleOf[k].filter(
+            (m) =>
+                (connection.provider !== "gcp" || m === "governance") &&
+                (connection.modules?.includes(m) ??
+                    report?.modules[m] !== undefined),
+        );
+    const read = (m: CloudModule) =>
+        report?.modules[m] === "read" && (hub || m !== "threats");
+    /** A section some of whose modules were not read never says it is clean. */
+    const partly = (modules: CloudModule[]) => {
+        const missing = modules.filter((m) => !read(m));
+        return missing.length
+            ? "Nothing found in " +
+                  modules
+                      .filter(read)
+                      .map((m) => moduleNames[m])
+                      .join(", ") +
+                  ". " +
+                  missing.map((m) => moduleNames[m]).join(", ") +
+                  " not read."
+            : undefined;
+    };
     async function ignore(key: string, reason?: string) {
         setError("");
         try {
@@ -193,7 +220,7 @@ export function AccountCheckPanel({
             )}
             {denied.length > 0 && (
                 <Notice>
-                    AWS refused the{" "}
+                    {cloud} refused the{" "}
                     {denied.map((m) => moduleNames[m]).join(", ")} read. Test
                     the connection; the stack may be missing that module’s
                     grant.
@@ -260,23 +287,12 @@ export function AccountCheckPanel({
                         </div>
                     )}
                     {kinds
-                        .filter((k) =>
-                            moduleOf[k].some(
-                                (m) =>
-                                    report.modules[m] === "read" &&
-                                    (hub || m !== "threats"),
-                            ),
-                        )
+                        .filter((k) => sources(k).some(read))
                         .map((k) => (
                             <KindSection
                                 key={k}
                                 kind={k}
-                                emptyText={
-                                    k === "account" &&
-                                    !(report.modules.threats === "read" && hub)
-                                        ? "Root user, password policy and admin grants are fine. Security Hub controls were not read."
-                                        : undefined
-                                }
+                                emptyText={partly(sources(k))}
                                 issues={issues.filter((i) => i.kind === k)}
                                 open={open}
                                 onToggle={(key, isOpen) =>

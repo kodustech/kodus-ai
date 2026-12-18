@@ -73,13 +73,12 @@ beforeEach(() => {
             operation === "report" ? report : { ignored: true },
     );
 });
-const renderPanel = () =>
+const renderPanel = (
+    modules: ("posture" | "threats" | "governance")[] = ["posture", "threats"],
+) =>
     render(
         <QueryClientProvider client={new QueryClient()}>
-            <AccountCheckPanel
-                teamId="team"
-                connection={{ id, modules: ["posture", "threats"] }}
-            />
+            <AccountCheckPanel teamId="team" connection={{ id, modules }} />
         </QueryClientProvider>,
     );
 
@@ -289,7 +288,7 @@ it("shows account governance under account controls even without Security Hub", 
             fix: { text: "Sign in as root and add an MFA device." },
         },
     ];
-    renderPanel();
+    renderPanel(["posture", "threats", "governance"]);
     const controls = await screen.findByRole("region", {
         name: "Account security controls",
     });
@@ -315,11 +314,65 @@ it("says what governance checked, not that every control passed, when Security H
     data.modules = { posture: "read", governance: "read" };
     data.threats = undefined;
     data.findings = [];
-    renderPanel();
+    renderPanel(["posture", "threats", "governance"]);
     expect(
         await screen.findByText(
-            "Root user, password policy and admin grants are fine. Security Hub controls were not read.",
+            "Nothing found in Account governance. Threats not read.",
         ),
     ).toBeTruthy();
     expect(screen.queryByText("No failed security controls.")).toBeNull();
+});
+
+it("shows Google Cloud governance, exposure included, and names Google Cloud when it refuses", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { governance: "read" };
+    data.threats = undefined;
+    data.posture = undefined;
+    data.findings = [
+        {
+            module: "governance",
+            severity: "critical",
+            title: "Firewall opens SSH or RDP to the internet",
+            resource: "allow-ssh",
+            source: "Google Cloud",
+            kind: "exposure",
+        },
+    ];
+    const { unmount } = render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel
+                teamId="team"
+                connection={{
+                    id,
+                    provider: "gcp",
+                    modules: ["posture", "governance"],
+                }}
+            />
+        </QueryClientProvider>,
+    );
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    expect(
+        within(exposed).getByText("Firewall opens SSH or RDP to the internet"),
+    ).toBeTruthy();
+    // Storage is not part of this read on Google Cloud: no "not read" for it.
+    expect(screen.queryByText(/Posture not read/)).toBeNull();
+    unmount();
+
+    data.modules = { governance: "denied" };
+    data.findings = [];
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel
+                teamId="team"
+                connection={{ id, provider: "gcp", modules: ["governance"] }}
+            />
+        </QueryClientProvider>,
+    );
+    expect(
+        await screen.findByText(
+            /Google Cloud refused the Account governance read/,
+        ),
+    ).toBeTruthy();
 });

@@ -122,6 +122,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
             id,
             principal,
             p.buckets,
+            modulesOf(p).includes('governance'),
         );
         return {
             id,

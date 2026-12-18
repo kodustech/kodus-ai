@@ -130,7 +130,12 @@ export async function authenticate(profile: CloudConnection) {
 }
 
 type Federated = Exclude<CloudConnection, { provider: 'aws' }>;
-async function federate(p: Federated, signal: AbortSignal) {
+/** Storage reads ask for storage only; governance needs cloud-platform (the IAM API takes no narrower scope), and the role still grants reads only. */
+export async function federate(
+    p: Federated,
+    signal: AbortSignal,
+    scope = 'https://www.googleapis.com/auth/devstorage.read_only',
+) {
     // Each connection signs its own short assertion in OpenBao. Never accept tokens from clients.
     if (!/^c_[0-9a-f]{32}$/.test(p.id) || !p.issueAssertion) throw Error();
     const assertion = await p.issueAssertion();
@@ -157,7 +162,7 @@ async function federate(p: Federated, signal: AbortSignal) {
                       grantType:
                           'urn:ietf:params:oauth:grant-type:token-exchange',
                       audience: p.audience,
-                      scope: 'https://www.googleapis.com/auth/devstorage.read_only',
+                      scope,
                       requestedTokenType:
                           'urn:ietf:params:oauth:token-type:access_token',
                       subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt',

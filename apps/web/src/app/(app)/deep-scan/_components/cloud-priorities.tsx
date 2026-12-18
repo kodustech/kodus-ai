@@ -42,7 +42,8 @@ export function CloudPriorities({
                         module:
                             f.source === "S3"
                                 ? "posture"
-                                : f.source === "IAM"
+                                : f.source === "IAM" ||
+                                    f.source === "Google Cloud"
                                   ? "governance"
                                   : "threats",
                     }) as AccountFinding,

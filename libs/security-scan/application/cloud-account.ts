@@ -27,6 +27,7 @@ import {
 import { awsCredentials, type Aws } from './cloud-read';
 import { keysGranted } from './leaked-keys';
 import { governance } from './cloud-governance';
+import { gcpGovernance } from './gcp-governance';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 /**
@@ -39,7 +40,7 @@ export type AccountFinding = {
     severity: Severity;
     title: string;
     resource: string;
-    source: 'S3' | 'IAM' | 'Security Hub' | 'GuardDuty';
+    source: 'S3' | 'IAM' | 'Google Cloud' | 'Security Hub' | 'GuardDuty';
     detail?: string;
     observedAt?: string;
     /** What acting on it means, worst first: see `FindingKind`. */
@@ -105,11 +106,17 @@ export async function readAccount(
         modules: {},
         findings: [],
     };
-    if (profile.provider !== 'aws' || !enabled.length) return report;
     const timeout = AbortSignal.timeout(90_000);
     const signal = options.signal
         ? AbortSignal.any([timeout, options.signal])
         : timeout;
+    // Google Cloud storage is read by the storage comparison; here, governance.
+    if (profile.provider === 'gcp' && enabled.includes('governance')) {
+        await gcpGovernance(profile, signal, report);
+        report.findings.sort((a, b) => order[a.severity] - order[b.severity]);
+        return report;
+    }
+    if (profile.provider !== 'aws' || !enabled.length) return report;
     const sts = new STSClient({ region: profile.region, maxAttempts: 2 });
     let c: Awaited<ReturnType<typeof awsCredentials>>;
     try {

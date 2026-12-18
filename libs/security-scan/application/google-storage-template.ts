@@ -1,5 +1,13 @@
 import { createZipArchive } from '@libs/common/utils/zip-archive';
 
+/** Read-only: list and get, nothing that creates a key or changes a rule. */
+export const googleGovernancePermissions = [
+    'resourcemanager.projects.getIamPolicy',
+    'iam.serviceAccounts.list',
+    'iam.serviceAccountKeys.list',
+    'compute.firewalls.list',
+];
+
 export function googleStorageTemplate(
     project: string,
     pool: string,
@@ -7,6 +15,7 @@ export function googleStorageTemplate(
     id: string,
     principal: string,
     buckets: string[],
+    governance = false,
 ) {
     const ref = (key: string) => '$' + '{' + key + '}';
     const poolResource = 'google_iam_workload_identity_pool.kodus';
@@ -42,36 +51,56 @@ export function googleStorageTemplate(
                     title: 'Kodus storage versioning ' + pool,
                     permissions: ['storage.buckets.get'],
                 },
+                // Governance reads the whole project's IAM policy, service
+                // account keys (metadata, never the key) and firewall rules.
+                ...(governance && {
+                    governance: {
+                        role_id: 'KodusGovernance_' + id,
+                        title: 'Kodus account governance ' + pool,
+                        permissions: googleGovernancePermissions,
+                    },
+                }),
             },
             // No bucket listed: the project's buckets (reads check the project number).
-            ...(buckets.length
-                ? {
-                      google_storage_bucket_iam_member: {
-                          kodus: {
-                              for_each: ref(
-                                  'toset(' + JSON.stringify(buckets) + ')',
-                              ),
-                              bucket: ref('each.value'),
-                              role: ref(roleResource + '.id'),
-                              member: principal,
-                              depends_on: [
-                                  'google_iam_workload_identity_pool_provider.kodus',
-                              ],
-                          },
-                      },
-                  }
-                : {
-                      google_project_iam_member: {
-                          kodus: {
-                              project,
-                              role: ref(roleResource + '.id'),
-                              member: principal,
-                              depends_on: [
-                                  'google_iam_workload_identity_pool_provider.kodus',
-                              ],
-                          },
-                      },
-                  }),
+            ...(buckets.length > 0 && {
+                google_storage_bucket_iam_member: {
+                    kodus: {
+                        for_each: ref('toset(' + JSON.stringify(buckets) + ')'),
+                        bucket: ref('each.value'),
+                        role: ref(roleResource + '.id'),
+                        member: principal,
+                        depends_on: [
+                            'google_iam_workload_identity_pool_provider.kodus',
+                        ],
+                    },
+                },
+            }),
+            ...((!buckets.length || governance) && {
+                google_project_iam_member: {
+                    ...(!buckets.length && {
+                        kodus: {
+                            project,
+                            role: ref(roleResource + '.id'),
+                            member: principal,
+                            depends_on: [
+                                'google_iam_workload_identity_pool_provider.kodus',
+                            ],
+                        },
+                    }),
+                    ...(governance && {
+                        governance: {
+                            project,
+                            role: ref(
+                                'google_project_iam_custom_role.governance.id',
+                            ),
+                            member: principal,
+                            depends_on: [
+                                'google_iam_workload_identity_pool_provider.kodus',
+                            ],
+                        },
+                    }),
+                },
+            }),
         },
     };
 }

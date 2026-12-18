@@ -1,4 +1,5 @@
 import type { AccountSummary } from './application-report';
+import { kodusWorded } from './cloud-connection';
 import type { VulnClass } from './surface/surface.types';
 
 /**
@@ -28,10 +29,9 @@ export function cloudFactsByFile(
         const name = account.name.replace(CONTROLS, ' ').slice(0, 48);
         for (const f of account.findings) {
             if (!f.usedIn?.length || !RESOURCE_NAME.test(f.resource)) continue;
-            const what =
-                f.source === 'S3' || f.source === 'IAM'
-                    ? f.title
-                    : `reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`;
+            const what = kodusWorded(f.source)
+                ? f.title
+                : `reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`;
             const text = `${f.resource} (account ${name}): ${f.kind ?? 'finding'}, ${f.severity}, ${what}`;
             for (const place of f.usedIn) {
                 const list = facts.get(place.file) ?? [];

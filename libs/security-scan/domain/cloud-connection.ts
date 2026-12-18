@@ -84,6 +84,14 @@ const awsModules = z
         keys: false,
         governance: false,
     });
+/** Google Cloud adds governance: the project's IAM policy, service account keys and firewall. */
+const gcpModules = z
+    .object({
+        posture: z.literal(true).default(true),
+        governance: z.boolean().default(false),
+    })
+    .strict()
+    .default({ posture: true, governance: false });
 const postureOnly = z
     .object({ posture: z.literal(true).default(true) })
     .strict()
@@ -114,7 +122,7 @@ export const cloudConfig = z.discriminatedUnion('provider', [
         .object({
             ...common,
             provider: z.literal('gcp'),
-            modules: postureOnly,
+            modules: gcpModules,
             projectId: z
                 .string()
                 .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/)
@@ -162,6 +170,13 @@ export const storageKinds = {
     gcp: 'google_storage_bucket',
     azure: 'azurerm_storage_account',
 } as const;
+
+/**
+ * Findings whose title Kodus wrote (storage posture, account governance):
+ * their text may reach an agent. Every other source is provider text.
+ */
+export const kodusWorded = (source: string) =>
+    source === 'S3' || source === 'IAM' || source === 'Google Cloud';
 
 /** The modules a stored connection reads; connections made before modules existed read storage versioning only. */
 export function modulesOf(config: {

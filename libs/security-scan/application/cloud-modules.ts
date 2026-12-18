@@ -16,6 +16,7 @@ import {
 import { authenticate, awsCredentials, readStorage } from './cloud-read';
 import { keysGranted } from './leaked-keys';
 import { governanceGranted } from './cloud-governance';
+import { gcpGovernanceGranted } from './gcp-governance';
 
 export type ModuleState = Partial<Record<CloudModule, boolean>>;
 
@@ -45,6 +46,11 @@ export async function checkModules(
     if (profile.provider !== 'aws') {
         if (!profile.buckets.length)
             modules.posture = await authenticate(profile);
+        if (profile.provider === 'gcp' && wanted.includes('governance'))
+            modules.governance = await gcpGovernanceGranted(
+                profile,
+                AbortSignal.timeout(20000),
+            );
         return { modules, observed };
     }
     const signal = AbortSignal.timeout(20000);
