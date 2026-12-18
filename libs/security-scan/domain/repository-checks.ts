@@ -1,5 +1,6 @@
 import type { AgentRisk } from './agent-surface';
 import type { ContainerRisk } from './container-surface';
+import type { KeyCheck } from './application-report';
 
 /**
  * The deterministic checks of a deep scan's inventory as issues a developer
@@ -38,7 +39,7 @@ export type CheckSource = {
     resources: { kind: string; name: string; path: string; line?: number }[];
     agentRisks?: Risk[];
     containerRisks?: Risk[];
-    secretRisks?: Risk[];
+    secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
 };
 
 export type RuleCopy = Record<
@@ -219,10 +220,67 @@ export const SECRET_RULES: RuleCopy = {
         source: 'Everyone who can read the repository has it, in every clone and fork',
         fix: 'Revoke or rotate it at the provider first, then read it from the environment or a secret manager. Removing it from the file does not remove it from Git history.',
     },
+    'repository-secret-live': {
+        title: 'Active AWS key written in the repository',
+        source: 'Your connected AWS account confirms this key works today: anyone who can read the repository can act as its user',
+        fix: 'Deactivate the key in IAM now, check what its user did since it was written (CloudTrail), then give the code a role or a secret manager instead. Removing it from the file does not remove it from Git history.',
+    },
 };
 
+const keyWords: Record<KeyCheck['state'], string> = {
+    active: 'active in',
+    inactive: 'inactive in',
+    gone: 'deleted in',
+    elsewhere: 'not from',
+    unknown: 'could not be checked in',
+};
+
+/**
+ * What the account said about a key, in our words. Active: its own rule,
+ * critical. Inactive or deleted: still to remove, no longer urgent.
+ */
+function withKey<R extends Risk & { hint?: string; key?: KeyCheck }>(
+    risk: R,
+): R {
+    const key = risk.key;
+    if (!key)
+        return risk.hint
+            ? { ...risk, facts: [...(risk.facts ?? []), risk.hint] }
+            : risk;
+    const facts = [
+        ...(risk.facts ?? []),
+        ...(risk.hint ? [risk.hint] : []),
+        keyWords[key.state] + ' ' + key.environment,
+        ...(key.owner ? ['user ' + key.owner] : []),
+        ...(key.lastUsed
+            ? [
+                  'last used ' +
+                      key.lastUsed +
+                      (key.service ? ' on ' + key.service : ''),
+              ]
+            : key.owner
+              ? ['never used']
+              : []),
+    ];
+    if (key.state === 'active')
+        return {
+            ...risk,
+            rule: 'repository-secret-live',
+            severity: 'critical',
+            facts,
+        };
+    if (key.state === 'inactive' || key.state === 'gone')
+        return { ...risk, severity: 'low', facts };
+    return { ...risk, facts };
+}
+
 export const secretIssues = (sources: CheckSource[]) =>
-    ruleIssues(sources, (s) => s.secretRisks, SECRET_RULES, 'secret');
+    ruleIssues(
+        sources,
+        (s) => s.secretRisks?.map(withKey),
+        SECRET_RULES,
+        'secret',
+    );
 
 export const containerIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.containerRisks, CONTAINER_RULES, 'container');

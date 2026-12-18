@@ -36,6 +36,7 @@ const moduleOf: Record<Kind, CloudModule> = {
 const moduleNames: Record<CloudModule, string> = {
     posture: "Posture",
     threats: "Threats",
+    keys: "Leaked keys",
 };
 const empty: Record<Kind, string> = {
     threat: "No signs of an attack.",

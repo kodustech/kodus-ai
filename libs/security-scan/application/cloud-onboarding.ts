@@ -292,5 +292,31 @@ export function awsPolicies(p: AwsConfig) {
                 },
             ]),
         });
+    if (modules.includes('keys'))
+        policies.push({
+            PolicyName: 'Keys',
+            PolicyDocument: doc(awsKeyStatements(p.roleArn.split(':')[4])),
+        });
     return policies;
+}
+
+/**
+ * Keys: which account owns an access key ID, and, for this account's users,
+ * when the key was last used and whether it is active. Metadata only: the
+ * secret of a key is never readable after it is created, and nothing here
+ * can create, change or delete a key or a user.
+ */
+export function awsKeyStatements(account: string) {
+    return [
+        {
+            Effect: 'Allow',
+            Action: ['iam:GetAccessKeyLastUsed', 'iam:ListAccessKeys'],
+            Resource: 'arn:aws:iam::' + account + ':user/*',
+        },
+        {
+            Effect: 'Allow',
+            Action: ['sts:GetAccessKeyInfo'],
+            Resource: '*',
+        },
+    ];
 }

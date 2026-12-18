@@ -40,7 +40,30 @@ export type Source = {
         path: string;
         line: number;
         facts: string[];
+        /** An AWS key ID's first and last four characters; never the whole ID. */
+        hint?: string;
+        /** What a connected account said about that key; see leaked-keys.ts. */
+        key?: KeyCheck;
     }[];
+};
+/**
+ * What the connected account says about a key found in a repository:
+ * - active / inactive: one of its users' keys, by that state.
+ * - gone: owned by the account, but no user has it any more (deleted).
+ * - elsewhere: owned by another account, so this one cannot say more.
+ * - unknown: the cloud refused or failed to answer.
+ * Account data: shown only to who manages plugin settings.
+ */
+export type KeyState = 'active' | 'inactive' | 'gone' | 'elsewhere' | 'unknown';
+export type KeyCheck = {
+    connectionId: string;
+    environment: string;
+    state: KeyState;
+    /** The IAM user that owns it. */
+    owner?: string;
+    /** Day it was last used, and on which service; absent when never used. */
+    lastUsed?: string;
+    service?: string;
 };
 /**
  * One cloud account the scan read, as the account check reads it, capped.

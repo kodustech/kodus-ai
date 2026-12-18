@@ -12,6 +12,7 @@ import type { ContractRepository } from '../domain/rabbit-contract';
 import { isAgentFile, SKILL } from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
+import { checkKeys } from './leaked-keys';
 import {
     declaredKinds,
     storageKinds,
@@ -365,6 +366,30 @@ export async function buildReport(
             }
             return items;
         }),
+    );
+    // AWS key IDs the sweep found, asked of the connections with Keys on;
+    // the ID itself is dropped from what the report stores.
+    const keyIds = sources.flatMap((s) =>
+        (s.secretRisks ?? []).flatMap((r) =>
+            'keyId' in r && typeof r.keyId === 'string' ? [r.keyId] : [],
+        ),
+    );
+    const keys = keyIds.length
+        ? await checkKeys(profiles, keyIds, signal).catch(() => new Map())
+        : new Map();
+    sources = sources.map((source) =>
+        source.secretRisks
+            ? {
+                  ...source,
+                  secretRisks: source.secretRisks.map((risk) => {
+                      const { keyId, ...kept } = risk as typeof risk & {
+                          keyId?: string;
+                      };
+                      const key = keyId ? keys.get(keyId) : undefined;
+                      return key ? { ...kept, key } : kept;
+                  }),
+              }
+            : source,
     );
     const read = await accounts;
     signal?.throwIfAborted();

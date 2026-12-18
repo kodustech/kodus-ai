@@ -1,5 +1,6 @@
 import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
+import { IAMClient } from '@aws-sdk/client-iam';
 import {
     readContext,
     buildReport,
@@ -417,5 +418,105 @@ describe('the account read of a scan with Cloud Environment', () => {
             expect.objectContaining({ status: 'failed', findings: [] }),
         ]);
         expect(result.partial).toBe(true);
+    });
+});
+
+describe('an AWS key the sweep found, with Leaked keys on', () => {
+    const connection = 'c_' + 'b'.repeat(32);
+    // Built at run time so no scanner reads a key in this file.
+    const KEY = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
+    afterEach(() => jest.restoreAllMocks());
+
+    it('carries what the account said, and the report never stores the full key ID', async () => {
+        jest.spyOn(STSClient.prototype, 'send').mockImplementation(
+            (async (command: { constructor: { name: string } }) =>
+                command.constructor.name === 'GetAccessKeyInfoCommand'
+                    ? { Account: '123456789012' }
+                    : {
+                          Credentials: {
+                              AccessKeyId: 'ASIA' + 'SESSION000000000',
+                              SecretAccessKey: 's',
+                              SessionToken: 't',
+                          },
+                      }) as never,
+        );
+        jest.spyOn(IAMClient.prototype, 'send').mockImplementation(
+            (async (command: { constructor: { name: string } }) =>
+                command.constructor.name === 'GetAccessKeyLastUsedCommand'
+                    ? { UserName: 'deploy-bot', AccessKeyLastUsed: {} }
+                    : {
+                          AccessKeyMetadata: [
+                              { AccessKeyId: KEY, Status: 'Active' },
+                          ],
+                      }) as never,
+        );
+        const store = {
+            resolve: jest.fn(async (_org: unknown, id: string) => ({
+                id,
+                provider: 'aws',
+                name: 'Prod',
+                roleArn: 'arn:aws:iam::123456789012:role/kodus',
+                region: 'us-east-1',
+                buckets: [],
+                modules: { posture: true, keys: true },
+                issueAssertion: async () => 'jwt',
+            })),
+            readAccountForScan: jest.fn(async () => undefined),
+        };
+        const source = {
+            repository,
+            resources: [],
+            partial: false,
+            secretRisks: [
+                {
+                    rule: 'repository-secret',
+                    severity: 'high',
+                    path: 'src/config.ts',
+                    line: 12,
+                    facts: ['AWS access key'],
+                    keyId: KEY,
+                    hint: 'AKIA…M4PL',
+                },
+            ],
+        };
+        const result = await buildReport(
+            { ...scan, contextProfile: connection },
+            [source as never],
+            false,
+            undefined,
+            store as never,
+        );
+        const [risk] = result.sources[0].secretRisks!;
+        expect(risk).toMatchObject({
+            hint: 'AKIA…M4PL',
+            key: { state: 'active', owner: 'deploy-bot', environment: 'Prod' },
+        });
+        expect(JSON.stringify(result)).not.toContain(KEY);
+    });
+
+    it('drops the key ID even when no connection can check it', async () => {
+        const source = {
+            repository,
+            resources: [],
+            partial: false,
+            secretRisks: [
+                {
+                    rule: 'repository-secret',
+                    severity: 'high',
+                    path: 'a.ts',
+                    line: 1,
+                    facts: ['AWS access key'],
+                    keyId: KEY,
+                    hint: 'AKIA…M4PL',
+                },
+            ],
+        };
+        const result = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source as never],
+            false,
+        );
+        expect(JSON.stringify(result)).not.toContain(KEY);
+        expect(result.sources[0].secretRisks![0].key).toBeUndefined();
     });
 });

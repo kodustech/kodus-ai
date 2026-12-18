@@ -280,6 +280,7 @@ export function SetupSheet({
                                 const form = new FormData(event.currentTarget);
                                 const {
                                     threats: _threats,
+                                    keys: _keys,
                                     iacKind: _iacKind,
                                     iacRepositories: _iacRepositories,
                                     iacPath: _iacPath,

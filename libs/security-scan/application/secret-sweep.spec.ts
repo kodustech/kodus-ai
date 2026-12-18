@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sweepSecrets, SWEEP_PLACES } from './secret-sweep';
 import { repositoryChecks } from '../domain/repository-checks';
+import type { KeyCheck } from '../domain/application-report';
 
 // Built at run time so no scanner reads a key in this file.
 const AWS = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
@@ -32,6 +33,9 @@ it('keeps the kind and the line of each credential, never its value', async () =
             path: 'src/config.ts',
             line: 12,
             facts: ['AWS access key'],
+            // The public half only, for the account's Keys check.
+            keyId: AWS,
+            hint: 'AKIA…M4PL',
         },
         {
             rule: 'repository-secret',
@@ -57,8 +61,11 @@ it('keeps the kind and the line of each credential, never its value', async () =
             },
         ]),
     );
+    // The AWS key ID is held for the account check only (dropped before the
+    // report is stored); nothing shown carries a value.
+    const held = risks.map(({ keyId: _id, ...kept }) => kept);
     for (const value of [AWS, GH, 'Tr0ub4dor'])
-        expect(JSON.stringify(risks) + checks).not.toContain(value);
+        expect(JSON.stringify(held) + checks).not.toContain(value);
     expect(checks).toContain('Credential written in the repository');
 });
 
@@ -121,3 +128,66 @@ try {
         }
     },
 );
+
+it('passes out an AWS key ID only: never a temporary key, a secret or any other kind', async () => {
+    const sandbox = sandboxWith(
+        [
+            `/repo/a.ts:1:${'ASIA' + 'Z3K9QW7XTRB2M4PL'}`,
+            `/repo/b.ts:2:${GH}`,
+            `/repo/c.ts:3:${DB}`,
+            `/repo/d.ts:4:${AWS}`,
+        ].join('\n'),
+    );
+    const risks = await sweepSecrets(sandbox as any);
+    expect(risks.flatMap((r) => (r.keyId ? [r.keyId] : []))).toEqual([AWS]);
+    expect(JSON.stringify(risks)).not.toContain(GH);
+    expect(JSON.stringify(risks)).not.toContain('Tr0ub4dor');
+});
+
+it('says what the connected account said about each key, an active one first and critical', () => {
+    const risk = (path: string, key?: KeyCheck) => ({
+        rule: 'repository-secret',
+        severity: 'high' as const,
+        path,
+        line: 1,
+        facts: ['AWS access key'],
+        hint: 'AKIA…M4PL',
+        ...(key ? { key } : {}),
+    });
+    const base = { connectionId: 'c_x', environment: 'Prod' };
+    const issues = repositoryChecks([
+        {
+            repository: { fullName: 'o/r' },
+            resources: [],
+            secretRisks: [
+                risk('old.ts', {
+                    ...base,
+                    state: 'inactive',
+                    owner: 'old-bot',
+                }),
+                risk('live.ts', {
+                    ...base,
+                    state: 'active',
+                    owner: 'deploy-bot',
+                    lastUsed: '2026-12-16',
+                    service: 's3',
+                }),
+                risk('other.ts', { ...base, state: 'elsewhere' }),
+                risk('plain.ts'),
+            ],
+        },
+    ]).filter((i) => i.key.startsWith('secret:'));
+    expect(issues.map((i) => [i.title, i.severity])).toEqual([
+        ['Active AWS key written in the repository', 'critical'],
+        ['Credential written in the repository', 'high'],
+    ]);
+    expect(issues[0].resources[0].note).toBe(
+        'AWS access key · AKIA…M4PL · active in Prod · user deploy-bot · last used 2026-12-16 on s3',
+    );
+    const notes = issues[1].resources.map((r) => r.note);
+    expect(notes).toEqual([
+        'AWS access key · AKIA…M4PL · inactive in Prod · user old-bot · never used',
+        'AWS access key · AKIA…M4PL · not from Prod',
+        'AWS access key · AKIA…M4PL',
+    ]);
+});

@@ -480,6 +480,61 @@ describe('cloud account findings on a scan', () => {
         expect(scan.instructionReview).toBeDefined();
     });
 
+    it('leave out what the account said about a leaked key for a reader who cannot see the account check', async () => {
+        const withKey = () => {
+            const scan = scanWithAccount();
+            return {
+                ...scan,
+                applicationReport: {
+                    ...scan.applicationReport,
+                    sources: [
+                        {
+                            repository,
+                            resources: [],
+                            partial: false,
+                            secretRisks: [
+                                {
+                                    rule: 'repository-secret',
+                                    severity: 'high',
+                                    path: 'src/config.ts',
+                                    line: 12,
+                                    facts: ['AWS access key'],
+                                    hint: 'AKIA…M4PL',
+                                    key: {
+                                        connectionId: 'c_' + 'a'.repeat(32),
+                                        environment: 'Prod',
+                                        state: 'active',
+                                        owner: 'deploy-bot',
+                                        lastUsed: '2026-12-16',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            };
+        };
+        const { useCase, scans } = setup();
+        scans.findById.mockResolvedValue(withKey() as never);
+        const hidden = await useCase.get('org', id, undefined, null);
+        const [risk] = hidden.applicationReport!.sources[0].secretRisks!;
+        expect(risk.key).toBeUndefined();
+        // Where the key is written stays: the reader can read the file.
+        expect(risk).toMatchObject({
+            path: 'src/config.ts',
+            hint: 'AKIA…M4PL',
+        });
+        expect(JSON.stringify(hidden)).not.toContain('deploy-bot');
+
+        scans.findById.mockResolvedValue(withKey() as never);
+        const shown = await useCase.get('org', id, undefined, null, {
+            cloudAccounts: true,
+        });
+        expect(
+            shown.applicationReport!.sources[0].secretRisks![0].key,
+        ).toMatchObject({ state: 'active', owner: 'deploy-bot' });
+    });
+
     it('leave the policy review out of the list for a reader who cannot see the account check', async () => {
         const { useCase, scans } = setup();
         const { applicationReport: _report, ...listed } = scanWithAccount();

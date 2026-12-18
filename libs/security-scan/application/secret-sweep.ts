@@ -19,12 +19,22 @@ export type SecretRisk = {
     line: number;
     /** The kind only: the value is the secret and is never kept. */
     facts: [string];
+    /**
+     * An AWS access key's ID (AKIA…), never its secret: what the account's
+     * Keys check asks about. Held in memory for that check, never stored:
+     * the report keeps `hint` instead.
+     */
+    keyId?: string;
+    /** The key ID's first and last four characters, to find it in the console. */
+    hint?: string;
 };
 
 /**
  * Every file of the checkout, not only the ones the auditors read: where a
  * credential by its published shape is written, by kind and line. The value
- * itself stays in the sandbox: nothing here keeps, logs or returns it.
+ * stays in the sandbox: nothing here keeps, logs or returns it. The one
+ * exception is an AWS access key's ID, the public half of the key, returned
+ * for the account's Keys check and dropped before the report is stored.
  */
 export async function sweepSecrets(
     sandbox: Pick<SandboxInstance, 'run' | 'repoDir'>,
@@ -60,12 +70,19 @@ export async function sweepSecrets(
         const key = path + '\0' + kind;
         if (seen.has(key)) continue;
         seen.add(key);
+        const keyId =
+            kind === 'AWS access key'
+                ? /\bAKIA[0-9A-Z]{16}\b/.exec(m[3])?.[0]
+                : undefined;
         risks.push({
             rule: 'repository-secret',
             severity: SAMPLE.test(path) ? 'medium' : 'high',
             path,
             line: Number(m[2]),
             facts: [kind],
+            ...(keyId
+                ? { keyId, hint: keyId.slice(0, 4) + '…' + keyId.slice(-4) }
+                : {}),
         });
         if (risks.length >= SWEEP_PLACES) break;
     }

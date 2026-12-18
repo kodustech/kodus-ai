@@ -10,8 +10,12 @@ export const providers = {
     azure: "Microsoft Azure",
 };
 export type Provider = keyof typeof providers;
-/** What a connection reads: storage settings, and on AWS threats (Security Hub, GuardDuty). */
-export type CloudModule = "posture" | "threats";
+/**
+ * What a connection reads: storage settings, and on AWS threats (Security
+ * Hub, GuardDuty) and keys (what the account says about an access key a scan
+ * found in the code).
+ */
+export type CloudModule = "posture" | "threats" | "keys";
 export type Connection = {
     id: string;
     name: string;

@@ -13,7 +13,11 @@ it('parses a connection stored with the retired cost module, without it', () => 
     const parsed = cloudConfig.parse(
         stored({ posture: true, threats: true, cost: true }),
     );
-    expect(parsed.modules).toEqual({ posture: true, threats: true });
+    expect(parsed.modules).toEqual({
+        posture: true,
+        threats: true,
+        keys: false,
+    });
     expect(modulesOf(parsed)).toEqual(['posture', 'threats']);
     expect(modulesOf({ modules: { cost: true } as never })).toEqual([]);
 });
@@ -27,5 +31,6 @@ it('defaults the modules of a connection stored before modules', () => {
     expect(cloudConfig.parse(old).modules).toEqual({
         posture: true,
         threats: false,
+        keys: false,
     });
 });

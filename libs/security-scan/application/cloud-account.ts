@@ -25,6 +25,7 @@ import {
     type CloudModule,
 } from '../domain/cloud-connection';
 import { awsCredentials, type Aws } from './cloud-read';
+import { keysGranted } from './leaked-keys';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 /**
@@ -130,6 +131,13 @@ export async function readAccount(
             tasks.push(posture(profile, credentials, signal, report));
         if (enabled.includes('threats'))
             tasks.push(threats(profile, credentials, signal, report));
+        // Keys are checked by a scan that finds one; here, only the grant.
+        if (enabled.includes('keys'))
+            tasks.push(
+                keysGranted(credentials, signal).then((granted) => {
+                    report.modules.keys = granted ? 'read' : 'denied';
+                }),
+            );
         await Promise.all(tasks);
     } catch {
         for (const m of enabled) report.modules[m] ??= 'denied';

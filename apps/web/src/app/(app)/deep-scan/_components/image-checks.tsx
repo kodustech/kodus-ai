@@ -181,14 +181,12 @@ export function AgentChecks({ sources }: { sources: Sources }) {
 export function SecretChecks({ sources }: { sources: Sources }) {
     const issues = secretIssues(sources);
     if (!issues.length) return null;
+    const places = issues.reduce((n, i) => n + i.resources.length, 0);
     return (
         <ChecksSection
             title="Leaked credentials"
-            why="Keys, tokens and passwords written in the repository's files, in every clone and fork. Kodus looks at every file by the shapes providers publish, and keeps only the kind and the line, never the value."
-            count={
-                issues[0].resources.length +
-                (issues[0].resources.length === 1 ? " place" : " places")
-            }
+            why="Keys, tokens and passwords written in the repository's files, in every clone and fork. Kodus looks at every file by the shapes providers publish, and keeps only the kind and the line, never the value. For an AWS key it keeps the first and last four characters of its ID and, when a connected account has Leaked keys on, whether the key still works."
+            count={places + (places === 1 ? " place" : " places")}
             clean=""
             issues={issues}
         />

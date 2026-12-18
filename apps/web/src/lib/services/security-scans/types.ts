@@ -212,6 +212,22 @@ export type SecurityScan = {
                 path: string;
                 line?: number;
                 facts?: string[];
+                /** An AWS key ID's first and last four characters. */
+                hint?: string;
+                /** What a connected account said about that key (plugin managers only). */
+                key?: {
+                    connectionId: string;
+                    environment: string;
+                    state:
+                        | "active"
+                        | "inactive"
+                        | "gone"
+                        | "elsewhere"
+                        | "unknown";
+                    owner?: string;
+                    lastUsed?: string;
+                    service?: string;
+                };
             }[];
         }[];
     };

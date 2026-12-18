@@ -270,6 +270,31 @@ export class GetSecurityScansUseCase {
             }
         }
 
+        // What an account said about a key found in the code (its owner,
+        // state and last use) is account data, whatever else the scan read.
+        if (
+            !cloudAccounts &&
+            scan.applicationReport?.sources?.some((source) =>
+                source.secretRisks?.some((r) => r.key),
+            )
+        )
+            scan = {
+                ...scan,
+                applicationReport: {
+                    ...scan.applicationReport,
+                    sources: scan.applicationReport.sources.map((source) =>
+                        source.secretRisks?.some((r) => r.key)
+                            ? {
+                                  ...source,
+                                  secretRisks: source.secretRisks.map(
+                                      ({ key: _key, ...risk }) => risk,
+                                  ),
+                              }
+                            : source,
+                    ),
+                },
+            };
+
         // Each scope as a set of identities: one lookup per finding side.
         const keyOf = (r: { id: string; platform: string; host: string }) =>
             JSON.stringify([r.platform, r.host, r.id]);
