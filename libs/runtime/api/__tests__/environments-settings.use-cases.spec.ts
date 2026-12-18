@@ -416,7 +416,7 @@ describe('Runtime environments', () => {
     it('the token is minted for the head with the submodules the recipe stored in Kodus lists', async () => {
         const s = await setup();
         await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: `${RECIPE.trimEnd()}\nsubmodules: [packages/commons]\n` } });
-        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], submodules: ['packages/commons'] });
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], setup: { sha: HEAD }, submodules: ['packages/commons'] });
     });
 
     it('with no recipe text in Kodus, the issuer is left to read the recipe committed at the head for its submodules', async () => {
@@ -424,7 +424,8 @@ describe('Runtime environments', () => {
         s.git.recipe = null;
         await s.create.execute({ user: owner, repositoryId: REPO });
         // A `submodules: []` here would skip the committed recipe, and its submodule directories would boot empty.
-        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD] });
+        // The head being set up is the setup commit: the submodule repositories come from it.
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], setup: { sha: HEAD } });
     });
 
     it('a submodule the App cannot reach blocks the setup naming it', async () => {

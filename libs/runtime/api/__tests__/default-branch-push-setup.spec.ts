@@ -335,7 +335,7 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
         { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: '.kodus/Dockerfile', maxBytes: 16384 },
     ]);
     // The token is for the commit the setup boots, with the submodules the configuration repository's recipe lists (none here).
-    expect(issue.mock.calls).toEqual([[{ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', checkout: { commits: [SHA], submodules: [] } }]]);
+    expect(issue.mock.calls).toEqual([[{ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', checkout: { commits: [SHA], setup: { sha: SHA }, submodules: [] } }]]);
     expect(outbox.rows[0].payload.payload.workspace).toBeUndefined();
 
     const repeat = () => outcomes(service, push({ repository, branch: 'stable' }));
