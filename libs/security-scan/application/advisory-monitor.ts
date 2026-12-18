@@ -1,3 +1,5 @@
+import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
+import { inventory } from '../domain/application-report';
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -38,6 +40,7 @@ export class AdvisoryMonitor {
         private readonly access: LinkedRabbitContracts,
         private readonly start: StartSecurityScanUseCase,
         private readonly notifications: NotificationService,
+        private readonly git?: CodeManagementService,
     ) {}
 
     async status(scan: SecurityScanRecord) {
@@ -50,6 +53,7 @@ export class AdvisoryMonitor {
             ...(monitor.scanId === scan.uuid
                 ? {
                       tracked: monitor.packages?.length,
+                      fixes: monitor.fixes,
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
                       packages: monitor.packages?.filter((p) => p.ids.length),
@@ -143,12 +147,14 @@ export class AdvisoryMonitor {
                 .select({
                     '_id': 1,
                     'contextProfile': 1,
+                    'createdAt': 1,
+                    'repository.defaultBranch': 1,
                     'applicationReport.sources': 1,
                     'scheduleId': 1,
                 })
                 .lean()
                 .exec();
-            const source = scan?.applicationReport?.sources.find((s) =>
+            let source = scan?.applicationReport?.sources.find((s) =>
                 sameContractRepo(s.repository, repository),
             );
             if (!scan || !source) throw Error('No inventory');
@@ -160,6 +166,69 @@ export class AdvisoryMonitor {
             });
             if (scope && !scope.some((r) => sameContractRepo(r, repository)))
                 throw Error('Unavailable');
+            const scanId = String(scan._id);
+            const merge = watch.merge;
+            const newer =
+                merge &&
+                new Date((scan as { createdAt?: Date }).createdAt ?? 0) <
+                    merge.at;
+            let refreshed = watch.refreshed;
+            let applied = false;
+            if (newer) {
+                if (
+                    scan.repository?.defaultBranch?.replace(
+                        /^refs\/heads\//,
+                        '',
+                    ) !==
+                    repository.defaultBranch?.replace(/^refs\/heads\//, '')
+                )
+                    throw Error('Branch changed');
+                if (refreshed?.sha === merge.sha && refreshed.scanId === scanId)
+                    source = refreshed.source;
+                else {
+                    const paths = new Set([
+                        ...source.packages.map((p) => p.path),
+                        ...(watch.lockPaths ?? []),
+                    ]);
+                    if (!this.git || source.partial || paths.size > 30)
+                        throw Error('Incomplete inventory');
+                    const files = new Map<string, string>();
+                    const remote = {
+                        organizationAndTeamData: { organizationId, teamId },
+                        repository: {
+                            ...repository,
+                            owner: repository.fullName.split('/')[0],
+                        },
+                    };
+                    for (const path of paths) {
+                        if (
+                            !/(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(
+                                path,
+                            ) ||
+                            path.startsWith('/') ||
+                            path.split('/').includes('..')
+                        )
+                            throw Error('Invalid path');
+                        const body = await this.git.getFileContentAtRef({
+                            ...remote,
+                            path,
+                            ref: merge.sha,
+                            maxBytes: 2000000,
+                        });
+                        if (!body) throw Error('Missing lockfile');
+                        files.set(path, body);
+                    }
+                    const updated = inventory(
+                        { ...source.repository, revision: merge.sha },
+                        files,
+                        new Map(),
+                    );
+                    if (updated.partial) throw Error('Incomplete inventory');
+                    source = updated;
+                    refreshed = { scanId, sha: merge.sha, source };
+                    applied = true;
+                }
+            }
             const snapshot = await publishedAdvisories(
                 source,
                 AbortSignal.timeout(20_000),
@@ -168,7 +237,36 @@ export class AdvisoryMonitor {
                 watch.checkedAt && watch.packages,
                 snapshot.packages,
             );
-            const scanId = String(scan._id);
+            if (newer && snapshot.partial)
+                throw Error('Incomplete advisory coverage');
+            // A withdrawn bulletin alone is not a dependency fix by this PR.
+            const remaining = new Set(
+                snapshot.packages.map((p) => p.name + '@' + p.version),
+            );
+            const retainedIds = new Set(
+                watch.packages
+                    ?.filter((p) => remaining.has(p.name + '@' + p.version))
+                    .flatMap((p) => p.ids),
+            );
+            const resolved =
+                applied && !watch.partial
+                    ? newAdvisoryIds(
+                          snapshot.packages,
+                          watch.packages ?? [],
+                      ).filter((id) => !retainedIds.has(id))
+                    : [];
+            const fixes =
+                merge && resolved.length
+                    ? [
+                          ...(watch.fixes ?? []),
+                          {
+                              number: merge.number,
+                              url: merge.url,
+                              sha: merge.sha,
+                              ids: resolved,
+                          },
+                      ].slice(-20)
+                    : watch.fixes;
             if (ids.length && (await this.monitors.exists(owned))) {
                 await this.notifications.emit({
                     event: NotificationEvent.DEEP_SCAN_ADVISORIES,
@@ -190,12 +288,19 @@ export class AdvisoryMonitor {
             await this.monitors.updateOne(owned, {
                 $set: {
                     ...snapshot,
+                    fixes,
+                    ...(newer ? { refreshed } : {}),
                     scanId,
                     checkedAt: new Date(),
                     failed: false,
                     nextCheck: new Date(now.getTime() + 15 * 60_000),
                 },
-                $unset: { claim: 1 },
+                $unset: {
+                    claim: 1,
+                    ...(merge && !newer
+                        ? { merge: 1, lockPaths: 1, refreshed: 1 }
+                        : {}),
+                },
             });
         } catch {
             await this.monitors.updateOne(owned, {

@@ -41,6 +41,8 @@ export type IssueSecurityDetails = {
     symbol?: string;
     startLine?: number;
     endLine?: number;
+    candidateFixes?: { number: number; url: string }[];
+    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
     lastSeenAt?: string;
     evidence?: {
         attackPath: { file: string; line: number; note: string }[];

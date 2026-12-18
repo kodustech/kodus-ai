@@ -62,8 +62,9 @@ export function DependencyAdvisories({
             </div>
             <p className="text-text-secondary text-xs">
                 Every 15 minutes, Kodus sends npm package names and versions,
-                including private ones, from this repository’s latest Supply
-                Chain scan to OSV.dev. Alerts start after the first check.
+                including private ones, to OSV.dev. Kodus refreshes this
+                repository’s inventory after Supply Chain scans and verified
+                lockfile merges. Alerts start after the first check.
             </p>
             {error && (
                 <p role="alert">
@@ -95,6 +96,25 @@ export function DependencyAdvisories({
                             Refresh
                         </button>
                     </div>
+                    {!!state.fixes?.length && (
+                        <details>
+                            <summary className="cursor-pointer">
+                                Past dependency fixes
+                            </summary>
+                            {state.fixes.map((fix) => (
+                                <p key={fix.sha}>
+                                    <a
+                                        href={fix.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-primary-light underline">
+                                        PR #{fix.number}
+                                    </a>{" "}
+                                    · {fix.ids.join(", ")}
+                                </p>
+                            ))}
+                        </details>
+                    )}
                     {state.partial && (
                         <p>
                             Partial inventory. Some dependencies couldn’t be
