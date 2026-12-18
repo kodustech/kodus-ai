@@ -33,6 +33,14 @@ export type Source = {
     agentRisks?: AgentRisk[];
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
+    /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
+    secretRisks?: {
+        rule: string;
+        severity: 'high' | 'medium';
+        path: string;
+        line: number;
+        facts: string[];
+    }[];
 };
 /**
  * One cloud account the scan read, as the account check reads it, capped.

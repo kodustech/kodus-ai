@@ -187,6 +187,14 @@ export type SecurityScan = {
                 name?: string;
                 facts?: string[];
             }[];
+            /** Credentials written in the repository, by kind only. */
+            secretRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                facts?: string[];
+            }[];
         }[];
     };
     contractReport?: {

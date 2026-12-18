@@ -38,6 +38,7 @@ export type CheckSource = {
     resources: { kind: string; name: string; path: string; line?: number }[];
     agentRisks?: Risk[];
     containerRisks?: Risk[];
+    secretRisks?: Risk[];
 };
 
 export type RuleCopy = Record<
@@ -211,6 +212,18 @@ export function ruleIssues(
 export const agentIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.agentRisks, AGENT_RULES, 'agent');
 
+/** Our words for a credential the sweep found; the value is never kept. */
+export const SECRET_RULES: RuleCopy = {
+    'repository-secret': {
+        title: 'Credential written in the repository',
+        source: 'Everyone who can read the repository has it, in every clone and fork',
+        fix: 'Revoke or rotate it at the provider first, then read it from the environment or a secret manager. Removing it from the file does not remove it from Git history.',
+    },
+};
+
+export const secretIssues = (sources: CheckSource[]) =>
+    ruleIssues(sources, (s) => s.secretRisks, SECRET_RULES, 'secret');
+
 export const containerIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.containerRisks, CONTAINER_RULES, 'container');
 
@@ -308,6 +321,7 @@ export function imageIssues(
 /** Every check of an inventory, worst first. */
 export function repositoryChecks(sources: CheckSource[]): CheckIssue[] {
     return [
+        ...secretIssues(sources),
         ...agentIssues(sources),
         ...containerIssues(sources),
         ...imageIssues(sources),

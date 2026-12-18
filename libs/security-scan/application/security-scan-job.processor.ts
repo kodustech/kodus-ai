@@ -2,6 +2,7 @@ import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { triageCloud } from './cloud-triage';
 import { resourceUsage } from './resource-usage';
+import { sweepSecrets, withSecrets, type SecretRisk } from './secret-sweep';
 import { cloudFactsByFile } from '../domain/cloud-facts';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
@@ -587,6 +588,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 };
             }
         }
+        // Every file of the checkout, once per job: the inventory shows what
+        // it found and the secrets lens judges each place.
+        let swept: Promise<SecretRisk[]> | undefined;
+        const sweep = () => (swept ??= sweepSecrets(sandbox, signal));
         const applicationReport =
             scan.contextProfile && !scan.applicationReport
                 ? await buildReport(
@@ -595,16 +600,21 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                           ...(!inventory
                               ? []
                               : [
-                                    await readContext(
-                                        sandbox,
-                                        {
-                                            id: scan.repository.id,
-                                            platform: scan.repository.platform,
-                                            host: scan.repository.host,
-                                            fullName: scan.repository.fullName,
-                                        },
-                                        signal,
-                                        scan.analyses,
+                                    withSecrets(
+                                        await readContext(
+                                            sandbox,
+                                            {
+                                                id: scan.repository.id,
+                                                platform:
+                                                    scan.repository.platform,
+                                                host: scan.repository.host,
+                                                fullName:
+                                                    scan.repository.fullName,
+                                            },
+                                            signal,
+                                            scan.analyses,
+                                        ),
+                                        await sweep(),
                                     ),
                                 ]),
                           ...(linked?.sources ?? []),
@@ -762,13 +772,23 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             revisit:
                 !firstJob && scan.units?.length
                     ? []
-                    : await this.issuesService.findOpenScanFindingAreas({
-                          organizationId: scan.organizationId,
-                          repositoryPlatform: scan.repository
-                              .platform as PlatformType,
-                          repositoryHost: scan.repository.host ?? '',
-                          repositoryId: scan.repository.id,
-                      }),
+                    : [
+                          ...(await this.issuesService.findOpenScanFindingAreas(
+                              {
+                                  organizationId: scan.organizationId,
+                                  repositoryPlatform: scan.repository
+                                      .platform as PlatformType,
+                                  repositoryHost: scan.repository.host ?? '',
+                                  repositoryId: scan.repository.id,
+                              },
+                          )),
+                          // Every credential the sweep found is judged by the
+                          // secrets lens, wherever the plan would have looked.
+                          ...(await sweep()).map((r) => ({
+                              filePath: r.path,
+                              vulnerabilityClass: 'secret_identity',
+                          })),
+                      ],
             cloud: cloudFactsByFile(
                 (applicationReport ?? scan.applicationReport)?.accounts,
             ),

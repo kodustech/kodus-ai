@@ -1,1 +1,4 @@
-export { containerIssues } from "@libs/security-scan/domain/repository-checks";
+export {
+    containerIssues,
+    secretIssues,
+} from "@libs/security-scan/domain/repository-checks";

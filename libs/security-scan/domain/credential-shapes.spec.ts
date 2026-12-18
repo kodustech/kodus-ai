@@ -1,0 +1,47 @@
+import {
+    credentialKind,
+    firstCredential,
+    KNOWN_KEY_FORMAT,
+} from './credential-shapes';
+
+const key = (...parts: string[]) => parts.join('');
+
+it.each([
+    [key('AKIA', 'Z3K9QW7XTRB2M4PL'), 'AWS access key'],
+    [key('sk-ant-', 'api03-Zx9Kq2LmN8pR4tV6wY1bC3dF5'), 'Anthropic key'],
+    [key('sk-proj-', 'Zx9Kq2LmN8pR4tV6wY1bC3dF5gH7jK9mQ2s'), 'OpenAI key'],
+    [key('AIza', 'SyD3k9QW7XTRB2M4PLz8Yv6Nc1Hj5Ga0Uep'), 'Google API key'],
+    [key('sk_live_', '51Hk9QW7XTRB2M4PLz8Yv6Nc'), 'Stripe live key'],
+    [key('npm_', 'Zx9Kq2LmN8pR4tV6wY1bC3dF5gH7jK9mQ2sT'), 'npm token'],
+    [
+        key('mongodb+srv://', 'svc:Gk82-pLq7z@cluster0.x.net'),
+        'database URL with a password',
+    ],
+    [
+        key(
+            '"private_key_id": "',
+            'a'.repeat(3),
+            '1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5'.slice(0, 37),
+            '"',
+        ),
+        'Google service account key',
+    ],
+])('knows %s by its shape', (value, kind) => {
+    expect(credentialKind(value)).toBe(kind);
+    expect(new RegExp(KNOWN_KEY_FORMAT).test(value)).toBe(true);
+});
+
+it.each([
+    'AKIAIOSFODNN7EXAMPLE',
+    key('ghp_', 'x'.repeat(36)),
+    'postgres://user:password@localhost/db',
+    'postgres://user:${DB_PASSWORD}@localhost/db',
+    'mysql://root:changeme1@db/app',
+])('leaves the placeholder %s alone', (value) => {
+    expect(credentialKind(value)).toBeUndefined();
+});
+
+it('names the first credential of a text by kind and line only', () => {
+    const body = 'a\nAKIAIOSFODNN7EXAMPLE\n' + key('AKIA', 'Z3K9QW7XTRB2M4PL');
+    expect(firstCredential(body)).toEqual({ kind: 'AWS access key', line: 3 });
+});

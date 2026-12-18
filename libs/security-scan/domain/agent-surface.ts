@@ -1,4 +1,5 @@
 import * as yaml from 'js-yaml';
+import { firstCredential } from './credential-shapes';
 
 /**
  * What a repository tells the AI agents that run on it: which tools they
@@ -298,44 +299,20 @@ function instructionRisks(path: string, body: string): AgentRisk[] {
     ];
 }
 
-// Credentials by their published shapes. A name like "token" is not
-// enough in prose: only a value that looks issued counts.
-const CREDENTIALS: [string, RegExp][] = [
-    ['AWS access key', /\b(AKIA|ASIA)[0-9A-Z]{16}\b/],
-    ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,})\b/],
-    ['GitLab token', /\bglpat-[\w-]{20,}\b/],
-    ['Slack token', /\bxox[abposr]-[\w-]{10,}\b/],
-    ['Anthropic key', /\bsk-ant-[\w-]{20,}\b/],
-    ['OpenAI key', /\bsk-(proj-)?[A-Za-z0-9]{32,}\b/],
-    ['Google API key', /\bAIza[\w-]{35}\b/],
-    ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
-];
-
 function credentialRisks(path: string, body: string): AgentRisk[] {
-    for (const [kind, re] of CREDENTIALS) {
-        const match = new RegExp(re.source, 'g');
-        let m: RegExpExecArray | null;
-        let line: number | undefined;
-        // Documentation placeholders (AKIAIOSFODNN7EXAMPLE, ghp_xxxx...) are
-        // not credentials.
-        while ((m = match.exec(body)))
-            if (!/EXAMPLE|xxxx|(.)\1{7,}/i.test(m[0])) {
-                line = body.slice(0, m.index).split('\n').length;
-                break;
-            }
-        // The kind only: the value is the secret.
-        if (line)
-            return [
-                {
-                    rule: 'agent-file-secret',
-                    severity: 'high',
-                    path,
-                    line,
-                    facts: [kind],
-                },
-            ];
-    }
-    return [];
+    const found = firstCredential(body);
+    // The kind only: the value is the secret.
+    return found
+        ? [
+              {
+                  rule: 'agent-file-secret',
+                  severity: 'high',
+                  path,
+                  line: found.line,
+                  facts: [found.kind],
+              },
+          ]
+        : [];
 }
 
 /** The YAML frontmatter of a markdown file, or nothing. */

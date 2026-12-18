@@ -5,7 +5,10 @@ import { Button } from "@components/ui/button";
 import { agentIssues } from "@services/security-scans/agent-issues";
 import { fixPrompt } from "@services/security-scans/agent-prompt";
 import type { Issue } from "@services/security-scans/cloud-issues";
-import { containerIssues } from "@services/security-scans/container-issues";
+import {
+    containerIssues,
+    secretIssues,
+} from "@services/security-scans/container-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
 import { Copy } from "lucide-react";
@@ -164,6 +167,28 @@ export function AgentChecks({ sources }: { sources: Sources }) {
             title="AI agents"
             why="Files that tell an AI agent what to run and what to trust. Anyone who can write them, or a comment the agent reads, can steer it. Kodus reads these files and never runs them."
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
+            clean=""
+            issues={issues}
+        />
+    );
+}
+
+/**
+ * Credentials written anywhere in the repository, found by their published
+ * shapes. Only the kind and the line are kept, never the value. Shown only
+ * when the scan found something.
+ */
+export function SecretChecks({ sources }: { sources: Sources }) {
+    const issues = secretIssues(sources);
+    if (!issues.length) return null;
+    return (
+        <ChecksSection
+            title="Leaked credentials"
+            why="Keys, tokens and passwords written in the repository's files, in every clone and fork. Kodus looks at every file by the shapes providers publish, and keeps only the kind and the line, never the value."
+            count={
+                issues[0].resources.length +
+                (issues[0].resources.length === 1 ? " place" : " places")
+            }
             clean=""
             issues={issues}
         />

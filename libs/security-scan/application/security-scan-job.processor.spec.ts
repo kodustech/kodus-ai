@@ -565,6 +565,30 @@ describe('SecurityScanJobProcessor', () => {
         expect(issuesService.markScanFindingsSeen).not.toHaveBeenCalled();
     });
 
+    it('has the secrets lens judge every place the sweep found a credential', async () => {
+        const { processor, sandbox } = setup({
+            unitEvents: [],
+            result: finishedResult(),
+        });
+        const key = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
+        (sandbox.run as jest.Mock).mockImplementation(async (command: any) =>
+            String(command).startsWith('rg ')
+                ? { stdout: `/repo/.env:2:${key}\n`, exitCode: 0 }
+                : { stdout: 'abc123\n', exitCode: 0 },
+        );
+
+        await processor.process('job-1');
+
+        const engine = (
+            SecurityScanEngine as unknown as jest.Mock
+        ).mock.results.at(-1)!.value;
+        expect(engine.run.mock.calls[0][0].revisit).toEqual([
+            { filePath: 'src/orders.ts', vulnerabilityClass: 'authz' },
+            { filePath: '.env', vulnerabilityClass: 'secret_identity' },
+        ]);
+        expect(JSON.stringify(engine.run.mock.calls[0][0])).not.toContain(key);
+    });
+
     it('stores each finding as an issue, resolves what was not seen again and completes', async () => {
         const {
             processor,
