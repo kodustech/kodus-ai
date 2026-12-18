@@ -1045,8 +1045,9 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             const { deps, execution, run } = namedPolicyCase();
             (execution.dataExecution as Record<string, unknown>).ultra = ultra;
             await run();
-            expect(deps.approvalPolicies.evaluate).toHaveBeenCalledWith(
-                expect.objectContaining({ ultra: expected }),
+            expect(deps.approvalPolicies.evaluate).toHaveBeenCalledTimes(1);
+            expect(deps.approvalPolicies.evaluate.mock.calls[0][0].ultra).toBe(
+                expected,
             );
         },
     );

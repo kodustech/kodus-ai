@@ -139,9 +139,8 @@ describe(PreviewPrApprovalUseCase.name, () => {
                 (await executions.findPullRequestExecutionsByOrganizationAndTeam()) as any;
             recorded.data[0].dataExecution.ultra = ultra;
             await useCase.execute(input);
-            expect(evaluate).toHaveBeenCalledWith(
-                expect.objectContaining({ ultra: expected }),
-            );
+            expect(evaluate).toHaveBeenCalledTimes(1);
+            expect(evaluate.mock.calls[0][0].ultra).toBe(expected);
         },
     );
 

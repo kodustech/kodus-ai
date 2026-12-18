@@ -414,17 +414,19 @@ describe('an instruction with no verdict (#2946)', () => {
         const current = service();
         const log = undecided(current);
         const first = await current.evaluate(request());
-        expect(Object.values(first.eligibility)).toEqual([
-            expect.objectContaining({ cause: 'evidence-incomplete' }),
-        ]);
+        const [key] = Object.keys(first.eligibility);
+        expect(first.eligibility).toEqual({
+            [key]: { status: 'unavailable', key, cause: 'evidence-incomplete' },
+        });
         expect(log).toHaveBeenCalledTimes(1);
         const second = await current.evaluate(
             request({ previousEligibility: first.eligibility }),
         );
-        expect(second.decision).toMatchObject({
-            kind: 'out-of-scope',
-            requiresHumanApproval: true,
-        });
+        expect(second.decision.kind).toBe('out-of-scope');
+        expect(second.decision.requiresHumanApproval).toBe(true);
+        expect(second.decision.policies?.[0]?.reason).toBe(
+            'instruction-diff-unreadable',
+        );
         expect(second.eligibility).toEqual(first.eligibility);
         expect(log).toHaveBeenCalledTimes(1);
         expect(LLM.run).not.toHaveBeenCalled();
@@ -475,10 +477,11 @@ describe("Kody's own human-review label (#2946)", () => {
         const next = await service().evaluate(
             request({ previousEligibility: first.eligibility }),
         );
-        expect(next.decision).toMatchObject({
-            kind: 'out-of-scope',
-            requiresHumanApproval: true,
-        });
+        expect(next.decision.kind).toBe('out-of-scope');
+        expect(next.decision.requiresHumanApproval).toBe(true);
+        expect(next.decision.policies?.[0]?.reason).toBe(
+            'instruction-insufficient-context',
+        );
         expect(next.eligibility).toEqual(first.eligibility);
         expect(LLM.run).not.toHaveBeenCalled();
         expect(permissions.gateKodusCreditsForSlot).not.toHaveBeenCalled();
@@ -553,9 +556,11 @@ describe("Kody's own human-review label (#2946)", () => {
         });
         await service().evaluate(request());
         expect(LLM.run).toHaveBeenCalledTimes(1);
-        const sent = JSON.stringify(jest.mocked(LLM.run).mock.calls[0][0]);
-        expect(sent).not.toContain('kody-ready-for-human-review');
-        expect(sent).toContain('docs');
+        const call = jest.mocked(LLM.run).mock.calls[0][0] as { user: string };
+        expect(JSON.parse(call.user).labels).toEqual(['docs']);
+        expect(JSON.stringify(call)).not.toContain(
+            'kody-ready-for-human-review',
+        );
     });
 });
 
