@@ -5,6 +5,11 @@
  * into findings. The job processor persists what this returns; the eval runs
  * this same engine and scores its findings, so both see one code path.
  */
+import {
+    detectStacks,
+    stackSkillLines,
+    type StackId,
+} from '../domain/stack-skills';
 import { cloudRevisits, factsFor } from '../domain/cloud-facts';
 import { z } from 'zod';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
@@ -210,6 +215,8 @@ export interface SecurityScanEngineDeps {
 }
 
 export interface SecurityScanEngineParams {
+    /** Frameworks the tracked files point to: picks the stack skills. */
+    stacks?: StackId[];
     organizationId: string;
     teamId?: string;
     repositoryId: string;
@@ -469,6 +476,8 @@ export class SecurityScanEngine {
             params.sandbox,
         );
         const existingFiles = new Set(listing);
+        // Our own checklists for the frameworks this repository uses.
+        params.stacks = detectStacks(listing);
         // Each tracked file's blob: what a conclusion is tied to.
         const blobs = await this.blobsOf(params.sandbox);
         const incremental =
@@ -1851,6 +1860,7 @@ export class SecurityScanEngine {
                     unit.file,
                     ...unit.relatedFiles,
                 ]),
+                skills: stackSkillLines(params.stacks ?? [], vulnClass),
             }),
             agentName: `security-scan-${vulnClass}`,
             usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,
