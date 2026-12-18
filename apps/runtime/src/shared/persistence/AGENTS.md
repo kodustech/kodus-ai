@@ -41,7 +41,7 @@ The Runtime Postgres as both control-plane apps use it: the schema and its migra
 
 ## Module map
 
-Files (15, tests apart): `cell-directory.ts`, `env-templates.ts`, `executor-registry.ts`, `host-pools.ts`, `lock-scoped-pg.ts`, `locks.ts`, `organization-purge.ts`, `pg-command-store.ts`, `preview-store.ts`, `runtime-schema.ts`, `snapshot-placements.ts`, `suite-baseline-requests.ts`, `suite-demand.ts`, `testing.ts`, `workflow-retention.ts`
+Files (16, tests apart): `cell-directory.ts`, `env-templates.ts`, `executor-registry.ts`, `host-pools.ts`, `lock-scoped-pg.ts`, `locks.ts`, `organization-purge.ts`, `pg-command-store.ts`, `preview-store.ts`, `reader-grants.ts`, `runtime-schema.ts`, `snapshot-placements.ts`, `suite-baseline-requests.ts`, `suite-demand.ts`, `testing.ts`, `workflow-retention.ts`
 
 Imports these Runtime modules:
 
