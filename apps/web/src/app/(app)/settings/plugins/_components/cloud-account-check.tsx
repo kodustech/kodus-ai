@@ -4,7 +4,7 @@ import { useState, type CSSProperties } from "react";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
-import { agentPrompt } from "@services/security-scans/agent-prompt";
+import { agentPrompt, fixPrompt } from "@services/security-scans/agent-prompt";
 import {
     cloudRequest,
     type AccountCheck,
@@ -80,6 +80,8 @@ export function AccountCheckPanel({
     const [error, setError] = useState("");
     const [now] = useState(Date.now);
     const [open, setOpen] = useState<string[]>([]);
+    const [picked, setPicked] = useState<string[]>([]);
+    const [copied, setCopied] = useState(false);
     const query = useQuery({
         queryKey: ["cloud-report", teamId, connection.id],
         queryFn: () =>
@@ -101,6 +103,13 @@ export function AccountCheckPanel({
     const all = report ? groupIssues(report.findings) : [];
     const skipped = new Set(ignored.map((i) => i.key));
     const issues = all.filter((i) => !skipped.has(i.key));
+    const chosen = issues.filter((i) => picked.includes(i.key));
+    const pick = (key: string, on: boolean) => {
+        setCopied(false);
+        setPicked((keys) =>
+            on ? [...keys, key] : keys.filter((k) => k !== key),
+        );
+    };
     const denied = report
         ? // Reports stored before the cost module was removed may still name it.
           (Object.keys(moduleNames) as CloudModule[]).filter(
@@ -210,6 +219,42 @@ export function AccountCheckPanel({
             {report && !report.signIn && (
                 <>
                     <FixFirst issues={fixFirst(issues)} onShow={show} />
+                    {issues.length > 1 && (
+                        <div className="flex items-center justify-end gap-2">
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                onClick={() => {
+                                    setCopied(false);
+                                    setPicked(
+                                        chosen.length === issues.length
+                                            ? []
+                                            : issues.map((i) => i.key),
+                                    );
+                                }}>
+                                {chosen.length === issues.length
+                                    ? "Clear selection"
+                                    : "Select all"}
+                            </Button>
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                leftIcon={<Copy />}
+                                disabled={!chosen.length}
+                                onClick={() => {
+                                    ClipboardHelpers.copyTextToClipboard(
+                                        fixPrompt(chosen),
+                                    );
+                                    setCopied(true);
+                                }}>
+                                {copied && chosen.length
+                                    ? "Copied"
+                                    : chosen.length
+                                      ? `Copy prompt for ${chosen.length} selected`
+                                      : "Select issues to copy one prompt"}
+                            </Button>
+                        </div>
+                    )}
                     {kinds
                         .filter((k) => report.modules[moduleOf[k]] === "read")
                         .filter((k) => hub || moduleOf[k] !== "threats")
@@ -229,6 +274,8 @@ export function AccountCheckPanel({
                                     )
                                 }
                                 onIgnore={ignore}
+                                picked={picked}
+                                onPick={pick}
                             />
                         ))}
                     {ignored.length > 0 && (
@@ -344,6 +391,8 @@ function KindSection({
     open,
     onToggle,
     onIgnore,
+    picked,
+    onPick,
     children,
 }: {
     kind: Kind;
@@ -351,6 +400,8 @@ function KindSection({
     open: string[];
     onToggle: (key: string, open: boolean) => void;
     onIgnore: (key: string, reason?: string) => Promise<boolean>;
+    picked?: string[];
+    onPick?: (key: string, selected: boolean) => void;
     children?: React.ReactNode;
 }) {
     return (
@@ -378,6 +429,11 @@ function KindSection({
                             open={open.includes(issue.key)}
                             onToggle={(o) => onToggle(issue.key, o)}
                             onIgnore={onIgnore}
+                            {...(onPick && {
+                                selected: !!picked?.includes(issue.key),
+                                onSelect: (on: boolean) =>
+                                    onPick(issue.key, on),
+                            })}
                         />
                     ))}
                 </ul>

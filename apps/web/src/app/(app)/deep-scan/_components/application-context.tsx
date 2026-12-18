@@ -341,6 +341,19 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
         (view === "overview" || view === "infrastructure") &&
         (!scan.analyses || scan.analyses.includes("infrastructure"));
     const code = !scan.analyses || scan.analyses.includes("code");
+    // On the Cloud tab, an AWS account the scan read in full shows its
+    // buckets' versioning in the account check: not twice.
+    const fullyRead = new Set(
+        (report?.accounts ?? [])
+            .filter((a) => a.status === "read")
+            .map((a) => a.name),
+    );
+    const buckets = (report?.buckets ?? []).filter(
+        (b) =>
+            view !== "cloud" ||
+            b.provider !== "aws" ||
+            !fullyRead.has(b.environment ?? ""),
+    );
     async function load() {
         status("Loading…");
         try {
@@ -470,16 +483,24 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             ))}
                         </details>
                     )}
-                    {view !== "supply" && report.buckets.length > 0 && (
+                    {view === "cloud" &&
+                        buckets.length < report.buckets.length && (
+                            <p className="text-text-secondary text-xs">
+                                Versioning of the buckets in{" "}
+                                {[...fullyRead].join(", ")} is in the account
+                                check above.
+                            </p>
+                        )}
+                    {view !== "supply" && buckets.length > 0 && (
                         <EvidenceTable
-                            title={report.buckets.length + " storage resources"}
+                            title={buckets.length + " storage resources"}
                             headers={[
                                 "Environment / resource",
                                 "Versioning",
                                 "Result",
                                 "Declarations",
                             ]}
-                            rows={report.buckets.map((b) => [
+                            rows={buckets.map((b) => [
                                 b.provider
                                     ? [b.provider, b.environment, b.name].join(
                                           " · ",

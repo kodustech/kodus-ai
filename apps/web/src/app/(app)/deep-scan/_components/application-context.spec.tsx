@@ -277,3 +277,53 @@ it("shows only the selected analysis and expands long dependency lists in batche
     fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
     expect(screen.getByText("pkg25@1")).toBeTruthy();
 });
+
+it("shows a fully read account's bucket versioning once, in the account check", async () => {
+    const scan = {
+        uuid: "three",
+        repository: { fullName: "org/infra" },
+        analyses: ["cloud"],
+        contextProfile: "c_" + "0".repeat(32),
+        createdAt: "2026-12-17",
+        status: "completed",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            sources: [],
+            accounts: [
+                {
+                    connectionId: "c_" + "0".repeat(32),
+                    name: "Prod",
+                    status: "read",
+                    total: 1,
+                },
+            ],
+            buckets: [
+                {
+                    provider: "aws",
+                    environment: "Prod",
+                    name: "uploads",
+                    observed: "Suspended",
+                    status: "observed",
+                },
+                {
+                    provider: "gcp",
+                    environment: "Data",
+                    name: "exports",
+                    observed: "Enabled",
+                    status: "observed",
+                },
+            ],
+        },
+    } as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="cloud" />);
+    fireEvent.click(screen.getByText("org/infra"));
+    expect(
+        await screen.findByText(/Versioning of the buckets in Prod/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/aws · Prod · uploads/)).toBeNull();
+    expect(screen.getByText(/gcp · Data · exports/)).toBeTruthy();
+});

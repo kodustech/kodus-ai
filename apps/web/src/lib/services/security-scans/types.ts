@@ -113,6 +113,13 @@ export type SecurityScan = {
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
         partial: boolean;
         catalog: boolean;
+        /** Cloud accounts the scan read; shown only to plugin managers. */
+        accounts?: {
+            connectionId: string;
+            name: string;
+            status: "read" | "partial" | "failed";
+            total: number;
+        }[];
         buckets: {
             provider?: string;
             environment?: string;

@@ -254,3 +254,22 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
     await screen.findByText(/refused Kodus’s sign-in \(InvalidIdentityToken\)/);
     expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
 });
+
+it("copies one prompt for the cloud issues picked, and only those", async () => {
+    renderPanel();
+    await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select Bucket is public" }),
+    );
+    fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select Access logging is off" }),
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: /Copy prompt for 2 selected/ }),
+    );
+    const prompt = mockCopy.mock.calls.at(-1)![0] as string;
+    expect(prompt).toMatch(/^Fix these 2 security issues/);
+    expect(prompt).toContain("Bucket is public");
+    expect(prompt).toContain("Access logging is off");
+    expect(prompt).not.toContain("zlib");
+});

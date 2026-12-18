@@ -67,7 +67,9 @@ export default function DeepScanPage() {
     ).includes(viewParam)
         ? (viewParam as Analysis | "overview")
         : "overview";
-    const setView = (value: Analysis | "overview") => void setViewParam(value);
+    const setView = (value: Analysis | "overview") => {
+        setViewParam(value).catch(() => undefined);
+    };
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
