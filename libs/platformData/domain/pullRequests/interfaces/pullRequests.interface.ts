@@ -152,6 +152,11 @@ export interface IPullRequests {
     commits: ICommit[];
     syncedEmbeddedSuggestions?: boolean;
     syncedWithIssues?: boolean;
+    /**
+     * Saved while the code host refused the credential: the files and commits
+     * were not read. The pull request's next event reads them.
+     */
+    filesPending?: boolean;
     suggestionsByPR?: ISuggestionByPR[];
     prLevelSuggestions?: ISuggestionByPR[];
     isDraft: boolean;
