@@ -295,7 +295,7 @@ export function controllerPrefix(content: string, constants: string = content): 
     if (controller[4] !== undefined) return optionsPath(controller[4]);
     // A template with a substitution is not a path we can read.
     if (controller[3] === undefined) return controller[2]?.includes('${') ? undefined : (controller[2] ?? '');
-    const name = controller[3].replace(/\$/g, '\\$');
+    const name = controller[3].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     // One declaration on its own line at module scope, the string alone up to its end (never `'api' + VERSION`).
     const bound = new RegExp(`^\\s*(?:export\\s+)?const ${name}\\s*(?::\\s*string\\s*)?=\\s*(?:${PLAIN_STRING.source})(?:\\s*as\\s+const)?\\s*;?\\s*$`, 'm').exec(codeOf(constants, true));
     return bound ? plainOf(bound, 1) : undefined;
