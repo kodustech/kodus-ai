@@ -155,6 +155,10 @@ const TIER0 = {
     // Qwen 4 (Alibaba Model Studio, Singapore workspace, OpenAI-compatible). Trial credit until 2026-12-19.
     'qwen4-max': { provider: 'openai_compatible', doModel: 'qwen4-max', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
     'qwen4-35b-a3b': { provider: 'openai_compatible', doModel: 'qwen4-35b-a3b', keyEnvs: ['QWEN_BENCH_API_KEY'], baseURL: 'https://ws-b2icou6t41ugftwd.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' },
+    // Mistral (La Plateforme). Reasoning models return content as typed parts, which the OpenAI-compatible adapter rejects;
+    // the bench reaches them through kodus-eval-runs/tools/mistral_proxy.py (local shim that flattens the parts).
+    'mistral-large-4': { provider: 'openai_compatible', doModel: 'mistral-large-4', keyEnvs: ['MISTRAL_BENCH_API_KEY'], baseURL: process.env.MISTRAL_BENCH_BASE_URL || 'http://127.0.0.1:8787/v1' },
+    'mistral-5-flash': { provider: 'openai_compatible', doModel: 'mistral-5-flash', keyEnvs: ['MISTRAL_BENCH_API_KEY'], baseURL: process.env.MISTRAL_BENCH_BASE_URL || 'http://127.0.0.1:8787/v1' },
     'glm-5.3@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/glm-5p3', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
     'glm-5.3-flash@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/glm-5p3-flash', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
     'minimax-m3@fireworks': { provider: 'openai_compatible', doModel: 'accounts/fireworks/models/minimax-m3', keyEnvs: ['API_FIREWORKS_API_KEY'], baseURL: 'https://api.fireworks.ai/inference/v1' },
