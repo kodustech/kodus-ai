@@ -17,6 +17,7 @@ import {
     isKodyComment,
     KODY_ACKNOWLEDGMENT_MESSAGE,
     replierFindingDismissal,
+    replyThreadOpener,
 } from './reply-thread';
 
 const github = (id: number, login: string, body: string, extra: object = {}) => ({
@@ -62,6 +63,79 @@ describe('reply-thread', () => {
         ).resolves.toBe(true);
         expect(resolveTaskSlot).toHaveBeenCalledWith(org, LLM_TASK.conversation);
         expect((classifyReplyAddressedToKody as jest.Mock).mock.calls[0][0]).toMatchObject({ thread, byokConfig: slot, prNumber: 7 });
+    });
+});
+
+describe('replyThreadOpener', () => {
+    const KODY = 'Possible null dereference.\n<!-- kody-codereview -->';
+
+    it('is Kody for a GitHub reply under a Kody finding, someone else under theirs', () => {
+        const reply = github(3, 'bob', 'nope', { in_reply_to_id: 1 });
+        expect(replyThreadOpener(reply, [github(1, 'kody-ai[bot]', KODY), reply], PlatformType.GITHUB)).toBe('kody');
+        expect(replyThreadOpener(reply, [github(1, 'alice', 'why?'), reply], PlatformType.GITHUB)).toBe('other');
+    });
+
+    it('is unknown for a reply whose thread root did not load', () => {
+        const reply = github(3, 'bob', 'nope', { in_reply_to_id: 1 });
+        expect(replyThreadOpener(reply, [reply], PlatformType.GITHUB)).toBe('unknown');
+    });
+
+    it('is nobody else for a comment that replies to nothing', () => {
+        expect(replyThreadOpener(github(1, 'bob', '@kody hi'), [], PlatformType.GITHUB)).toBe('other');
+    });
+
+    // Bitbucket escapes HTML, so its Kody comments open with a visible chip.
+    const KODY_BITBUCKET = '![kody|code-review](https://example.test/chip.svg) Possible null dereference.';
+
+    it('walks a nested Bitbucket reply up to the root', () => {
+        const bitbucket = (id: number, name: string, body: string, parent?: number) => ({
+            id,
+            body,
+            author: { name },
+            ...(parent ? { parent: { id: parent } } : {}),
+        });
+        const root = bitbucket(1, 'acme-bot', KODY_BITBUCKET);
+        const human = bitbucket(2, 'alice', 'agreed', 1);
+        const nested = bitbucket(3, 'bob', 'nope', 2);
+        expect(replyThreadOpener(nested, [root, human, nested], PlatformType.BITBUCKET)).toBe('kody');
+        expect(
+            replyThreadOpener(nested, [bitbucket(1, 'carol', 'question'), human, nested], PlatformType.BITBUCKET),
+        ).toBe('other');
+        expect(replyThreadOpener(nested, [human, nested], PlatformType.BITBUCKET)).toBe('unknown');
+    });
+
+    it('reads a Data Center reply by the parent its webhook names, the comments linking none', () => {
+        const dc = (id: number, name: string, body: string) => ({ id, body, author: { name } });
+        const reply = dc(3, 'bob', 'nope');
+        expect(replyThreadOpener(reply, [dc(1, 'acme-bot', KODY_BITBUCKET), reply], PlatformType.BITBUCKET, { parentId: 1 })).toBe(
+            'kody',
+        );
+        // That parent may itself be a reply in a Kody thread: no link says.
+        expect(replyThreadOpener(reply, [dc(2, 'alice', 'agreed'), reply], PlatformType.BITBUCKET, { parentId: 2 })).toBe(
+            'unknown',
+        );
+    });
+
+    it('reads the thread root GitLab and Azure attach to the comment', () => {
+        expect(
+            replyThreadOpener({ id: 3, body: 'nope', originalCommit: { id: 1, body: KODY } }, [], PlatformType.GITLAB),
+        ).toBe('kody');
+        expect(
+            replyThreadOpener({ id: 3, body: 'nope', originalCommit: { id: 1, body: 'question' } }, [], PlatformType.GITLAB),
+        ).toBe('other');
+        expect(
+            replyThreadOpener({ id: 1, body: '@kody hi', originalCommit: { id: 1, body: '@kody hi' } }, [], PlatformType.GITLAB),
+        ).toBe('other');
+        expect(
+            replyThreadOpener(
+                { id: 2, threadId: 9, body: 'nope', thread: { id: 1, body: KODY } } as any,
+                [],
+                PlatformType.AZURE_REPOS,
+            ),
+        ).toBe('kody');
+        expect(replyThreadOpener({ id: 2, threadId: 9, body: 'nope' } as any, [], PlatformType.AZURE_REPOS)).toBe(
+            'unknown',
+        );
     });
 });
 

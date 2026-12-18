@@ -1896,6 +1896,7 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                 config: async () => ({
                     reviewSettingsError:
                         'Risk or approval settings are invalid: bad policy',
+                    findingDismissalUnreadable: true,
                 }),
             });
 
@@ -1908,6 +1909,47 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                     }),
                 }),
             );
+        });
+
+        it('says nothing when invalid review settings dropped no list', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: async () => ({
+                    reviewSettingsError:
+                        'Risk or approval settings are invalid: bad policy',
+                }),
+            });
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('says nothing to a replier in a thread someone else opened', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: listing({ users: ['42'] }),
+                comments: [
+                    {
+                        id: KODY_COMMENT_ID,
+                        body: 'Should this retry on 429 too?',
+                        user: { login: 'dev-two' },
+                    },
+                    {
+                        id: 900,
+                        in_reply_to_id: KODY_COMMENT_ID,
+                        body: '@kody this is a false positive',
+                        path: 'src/worker/invoice.ts',
+                        user: { login: 'dev-one' },
+                    },
+                ],
+            });
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
         });
 
         it('judges a reply whose parent comment did not load', async () => {

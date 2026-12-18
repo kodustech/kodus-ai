@@ -338,6 +338,71 @@ export function getOriginalKodyComment(
     }
 
 
+/**
+ * Who opened the thread a comment replies in: Kody, someone else, or
+ * `unknown` for a reply whose thread root did not load. A comment that
+ * replies to nothing opens its own thread. `parentId` is the parent the
+ * webhook names, for Bitbucket Data Center, whose comments link no parent.
+ */
+export function replyThreadOpener(
+    comment: Comment,
+    allComments: Comment[],
+    platformType: PlatformType,
+    options: { parentId?: string | number | null } = {},
+): 'kody' | 'other' | 'unknown' {
+    const comments = allComments ?? [];
+    const openedBy = (root: Comment | undefined) =>
+        !root
+            ? 'unknown'
+            : isKodyComment({ ...root, body: root.body ?? '' }, platformType)
+              ? 'kody'
+              : 'other';
+    const byId = (id: unknown) =>
+        comments.find((c) => String(c?.id) === String(id));
+
+    switch (platformType) {
+        case PlatformType.GITHUB:
+            // GitHub points every reply at the thread's first comment.
+            return comment?.in_reply_to_id == null
+                ? 'other'
+                : openedBy(byId(comment.in_reply_to_id));
+        case PlatformType.BITBUCKET: {
+            const linked = comment?.parent?.id != null;
+            let parentId = linked ? comment.parent.id : options.parentId;
+            if (parentId == null) return 'other';
+            const seen = new Set<string>();
+            let root: Comment | undefined;
+            while (parentId != null && !seen.has(String(parentId))) {
+                seen.add(String(parentId));
+                root = byId(parentId);
+                if (!root) return 'unknown';
+                parentId = root.parent?.id;
+            }
+            const opener = openedBy(root);
+            // Without parent links, a parent that is not Kody's may itself
+            // be a reply in a Kody thread.
+            return !linked && opener === 'other' ? 'unknown' : opener;
+        }
+        case PlatformType.GITLAB: {
+            const root = comment?.originalCommit;
+            return !root || String(root.id) === String(comment.id)
+                ? 'other'
+                : openedBy(root);
+        }
+        case PlatformType.AZURE_REPOS:
+            return !comment?.threadId || comment.id === comment.threadId
+                ? 'other'
+                : openedBy(comment.thread);
+        case PlatformType.FORGEJO:
+            // The latest Kody comment above the reply, when there is one.
+            return getOriginalKodyComment(comment, comments, platformType)
+                ? 'kody'
+                : 'other';
+        default:
+            return 'other';
+    }
+}
+
 export function getOthersReplies(
         comment: Comment,
         allComments: Comment[],

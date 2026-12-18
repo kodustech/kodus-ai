@@ -33,7 +33,7 @@ import {
     threadPersonOf,
 } from '@libs/platform/application/services/commenter-access';
 import type { ConversationThreadContext } from '@libs/agents/infrastructure/services/agents/conversation/conversation-prompt';
-import { settingsDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import type { CodeReviewConfig } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import {
     PermissionValidationService,
@@ -91,6 +91,7 @@ import {
     isKodyComment,
     KODY_ACKNOWLEDGMENT_MESSAGE,
     replierFindingDismissal,
+    replyThreadOpener,
 } from './reply-thread';
 
 // Constants
@@ -1438,20 +1439,27 @@ export class ChatWithKodyFromGitUseCase {
             defaultBranch,
             customInstructions: this.extractCustomInstructions(params),
         });
-        // Only a reply in a thread can be pushback on a finding, including
-        // one whose parent comment did not load.
-        const isReply =
-            !!originalKodyComment ||
-            comment?.in_reply_to_id != null ||
-            comment?.parent?.id != null;
-        const findingDismissal = isReply
-            ? await this.replierFindingDismissal(
-                  params,
-                  organizationAndTeamData,
-                  repository,
-                  pullRequestNumber,
-              )
-            : undefined;
+        // Only a reply in a thread Kody opened can be pushback on a finding;
+        // one whose thread root did not load may be.
+        const opener = replyThreadOpener(
+            comment,
+            normalizedComments,
+            params.platformType,
+            {
+                parentId:
+                    params.payload?.comment?.parent?.id ??
+                    params.payload?.commentParentId,
+            },
+        );
+        const findingDismissal =
+            opener !== 'other'
+                ? await this.replierFindingDismissal(
+                      params,
+                      organizationAndTeamData,
+                      repository,
+                      pullRequestNumber,
+                  )
+                : undefined;
         if (findingDismissal) {
             prepareContext.findingDismissal = findingDismissal;
         }
@@ -2404,7 +2412,7 @@ export class ChatWithKodyFromGitUseCase {
             });
             return { standing: 'unavailable' };
         }
-        const judge = settingsDismissalJudge(
+        const judge = repositoryDismissalJudge(
             config,
             this.codeManagementService,
             organizationAndTeamData,
@@ -2421,7 +2429,7 @@ export class ChatWithKodyFromGitUseCase {
             metadata: {
                 ...metadata,
                 standing,
-                reviewSettingsInvalid: !!config?.reviewSettingsError,
+                listUnreadable: !!config?.findingDismissalUnreadable,
                 teamChecks: judge.teamChecks(),
             },
         });
