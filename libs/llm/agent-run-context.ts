@@ -31,7 +31,13 @@ export function createAgentRunContext(params: {
     const controller = new AbortController();
     const detach = composeAbortSignal(params.parentSignal, controller);
     const timeout = setTimeout(
-        () => controller.abort(),
+        () =>
+            controller.abort(
+                new DOMException(
+                    'The operation was aborted due to timeout',
+                    'TimeoutError',
+                ),
+            ),
         params.timeoutMs ?? AGENT_TIMEOUT_MS,
     );
     return {

@@ -186,8 +186,9 @@ function untilAborted(
 export function reportUsageFromError(
     error: unknown,
     meta: Omit<UsageObservation, 'usage'>,
+    signal?: AbortSignal,
 ): void {
-    const billed = readAiSdkUsageFromError(error);
+    const billed = readAiSdkUsageFromError(error, signal);
     if (billed) {
         record(billed.usage, meta);
     }
@@ -198,13 +199,14 @@ export async function meteredRequest<T>(
     request: () => Promise<T>,
     modelName: string | undefined,
     runName: string,
+    signal?: AbortSignal,
 ): Promise<T> {
     try {
         const result = await request();
         reportUsage((result as any)?.usage, { modelName, runName });
         return result;
     } catch (error) {
-        reportUsageFromError(error, { modelName, runName });
+        reportUsageFromError(error, { modelName, runName }, signal);
         throw error;
     }
 }
