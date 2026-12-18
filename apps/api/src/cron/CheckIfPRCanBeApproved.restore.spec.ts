@@ -606,6 +606,31 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
     });
 
+    it('does not carry a legacy risk verdict it cannot check is still current', async () => {
+        // A run from before the shared assessment: a low risk verdict with
+        // nothing to tell whether the risk rules changed since.
+        const { provider, codeManagement } = build({
+            runs: {
+                reviewed: reviewedRun({
+                    approvalRisk: {
+                        level: 'low',
+                        reason: 'Small change.',
+                        reviewedHeadSha: REVIEWED.head,
+                    },
+                }),
+            },
+        });
+
+        await expect(
+            restore(provider, {
+                pullRequestApprovalActive: true,
+                approvalRiskActive: true,
+            }),
+        ).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
     it('does nothing when approval is off', async () => {
         const { provider, codeManagement } = build();
 

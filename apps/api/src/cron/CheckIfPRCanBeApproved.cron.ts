@@ -2252,7 +2252,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         labels: live.labels,
                         changedPaths,
                         reviewClean: true,
-                        risk: approvalRiskAtHead(data.approvalRisk, headSha),
+                        // Carried only once the shared risk it came from was
+                        // found current; an older one may predate a change to
+                        // the risk rules, and then the restore holds.
+                        risk: needsSharedRisk
+                            ? approvalRiskAtHead(data.approvalRisk, headSha)
+                            : undefined,
                         currentHeadSha: headSha,
                     });
                     if (evaluated.kind !== 'approve')
