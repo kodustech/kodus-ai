@@ -83,7 +83,7 @@ it('reads those files again for exposure and misconfiguration, capped', () => {
     const byFile = new Map(
         Array.from({ length: 20 }, (_, i): [string, string[]] => [
             `f${i}.ts`,
-            ['x'],
+            ['b (account P): exposure, critical, Bucket is public'],
         ]),
     );
     const revisits = cloudRevisits(byFile);
@@ -92,6 +92,13 @@ it('reads those files again for exposure and misconfiguration, capped', () => {
         filePath: 'f0.ts',
         vulnerabilityClass: 'data_exposure',
     });
-    expect(factsFor(byFile, ['f0.ts', 'f1.ts', 'nope.ts'])).toEqual(['x']);
+    expect(factsFor(byFile, ['f0.ts', 'f1.ts', 'nope.ts'])).toHaveLength(1);
+    expect(
+        cloudRevisits(
+            new Map([
+                ['h.ts', ['b (account P): hygiene, low, Versioning is off']],
+            ]),
+        ),
+    ).toEqual([]);
     expect(factsFor(undefined, ['f0.ts'])).toEqual([]);
 });

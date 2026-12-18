@@ -71,7 +71,12 @@ export function factsFor(
 export function cloudRevisits(
     byFile: ReadonlyMap<string, string[]>,
 ): Array<{ filePath: string; vulnerabilityClass: VulnClass }> {
-    return [...byFile.keys()]
+    // Only what changes the risk of the code: exposure, threats and what is
+    // critical or high. Hygiene alone does not reopen a file.
+    const serious = /: (exposure|threat), |, (critical|high), /;
+    return [...byFile]
+        .filter(([, facts]) => facts.some((f) => serious.test(f)))
+        .map(([file]) => file)
         .slice(0, CLOUD_REVISIT_FILES)
         .flatMap((filePath) =>
             (['data_exposure', 'misconfiguration'] as const).map(

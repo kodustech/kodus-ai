@@ -12,6 +12,7 @@ import type { AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type SecretRisk } from './secret-sweep';
 import { cloudFactsByFile } from '../domain/cloud-facts';
+import { maskCredentials } from '../domain/credential-shapes';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
@@ -1411,8 +1412,11 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         try {
             const owner = await owners.ownerOf(finding.filePath);
             const { outcome } = await this.issuesService.upsertScanFinding({
-                title: finding.title,
-                description: buildIssueDescription(finding, commitSha),
+                // A credential the lens quoted is named by its kind only.
+                title: maskCredentials(finding.title),
+                description: maskCredentials(
+                    buildIssueDescription(finding, commitSha),
+                ),
                 filePath: finding.filePath,
                 language: finding.language,
                 label: LabelType.SECURITY,
@@ -1434,7 +1438,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 startLine: finding.startLine,
                 endLine: finding.endLine,
                 evidence: {
-                    attackPath: finding.attackPath,
+                    attackPath: finding.attackPath.map((step) => ({
+                        ...step,
+                        note: maskCredentials(step.note),
+                    })),
                     ...(finding.reproduction
                         ? { reproduction: finding.reproduction }
                         : {}),

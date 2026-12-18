@@ -463,10 +463,8 @@ describe('cloud account findings on a scan', () => {
         expect(scan.applicationReport?.cloudPriorities).toBeUndefined();
         expect(scan.instructionReview).toBeUndefined();
         expect(scan.applicationReport?.review).toEqual({ supply: 'ok' });
-        // A chain that cites the account goes too; one that does not stays.
-        expect(
-            scan.applicationReport?.attackChains?.map((c) => c.title),
-        ).toEqual(['Leaked key used by the export job']);
+        // Every chain: one that cites only code may still name the account.
+        expect(scan.applicationReport?.attackChains).toBeUndefined();
     });
 
     it('are shown to who may see the account check', async () => {

@@ -20,7 +20,7 @@ export const CREDENTIAL_SHAPES: ReadonlyArray<readonly [string, RegExp]> = [
     ['Azure storage key', /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
     [
         'database URL with a password',
-        /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):\/\/[^\s:@/'"]{1,64}:[^\s:@/'"$<{]{6,128}@/,
+        /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):[/][/][^\s:@'"/]{1,64}:[^\s:@'"/$<{]{6,128}@/,
     ],
     ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
 ];
@@ -61,4 +61,14 @@ export function firstCredential(
                 };
     }
     return undefined;
+}
+
+/** The text with every credential replaced by its kind: what an issue may show. */
+export function maskCredentials(text: string): string {
+    let out = text;
+    for (const [kind, re] of CREDENTIAL_SHAPES)
+        out = out.replace(new RegExp(re.source, 'g'), (m) =>
+            isPlaceholder(m) ? m : `[${kind} removed]`,
+        );
+    return out;
 }

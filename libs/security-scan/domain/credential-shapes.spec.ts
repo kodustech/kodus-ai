@@ -1,4 +1,5 @@
 import {
+    maskCredentials,
     credentialKind,
     firstCredential,
     KNOWN_KEY_FORMAT,
@@ -44,4 +45,15 @@ it.each([
 it('names the first credential of a text by kind and line only', () => {
     const body = 'a\nAKIAIOSFODNN7EXAMPLE\n' + key('AKIA', 'Z3K9QW7XTRB2M4PL');
     expect(firstCredential(body)).toEqual({ kind: 'AWS access key', line: 3 });
+});
+
+it('is a pattern every ripgrep build accepts: no escaped slash', () => {
+    expect(KNOWN_KEY_FORMAT).not.toContain('\\/');
+});
+
+it('masks a quoted credential by its kind, leaving placeholders and prose alone', () => {
+    const live = key('AKIA', 'Z3K9QW7XTRB2M4PL');
+    expect(
+        maskCredentials(`const k = "${live}"; // AKIAIOSFODNN7EXAMPLE`),
+    ).toBe('const k = "[AWS access key removed]"; // AKIAIOSFODNN7EXAMPLE');
 });

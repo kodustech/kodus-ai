@@ -25,6 +25,7 @@ import {
     Sparkles,
 } from "lucide-react";
 
+import { AttackChains } from "./attack-chains";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
     AgentChecks,
@@ -426,6 +427,7 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
             )}
             {report && (
                 <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
+                    <AttackChains chains={report.attackChains ?? []} />
                     {report.review &&
                         (
                             Object.keys(report.review) as Array<
