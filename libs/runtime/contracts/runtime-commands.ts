@@ -12,6 +12,7 @@ import { MachineSizeSchema } from '@libs/runtime/contracts/machine-size';
 import { MAX_WORKSPACE_REPOSITORIES, RepositoryAliasSchema, RepositoryFullNameSchema, workspaceShapeError } from '@libs/runtime/contracts/workspace';
 import { RUNTIME_CONTROL_ROUTING_KEY, RUNTIME_EXCHANGE, RUNTIME_RUN_ROUTING_KEY, RuntimeEventName, runtimeEnvelope } from '@libs/runtime/run/run-messages';
 import { isSealedSecret } from '@libs/runtime/run/sealed-secret';
+import { SetupServicesSchema } from '@libs/runtime/run/service-attribution';
 
 // Decisions taken in the product that change Runtime state. Only the Runtime
 // writes its database, so the API never writes the tables (runtime_fork_approvals, runtime_egress_approvals,
@@ -372,6 +373,12 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
      * the template keys on the commit.
      */
     buildInputsDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    /**
+     * Every compose service of the recipe's compose files at `ref.sha`, with the repository directories its code lives in
+     * (libs/runtime/run/service-attribution.ts), read by the product. Stored on the setup record so a Run can say a changed file
+     * belongs to a service the environment does not boot. Absent: the product could not tell; the Run makes no such claim.
+     */
+    services: SetupServicesSchema.optional(),
     /**
      * `template:<org>/<env>`: this setup builds the environment's template (docs/runtime/host-providers.md §8.2) and
      * is placed only on the cell bound to that key. Absent: an ordinary setup.

@@ -349,6 +349,8 @@ const UNCOVERED_LABEL: Record<RuntimeRunReport['uncovered'][number]['reason'], s
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
     u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget
         ? exposeNeedSentence(u.unreachableTarget)
+        : u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService
+        ? `it belongs to the \`${u.notBootedService}\` service, which this environment does not boot`
         : u.reason === 'no_probe' && u.noProbeCause
         ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
@@ -374,6 +376,8 @@ const notTestedWhy = (u: RuntimeRunReport['uncovered'][number]): string =>
           ? 'no route of its own, and Kody did not tie it to a route it tested'
           : uncoveredLabelOf(u);
 
+const SERVICE_NOT_BOOTED_FIX = 'Turn it on in the setup file (the compose profile that switches it off) to test it';
+
 const NEEDS_SETUP = 'It may need data, a login or a flag the environment does not have: add it to the environment\'s recipe, then run again';
 
 /** What would make a no_probe entry testable, per cause. */
@@ -384,10 +388,12 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
     no_probe_submitted: 'Run again so the plan includes a test for it',
     validation_only: 'Add the data or role its requests need to the environment\'s recipe, then run again',
     target_not_exposed: 'Expose that service in the environment\'s recipe, then run again',
+    service_not_booted: SERVICE_NOT_BOOTED_FIX,
 };
 
 /** What would make an entry testable, per group; absent when its why already says it. */
 const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
+    service_not_booted: SERVICE_NOT_BOOTED_FIX,
     unmapped_file: 'Nothing to do if it changes no behavior; otherwise check it by hand',
     diff_truncated: 'Split the pull request to test all of it',
     no_probe: NEEDS_SETUP,
@@ -1072,7 +1078,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'route_not_served' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'service_not_booted' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'route_not_served' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -1084,6 +1090,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'blocker') return undefined;
     if (u.entryPoint === DIFF_TRUNCATED_ENTRY_POINT) return 'diff_truncated';
     if (u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget) return 'target_not_exposed';
+    if (u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService) return 'service_not_booted';
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal) return 'browser_not_played';
@@ -1109,6 +1116,8 @@ function listOf(entryPoints: string[]): string {
 const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: RuntimeLinks) => string> = {
     // Worded per service and port by exposeReasons: the entry points alone do not say what to expose.
     target_not_exposed: (list) => `${list}: the service that serves it is not exposed in the recipe.`,
+    // Worded per service by notBootedReasons.
+    service_not_booted: (list) => `${list}: it belongs to a service this environment does not boot.`,
     pre_existing: (list) => `The same failure was observed on both versions for ${list}. These paths were exercised but could not be cleared. Investigate the existing failure before running again.`,
     unmapped_file: (list, many) =>
         `Kody could not map ${list} to a route, job or command it can call, so no probe reached ${many ? 'them' : 'it'}. Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`,
@@ -1130,7 +1139,7 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'service_not_booted', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -1191,6 +1200,19 @@ function probeNotSentReasons(report: RuntimeRunReport): string[] {
     });
 }
 
+/** One sentence per service the environment does not boot whose files this pull request changed. Service names are checked by the report's schema. */
+function notBootedReasons(report: RuntimeRunReport): string[] {
+    const by = new Map<string, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'service_not_booted' || !u.notBootedService) continue;
+        by.set(u.notBootedService, [...(by.get(u.notBootedService) ?? []), u.entryPoint]);
+    }
+    return [...by].map(([service, entryPoints]) => {
+        const many = entryPoints.length > 1;
+        return `${listOf(entryPoints)} ${many ? 'belong' : 'belongs'} to the \`${service}\` service, which this environment does not boot, so ${many ? 'they were' : 'it was'} not tested. ${SERVICE_NOT_BOOTED_FIX}.`;
+    });
+}
+
 /**
  * One sentence per account for probes that reached a login wall: none sent (add a Header / Token account; an email and
  * password account signs in Flows, not probes), or the named account sent and refused (check it). Role names only.
@@ -1231,6 +1253,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
     const groups = groupedUncovered(report);
     const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
         if (g === 'target_not_exposed') return exposeReasons(report, links);
+        if (g === 'service_not_booted') return notBootedReasons(report);
         if (g === 'browser_not_played') return browserNotPlayedReasons(report);
         if (g === 'probe_not_sent') return probeNotSentReasons(report);
         if (g === 'not_authenticated') return notAuthenticatedReasons(report);
@@ -1258,6 +1281,7 @@ const exercisedShortfallOf = (report: RuntimeRunReport) => exercisedShortfall(re
 /** The same causes as counts, for the check summary, which never names an entry point. */
 const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     target_not_exposed: (n) => `${n} on a port the recipe does not expose`,
+    service_not_booted: (n) => `${plural(n, 'file')} of a service this environment does not boot`,
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',

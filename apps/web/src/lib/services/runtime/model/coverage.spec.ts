@@ -268,6 +268,17 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("names the service the environment does not boot, and links to the environment", () => {
+        const { detail, action } = untestedReason(
+            { entryPoint: "unmapped:apps/web/x.tsx", reason: "no_probe", noProbeCause: "service_not_booted", notBootedService: "web" },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "This file belongs to the web service, which this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+        );
+        expect(action).toEqual({ href: "/runtime/environments/env-1", label: "Open the environment" });
+    });
+
     it("keeps the generic line for a no_probe with no recorded cause", () => {
         const reason = untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe" }, "env-1");
         expect(plainText(reason.detail)).toBe("No check reached it.");

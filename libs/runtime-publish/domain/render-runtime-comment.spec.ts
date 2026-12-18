@@ -1939,6 +1939,7 @@ type Uncovered = RuntimeRunReport['uncovered'][number];
 const CASES: Uncovered[] = [
     ...NO_PROBE_CAUSES.map((noProbeCause) => ({ entryPoint: `GET /np/${noProbeCause}`, reason: 'no_probe', noProbeCause }) as Uncovered),
     { entryPoint: 'GET /no-cause', reason: 'no_probe' },
+    { entryPoint: 'unmapped:apps/web/x.tsx', reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'web' },
     { entryPoint: 'unmapped:src/helper.ts', reason: 'no_probe' },
     { entryPoint: 'unmapped:diff-truncated', reason: 'no_probe' },
     { entryPoint: 'GET /pre', reason: 'pre_existing' },

@@ -248,6 +248,8 @@ export interface RuntimeEnvironmentRef {
     /** Current image and exposed services, when the reader knows them. */
     imageId?: string;
     expose?: RuntimeRunRequested['environment']['expose'];
+    /** The compose services the serving setup recorded, with where their code lives; absent on an older setup. */
+    services?: RuntimeRunRequested['environment']['services'];
 }
 
 export interface RuntimeEnvironmentReader {

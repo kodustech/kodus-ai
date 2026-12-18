@@ -372,8 +372,8 @@ describe('Runtime environments', () => {
         expect(cmd.recipe).toMatchObject({ path: '.kodus/workspace.yaml', sha: HEAD, origin: 'inferred' });
         expect(cmd.recipe.content).toContain('    files: [compose.yml]\n    public: web\n');
         expect(cmd.recipe.inference).toBeUndefined();
-        // The first compose file found stops the probing; the Dockerfile is read for a built service's ports.
-        expect(s.git.reads.map((r) => r.path)).toEqual(['compose.yaml', 'compose.yml', 'Dockerfile']);
+        // The first compose file found stops the probing; the Dockerfile is read for a built service's ports; the last read is the inferred recipe's compose file again, for the setup's services.
+        expect(s.git.reads.map((r) => r.path)).toEqual(['compose.yaml', 'compose.yml', 'Dockerfile', 'compose.yml']);
         expect(cmd.blocker).toBeUndefined();
     });
 

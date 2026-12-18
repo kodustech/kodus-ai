@@ -96,6 +96,12 @@ describe('diagnoseRun', () => {
         expect(both.cause).toBe('not_authenticated');
     });
 
+    it('names a compose service the environment does not boot when a changed file belongs to it', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'web' }] }));
+        expect(d.causeText).toContain('`web` service');
+        expect(d.fix).toContain('compose profile');
+    });
+
     it('explains a partly tested Run whose routes the booted app did not serve, and sends the developer to the setup', () => {
         const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'route_not_served' }] }));
         expect(d.cause).toBe('route_not_served');

@@ -59,6 +59,9 @@ const NO_PROBE_CAUSE_REASON: Record<
     // Read only when the entry has no checked service and port; with them untestedReason names the exact recipe line.
     target_not_exposed:
         "No test for this file: the service that serves it is not exposed in the recipe.",
+    // Read only when the entry has no checked service name; with it untestedReason names the service.
+    service_not_booted:
+        "Not tested: this file belongs to a service this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
 };
 
 /** The first try after a reset that hit a cold app, said on the side it happened. */
@@ -178,6 +181,19 @@ export const untestedReason = (
             action: {
                 href: environmentHref(environmentId),
                 label: `Expose ${target.service}:${target.port}`,
+            },
+        };
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "service_not_booted" && uncovered.notBootedService)
+        // The same sentence the PR comment says (render-runtime-comment.ts); the service name is a checked field.
+        return {
+            detail: [
+                "This file belongs to the ",
+                code(uncovered.notBootedService),
+                " service, which this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+            ],
+            action: {
+                href: environmentHref(environmentId),
+                label: "Open the environment",
             },
         };
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause)

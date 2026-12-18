@@ -1,3 +1,4 @@
+import { notBootedServiceOf, type SetupService } from '@libs/runtime/run/service-attribution';
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
 import { type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
@@ -389,6 +390,22 @@ export function uncoveredOf(
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
         return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+    });
+}
+
+/**
+ * The changed files no probe covers (`unmapped:<file>`, no_probe) that belong to a compose service this environment did not
+ * boot: the cause is the service, not the planner. Longest source root wins and a booted service sharing it means no claim
+ * (notBootedServiceOf). Applied after the verdict, so it never changes what the gate decided. Without the setup's services
+ * (an older record) nothing changes.
+ */
+export function attributeToNotBootedServices(uncovered: Uncovered[], services: readonly SetupService[] | undefined, booted: readonly string[]): Uncovered[] {
+    if (!services?.length) return uncovered;
+    return uncovered.map((u) => {
+        if (u.reason !== 'no_probe' || !u.entryPoint.startsWith('unmapped:')) return u;
+        if (u.noProbeCause === 'validation_only' || u.noProbeCause === 'target_not_exposed') return u;
+        const service = notBootedServiceOf(u.entryPoint.slice('unmapped:'.length), services, booted);
+        return service ? { ...u, noProbeCause: 'service_not_booted' as const, notBootedService: service } : u;
     });
 }
 
