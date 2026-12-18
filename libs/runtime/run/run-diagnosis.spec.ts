@@ -45,6 +45,14 @@ describe('diagnoseRun', () => {
         expect(d.fix).toContain('probe-roles');
     });
 
+    it('says the sent test account was refused, not to add one, when the walled probe carried a role', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'admin' }] }));
+        expect(d.cause).toBe('not_authenticated');
+        expect(d.causeText).toContain('`admin` test account was sent and refused');
+        expect(d.fix).toContain('Check the `admin` account');
+        expect(d.fix).not.toContain('Add a');
+    });
+
     it('explains a partly tested Run whose browser probes could not play, with the cause the cell named and its fix', () => {
         const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'foreign_host' }] }));
         expect(d.cause).toBe('browser_not_played');

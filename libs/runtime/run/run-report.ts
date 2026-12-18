@@ -254,7 +254,7 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
 /**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
- * never reached the handler and needs a credential (a probe role in the setup file). browser_not_played: the cell
+ * never reached the handler and needs a credential (a test account or a probe role in the setup file); also a route main does not serve (404 or 405) that the PR refuses with 401 or 403 on every round. browser_not_played: the cell
  * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS). probe_not_sent: the worker
  * could not prepare the probe planned for it on main (a role or the recipe's login it could not read, a given request
  * that did not answer 2xx), so it was never sent and nothing was compared; `probeNotSent` says what it could not prepare.
@@ -280,6 +280,12 @@ export const UncoveredSchema = z.strictObject({
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
+    /**
+     * For inconclusive with cause not_authenticated: the probe role the refused probe carried (a name from the recipe or
+     * Test Accounts, never a value). Present: Kody sent that account's credential and it was refused, so the fix is the
+     * account, not adding one.
+     */
+    refusedRole: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
     /** For inconclusive with cause browser_not_played: the category the cell named (BROWSER_REFUSALS). A closed word, never a URL. */
     browserRefusal: z.enum(BROWSER_REFUSALS).optional(),
     /**

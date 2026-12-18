@@ -79,7 +79,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
+    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
     bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
@@ -159,8 +159,11 @@ const coreOf = (i: RunDiagnosisInput): Core => {
         case 'regression':
             return { verdict: 'Tested: a regression was found', cause: 'tested', causeText: 'a check behaved differently on this pull request than on the base', fix: 'Fix the difference, or confirm it is intended, then run again.' };
         case 'partly_tested': {
-            if (i.uncovered?.some((u) => u.inconclusiveCause === 'not_authenticated'))
-                return { verdict: 'Partly tested', cause: 'not_authenticated', causeText: 'checks reached a login wall on both versions, so they proved nothing', fix: 'Declare a `roles:` block in the recipe so probes can sign in (docs/runtime/probe-roles.md), then run again.' };
+            const walled = i.uncovered?.find((u) => u.inconclusiveCause === 'not_authenticated');
+            if (walled?.refusedRole)
+                return { verdict: 'Partly tested', cause: 'not_authenticated', causeText: `the \`${walled.refusedRole}\` test account was sent and refused, so the changed code never ran`, fix: `Check the \`${walled.refusedRole}\` account under Test Accounts & Auth on the environment page: its token may have expired or not reach this route. Then run again.` };
+            if (walled)
+                return { verdict: 'Partly tested', cause: 'not_authenticated', causeText: 'checks reached a login wall, so the changed code never ran and they proved nothing', fix: 'Add a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
             const notPlayed = i.uncovered?.find((u) => u.inconclusiveCause === 'browser_not_played' && u.browserRefusal);
             if (notPlayed?.browserRefusal) {
                 const words = BROWSER_REFUSAL_WORDS[notPlayed.browserRefusal];

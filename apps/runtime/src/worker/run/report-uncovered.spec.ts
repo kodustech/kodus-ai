@@ -57,9 +57,30 @@ describe('uncoveredOf', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
         const comment = renderReportComment(report, {});
         expect(comment).toContain('could not authenticate');
-        expect(comment).toContain('Add a role');
+        expect(comment).toContain('Add a Header / Token test account under Test Accounts & Auth');
+        expect(comment).toContain('An email and password account signs in Flows, not probes');
         expect(comment).not.toContain('could not establish a reliable comparison');
         expect(renderCheckOutput(report, {}).summary).toContain('not authenticated');
+    });
+
+    // Behavior: a walled probe that carried a role was sent a credential and refused: the comment points at that account, not at adding one.
+    it('names the refused test account when the walled probe carried a role', () => {
+        const walled = { ...probe('POST /billing', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 401): the probe needs a credential' };
+        const bare = { ...probe('GET /me', 'inconclusive'), reason: walled.reason };
+        const roles: Record<string, string> = { 'POST /billing': 'admin', 'GET /me': 'Not A Role' };
+        const out = uncoveredOf([walled, bare], ['POST /billing', 'GET /me'], false, undefined, undefined, undefined, (id) => roles[id]);
+        expect(out).toEqual([
+            { entryPoint: 'POST /billing', reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'admin' },
+            { entryPoint: 'GET /me', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
+        ]);
+        const outcome = decideRunVerdict({ entryPoints: ['POST /billing', 'GET /me'], probes: [walled, bare] });
+        const built = buildReport({ req: { requestedAt: '2026-12-18T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [walled, bare], steps: [], uncovered: outcome.uncoveredEntryPoints });
+        const report = { ...built, uncovered: out };
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('Kody sent the `admin` test account to `POST /billing` and this PR refused it');
+        expect(comment).toContain('The probe for `GET /me` could not authenticate');
+        expect(RuntimeRunReportSchema.safeParse({ ...report, uncovered: [{ ...out[0], refusedRole: 'Bad Role' }] }).success).toBe(false);
     });
 
     // Behavior: a route the changed code declares that both sides answered 404 on every round says the booted app does not serve it (QA 12/12: a recipe proven before the server existed), not "check the Run details".

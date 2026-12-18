@@ -2080,6 +2080,10 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
                     const why = probeNotSentOf(plan.probes, allSteps, entryPoint);
                     return why === undefined ? undefined : redactCanaries(redactPatterns(run.roles ? run.roles.redactText(why) : why).text, canaries);
                 },
+                (probeId) => {
+                    const spec = plan.probes.find((p) => p.probe.id === probeId)?.probe.spec;
+                    return spec?.kind === 'http' ? spec.role : undefined;
+                },
             ),
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),

@@ -347,6 +347,8 @@ export function uncoveredOf(
     unreachableTarget?: (entryPoint: string) => { service: string; port: number } | undefined,
     /** What the worker could not prepare of the probe planned for this entry point, so it never sent it (probeNotSentOf). */
     probeNotSent?: (entryPoint: string) => string | undefined,
+    /** The probe role a planned probe carried (its spec's `role`), by probe id: the name only, never a value. */
+    roleOf?: (probeId: string) => string | undefined,
 ): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
@@ -363,11 +365,13 @@ export function uncoveredOf(
         const refused = reason === 'inconclusive' && probe ? handlerNotReachedStatus(probe.reason) : undefined;
         // 401 or 403 on every round of both sides.
         const unauthenticated = refused === '401' || refused === '403';
+        // It carried a role: the credential was sent and refused, so the account is what to check.
+        const refusedRole = unauthenticated && probe ? roleOf?.(probe.probeId) : undefined;
         // 404 or 405: the booted app does not serve a route the changed code declares.
         const notServed = refused === '404' || refused === '405';
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
 
