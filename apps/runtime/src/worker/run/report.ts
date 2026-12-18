@@ -5,6 +5,7 @@ import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { handlerNotReachedStatus } from '@libs/runtime/gate/gate';
+import { claimsNoAuth, INTENT_AUTH_REFUSED } from '@libs/runtime/gate/stated-intent';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
@@ -155,6 +156,8 @@ export function buildReport(args: {
     uncovered: string[];
     blockedOutbound?: Array<{ host: string; port?: number }>;
     dependencyChangeUntested?: boolean;
+    /** The gate found that only changes no request reaches are left untested (VerdictOutcome.unreachableOnly). */
+    unreachableOnly?: boolean;
     bootMs?: number;
     commands?: number;
     cellOwner?: 'kodus' | 'customer';
@@ -236,6 +239,7 @@ export function buildReport(args: {
         uncovered,
         blockedOutbound: (args.blockedOutbound ?? []).slice(0, 20).map((h) => ({ host: clip(h.host, 253), ...(h.port ? { port: h.port } : {}) })),
         ...(args.dependencyChangeUntested ? { dependencyChangeUntested: true } : {}),
+        ...(args.unreachableOnly && args.state === 'partly_tested' ? { unreachableOnly: true as const } : {}),
         ...(args.commands !== undefined ? { commands: args.commands } : {}),
         ...(args.cellOwner ? { cellOwner: args.cellOwner } : {}),
         ...(args.securityEvent ? { securityEvent: true } : {}),
@@ -271,17 +275,27 @@ const nonEmpty = (s: string | undefined, max: number, fallback: string) => clip(
  * intent's lent assertions were never played: its described change is listed,
  * its assertions are not counted.
  */
+/** The gate set the probe aside because the app answered 401/403: the intent oracle's own reason, or both sides refused it. */
+const refusedByAuth = (p: ProbeVerdict) => p.verdict === 'inconclusive' && (p.reason === INTENT_AUTH_REFUSED || ['401', '403'].includes(handlerNotReachedStatus(p.reason) ?? ''));
+
 function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportIntent {
     const mismatches: ReportIntent['mismatches'] = [];
     const described: ReportIntent['described'] = [];
     let assertions = 0;
     let held = 0;
+    let authBlocked = 0;
     for (const p of probes) {
         for (const s of p.statedIntents ?? []) {
             if (!INTENT_SOURCE.test(s.source)) continue;
             if (!s.ruleOnly) {
-                assertions += s.assertions;
+                // A claim the app refused with 401/403 was not checked where the probe itself was set aside for that
+                // refusal: it is counted apart, never as one that did not hold. Where the probe kept a verdict of its own
+                // (main served the request: the PR's 401/403 is a regression), it stays among the claims checked.
+                const blocked = s.authBlocked && refusedByAuth(p) ? s.authBlocked : 0;
+                assertions += s.assertions - blocked;
                 held += s.held;
+                // Counted on the intent probe's own run only: a planned twin reads the same claim again.
+                if (p.source === 'intent') authBlocked += blocked;
             }
             const failed = s.failures[0];
             const base = { probeId: clip(p.probeId || 'probe', 128), quote: nonEmpty(s.quote, 500, 'quoted sentence'), source: s.source };
@@ -298,7 +312,7 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
             }
         }
     }
-    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
+    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), ...(authBlocked ? { authBlocked: Math.min(authBlocked, 1_000) } : {}), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
 }
 
 /** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
@@ -362,7 +376,10 @@ export function uncoveredOf(
         // The gate's own refusal reason (a closed string it writes), never the planner's text: the status both sides refused with.
         const refused = reason === 'inconclusive' && probe ? handlerNotReachedStatus(probe.reason) : undefined;
         // 401 or 403 on every round of both sides.
-        const unauthenticated = refused === '401' || refused === '403';
+        // Or an intent probe the PR's authentication refused before what its text describes (stated-intent.ts).
+        // Never where the PR says the route needs no login and that claim failed: a role is not what is missing there.
+        const noAuthClaimFailed = probes.some((p) => p.entryPoint === entryPoint && (p.statedIntents ?? []).some((s) => s.failures.length > 0 && claimsNoAuth(s.quote)));
+        const unauthenticated = !noAuthClaimFailed && (refused === '401' || refused === '403' || (reason === 'inconclusive' && probe?.reason === INTENT_AUTH_REFUSED));
         // 404 or 405: the booted app does not serve a route the changed code declares.
         const notServed = refused === '404' || refused === '405';
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
@@ -561,6 +578,11 @@ export function uncoveredByMemberNotBooted(entryPoints: string[], alias: string)
 /** Every entry point of a Run whose base could not boot: not tested, because of that blocker. */
 export function uncoveredByBoot(entryPoints: string[], blocker: { kind: BlockerKind; name?: string; cause?: BootBlockerCause } | undefined): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'blocker' as const, ...(validBlocker(blocker) ? { blocker: validBlocker(blocker)! } : {}) }));
+}
+
+/** Every entry point inconclusive with no cause the developer can act on: nothing was compared (the sides ran on different cell bases). */
+export function uncoveredNotCompared(entryPoints: string[]): Uncovered[] {
+    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'inconclusive' as const }));
 }
 
 const withSide = (side: 'base' | 'pr', o: Observed | undefined) => (o ? { [side]: o } : {});

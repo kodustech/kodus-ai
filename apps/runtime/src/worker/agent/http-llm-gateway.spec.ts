@@ -39,6 +39,16 @@ describe('HttpLlmGateway', () => {
         expect(JSON.parse(f.calls[0].init.body).maxOutputTokens).toBe(16_000);
     });
 
+    it("a turn's abort signal reaches the request: a stop ends a send under way", async () => {
+        const controller = new AbortController();
+        const f = fakeFetch(200, { text: '{}', usage: { inputTokens: 1, outputTokens: 1 } });
+        await new HttpLlmGateway('http://api.test/', { secrets, fetch: f.fn }).complete({ ...req, task: 'runtime.intent_author', signal: controller.signal, deadline: Date.now() + 60_000 });
+        const sent: AbortSignal = f.calls[0].init.signal;
+        expect(sent.aborted).toBe(false);
+        controller.abort();
+        expect(sent.aborted).toBe(true);
+    });
+
     it('maps 429 llm_budget_exceeded to LlmBudgetExceededError', async () => {
         const f = fakeFetch(429, { code: 'llm_budget_exceeded', scope: 'run' });
         await expect(new HttpLlmGateway('http://api.test', { secrets, fetch: f.fn }).complete(req)).rejects.toBeInstanceOf(LlmBudgetExceededError);

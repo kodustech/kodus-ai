@@ -17,7 +17,11 @@ import {
     formatDurationMs,
     shortRepositoryName,
 } from "@services/runtime/format";
-import { runStateLabel, type Tone } from "@services/runtime/labels";
+import {
+    isUnreachableOnly,
+    runStateLabel,
+    type Tone,
+} from "@services/runtime/labels";
 import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
     failureWords,
@@ -180,8 +184,9 @@ export const RuntimeExecutionStep = ({
     const failed = runtimeExecutionFailed(run.state);
     const completed =
         run.state === "regression" || run.state === "no_regressions";
+    // "Review as code" is neutral, as its check is: nothing waits for a rerun.
     const partial =
-        run.state === "partly_tested" ||
+        (run.state === "partly_tested" && !isUnreachableOnly(run)) ||
         run.state === "could_not_boot" ||
         run.state === "timed_out";
     const started = run.startedAt ?? run.requestedAt;
@@ -226,7 +231,8 @@ export const RuntimeExecutionStep = ({
                             ? "Run failed"
                             : completed
                               ? "Completed"
-                              : outcome.kind === "running"
+                              : outcome.kind === "running" ||
+                                  outcome.kind === "other"
                                 ? outcome.label
                                 : runStateLabel(run.state)}
                     </Badge>

@@ -219,6 +219,49 @@ describe('POST /internal/runtime/plan', () => {
         expect(err).toBeInstanceOf(BadGatewayException);
     });
 
+    it('later rounds of the Run never read again what round 0 read, and each round logs its new reads', async () => {
+        const TS: Record<string, string> = {
+            'src/orders/orders.service.ts': 'export function total() {\n  return 1;\n}\n',
+            'src/orders/orders.controller.ts': "import { total } from './orders.service';\n@Controller('orders')\nexport class OrdersController {\n  @Get(':id')\n  one() { return total(); }\n}\n",
+        };
+        const t = await make();
+        const calls: string[] = [];
+        const git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> = {
+            listFilesAtCommit: async (i) => (calls.push(`list@${i.sha}`), Object.keys(TS)),
+            readFileAtCommit: async (i) => (calls.push(`read ${i.path}@${i.sha}`), TS[i.path] ?? null),
+        };
+        (t.uc as any).git = git;
+        const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+        (t.uc as any).logger = logger;
+        const tsBody = (round: number) => ({
+            ...body(t.r.runId),
+            round,
+            entryPoints: [{ id: 'unmapped:src/orders/orders.service.ts', kind: 'unmapped' }],
+            changedPaths: ['src/orders/orders.service.ts'],
+            diff: '--- src/orders/orders.service.ts\n@@ -2 +2 @@\n-  return 0;\n+  return 1;',
+        });
+        const finderCalls = () => calls.filter((c) => !c.startsWith('read .kodus/runtime-notes.md'));
+        const rounds: number[] = [];
+        for (const round of [0, 1, 2]) {
+            scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['src/orders/orders.service.ts: none'] } }]);
+            const before = finderCalls().length;
+            await t.uc.execute({ authorization: tokenFor(t.r), body: tsBody(round) });
+            rounds.push(finderCalls().length - before);
+        }
+        expect(rounds[0]).toBeGreaterThan(0);
+        expect(rounds.slice(1)).toEqual([0, 0]);
+        const finderLogs = logger.log.mock.calls.filter(([m]) => m.message === 'Runtime test planner entry finder');
+        expect(finderLogs.map(([m]) => [m.metadata.round, m.metadata.stopped, m.metadata.capHit])).toEqual([
+            [0, 'routes', false],
+            [1, 'routes', false],
+            [2, 'routes', false],
+        ]);
+        expect(finderLogs[0][0].metadata).toMatchObject({ runId: t.r.runId, organizationId: ORG, reads: 1 });
+        expect(finderLogs.slice(1).map(([m]) => m.metadata.reads)).toEqual([0, 0]);
+        // The last round a plan may have drops the Run's texts.
+        expect((t.uc as any).fileTexts.size).toBe(0);
+    });
+
     it("a round that throws is left to the API's exception filter: the 502 carries the Run's ids, the round and its error, and the use case logs nothing", async () => {
         const t = await make();
         const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -229,5 +272,7 @@ describe('POST /internal/runtime/plan', () => {
         expect(err).toBeInstanceOf(BadGatewayException);
         expect(err).toMatchObject({ runId: t.r.runId, organizationId: t.r.organizationId, round: 0, cause: boom });
         expect(logger.error).not.toHaveBeenCalled();
+        // A failed round keeps none of the Run's texts.
+        expect((t.uc as any).fileTexts.size).toBe(0);
     });
 });

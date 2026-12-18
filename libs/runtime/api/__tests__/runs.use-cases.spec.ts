@@ -144,6 +144,33 @@ describe('List and get Runs', () => {
         expect((await list.execute({ user: repoAdmin })).map((r) => r.runId)).toEqual([mine.runId]);
     });
 
+    it("a summary carries how many of the PR's entry points the Run compared, from two keys of each probe, never the probes whole", async () => {
+        const inconclusive = { probeId: 'i', entryPoint: 'GET /a', verdict: 'inconclusive' as const, reason: 'r' };
+        const outside = { probeId: 'o', entryPoint: 'unmapped', verdict: 'not_reproduced' as const, reason: 'r' };
+        const compared = { probeId: 'c', entryPoint: 'GET /b', verdict: 'not_reproduced' as const, reason: 'r' };
+        const nothing = run({ state: 'partly_tested', verdictState: 'partly_tested', requestedAt: '2026-10-29T10:00:00.000Z', findings: [], probes: [inconclusive, outside] });
+        const some = run({ state: 'partly_tested', verdictState: 'partly_tested', requestedAt: '2026-10-29T11:00:00.000Z', findings: [], probes: [inconclusive, compared] });
+        const store = await storeWith(nothing, some);
+        const asked: unknown[] = [];
+        // A store that reads only what it is asked, as the Postgres reader does.
+        const reader = Object.create(store);
+        reader.listSummaries = async (filter: any, _fields: readonly string[], each?: Record<string, readonly string[]>) => {
+            asked.push(each);
+            const keep = (list?: any[], keys?: readonly string[]) => (list && keys ? list.map((p) => Object.fromEntries(keys.map((k) => [k, p[k]]))) : undefined);
+            return (await store.list(filter)).map(({ findings, probes, ...r }: any) => ({ ...r, findings: keep(findings, each?.findings), probes: keep(probes, each?.probes) }));
+        };
+        const list = new ListRuntimeRunsUseCase(reader, realAuthorization(), new RuntimeRunCostService(clock, new InMemoryLlmSpend()));
+        const summaries = await list.execute({ user: owner, repositoryId: REPO });
+        expect(summaries.map((r) => [r.runId, r.tested])).toEqual([
+            [some.runId, 1],
+            [nothing.runId, 0],
+        ]);
+        expect(asked).toEqual([{ findings: ['entryPoint', 'verdict'], probes: ['entryPoint', 'verdict'] }]);
+        // A store without listSummaries answers whole reports: the same count.
+        const whole = new ListRuntimeRunsUseCase(store, realAuthorization(), new RuntimeRunCostService(clock, new InMemoryLlmSpend()));
+        expect((await whole.execute({ user: owner, repositoryId: REPO })).map((r) => r.tested)).toEqual([1, 0]);
+    });
+
     it('returns the detail with its LLM cost and without the internal correlation id', async () => {
         const r = run({ findings: [] });
         const spend = new InMemoryLlmSpend([spendRow({ runId: r.runId, inputTokens: 30, outputTokens: 12, totalTokens: 42, usd: null })]);

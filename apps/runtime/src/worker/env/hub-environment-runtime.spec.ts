@@ -728,10 +728,15 @@ describe("a Run side's round snapshot through the hub", () => {
         expect(calls[2].body).not.toHaveProperty('roundSnapshotId');
     });
 
-    it('answers a round the hub refused as an error, never a snapshot', async () => {
+    it('answers a round the hub refused as no snapshot, never a snapshot nor a lost link', async () => {
         const env = runtime(client(async () => ({ status: 409, text: JSON.stringify({ code: 'refused', message: 'the cell keeps no snapshots' }) })));
         const stepId = '6f1c2d3e-4b5a-5c6d-8e7f-001122334455';
-        expect(await env.snapshotRound('claim-1', stepId)).toEqual({ code: 'transport_lost', stepId });
+        expect(await env.snapshotRound('claim-1', stepId)).toEqual({ code: 'snapshot_unavailable', cause: 'refused', refusal: 'hub_refused' });
+    });
+
+    it("passes the hub's own answer through: a cell without snapshots is snapshot_unavailable", async () => {
+        const env = runtime(client(async () => ({ status: 200, text: JSON.stringify({ code: 'snapshot_unavailable', cause: 'no_feature' }) })));
+        expect(await env.snapshotRound('claim-1', '6f1c2d3e-4b5a-5c6d-8e7f-001122334455')).toEqual({ code: 'snapshot_unavailable', cause: 'no_feature' });
     });
 });
 

@@ -17,8 +17,8 @@ import { formatDurationMs, shortSha } from "@services/runtime/format";
 import {
     cellOwnerLabel,
     isTerminalRunState,
-    runStateLabel,
-    runStateTone,
+    runOutcomeLabel,
+    runOutcomeTone,
 } from "@services/runtime/labels";
 import { hasBrowserEvidence } from "@services/runtime/model/browser-evidence";
 import { findingHeadline } from "@services/runtime/model/finding-headline";
@@ -164,11 +164,11 @@ export function PrRuntimeTab({
                         tone={
                             run.state === "regression"
                                 ? "alert"
-                                : runStateTone(run.state)
+                                : runOutcomeTone(run)
                         }>
                         {run.state === "regression" && regressions > 0
                             ? `${regressions} ${regressions === 1 ? "regression" : "regressions"}`
-                            : runStateLabel(run.state)}
+                            : runOutcomeLabel(run)}
                     </StatusChip>
                     <span className="text-text-secondary text-xs font-medium">
                         {testedSummary(runPaths)}

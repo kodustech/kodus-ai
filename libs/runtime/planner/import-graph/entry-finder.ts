@@ -1,6 +1,8 @@
 import { posix } from 'path';
 import ts from 'typescript';
 
+import { controllerPrefix } from '@libs/runtime/entry-points/extract';
+
 // The HTTP entry points that reach a changed function, found by parsers (never
 // a model). `reach.ts` says which route files import a changed file; this adds
 // what a file-level walk cannot: which of those routes calls the changed
@@ -287,13 +289,19 @@ const memberNames = (o: ts.ObjectLiteralExpression) => new Set(o.properties.flat
 function nestRoutes(cls: ts.ClassDeclaration, facts: Facts) {
     const decorators = (n: ts.Node) => (ts.canHaveDecorators(n) ? (ts.getDecorators(n) ?? []) : []);
     const callOf = (d: ts.Decorator) => (ts.isCallExpression(d.expression) && ts.isIdentifier(d.expression.expression) ? { name: d.expression.expression.text, arg: stringOf(d.expression.arguments[0]) } : undefined);
-    const controller = decorators(cls).map(callOf).find((c) => c?.name === 'Controller');
-    if (!controller) return;
+    const decorator = decorators(cls).find((d) => callOf(d)?.name === 'Controller');
+    if (!decorator) return;
+    const sf = cls.getSourceFile();
+    // One reading of the prefix with the extractor (a literal or a same-file constant); one it cannot read gives no route rather than a wrong one.
+    const prefix = controllerPrefix(decorator.getText(sf), sf.text);
+    if (prefix === undefined) return;
     for (const m of cls.members) {
         for (const d of decorators(m)) {
             const c = callOf(d);
             const method = c ? NEST_METHODS[c.name] : undefined;
-            if (c && method) facts.routes.set(`${method} ${joinRoute(controller.arg ?? '', c.arg ?? '')}`, refsOf(m));
+            const given = ts.isCallExpression(d.expression) && d.expression.arguments.length > 0;
+            // A method path that is not a literal is unknown: no route rather than the controller's own.
+            if (c && method && (c.arg !== undefined || !given)) facts.routes.set(`${method} ${joinRoute(prefix, c.arg ?? '')}`, refsOf(m));
         }
     }
 }

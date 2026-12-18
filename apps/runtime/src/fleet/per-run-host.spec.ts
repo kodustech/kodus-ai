@@ -166,6 +166,29 @@ describe('the perRun host workflow', () => {
         expect([...w.provider.hosts.values()].map((h) => h.from)).toEqual(['kodus-env-a1-b2-c3']);
     });
 
+    // The worker never compares a Run's two sides on machines of different cell bases (a pool apply between their hosts):
+    // it reads which base each host was made from on the host row.
+    it.each([
+        ['from the environment template built on it', 'kodus-env-a1-b2-c3'],
+        ['booted from it cold', null],
+    ])("records on the host row the cell base its machine runs, %s", async (_how, template) => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', template });
+        w.runEndsAt(w.clock.t + 60_000);
+        await runPerRunHost(w.input, w.deps);
+        expect((await w.store.host(w.hostId))?.cellBase).toBe('kodus-cell-r42-gvisor');
+    });
+
+    it('records the cell base of the replacement host too, and none for a provider without one', async () => {
+        const w = world({ provider: 'agent37', base: 'kodus-cell-r42-gvisor', registersByHost: [null, 20_000] });
+        w.runEndsAt(w.clock.t + 3_600_000);
+        await runPerRunHost(w.input, w.deps);
+        expect((await w.store.host(`${w.hostId}-r1`))?.cellBase).toBe('kodus-cell-r42-gvisor');
+        const fake = world();
+        fake.runEndsAt(fake.clock.t + 60_000);
+        await runPerRunHost(fake.input, fake.deps);
+        expect((await fake.store.host(fake.hostId))?.cellBase ?? null).toBeNull();
+    });
+
     // A Run asked while its environment's template is still being built used to boot a second host from the cell base
     // and fail `environment_not_prepared` (two cells, neither with a prepared image): now its host waits for the template.
     describe('a Run asked while the environment template is being built', () => {

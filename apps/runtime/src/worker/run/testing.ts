@@ -67,6 +67,16 @@ export class InMemoryRunClaims implements RunClaims {
         const c = this.claims.get(claimId);
         return c && c.organizationId === organizationId ? c.hardExpiresAt : undefined;
     }
+    /** The cell base of a cell's host, by cell id, and the org the host was made for. */
+    readonly cellBases = new Map<string, { base: string; organizationId: string }>();
+    async cellBasesOf(organizationId: string, cellIds: string[]) {
+        return Object.fromEntries(
+            cellIds.flatMap((id) => {
+                const host = this.cellBases.get(id);
+                return host && host.organizationId === organizationId ? [[id, host.base]] : [];
+            }),
+        );
+    }
 }
 
 /** An environment whose claims land in the in-memory claim rows (the hub's job in production). */

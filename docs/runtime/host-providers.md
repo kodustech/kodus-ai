@@ -297,7 +297,7 @@ The runtime state is three tables in the Runtime database, created by new `RUNTI
 | Table | Writer | Readers | Holds |
 | --- | --- | --- | --- |
 | `runtime_host_pools` | runtime-fleet (`apply` for spec with its class, the loop for status); the hub inserts static pools at registration | worker (placement), hub (pool of a cell), API (screens, read-only role) | scope, provider, lifecycle, spec jsonb (pool and class), `spec_hash`, `cordoned_at`, status: `scalable`, failures, last error |
-| `runtime_hosts` | runtime-fleet | API (read-only), hub (link to the cell) | host id, pool, provider id, state, bound key, `usd_per_hour`, timestamps, last error |
+| `runtime_hosts` | runtime-fleet | API (read-only), hub (link to the cell), worker (`cell_base`, to never compare a Run's sides on different cells) | host id, pool, provider id, state, bound key, `usd_per_hour`, `cell_base` (the base the machine was made from), timestamps, last error |
 | `runtime_host_events` | runtime-fleet | API (read-only) | one row per host transition, reason from a closed set |
 | `runtime_cells` + `pool_id`, `host_id`, `bound_key`, `cordoned_at` | hub (at registration; cordon through its internal route) | everyone | the cell's pool, its host, whether placement skips it |
 | `runtime_cell_sessions` + `pool_id`, `bound_key`, `cordoned_at` | hub (at hello, from the cell row) | worker | as above, for the directory |

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'crypto';
 import { SpanStatusCode } from '@opentelemetry/api';
 
 import { BROWSER_ROUND_GRACE_MS } from '@libs/runtime/contracts/evidence';
-import type { EnvError, ExecRequest, ProbeOutcome, StepResult } from '@libs/runtime/environment';
+import type { EnvError, ExecRequest, ProbeOutcome, SnapshotRefusal, StepResult } from '@libs/runtime/environment';
 import type { Probe } from '@libs/runtime/probe';
 import { type Envelope, type EvidenceRequest, evidenceRequestFor, type MessageBody, type SandboxOp, type SandboxResult, type SnapshotPurpose, type ExercisedRequest, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
@@ -37,9 +37,11 @@ const STEP_REFUSALS = new Set([
     'unknown_claim', 'claim_compromised', 'diagnostic_hold', 'not_accepting',
     'step_conflict', 'step_capacity', 'browser_explore_unavailable', 'invalid_body',
     'exploration_scope', 'invalid_envelope', 'not_implemented', 'unexpected_type', 'not_supported',
-    // claim.snapshot (snapshots.go claimSnapshot): the worker still reads both as "no round snapshot".
-    'snapshot_unsupported', 'not_template_source',
+    // claim.snapshot (snapshots.go claimSnapshot; snapshot_refused: a claim with environment credentials): answered snapshot_unavailable, the worker reads "no round snapshot".
+    'snapshot_unsupported', 'not_template_source', 'snapshot_refused',
 ]);
+/** The nacks of claim.snapshot that mean the cell keeps no snapshot of this claim (EnvError snapshot_unavailable, cause refused). */
+const SNAPSHOT_REFUSALS: ReadonlySet<string> = new Set<SnapshotRefusal>(['snapshot_unsupported', 'not_template_source', 'snapshot_refused', 'not_implemented', 'not_supported']);
 
 export class StepDispatcher {
     constructor(
@@ -127,6 +129,8 @@ export class StepDispatcher {
                 await this.appendStepEvent(claim.orgId, claim.runId, { type: 'step.finished', data: { stepId, outcome: 'refused', transport: 'ok', code, durationMs } }, `step:${stepId}:finished`);
                 // A cell that cannot take files said so: the caller can tell it from a lost connection.
                 if (type === 'upload' && (result.code === 'not_implemented' || result.code === 'not_supported')) return { code: 'upload_unavailable' };
+                // A cell that keeps no snapshot of this claim said so: no round snapshot, never a lost connection.
+                if (type === 'claim.snapshot' && SNAPSHOT_REFUSALS.has(result.code)) return { code: 'snapshot_unavailable', cause: 'refused', refusal: result.code as SnapshotRefusal };
                 switch (result.code) {
                     case 'claim_compromised':
                         return { code: 'security_violation', claimId: claim.claimId, signature: (await this.claims.violationOf(claim.claimId)) ?? 'unknown' };
@@ -415,12 +419,15 @@ export class StepDispatcher {
         const claim = await this.claims.findActiveClaim(ref, { allowHeld: true });
         if (claim && this.sessionOf) {
             const session = await this.sessionFor(claim.cellId, 'snapshots');
-            if (session && !session.features?.includes('snapshots')) return { code: 'transport_lost', stepId };
+            if (session && !session.features?.includes('snapshots')) return { code: 'snapshot_unavailable', cause: 'no_feature' };
         }
         const r = await this.sendStep(ref, 'claim.snapshot', { stepId, purpose }, `snapshot:${purpose}`, 10 * 60_000);
         if ('code' in r) return r;
         const s = r.body.snapshot;
-        if (!s || s.purpose !== purpose || r.body.executor !== 'vm') return { code: 'transport_lost', stepId };
+        if (!s || s.purpose !== purpose || r.body.executor !== 'vm') {
+            // A machine that did not answer is a lost step, as for every other kind; a healthy answer without the snapshot asked for is no snapshot.
+            return r.body.vmHealth !== 'ok' ? { code: 'transport_lost', stepId } : { code: 'snapshot_unavailable', cause: 'no_snapshot' };
+        }
         // cellId: the only cell that holds it (a snapshot never leaves its cell); the worker prefers it for a restore.
         return { id: s.id, purpose: s.purpose, ms: s.ms, cellId: r.cellId };
     }

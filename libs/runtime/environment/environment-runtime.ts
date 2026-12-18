@@ -331,6 +331,11 @@ export type ProbeOutcome = ProbeResult & {
     services?: ExitedService[];
 };
 
+/** Why a claim has no memory snapshot (EnvError snapshot_unavailable): no feature in the cell's hello, a refusal, a result with none. */
+export type SnapshotUnavailableCause = 'no_feature' | 'refused' | 'no_snapshot';
+/** The cell's nack codes for claim.snapshot that mean it keeps none for this claim; `hub_refused`: the hub answered 409. */
+export type SnapshotRefusal = 'snapshot_unsupported' | 'not_template_source' | 'snapshot_refused' | 'not_implemented' | 'not_supported' | 'hub_refused';
+
 export type EnvError =
     /** This current cell cannot prove exec stays inside an isolated workload. */
     | { code: 'workload_exec_unavailable' }
@@ -347,6 +352,11 @@ export type EnvError =
     | { code: 'security_violation'; claimId: string; signature: string }
     /** The claim's cell cannot take files (it answered the upload not_implemented or not_supported): nothing was written. */
     | { code: 'upload_unavailable' }
+    /**
+     * No memory snapshot of the claim was kept, and the connection was fine: the cell does not name the snapshots feature (nothing
+     * was sent), it refused this one (`refusal`: its nack code), or its result carried none. Never a lost connection (transport_lost).
+     */
+    | { code: 'snapshot_unavailable'; cause: SnapshotUnavailableCause; refusal?: SnapshotRefusal }
     /** An upload that wrote nothing: a ref that is no object of the claim's org, or bytes the cell refused (over the bound, not the digest, a write the machine refused). */
     | { code: 'upload_failed'; stepId: string; reason: string };
 

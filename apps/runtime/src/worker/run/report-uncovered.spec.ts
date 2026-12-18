@@ -1,3 +1,4 @@
+import { INTENT_AUTH_REFUSED } from '@libs/runtime/gate/stated-intent';
 import { BROWSER_REFUSALS } from '@libs/runtime/contracts/enums';
 import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
@@ -37,6 +38,23 @@ describe('uncoveredOf', () => {
         const parsed = RuntimeRunReportSchema.safeParse(report);
         expect(parsed.success ? [] : parsed.error.issues.map((i) => i.path.join('.'))).toEqual([]);
         expect(renderReportComment(report, {})).toContain('refused the same way on both sides');
+    });
+
+    it('names the missing credential for an intent probe the PR\'s authentication refused before what the text describes', () => {
+        const refused = { ...probe('POST /things/changed', 'inconclusive'), reason: INTENT_AUTH_REFUSED };
+        expect(uncoveredOf([refused], ['POST /things/changed'])).toEqual([{ entryPoint: 'POST /things/changed', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }]);
+    });
+
+    // Behavior: where the PR says the route needs no login and the app still refused it, adding a role is not the fix: never that hint.
+    it('never asks for a role on a route whose claim that it needs no login failed on the 401/403', () => {
+        const bothRefused = 'the request was refused before the handler on both sides (status 401): the probe needs a credential';
+        const claim = { probeId: 'intent-1', quote: '`GET /things/public` no longer requires a login.', source: 'description', assertions: 1, held: 0, inconclusive: 0, rounds: 3, failures: [{ assertion: 'status == 200', expected: 'status 200', received: 'status 401' }] };
+        const planned = { ...probe('GET /things/public', 'inconclusive'), probeId: 'p-1', reason: bothRefused, statedIntents: [{ ...claim, probeId: 'intent-1' }] };
+        const intent = { ...probe('GET /things/public', 'intent_mismatch'), probeId: 'intent-1', source: 'intent', statedIntents: [claim] };
+        expect(uncoveredOf([planned, intent], ['GET /things/public'])).toEqual([{ entryPoint: 'GET /things/public', reason: 'inconclusive' }]);
+        // A claim that does not speak of authentication keeps the hint.
+        const other = { ...planned, statedIntents: [{ ...claim, quote: '`GET /things/public` lists each thing.' }] };
+        expect(uncoveredOf([other], ['GET /things/public'])).toEqual([{ entryPoint: 'GET /things/public', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }]);
     });
 
     // Behavior: a probe the gate left inconclusive because both sides refused it with 401 or 403 says it could not authenticate, so the user knows what to add.
@@ -286,6 +304,10 @@ describe('why the planner left an entry point with no probe', () => {
         expect(noProbeCauseOf(plan({ explored: 2, cannotProve: ['functions/order/src/api/utils/bag.ts: only a job calls it'] }), file)).toBe('planner_declined');
     });
 
+    it('gives no cause once the plan has a probe, so a declined file beside a probed route never reads as planner_declined (the neutral outcome needs a plan with no probe)', () => {
+        expect(noProbeCauseOf(plan({ probes: [{}], cannotProve: ['db/migrations/002_roles.sql: a migration no request runs'] }), 'unmapped:db/migrations/002_roles.sql')).toBeUndefined();
+    });
+
     it('says the planner never produced a valid plan', () => {
         expect(noProbeCauseOf(plan({ rejected: [{ reason: 'plan: the agent submitted no valid plan (the token budget ran out)' }] }), file)).toBe('plan_failed');
     });
@@ -360,6 +382,33 @@ describe('the planner intent in the report', () => {
 
     it('is absent when the plan had none', () => {
         expect('changeIntent' in buildReport(args)).toBe(false);
+    });
+});
+
+// Behavior: a claim is "not tested" only where the gate set the probe aside for the app's 401/403; where main served
+// the request the PR's 401/403 is a regression, and the comment never says both.
+describe('claims the app refused with 401/403 in the report', () => {
+    const req = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const };
+    const claim = { probeId: 'intent-1', quote: 'Each thing lists its `total`.', source: 'description', assertions: 2, held: 0, inconclusive: 2, authBlocked: 2, rounds: 3, failures: [] };
+    const intentProbe = (verdict: any, reason: string, extra: object = {}) => ({ ...probe('GET /things', verdict), probeId: 'intent-1', source: 'intent', reason, statedIntents: [claim], ...extra });
+    const build = (p: any, state: any) => buildReport({ req, state, verdictState: state, probes: [p], steps: [], uncovered: [], intentChecks: { state: 'checked' } } as any);
+
+    it('counts them as not tested when the gate set the probe aside for the refusal', () => {
+        const report = build(intentProbe('inconclusive', INTENT_AUTH_REFUSED), 'partly_tested');
+        expect(report.intent).toMatchObject({ assertions: 0, held: 0, authBlocked: 2 });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        expect(renderReportComment(report, {})).toContain('2 claims not tested');
+    });
+
+    it('never counts them as not tested beside the regression main served', () => {
+        const regression = intentProbe('finding', 'the PR answered 401 where main answered 200', { findingKind: 'behavior_change' });
+        const report = build(regression, 'regression');
+        expect(report.intent?.authBlocked).toBeUndefined();
+        const parsed = RuntimeRunReportSchema.safeParse(report);
+        expect(parsed.success ? 'ok' : JSON.stringify(parsed.error.issues.map((i) => [i.path.join('.'), i.message]))).toBe('ok');
+        const body = renderReportComment(report, {});
+        expect(body).not.toContain('not tested: the app');
+        expect(body).not.toContain('promise no new behavior');
     });
 });
 

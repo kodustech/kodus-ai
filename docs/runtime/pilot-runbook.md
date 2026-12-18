@@ -163,3 +163,41 @@ The dev base runs the cell with `-dev` (`CELL_ARGS` in `/etc/kodus/cell/cell.env
 3. `base-setup.sh` tolerates only the preflight failures that enrollment brings (`cell-cert`, `machine-trust`, `observer-tls`, `policy-key`, `trust-roots`); any other failing check stops the build.
 4. `build-cell-base.sh` snapshots the VM as the template and deletes the build VM (unless `--keep`); `ready` is when the template can be used as `agent37.base`.
 5. Without `-dev`: no personal access token download (App installation tokens, or a PAT org's tarball from the hub), no fake driver, extraction always in a user and network namespace, images pinned by digest.
+
+## 11. Production release
+
+> Status (checked against the workflows, 2026-12-18): written from `prod-build-push-and-pr-green.yml`, `runtime-cell-base-release.yml`, `runtime-cell-base-image.yml`, `runtime-cell-base.yml` and kodus-infra `prod-post-apply.yml`; the cell base release path has not run in production yet. kodus-infra `stacks/aws/runtime-control-plane/README.md` steps 5, 8 and 9 hold the infra side.
+
+Needs once: kodus-infra's base branch has one `cell_base_template` line in `envs/aws/prod/runtime-control-plane.tfvars` (pools as code). Without it the release gate fails red on every release. A hand-made name there (`kodus-cell-2-2-24`) is fine: the next release builds the canonical template `kodus-cell-a37-<cell commit>-i<installer>` once, whatever cell the old one holds. The cell is `CELL_PATHS` in `runtime-cell-base-release.yml`.
+
+Rules for every step:
+
+- Deploy order: the product (API and `apps/worker`) first, then the Runtime (hub, runtime-worker, fleet), then the cell base. The Run report is strict (section 8, run-path.md "Deploy order for a report change"), and a cell is never newer than its hub (cell-distribution.md, skew policy).
+- A Runtime PR's plan shows only its own change. An image or `release_version` it did not set means the branch is behind its base: "Update branch", plan again. prod-post-apply merges an applied PR only from `deploy/prod-runtime-*` and `deploy/prod-cellbase-*`; a PR left open after its apply leaves the base branch behind what runs.
+- Build the cell base image only from a release tag or main. A branch commit squashed away later makes every release gate fail (the image's or the pools' commit is not in the repository).
+
+### (a) A release with no cell change
+
+| # | Step | Approval | Skipped or failed | Running Runs |
+| --- | --- | --- | --- | --- |
+| 1 | Publish release `X.Y.Z`. "Backend: Production GitOps Deploy" runs `build_push_and_deploy` and `runtime_deploy` side by side; each opens a kodus-infra PR: `PROD Deploy: New version X.Y.Z` and `PROD Runtime Deploy: New version X.Y.Z` (hub, worker, fleet by digest, `release_version`) | production, once per job | `runtime_deploy` failed: Discord says so, no Runtime PR, the Runtime stays on the previous release; rerun the job. The product is not affected | none |
+| 2 | Apply the product PR (usual process; prod-post-apply checks health and merges) | Atlantis | Runtime PR applied before it: an older `apps/worker` refuses a report with a new field as `invalid_message`, and that Run's comment and check are never published | product only |
+| 3 | Apply `PROD Runtime Deploy: New version X.Y.Z` (`atlantis apply -p aws-prod-runtime-control-plane`) once the product is healthy, with no Run live and no template building (the PR's checklist). prod-post-apply merges it | Atlantis | Skipped: the Runtime keeps the previous release until a later release's PR is applied | The apply restarts hub, worker and fleet: in-flight Runs are moved or ended (run-path.md, "Deploys and dead executors") |
+| 4 | "Runtime: cell base release" (same release event) waits at its gate. Its summary says "nothing to build" | production | Rejected or not run: nothing changes. The next release compares with the pools again, so no cell change is lost. With no cell path changed since the pools' commit (`git diff --stat <pools commit> X.Y.Z -- <CELL_PATHS>`, the commit is in the template name) it may be rejected: harmless, but the run shows red | none |
+
+### (b) A release with a cell change
+
+Steps 1 to 3 as in (a), then:
+
+| # | Step | Approval | Skipped or failed | Running Runs |
+| --- | --- | --- | --- | --- |
+| 4 | "Runtime: cell base release" gate (pools on a hand-made name count as a cell change). The applied `cell_base_image` packs another cell: the run stops green, and its summary names steps 5 to 7. It already packs this release's cell: the run goes on to step 7's `build` | production | Nothing is built or switched | none |
+| 5 | Actions, "Runtime: cell base image", Use workflow from tag `X.Y.Z`, environment `prod`, `installer_commit` at its default. Opens `PROD Runtime Deploy: cell base image <commit>-i<installer>` | production | No image PR; the pools stay on their base | none |
+| 6 | Apply that PR. It changes only `cell_base_image`, which only the cell base build task reads; prod-post-apply merges it | Atlantis | Step 7 stops again at the gate | none |
+| 7 | Re-run all jobs of the release run from step 4 (same commit), or run the workflow by hand from `X.Y.Z`, environment `prod`. `build` runs the cell base task in AWS (log: the fleet's log group, `cell-base/...`), boots a VM from the template and checks its cell version; `infra_pr` opens `PROD Runtime Deploy: cell base template <name>` | production, at the gate, `build` and `infra_pr` | `build` failed: nothing switched; a rerun boots and checks a template agent37 already holds instead of building it again | none |
+| 8 | Apply the template PR after step 3 of the same release. It rewrites only the `fleet/pools` secret; prod-post-apply merges it | Atlantis | The fleet does not read the secret: nothing changes until step 9 | none |
+| 9 | Run the fleet-apply task (kodus-infra README step 8): `--dry-run`, then without it. It writes the pools; new hosts start from the new base | none (AWS console or CLI) | Skipped: pools stay on the old base, and the secret and the database disagree until the next fleet-apply | Running hosts keep their cell. A Run whose two sides boot on different bases ends partly tested (run-path.md row 12) |
+
+Known cost after a base switch (step 9): environment templates are per cell base. Runs wait for the rebuild of their environment's template, or boot from the new base and build cold until it is rebuilt (run-path.md row 9 and T1; host-providers.md, "A new cell base rebuilds the template"). The first switch away from a hand-made name pays this once, even when the cell did not change.
+
+Rollback of a base: revert the template PR, apply, run the fleet-apply task. The old template stays on agent37.

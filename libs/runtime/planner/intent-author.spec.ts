@@ -1,6 +1,17 @@
 import type { PlannedProbe } from '@libs/runtime/contracts/run-plan';
 
-import { checkIntentProbes, hasStatedIntent, INTENT_AUTHOR_LIMITS, intentAuthorMessages, type IntentAuthorInput, pageTemplatesOf, requestTemplatesOf } from './intent-author';
+import {
+    checkIntentProbes,
+    hasStatedIntent,
+    isAboutTests,
+    INTENT_AUTHOR_LIMITS,
+    intentAuthorMessages,
+    type IntentAuthorInput,
+    intentRepairMessage,
+    pageTemplatesOf,
+    requestTemplatesOf,
+    withRepairedProbes,
+} from './intent-author';
 
 // The intent author writes executable assertions from what the PR says it does
 // (docs/runtime/intent-oracle.md): the PR's text and linked tasks, the entry
@@ -96,6 +107,54 @@ describe('intentAuthorMessages', () => {
 });
 
 describe('checkIntentProbes', () => {
+    it('drops a quote about the pull request\'s tests or how it was verified, never a claim of what the app does', () => {
+        const description = [
+            'Adds `POST /things/changed`, which records the change.',
+            '',
+            "**Verified:** 'things.controller.spec.ts' covers the entry being recorded and a 401 unsigned, over real HTTP.",
+            '',
+            'Unit tests cover a missing `name`.',
+        ].join('\n');
+        const request = { method: 'POST', path: '/things/changed' };
+        const checked = checkIntentProbes(
+            answer([
+                quoteProbe({ quote: "**Verified:** 'things.controller.spec.ts' covers the entry being recorded and a 401 unsigned, over real HTTP.", request, assertions: [{ kind: 'status', status: 401 }] }),
+                quoteProbe({ quote: 'Unit tests cover a missing `name`.', request, assertions: [{ kind: 'status', status: 400 }] }),
+            ]),
+            input({ description, entryPoints: [{ id: 'POST /things/changed' }] }),
+        );
+        expect(checked.probes).toEqual([]);
+        expect(checked.dropped.map((d) => d.reason)).toEqual([
+            "probe 1: the quote is about the pull request's tests or how it was verified, not what the app does",
+            "probe 2: the quote is about the pull request's tests or how it was verified, not what the app does",
+        ]);
+        // A fragment of the "Verified:" line carries no label of its own: its line is what it is about.
+        const fragment = checkIntentProbes(answer([quoteProbe({ quote: 'covers the entry being recorded and a 401 unsigned', request, assertions: [{ kind: 'status', status: 401 }] })]), input({ description, entryPoints: [{ id: 'POST /things/changed' }] }));
+        expect(fragment.probes).toEqual([]);
+        // Only the sentence about tests goes: the behavior sentence beside it on the same line stays.
+        const mixed = 'Adds `POST /things/changed`, which records the change. Unit tests cover a missing `name`.';
+        const kept = checkIntentProbes(answer([quoteProbe({ quote: 'Adds `POST /things/changed`, which records the change.', request, assertions: [{ kind: 'status', status: 200 }] })]), input({ description: mixed, entryPoints: [{ id: 'POST /things/changed' }] }));
+        expect(kept.probes).toHaveLength(1);
+        expect(isAboutTests('Adds `POST /things/changed`, which records the change.')).toBe(false);
+        expect(isAboutTests('The `/tests` route answers 404 for an unknown id.')).toBe(false);
+    });
+
+    it('keeps a behavior sentence that also says tests cover it; drops a sentence only about tests', () => {
+        const sentence = '`POST /things/changed` refuses a missing `name` with 400; unit tests cover this.';
+        expect(isAboutTests(sentence)).toBe(false);
+        expect(isAboutTests('`POST /things/changed` refuses a missing `name` with 400 (covered by unit tests).')).toBe(false);
+        expect(isAboutTests('Unit tests cover a missing `name`.')).toBe(true);
+        expect(isAboutTests('Unit tests cover a missing `name`, an empty `items` and a negative `quantity`.')).toBe(true);
+        expect(isAboutTests('Integration tests check that `POST /things/changed` returns 400 and refuses an empty `name`.')).toBe(true);
+        const request = { method: 'POST', path: '/things/changed' };
+        const kept = checkIntentProbes(
+            answer([quoteProbe({ quote: '`POST /things/changed` refuses a missing `name` with 400', request, assertions: [{ kind: 'status', status: 400 }] })]),
+            input({ description: `Adds validation.\n\n${sentence}`, entryPoints: [{ id: 'POST /things/changed' }] }),
+        );
+        expect(kept.dropped).toEqual([]);
+        expect(kept.probes).toHaveLength(1);
+    });
+
     it('keeps a probe whose quote is a sentence of the description, as an HTTP probe with its assertions', () => {
         const checked = checkIntentProbes(answer([quoteProbe()]), input());
         expect(checked.dropped).toEqual([]);
@@ -410,5 +469,115 @@ describe('browser intent checks: what a page shows (kr-shop #50 on the dev VM)',
 
     it('an answer with only probes still parses (pages are optional)', () => {
         expect(checkIntentProbes(JSON.stringify({ probes: [] }), pageInput())).toEqual({ probes: [], dropped: [] });
+    });
+});
+
+describe('the repair of probes refused for their shape', () => {
+    // A probe the author wrote with no assertion ("assertions: Too small") was dropped, and the Run tested less than it was told.
+    it('lists the probes refused for their shape, by index and with the exact reason; guards are never listed', () => {
+        const text = answer([
+            quoteProbe(),
+            quoteProbe({ assertions: [] }),
+            quoteProbe({ quote: 'A sentence the description never says.' }),
+            quoteProbe({ assertions: [{ kind: 'llm_judge', question: 'is it right?' }] }),
+            quoteProbe({ request: { method: 'TRACE', path: '/orders/quote' } }),
+        ]);
+        const checked = checkIntentProbes(text, input());
+        expect(checked.probes.map((p) => p.probe.id)).toEqual(['intent-1']);
+        expect(checked.repairable).toEqual([
+            { index: 1, reason: expect.stringMatching(/^probe 2: assertions: Too small/) },
+            { index: 3, reason: 'probe 4: no assertion left' },
+            { index: 4, reason: expect.stringMatching(/^probe 5: /) },
+        ]);
+        // The quote not found is a guard: dropped, never asked again.
+        expect(checked.dropped.map((d) => d.reason)).toContain('probe 3: the quote is not in the description');
+        expect(checkIntentProbes(answer([quoteProbe()]), input())).not.toHaveProperty('repairable');
+    });
+
+    it('asks again only the refused probes, with the reasons, and none when nothing is repairable', () => {
+        const text = answer([quoteProbe(), quoteProbe({ assertions: [] })]);
+        const message = intentRepairMessage(text, checkIntentProbes(text, input()))!;
+        expect(message).toContain('exactly 1 item(s)');
+        expect(message).toContain('probe 2: assertions: Too small');
+        expect(JSON.parse(message.split('\n').at(-1)!)).toEqual([{ reason: expect.stringMatching(/^probe 2: /), probe: quoteProbe({ assertions: [] }) }]);
+        expect(intentRepairMessage(answer([quoteProbe()]), checkIntentProbes(answer([quoteProbe()]), input()))).toBeUndefined();
+    });
+
+    it('puts the repaired probes back where the refused ones were: those that pass are kept in answer order, the rest stay dropped', () => {
+        const text = answer([quoteProbe({ assertions: [] }), quoteProbe(), quoteProbe({ assertions: [] })]);
+        const checked = checkIntentProbes(text, input());
+        const fixed = { ...quoteProbe(), request: { method: 'POST', path: '/orders/quote', body: { item: 'monitor', quantity: 1, coupon: 'SAVE20' } } };
+        const rechecked = checkIntentProbes(withRepairedProbes(text, checked, answer([fixed, null])).text, input());
+        expect(rechecked.probes.map((p) => [p.probe.id, p.probe.spec.kind === 'http' && p.probe.spec.body])).toEqual([
+            ['intent-1', JSON.stringify(fixed.request.body)],
+            ['intent-2', JSON.stringify(quoteProbe().request.body)],
+        ]);
+        expect(rechecked.dropped).toEqual([{ reason: expect.stringMatching(/^probe 3: /) }]);
+        // A repair that is not the JSON asked for changes nothing.
+        expect(withRepairedProbes(text, checked, 'Sorry.').text).toBe(text);
+    });
+
+    it('keeps a repaired probe only with the very quote and source it was refused with', () => {
+        const text = answer([quoteProbe({ assertions: [] })]);
+        const checked = checkIntentProbes(text, input());
+        // Another sentence of the same description, and the same sentence under another source: both are refused.
+        const otherQuote = quoteProbe({ quote: 'Adds `POST /orders/quote` so the checkout can show a price before the order is placed.' });
+        const otherSource = quoteProbe({ source: 'task:jira:KR-1' });
+        for (const repaired of [otherQuote, otherSource]) {
+            const out = withRepairedProbes(text, checked, answer([repaired]));
+            expect(checkIntentProbes(out.text, input()).probes).toEqual([]);
+            expect(out.refused).toEqual([{ reason: 'probe 1: the repair changed the quote or the source it cites' }]);
+        }
+        // Whitespace aside, the same quote is the same quote.
+        const same = quoteProbe({ quote: '`charge` is what the card  is charged, so it must equal `total`.' });
+        expect(checkIntentProbes(withRepairedProbes(text, checked, answer([same])).text, input()).probes).toHaveLength(1);
+    });
+
+    it('refuses a repair to a bare status when its sentence names no such status (a weaker check than the claim)', () => {
+        const description = `${COUPON}\n- An unknown coupon is refused with 400.`;
+        const text = answer([quoteProbe({ assertions: [], request: { method: 'POST', path: '/orders/quote' } })]);
+        const checked = checkIntentProbes(text, input({ description }));
+        const bare = quoteProbe({ assertions: [{ kind: 'status', status: 200 }], request: { method: 'POST', path: '/orders/quote' } });
+        const out = withRepairedProbes(text, checked, answer([bare]));
+        expect(checkIntentProbes(out.text, input({ description })).probes).toEqual([]);
+        expect(out.refused).toEqual([{ reason: 'probe 1: the repair asserts only a status its sentence never names' }]);
+        // A success's sentence that names the status and also a value or a field states more than the status.
+        const stated = `${COUPON}\n- A known coupon answers 200 with \`total\` 52.`;
+        const more = { quote: 'A known coupon answers 200 with `total` 52.', source: 'description', request: { method: 'POST', path: '/orders/quote' } };
+        const moreText = answer([{ ...more, assertions: [] }]);
+        const weak = withRepairedProbes(moreText, checkIntentProbes(moreText, input({ description: stated })), answer([{ ...more, assertions: [{ kind: 'status', status: 200 }] }]));
+        expect(weak.refused).toEqual([{ reason: 'probe 1: the repair asserts only a status where its sentence states more' }]);
+        expect(checkIntentProbes(weak.text, input({ description: stated })).probes).toEqual([]);
+        // A sentence that names the status it states keeps a status-only repair.
+        const refusal = { quote: 'An unknown coupon is refused with 400.', source: 'description', request: { method: 'POST', path: '/orders/quote' } };
+        const refusalText = answer([{ ...refusal, assertions: [] }]);
+        const fixed = withRepairedProbes(refusalText, checkIntentProbes(refusalText, input({ description })), answer([{ ...refusal, assertions: [{ kind: 'status', status: 400 }] }]));
+        expect(fixed.refused).toEqual([]);
+        expect(checkIntentProbes(fixed.text, input({ description })).probes).toHaveLength(1);
+    });
+
+    it('never asks to repair a probe whose quote is about the tests: it is dropped on the first check, not after a wasted turn', () => {
+        const description = ['Adds `POST /things/changed`, which records the change.', '', 'Unit tests cover a missing `name`.'].join('\n');
+        const text = answer([quoteProbe({ quote: 'Unit tests cover a missing `name`.', request: { method: 'POST', path: '/things/changed' }, assertions: [] })]);
+        const checked = checkIntentProbes(text, input({ description, entryPoints: [{ id: 'POST /things/changed' }] }));
+        expect(checked).not.toHaveProperty('repairable');
+        expect(checked.dropped.map((d) => d.reason)).toEqual(["probe 1: the quote is about the pull request's tests or how it was verified, not what the app does"]);
+        expect(intentRepairMessage(text, checked)).toBeUndefined();
+    });
+
+    it('never lists as repairable a shape error whose quote or source fails its guard', () => {
+        const checked = checkIntentProbes(
+            answer([
+                quoteProbe({ assertions: [], quote: 'A sentence the description never says.' }),
+                quoteProbe({ assertions: [], source: 'task:jira:KR-404' }),
+                { source: 'description', request: { method: 'POST', path: '/orders/quote' }, assertions: [] },
+                quoteProbe({ assertions: [] }),
+            ]),
+            input(),
+        );
+        expect(checked.repairable).toEqual([{ index: 3, reason: expect.stringMatching(/^probe 4: assertions: Too small/) }]);
+        expect(checked.dropped.map((d) => d.reason)).toEqual(
+            expect.arrayContaining(['probe 1: the quote is not in the description', expect.stringMatching(/^probe 2: its source is neither/), expect.stringMatching(/^probe 3: quote: /)]),
+        );
     });
 });

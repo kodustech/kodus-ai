@@ -50,6 +50,23 @@ const SHOP = {
 const lines = (text: string, needle: string) => [text.split('\n').findIndex((l) => l.includes(needle)) + 1];
 
 describe('entries reaching a changed function', () => {
+    it('reads a Nest controller prefix bound to a same-file constant, and gives no route for one it cannot read', async () => {
+        const target = 'src/things/things.service.ts';
+        const service = 'export class ThingsService {\n  record() {\n    return 1;\n  }\n}';
+        const controller = (head: string) =>
+            `import { ThingsService } from './things.service';\n${head}\nexport class ThingsController {\n  constructor(private readonly things: ThingsService) {}\n  @Post('/changed')\n  changed() { return this.things.record(); }\n}`;
+        const files = { [target]: service, 'src/things/things.controller.ts': controller("export const THINGS_PATH = '/things/events';\n@Controller(THINGS_PATH)") };
+        const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(files) }, [target], [target], () => [3]);
+        // The handler's references are keyed by the whole route, so the change is followed into it.
+        expect((entries[target] ?? []).map((e) => [e.declared, e.calls])).toEqual([['POST /things/events/changed', 'yes']]);
+        const imported = { [target]: service, 'src/things/things.controller.ts': controller("import { THINGS_PATH } from './paths';\n@Controller(THINGS_PATH)") };
+        const none = await entriesReaching({ base: treeOf(imported), head: treeOf(imported) }, [target], [target], () => [3]);
+        expect(none.entries[target] ?? []).toEqual([]);
+        const options = { [target]: service, 'src/things/things.controller.ts': controller("@Controller({ path: 'things/events', version: '1' })") };
+        const withOptions = await entriesReaching({ base: treeOf(options), head: treeOf(options) }, [target], [target], () => [3]);
+        expect((withOptions.entries[target] ?? []).map((e) => [e.declared, e.calls])).toEqual([['POST /things/events/changed', 'yes']]);
+    });
+
     it('ranks the route whose handler calls the changed function first, and serves it at the emulator URL of its export', async () => {
         const target = 'functions/order/src/api/utils/bag.ts';
         const { entries } = await entriesReaching({ base: treeOf(SHOP), head: treeOf({ ...SHOP, [target]: BAG_AFTER }) }, [target], [target], () => lines(BAG_AFTER, 'product.description'));

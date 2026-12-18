@@ -17,7 +17,7 @@ import { redactPatterns } from '@libs/runtime/redaction';
 
 export const INTENT_AUTHOR_AGENT_ID = 'runtime-intent-author';
 /** Its prompt and checks: a Run records it. Change it with any change to what the author is told or allowed. */
-export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-08.2';
+export const INTENT_AUTHOR_VERSION = 'intent-author-2026-12-18.3';
 
 export const INTENT_AUTHOR_LIMITS = {
     maxProbes: 8,
@@ -208,6 +208,7 @@ const SYSTEM = [
     'A sentence that names a request (a route, a parameter, a field) and what it returns or does always gets a probe, even when the text gives no exact value: then assert what it does give (the status, a length, a field it names, a rule between fields). Only a text that states no behavior of any request gets {"probes":[]}.',
     'quote is the exact sentence the probe checks, copied character for character from its source (the description, or one linked task), never paraphrased and never from the title. source is "description" or "task:<id>" of that task. When the only source is "kody-summary", it is a summary Kody wrote from the code, not what the author required: assert only behavior of a request it states, and skip sentences that describe how the code is written.',
     'The expected values come only from the text, never from a template. Leave out an assertion whose value the text does not give.',
+    'Never quote a sentence about the pull request\'s tests or how it was verified (a test file, "Verified:", "Tested:", "unit tests cover ..."): what its tests send carries their credentials and fixtures, so it states nothing a probe can check.',
     'request: {"method":"GET|POST|PUT|PATCH|DELETE","path":"/route?query","body":<JSON value, optional>}. requestTemplates are requests that reach these routes: copy the shape of the one for your route (its body fields, such as a required item) and change only values. The text wins: when it names a route, a parameter or a field, use the name the text gives even where a template differs (a template may copy a bug). Never add a field neither the text nor a template has. Never send a value neither the text nor a template gives (a probe with an exact assertion that does is dropped): use the values of the examples and the seed the text gives.',
     'assertions, at most 6 per probe, only these: {"kind":"status","status":400}; {"kind":"equals","path":"$.total","value":320}; {"kind":"sameAs","path":"$.charge","other":"$.total"}; {"kind":"computed","path":"$.total","expr":"$.unitPrice * $.quantity","tolerance":0.01}; {"kind":"every","path":"$[*].item","value":"keyboard"} (every element of an array, also $.items[*].sku; an empty array fails unless "allowEmpty":true); {"kind":"includes","path":"$","value":"at most 10 units per order"} (the string at a path, or on $ any string of the answer, contains the text). Paths are $ (the whole JSON answer), then .key or [index]; .length is the length of an array ($.length, $.items.length). expr uses + - * /, numbers, parentheses, $.path of the answer and $request.path of the JSON body of the request ($request.quantity, never $request.body.quantity). tolerance is absolute, 0.01 by default.',
     'For a filter claim (returns only X), assert every on the filtered field ({"kind":"every","path":"$[*].item","value":"keyboard"}) plus $.length when the text gives the count. For a claim of all, none or at most, assert $.length (or the array\'s .length), every, or the whole value, never one element: one element holds for a list that is still wrong. A quoted message in the text (an error, a label) is asserted with includes, never equals on the whole body. For a rule between fields, write it over the answer\'s fields ($.unitPrice * $.quantity), never a number copied from one example.',
@@ -255,6 +256,35 @@ const PageItemSchema = z.object({
 });
 
 const normalized = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+/**
+ * A sentence about the PR's tests or how it was verified, not about what the
+ * app does: it names a test file, opens with a verification label
+ * (`**Verified:**`, `Tested:`, `Test plan:`), or says what tests cover. The
+ * behavior it lists is what the author's tests send, with their credentials
+ * and fixtures, so it is never a claim a probe can hold the app to.
+ */
+const TEST_FILE = /\.(?:spec|test)\.[cm]?[jt]sx?\b|_test\.(?:go|py)\b|\btest_\w+\.py\b|__tests__\//i;
+const VERIFICATION_LABEL = /^\W*(?:verified|verification|tested|testing|tests?|test plan|how (?:it|this) was (?:verified|tested))\W*:/i;
+const TESTS_COVER = /\b(?:unit|integration|e2e|end-to-end|regression) tests?\b|\btests? (?:cover|covers|check|checks|pass|passes|assert|asserts)\b|\bcovered by (?:a |the )?tests?\b/i;
+/**
+ * Where a sentence turns from what the app does to its tests: a semicolon, a dash, a parenthesis, or a comma or
+ * "and" right before the tests' words ("…with 400; unit tests cover this", "…with 400, and unit tests cover it").
+ */
+const CLAUSE_BREAK =
+    /\s*[;()]\s*|\s+[—–-]\s+|(?:,\s*|\s+)(?:and\s+|so\s+|while\s+)?(?=(?:the\s+|new\s+|added\s+)?(?:(?:unit|integration|e2e|end-to-end|regression)\s+tests?\b|tests?\s+(?:cover|covers|check|checks|pass|passes|assert|asserts)\b|covered by\b))/i;
+/** A clause that says what the app does: a method and path, a status, or a verb of an answer. */
+const BEHAVIOR = /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/|\b[1-5]\d\d\b|\b(?:returns?|answers?|refuses?|rejects?|accepts?|responds?|lists?|creates?|serves?)\b/;
+/** Says what tests cover and nothing of the app beside it: a clause of its own that states behavior keeps the sentence. */
+const onlyTestsCover = (s: string) => TESTS_COVER.test(s) && !s.split(CLAUSE_BREAK).some((c) => c && !TESTS_COVER.test(c) && BEHAVIOR.test(c));
+export const isAboutTests = (quote: string) => TEST_FILE.test(quote) || VERIFICATION_LABEL.test(quote) || onlyTestsCover(quote);
+/** The quote, or the line of its source it sits on (a fragment of a "Verified:" line carries no label of its own), is about tests. */
+const quotesTests = (quoted: string, raw: string | undefined) =>
+    isAboutTests(quoted) ||
+    (raw ?? '')
+        .split('\n')
+        .flatMap((line) => normalized(line).split(/(?<=[.!?])\s+/))
+        .some((sentence) => sentence.includes(quoted) && isAboutTests(sentence));
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
@@ -336,6 +366,15 @@ export interface CheckedIntentProbes {
     /** What the checks refused, with why (schema messages, never the PR's text). */
     dropped: { reason: string }[];
     /**
+     * The probes refused for their shape (the item's schema, no assertion of
+     * the closed set left, a request the observer cannot send), by their
+     * index in the answer and with the check's reason: the ones the worker's
+     * one repair turn asks again (`intentRepairMessage`). A quote or source
+     * not found, a value the source never gives and the cap are guards, never
+     * repaired. Absent when there is none.
+     */
+    repairable?: { index: number; reason: string }[];
+    /**
      * Rule-only intents (docs/runtime/intent-oracle.md "Rule-only intents"): a
      * probe refused to play only because its request sends a value its source
      * never gives (the data must be made first, `/carts/{{cart_id}}/items`). It
@@ -365,9 +404,12 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
     const answer = AnswerSchema.safeParse(jsonOf(text));
     if (!answer.success) return { probes: [], dropped: [{ reason: 'the answer is not the JSON object asked for' }] };
     const sources = new Map(statedIntentSources(input).map((s) => [s.source, normalized(s.text)]));
+    const rawSources = new Map(statedIntentSources(input).map((s) => [s.source, s.text]));
     const probes: IntentProbe[] = [];
     const rules: IntentProbe[] = [];
     const dropped: { reason: string }[] = [];
+    const repairable: { index: number; reason: string }[] = [];
+    const refuse = (index: number, reason: string) => (dropped.push({ reason }), repairable.push({ index, reason }));
     const items = answer.data.probes;
     if (items.length > INTENT_AUTHOR_LIMITS.maxProbes) dropped.push({ reason: `probes: only the first ${INTENT_AUTHOR_LIMITS.maxProbes} are kept` });
     for (const [i, raw] of items.slice(0, INTENT_AUTHOR_LIMITS.maxProbes).entries()) {
@@ -375,18 +417,28 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         const item = ItemSchema.safeParse(raw);
         if (!item.success) {
             const issue = item.error.issues[0];
-            dropped.push({ reason: `${at}: ${issue ? `${issue.path.join('.') || 'probe'}: ${issue.message}` : 'invalid probe'}` });
+            const reason = `${at}: ${issue ? `${issue.path.join('.') || 'probe'}: ${issue.message}` : 'invalid probe'}`;
+            // The guards first: a probe whose quote or source fails them is dropped, never asked again,
+            // and one with no quote and source to keep cannot be repaired without citing something new.
+            // A quote about the PR's tests is dropped below whatever its shape, so a repair turn would be wasted on it.
+            const cite = CiteSchema.safeParse(raw);
+            const guard = cite.success ? (citeProblem(at, cite.data, sources) ?? testsProblem(at, cite.data, rawSources)) : undefined;
+            if (cite.success && !guard) refuse(i, reason);
+            else dropped.push({ reason: guard ?? reason });
             continue;
         }
         const { quote, source, request } = item.data;
-        const sourceText = sources.get(source);
-        if (sourceText === undefined) {
-            dropped.push({ reason: `${at}: its source is neither the description, a task the PR links nor Kody's summary` });
+        const problem = citeProblem(at, { quote, source }, sources);
+        if (problem) {
+            dropped.push({ reason: problem });
             continue;
         }
+        const sourceText = sources.get(source)!;
         const quoted = normalized(quote);
-        if (quoted.length < INTENT_AUTHOR_LIMITS.minQuoteChars || !sourceText.includes(quoted)) {
-            dropped.push({ reason: `${at}: the quote is not in the ${source === 'description' ? 'description' : source === KODY_SUMMARY_SOURCE ? 'summary' : 'task it cites'}` });
+        // The quote is in its source (citeProblem above); one about the PR's tests says nothing of what the app does.
+        const tests = testsProblem(at, { quote, source }, rawSources);
+        if (tests) {
+            dropped.push({ reason: tests });
             continue;
         }
         const assertions: IntentAssertion[] = [];
@@ -396,7 +448,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             else dropped.push({ reason: `${at}: an assertion outside the closed set (status, equals, sameAs, computed) was dropped` });
         }
         if (!assertions.length) {
-            dropped.push({ reason: `${at}: no assertion left` });
+            refuse(i, `${at}: no assertion left`);
             continue;
         }
         const intent: StatedIntent = { quote: quoted, source: source as StatedIntent['source'] };
@@ -412,19 +464,117 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         }
         const built = intentProbeOf(`intent-${probes.length + 1}`, request, intent, assertions, input.target);
         if (typeof built === 'string') {
-            dropped.push({ reason: `${at}: ${built}` });
+            refuse(i, `${at}: ${built}`);
             continue;
         }
         probes.push(built);
     }
     const browserIntents = checkPages(answer.data.pages ?? [], input, sources, dropped);
-    return { probes, dropped, ...(rules.length ? { rules } : {}), ...(browserIntents.length ? { browserIntents } : {}) };
+    return {
+        probes,
+        dropped,
+        ...(repairable.length ? { repairable } : {}),
+        ...(rules.length ? { rules } : {}),
+        ...(browserIntents.length ? { browserIntents } : {}),
+    };
+}
+
+/**
+ * The worker's one repair turn (`IntentAuthor.author`): the probes the checks
+ * refused for their shape, each with the check's exact reason, asked again
+ * once. Undefined when none is repairable. The quote and source stay as they
+ * were: the repair fixes a probe's shape, never what it cites.
+ */
+export function intentRepairMessage(text: string, checked: CheckedIntentProbes): string | undefined {
+    const answer = AnswerSchema.safeParse(jsonOf(text));
+    const asked = checked.repairable ?? [];
+    if (!answer.success || !asked.length) return undefined;
+    const refused = asked.map((r) => ({ reason: r.reason, probe: answer.data.probes[r.index] ?? null }));
+    return redactPatterns(
+        [
+            `Kody's checks refused ${asked.length} probe(s) of your answer, each for the reason given below. Fix only these: keep each one's quote and source exactly as they are, give it at least one assertion of the closed set and a request the rules allow.`,
+            `Answer with only the JSON object {"probes":[...]}, compact on one line, holding exactly ${asked.length} item(s) in the order below; write null for one you cannot fix.`,
+            JSON.stringify(refused),
+        ].join('\n'),
+    ).text;
+}
+
+/**
+ * The first answer with the repair turn's probes put back where the refused
+ * ones were, for `checkIntentProbes` to check again as one answer (ids stay
+ * `intent-<n>` in answer order). A repair that is not the JSON asked for, or
+ * gives fewer items, leaves the rest as they were. A repaired probe that cites
+ * another quote or source, or asserts only a status its sentence never names,
+ * is refused (`refused`, with why) and the refused one stays dropped.
+ */
+export function withRepairedProbes(text: string, checked: CheckedIntentProbes, repairText: string): { text: string; refused: { reason: string }[] } {
+    const answer = AnswerSchema.safeParse(jsonOf(text));
+    const repair = AnswerSchema.safeParse(jsonOf(repairText));
+    if (!answer.success || !repair.success) return { text, refused: [] };
+    const probes = [...answer.data.probes];
+    const refused: { reason: string }[] = [];
+    for (const [n, r] of (checked.repairable ?? []).entries()) {
+        const repaired = repair.data.probes[n];
+        if (repaired === undefined || repaired === null) continue;
+        const problem = repairProblem(`probe ${r.index + 1}`, answer.data.probes[r.index], repaired);
+        if (problem) refused.push({ reason: problem });
+        else probes[r.index] = repaired;
+    }
+    return { text: JSON.stringify({ ...answer.data, probes }), refused };
+}
+
+const CiteSchema = z.object({ quote: z.string(), source: z.string() });
+
+/** Why a quote found in its source still states nothing of the app: it is about the PR's tests or how it was verified. */
+function testsProblem(at: string, { quote, source }: { quote: string; source: string }, rawSources: ReadonlyMap<string, string>): string | undefined {
+    return quotesTests(normalized(quote), rawSources.get(source)) ? `${at}: the quote is about the pull request's tests or how it was verified, not what the app does` : undefined;
+}
+
+/** Why a probe's quote or source fails its guard: a source the PR does not give, or a quote not in it. */
+function citeProblem(at: string, { quote, source }: { quote: string; source: string }, sources: ReadonlyMap<string, string>): string | undefined {
+    const sourceText = sources.get(source);
+    if (sourceText === undefined) return `${at}: its source is neither the description, a task the PR links nor Kody's summary`;
+    const quoted = normalized(quote);
+    if (quoted.length < INTENT_AUTHOR_LIMITS.minQuoteChars || !sourceText.includes(quoted)) {
+        return `${at}: the quote is not in the ${source === 'description' ? 'description' : source === KODY_SUMMARY_SOURCE ? 'summary' : 'task it cites'}`;
+    }
+    return undefined;
+}
+
+/**
+ * Why a repaired probe may not stand in for the refused one: it cites another
+ * sentence or source (the repair fixes a shape, never what it cites), or it
+ * asserts only a status its sentence never names, a weaker check than the
+ * claim (the easiest repair is a bare `status: 200`, which reads no field).
+ */
+function repairProblem(at: string, original: unknown, repaired: unknown): string | undefined {
+    const was = CiteSchema.safeParse(original);
+    const now = CiteSchema.safeParse(repaired);
+    if (!was.success || !now.success || now.data.source !== was.data.source || normalized(now.data.quote) !== normalized(was.data.quote)) {
+        return `${at}: the repair changed the quote or the source it cites`;
+    }
+    const raw = (repaired as { assertions?: unknown }).assertions;
+    const assertions = (Array.isArray(raw) ? raw : []).flatMap((a) => {
+        const parsed = IntentAssertionSchema.safeParse(a);
+        return parsed.success ? [parsed.data] : [];
+    });
+    const statuses = assertions.flatMap((a) => (a.kind === 'status' ? [a.status] : []));
+    if (!assertions.length || statuses.length < assertions.length) return undefined;
+    const quote = now.data.quote;
+    const named = (code: number) => new RegExp(`(^|\\D)${code}(\\D|$)`).test(quote);
+    if (!statuses.every(named)) return `${at}: the repair asserts only a status its sentence never names`;
+    // A refusal (4xx) is whole in its status; over a success the sentence that also names a value or a field
+    // ("answers 200 with `total` 52") states more than the status, which reads no field of the body.
+    const rest = statuses.reduce((q, code) => q.replace(new RegExp(`(^|\\D)${code}(?=\\D|$)`, 'g'), '$1'), quote);
+    if (statuses.some((code) => code < 400) && (/\d/.test(rest) || /`[^`]+`/.test(rest))) return `${at}: the repair asserts only a status where its sentence states more`;
+    return undefined;
 }
 
 /** The page checks of the answer, checked like the probes: quote in its source, a planned page and selector, a closed assertion. */
 function checkPages(items: unknown[], input: IntentAuthorInput, sources: Map<string, string>, dropped: { reason: string }[]): BrowserIntent[] {
     const out: BrowserIntent[] = [];
     const templates = new Map((input.pageTemplates ?? []).map((t) => [pagePathOf(t.page), new Set(t.selectors.map((x) => x.trim()))]));
+    const rawSources = new Map(statedIntentSources(input).map((s) => [s.source, s.text]));
     if (items.length > INTENT_AUTHOR_LIMITS.maxPages) dropped.push({ reason: `pages: only the first ${INTENT_AUTHOR_LIMITS.maxPages} are kept` });
     for (const [i, raw] of items.slice(0, INTENT_AUTHOR_LIMITS.maxPages).entries()) {
         const at = `page ${i + 1}`;
@@ -447,6 +597,10 @@ function checkPages(items: unknown[], input: IntentAuthorInput, sources: Map<str
         const quoted = normalized(quote);
         if (quoted.length < INTENT_AUTHOR_LIMITS.minQuoteChars || !sourceText.includes(quoted)) {
             dropped.push({ reason: `${at}: the quote is not in the ${source === 'description' ? 'description' : 'task it cites'}` });
+            continue;
+        }
+        if (quotesTests(quoted, rawSources.get(source))) {
+            dropped.push({ reason: `${at}: the quote is about the pull request's tests or how it was verified, not what the app does` });
             continue;
         }
         const page = pagePathOf(item.data.page);

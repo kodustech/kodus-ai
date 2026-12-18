@@ -1,5 +1,5 @@
 import type { RunState, RuntimeRun, RunUncovered } from "../contracts";
-import { isFailingOutcome } from "../labels";
+import { isFailingOutcome, isUnreachableOnly } from "../labels";
 import { baseVersionLabel } from "./base-version";
 import {
     bootFailureDetailOf,
@@ -355,6 +355,7 @@ const summaryFor = (
                 | "budgetCause"
                 | "providerQuota"
                 | "errorCause"
+                | "check"
             >
         >,
     runPaths: Pick<
@@ -872,8 +873,11 @@ const summaryFor = (
         }
         case "partly_tested": {
             const tested = runPaths.testedCount;
-            const headline =
-                tested === 0
+            // The Runtime's check is neutral: only changes no request reaches are left (run-state.ts onlyUnreachableLeft).
+            const reviewAsCode = isUnreachableOnly(run);
+            const headline = reviewAsCode
+                ? "No request reaches what is left: review it as code"
+                : tested === 0
                     ? "Kody could not test any path of this PR"
                     : preExistingOnly.length
                       ? "Some paths still have existing failures"
@@ -902,6 +906,16 @@ const summaryFor = (
                 ]);
             explanation.push(...facts$);
             const next = coverTodo();
+            if (reviewAsCode)
+                return {
+                    headline,
+                    explanation,
+                    todo: {
+                        text: [
+                            "Review the files under Not tested as code: running again would not reach them.",
+                        ],
+                    },
+                };
             const todo = preExistingOnly.length
                 ? {
                       ...next,

@@ -1,3 +1,9 @@
+import {
+    comparedNothing,
+    isUnreachableOnlyCheck,
+    NOTHING_TESTED_LABEL,
+} from "@libs/runtime/run/tested-entry-points";
+
 import type {
     BlockerKind,
     BlockerState,
@@ -84,19 +90,47 @@ export const runStateLabel = (state: RunState | string): string =>
     lookup(RUN_STATE_META, state)?.label ?? String(state);
 
 /**
+ * The check title of a partly tested Run whose only untested changes no
+ * request reaches (libs/runtime/run/run-state.ts UNREACHABLE_ONLY_TITLE): the
+ * Runtime made its check neutral and asks for a code review, not a rerun.
+ */
+export const UNREACHABLE_ONLY_TITLE =
+    "No request reaches these changes · review them as code";
+export const REVIEW_AS_CODE_LABEL = "Review as code";
+
+/** Whether the Run's own check is the "review as code" outcome; the state stays partly_tested. */
+export const isUnreachableOnly = (run: {
+    state: RunState | string;
+    check?: { conclusion: string; title: string } | null;
+}) => isUnreachableOnlyCheck(run.state, run.check);
+
+/** The state label of one Run, saying "Review as code" where its check does. */
+export const runOutcomeLabel = (run: Parameters<typeof isUnreachableOnly>[0]) =>
+    isUnreachableOnly(run) ? REVIEW_AS_CODE_LABEL : runStateLabel(run.state);
+
+/**
  * The state chip of one Run's verdict card. "Partly tested" with no path
- * tested contradicts its own headline, so that case says what happened.
+ * tested contradicts its own headline, so that case says what happened: the
+ * rule the PR's check title uses too (tested-entry-points.ts). A Run left
+ * only with changes no request reaches says what its check says.
  */
 export const verdictChipLabel = (
     state: RunState | string,
     testedCount: number,
+    check?: { conclusion: string; title: string } | null,
 ): string =>
-    state === "partly_tested" && testedCount === 0
-        ? "Nothing tested"
-        : runStateLabel(state);
+    isUnreachableOnly({ state, check })
+        ? REVIEW_AS_CODE_LABEL
+        : comparedNothing(state, testedCount)
+          ? NOTHING_TESTED_LABEL
+          : runStateLabel(state);
 
 export const runStateTone = (state: RunState | string): Tone =>
     lookup(RUN_STATE_META, state)?.tone ?? "neutral";
+
+/** Neutral where the check is: nothing waits for a person. */
+export const runOutcomeTone = (run: Parameters<typeof isUnreachableOnly>[0]): Tone =>
+    isUnreachableOnly(run) ? "neutral" : runStateTone(run.state);
 
 /**
  * Whether the check the API returns is the Run's own. The API fills `check`

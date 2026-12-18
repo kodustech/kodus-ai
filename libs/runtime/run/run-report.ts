@@ -100,6 +100,8 @@ export const ReportIntentSchema = z.strictObject({
     state: z.enum(INTENT_CHECK_STATES),
     assertions: z.number().int().min(0).max(1_000),
     held: z.number().int().min(0).max(1_000),
+    /** Claims not counted in `assertions`: the app refused their request with 401/403 before the behavior they describe, and the probe was set aside for it. */
+    authBlocked: z.number().int().min(0).max(1_000).optional(),
     mismatches: z
         .array(
             z.strictObject({
@@ -350,6 +352,13 @@ export const RuntimeRunReportSchema = z.strictObject({
         .array(z.strictObject({ host: z.string().min(1).max(253), port: z.number().int().min(1).max(65_535).optional() }))
         .max(20),
     dependencyChangeUntested: z.boolean().optional(),
+    /**
+     * The worker's decision that every entry point this partly tested Run left uncovered is one Kody judged no request
+     * reaches (run-state.ts onlyUnreachableLeft, read with causes the report does not carry: a truncated diff, a
+     * drawn-identity mismatch, more than 100 uncovered). The product's check is neutral only with it and its own
+     * reading of the report agreeing. Absent: an older Runtime or another outcome.
+     */
+    unreachableOnly: z.literal(true).optional(),
     /** Probe and test commands the cells ran for this Run. */
     commands: z.number().int().min(0).max(100_000).optional(),
     machinesDestroyed: z.boolean().optional(),

@@ -2,7 +2,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 
-import { assertTransition, canTransition, checkConclusionFor, isTerminal } from './run-state';
+import { PARTIAL_BODY_SUCCESS_REASON, STATUS_ONLY_SUCCESS_REASON } from '@libs/runtime/contracts/enums';
+import { assertTransition, canTransition, checkConclusionFor, isTerminal, onlyUnreachableLeft } from './run-state';
 import { decideProved } from './testing/proved-pair';
 import { InvalidStreamOffsetError } from './run-stream';
 import { FileRunStreamStore } from './adapters/file-run-stream.store';
@@ -196,6 +197,23 @@ describe('decideRunVerdict and checkConclusionFor', () => {
             expect(checkConclusionFor('halted', v).conclusion).toBe('action_required');
         });
 
+        it("a partly tested Run that compared none of the PR's entry points is titled Nothing tested, as the lists and the Run page say; the conclusion does not move", () => {
+            const inconclusive = decideProved({ entryPoints: ['GET /a'], probes: [{ probeId: 'i', entryPoint: 'GET /a', verdict: 'inconclusive', reason: 'r' }] });
+            const denied = decideProved({ entryPoints: ['GET /a'], probes: [], prEgressDenied: ['api.example.com'] });
+            for (const v of [inconclusive, denied]) {
+                const counted = checkConclusionFor(v.verdictState, v);
+                const nothing = checkConclusionFor(v.verdictState, v, undefined, { testedEntryPoints: 0 });
+                expect(nothing.conclusion).toBe(counted.conclusion);
+                expect(nothing.title).toBe(counted.title.replace(/^Partly tested/, 'Nothing tested'));
+                expect(checkConclusionFor(v.verdictState, v, undefined, { testedEntryPoints: 1 })).toEqual(counted);
+            }
+            expect(checkConclusionFor(denied.verdictState, denied, undefined, { testedEntryPoints: 0 }).title).toBe("Nothing tested · the PR's machine was denied api.example.com");
+            expect(checkConclusionFor('partly_tested', undefined, undefined, { testedEntryPoints: 0 })).toEqual({ conclusion: 'action_required', title: 'Nothing tested' });
+            // Only a partly tested Run: a green or failed one keeps its words.
+            const green = decideProved({ entryPoints: ['GET /a'], probes: [nr('GET /a')] });
+            expect(checkConclusionFor('no_regressions', green, undefined, { testedEntryPoints: 0 })).toEqual(checkConclusionFor('no_regressions', green));
+        });
+
         it('a halted Run keeps needing action, never neutral, when its verdict needs one', () => {
             expect(checkConclusionFor('halted', intended)).toEqual({ conclusion: 'action_required', title: 'Partly tested · 1 intended change · security event' });
         });
@@ -263,6 +281,142 @@ describe('decideRunVerdict and checkConclusionFor', () => {
         expect(checkConclusionFor('timed_out', undefined, undefined, { timeoutCause: 'approval_expired' })).toEqual({ conclusion: 'neutral', title: 'Approval expired' });
         expect(checkConclusionFor('errored')).toEqual({ conclusion: 'neutral', title: 'Could not finish' });
         expect(checkConclusionFor('could_not_boot', { verdictState: 'could_not_boot' })).toEqual({ conclusion: 'neutral', title: 'Could not boot' });
+    });
+});
+
+describe('a Run whose only untested changes no request reaches (owner decision of 2026-12-17)', () => {
+    const files = ['unmapped:scripts/grants.sql', 'unmapped:db/migrations/002_roles.sql'];
+    // The planner's closed cause for each (run-plan.ts): no_request_reaches unless a spec says otherwise.
+    const reaches = () => true;
+    const declined = files.map((entryPoint) => ({ entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }));
+    const blocking = { partlyTestedCheck: 'action_required' as const };
+
+    it('is neutral whatever the org chose, with its own title', () => {
+        const v = decideProved({ entryPoints: files, probes: [] });
+        expect(v.verdictState).toBe('partly_tested');
+        expect(onlyUnreachableLeft(v, declined, reaches)).toBe(true);
+        expect(checkConclusionFor(v.verdictState, { ...v, unreachableOnly: true }, undefined, blocking)).toEqual({
+            conclusion: 'neutral',
+            title: 'No request reaches these changes · review them as code',
+        });
+    });
+
+    it('is not set when a dependency change (Dockerfile, lockfile, CI workflow, vendored code) rides along untested', () => {
+        const v = decideProved({ entryPoints: files, probes: [], dependencyChangeUntested: true });
+        expect(onlyUnreachableLeft(v, declined, reaches)).toBe(false);
+        expect(checkConclusionFor(v.verdictState, v, undefined, blocking)).toEqual({ conclusion: 'action_required', title: 'Partly tested · dependency change not behavior-tested' });
+    });
+
+    it.each([
+        ['an entry point the planner explored without a probe', { reason: 'no_probe', noProbeCause: 'explored_no_probe' }],
+        ['a plan that failed', { reason: 'no_probe', noProbeCause: 'plan_failed' }],
+        ['an undecided probe', { reason: 'inconclusive' }],
+        ['a blocker', { reason: 'blocker' }],
+        ['an entry point the Run did not reach', { reason: 'not_reached' }],
+    ])('is not set with %s left too', (_label, other) => {
+        const v = decideProved({ entryPoints: [...files, 'GET /me'], probes: [] });
+        const left = { entryPoint: 'GET /me', ...other };
+        expect(onlyUnreachableLeft(v, [...declined, left], reaches)).toBe(false);
+    });
+
+    it('is not set with a finding, an intended change, any hold cause, or a cause that needs action', () => {
+        const finding = decideProved({ entryPoints: [...files, 'POST /orders'], probes: [{ probeId: 'f', entryPoint: 'POST /orders', verdict: 'finding', reason: '500 on the PR' }] });
+        const intended = decideProved({ entryPoints: [...files, 'POST /orders'], probes: [{ probeId: 'i', entryPoint: 'POST /orders', verdict: 'finding', intent: 'intended', reason: 'described' }] });
+        const blocked = decideProved({ entryPoints: files, probes: [], blockedOutbound: 1 });
+        const truncated = decideProved({ entryPoints: files, probes: [], diffTruncated: true });
+        const egress = decideProved({ entryPoints: files, probes: [], prEgressDenied: ['api.example.com'] });
+        for (const v of [finding, intended, blocked, truncated, egress]) expect(onlyUnreachableLeft(v, declined, reaches)).toBe(false);
+        expect(onlyUnreachableLeft(decideProved({ entryPoints: files, probes: [] }), [], reaches)).toBe(false);
+    });
+
+    it('is not set when a probe breaks what the PR says (an intent mismatch): the author has something to read', () => {
+        const statedIntents = [
+            {
+                probeId: 'intent-1',
+                quote: '`charge` is what the card is charged, so it must equal `total`.',
+                source: 'description',
+                assertions: 1,
+                held: 0,
+                failures: [{ assertion: '$.charge == $.total', expected: '$.charge = $.total (320)', received: '400' }],
+            },
+        ];
+        const mismatch = { probeId: 'intent-1', entryPoint: 'POST /orders/quote', verdict: 'intent_mismatch' as const, reason: 'fails', source: 'intent' as const, statedIntents };
+        const v = decideProved({ entryPoints: files, probes: [mismatch] });
+        expect(v.verdictState).toBe('partly_tested');
+        expect(v.intentMismatches?.map((p) => p.probeId)).toEqual(['intent-1']);
+        expect(onlyUnreachableLeft(v, declined, reaches)).toBe(false);
+    });
+
+    it('a halted Run keeps what it left to decide', () => {
+        const v = { ...decideProved({ entryPoints: files, probes: [] }), unreachableOnly: true as const };
+        expect(checkConclusionFor('halted', v, undefined, blocking)).toEqual({ conclusion: 'action_required', title: 'Partly tested · security event' });
+    });
+
+    it.each(['POST /orders', 'GET /dashboard', 'job:src/jobs/sync.ts', 'cli:src/cli/migrate.ts', 'dependency_surface:package.json'])(
+        'never counts %s as unreachable, even when the planner declined it: the extractor mapped it to something Kody can call',
+        (entryPoint) => {
+            const v = decideProved({ entryPoints: [...files, entryPoint], probes: [] });
+            expect(onlyUnreachableLeft(v, [...declined, { entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }], reaches)).toBe(false);
+        },
+    );
+
+    it.each([
+        'unmapped:package.json',
+        'unmapped:apps/api/package.json',
+        'unmapped:go.mod',
+        'unmapped:pyproject.toml',
+        'unmapped:Gemfile',
+        'unmapped:Cargo.toml',
+        'unmapped:composer.json',
+        'unmapped:pom.xml',
+        'unmapped:app/build.gradle.kts',
+        'unmapped:src/Api/Api.csproj',
+        'unmapped:.nvmrc',
+    ])('never counts the manifest %s as unreachable: a version bump changes what runs', (entryPoint) => {
+        const v = decideProved({ entryPoints: [...files, entryPoint], probes: [] });
+        expect(onlyUnreachableLeft(v, [...declined, { entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }], reaches)).toBe(false);
+    });
+
+    it.each([
+        ['app code under a served directory', 'unmapped:apps/api/src/persistence/grants.ts'],
+        ['app code anywhere', 'unmapped:scripts/boot.ts'],
+        ['a page', 'unmapped:src/views/Card.vue'],
+        ['a Go file', 'unmapped:internal/db/grants.go'],
+        ['data an app bundles', 'unmapped:apps/web/src/config/flags.json'],
+        ['data outside served directories', 'unmapped:scripts/validation/inventory.json'],
+        ['a server config', 'unmapped:nginx/default.conf'],
+        ['a compiler config', 'unmapped:tsconfig.json'],
+        ['framework routes', 'unmapped:config/routes.yaml'],
+        ['a markdown file an app may read', 'unmapped:prompts/review.md'],
+        ['SQL an app under a served directory runs', 'unmapped:src/queries/get_user.sql'],
+    ])('never counts %s as unreachable: only code decides the class, not the planner', (_label, entryPoint) => {
+        const v = decideProved({ entryPoints: [...files, entryPoint], probes: [] });
+        expect(onlyUnreachableLeft(v, [...declined, { entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }], reaches)).toBe(false);
+    });
+
+    it.each([
+        ['a SQL script', 'unmapped:scripts/runtime/grants.sql'],
+        ['a migration', 'unmapped:db/migrate/20260101120000_roles.sql'],
+        ['editor settings', 'unmapped:.vscode/settings.json'],
+        ['a seed', 'unmapped:db/seeds/roles.sql'],
+        ['repository tooling', 'unmapped:.github/CODEOWNERS'],
+    ])('counts %s as unreachable when the planner said no request reaches it', (_label, entryPoint) => {
+        const v = decideProved({ entryPoints: [entryPoint], probes: [] });
+        const u = [{ entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }];
+        expect(onlyUnreachableLeft(v, u, reaches)).toBe(true);
+        // Any other cause, or none, never does (could_not_trace, needs_login, port_not_target, other).
+        expect(onlyUnreachableLeft(v, u, () => false)).toBe(false);
+    });
+
+    it('never counts the cut-diff marker as unreachable, whatever the hold causes say', () => {
+        const entryPoint = 'unmapped:diff-truncated';
+        const v = decideProved({ entryPoints: [...files, entryPoint], probes: [] });
+        expect(onlyUnreachableLeft(v, [...declined, { entryPoint, reason: 'no_probe', noProbeCause: 'planner_declined' }], reaches)).toBe(false);
+    });
+
+    it('without the flag a partly tested Run keeps the org fallback', () => {
+        const v = decideProved({ entryPoints: files, probes: [], dependencyChangeUntested: true });
+        expect(checkConclusionFor(v.verdictState, v, undefined, blocking)).toEqual({ conclusion: 'action_required', title: 'Partly tested · dependency change not behavior-tested' });
     });
 });
 
@@ -482,6 +636,13 @@ describe('the intent oracle in the verdict (docs/runtime/intent-oracle.md)', () 
     it("an intent probe the gate could not decide never holds its entry point back", () => {
         const undecided = { probeId: 'intent-1', entryPoint: 'GET /orders', verdict: 'inconclusive' as const, reason: 'base varies', source: 'intent' as const };
         expect(decideProved({ entryPoints: ['GET /orders'], probes: [nr('GET /orders'), undecided] }).verdictState).toBe('no_regressions');
+    });
+
+    it('an intent probe that proved a success its text states but not its body (none of it, or part of it) holds its entry point back: never green', () => {
+        const unproven = { probeId: 'intent-1', entryPoint: 'POST /orders', verdict: 'inconclusive' as const, reason: STATUS_ONLY_SUCCESS_REASON, source: 'intent' as const, statedIntents: said(false) };
+        expect(decideProved({ entryPoints: ['POST /orders'], probes: [nr('POST /orders'), unproven] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders'] });
+        const partial = { ...unproven, reason: PARTIAL_BODY_SUCCESS_REASON };
+        expect(decideProved({ entryPoints: ['POST /orders'], probes: [nr('POST /orders'), partial] })).toMatchObject({ verdictState: 'partly_tested', uncoveredEntryPoints: ['POST /orders'] });
     });
 });
 

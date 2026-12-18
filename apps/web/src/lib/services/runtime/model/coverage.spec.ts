@@ -139,6 +139,12 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("says the probe could not authenticate without claiming both versions refused it", () => {
+        const text = plainText(untestedReason({ entryPoint: "POST /things", reason: "inconclusive", inconclusiveCause: "not_authenticated" }, "env-1").detail);
+        expect(text).toContain("could not authenticate");
+        expect(text).not.toMatch(/both/);
+    });
+
     it("says why a browser probe could not play and what to do, from the category the cell named", () => {
         const reason = untestedReason(
             {

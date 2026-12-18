@@ -41,7 +41,7 @@ The Runtime Postgres as both control-plane apps use it: the schema and its migra
 
 ## Module map
 
-Files (14, tests apart): `cell-directory.ts`, `env-templates.ts`, `host-pools.ts`, `lock-scoped-pg.ts`, `locks.ts`, `organization-purge.ts`, `pg-command-store.ts`, `preview-store.ts`, `runtime-schema.ts`, `snapshot-placements.ts`, `suite-baseline-requests.ts`, `suite-demand.ts`, `testing.ts`, `workflow-retention.ts`
+Files (15, tests apart): `cell-directory.ts`, `env-templates.ts`, `executor-registry.ts`, `host-pools.ts`, `lock-scoped-pg.ts`, `locks.ts`, `organization-purge.ts`, `pg-command-store.ts`, `preview-store.ts`, `runtime-schema.ts`, `snapshot-placements.ts`, `suite-baseline-requests.ts`, `suite-demand.ts`, `testing.ts`, `workflow-retention.ts`
 
 Imports these Runtime modules:
 
@@ -66,6 +66,7 @@ Imported by:
 - [`apps/runtime/src/worker/commands`](../../worker/commands/AGENTS.md)
 - [`apps/runtime/src/worker/consumer`](../../worker/consumer/AGENTS.md)
 - [`apps/runtime/src/worker/dbos`](../../worker/dbos/AGENTS.md)
+- [`apps/runtime/src/worker/drain`](../../worker/drain/AGENTS.md)
 - [`apps/runtime/src/worker/env`](../../worker/env/AGENTS.md)
 - [`apps/runtime/src/worker/preview`](../../worker/preview/AGENTS.md)
 - [`apps/runtime/src/worker/sandbox`](../../worker/sandbox/AGENTS.md)

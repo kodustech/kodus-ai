@@ -40,7 +40,7 @@ The failure shapes of the Runs with the real model (the first real-model rounds)
 | regression-quoted-message | v1d: #13 asserted `$ ==` the quoted message against `{"error":…}` | the correct PR is not flagged |
 | regression-unevaluable | v1e: #8 `$request.body.quantity` and a field asserted on a 400 | the correct PR is not flagged |
 | regression-invented-value | v1e: #28 sent `?limit=0`, which the text never gives | the correct PR is not flagged |
-| regression-shape-twin | v1e: #18 status 201 on `{item: mouse}`, planner's `{item: widget}` stayed a regression | the held status explains the planned probe |
+| regression-shape-twin | v1e: #18 status 201 on `{item: mouse}`, planner's `{item: widget}` stayed a regression | the planned probe is inconclusive (`regression.expect`): a bare status over a 2xx proves no body, and a regression answers the same shape |
 | regression-new-route-404 | v1e: #20 main's Express 404 page against the PR's JSON 404 | not a regression |
 
 `observedHolds`: a shape fixed in the gate or the checks holds on the answer the Run gave; one fixed in the prompt fails on it. `--scripted=observed` exits 1 when a case ends otherwise. The #18 and #20 descriptions are reconstructed (marked in `source`).
