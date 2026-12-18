@@ -117,6 +117,34 @@ export const AGENT_RULES: RuleCopy = {
     },
 };
 
+Object.assign(AGENT_RULES, {
+    'agent-self-edit': {
+        title: 'Agent may change its own configuration without asking',
+        source: 'A prompt injection can widen its own permissions or add a hook, and the next session runs it',
+        fix: 'Limit Edit and Write rules to the source folders the team works in, and keep .claude/, CLAUDE.md, AGENTS.md and .mcp.json behind a permission prompt (or in permissions.deny).',
+    },
+    'agent-destructive-allowed': {
+        title: 'Agent may push, delete or deploy without asking',
+        source: 'One wrong or injected step changes shared state no one reviewed',
+        fix: 'Move push, delete, deploy, publish and cloud CLI rules from allow to ask, so a person approves each one.',
+    },
+    'agent-exfiltration-path': {
+        title: 'Agent can reach the network and read secret files',
+        source: 'A prompt injection can read a secret and send it out in one step',
+        fix: 'Add Read(./.env*) and other secret paths to permissions.deny, and keep network tools (WebFetch, curl) behind a prompt or limited to the domains the team uses.',
+    },
+    'agent-metadata-address': {
+        title: 'Agent config reaches the cloud metadata address',
+        source: 'Whoever controls the agent gets the credentials of the machine it runs on',
+        fix: 'Remove the metadata address from the MCP or hook config, and give the tool its own scoped credentials instead.',
+    },
+    'mcp-shell-command': {
+        title: 'MCP server started through a shell',
+        source: 'A shell expands variables and substitutions, so the command can change with the environment',
+        fix: 'Start the server with its executable and a fixed argument list, with no sh -c, $( ) or backticks.',
+    },
+});
+
 export const CONTAINER_RULES: RuleCopy = {
     'container-privileged': {
         title: 'Container runs privileged',
@@ -186,6 +214,11 @@ export const STANDARDS: Record<string, string[]> = {
     'agent-file-secret': ['CWE-798', 'LLM02:2025'],
     'skill-remote-script': ['CWE-494', 'LLM03:2025'],
     'hidden-instructions': ['CWE-1427', 'LLM01:2025'],
+    'agent-self-edit': ['CWE-250', 'LLM06:2025'],
+    'agent-destructive-allowed': ['CWE-250', 'LLM06:2025'],
+    'agent-exfiltration-path': ['LLM02:2025', 'LLM06:2025'],
+    'agent-metadata-address': ['CWE-918', 'LLM06:2025'],
+    'mcp-shell-command': ['CWE-78'],
     'container-privileged': ['CWE-250'],
     'container-docker-socket': ['CWE-250'],
     'container-host-namespace': ['CWE-653'],

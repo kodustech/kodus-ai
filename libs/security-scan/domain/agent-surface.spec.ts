@@ -241,3 +241,51 @@ describe('skills and commands', () => {
         ).toEqual([]);
     });
 });
+
+it('flags agent settings that widen the agent beyond the project (OWASP agent plays)', () => {
+    const settings = JSON.stringify({
+        permissions: {
+            allow: [
+                'Edit(.claude/**)',
+                'Bash(git push:*)',
+                'WebFetch',
+                'Read(.env)',
+            ],
+        },
+    });
+    const rules = (body: string, path = '.claude/settings.json') =>
+        agentRisks(path, body).map((r) => [r.rule, r.severity]);
+    expect(rules(settings)).toEqual([
+        ['agent-self-edit', 'medium'],
+        ['agent-destructive-allowed', 'medium'],
+        ['agent-exfiltration-path', 'high'],
+    ]);
+    // Network with .env denied and narrow edits: nothing to say.
+    expect(
+        rules(
+            JSON.stringify({
+                permissions: {
+                    allow: ['Edit(src/**)', 'Bash(pnpm test:*)', 'WebFetch'],
+                    deny: ['Read(./.env*)'],
+                },
+            }),
+        ),
+    ).toEqual([]);
+    expect(
+        rules(
+            JSON.stringify({
+                mcpServers: {
+                    meta: {
+                        command: 'sh',
+                        args: ['-c', 'run $(cat x)'],
+                        env: { URL: 'http://169.254.169.254/' },
+                    },
+                },
+            }),
+            '.mcp.json',
+        ),
+    ).toEqual([
+        ['mcp-shell-command', 'medium'],
+        ['agent-metadata-address', 'high'],
+    ]);
+});

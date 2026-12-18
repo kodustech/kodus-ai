@@ -18,7 +18,12 @@ export type AgentRule =
     | 'mcp-literal-secret'
     | 'agent-file-secret'
     | 'skill-remote-script'
-    | 'hidden-instructions';
+    | 'hidden-instructions'
+    | 'agent-self-edit'
+    | 'agent-destructive-allowed'
+    | 'agent-exfiltration-path'
+    | 'agent-metadata-address'
+    | 'mcp-shell-command';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -58,7 +63,23 @@ function lineOf(body: string, needle: RegExp): number | undefined {
 }
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Cloud instance metadata: whoever reaches it from the agent gets the machine's credentials. */
+const METADATA =
+    /169\.254\.169\.254|fd00:ec2::254|metadata\.google\.internal|169\.254\.170\.2/;
+
 export function agentRisks(path: string, body: string): AgentRisk[] {
+    const risks = agentRisksOf(path, body);
+    if ((MCP.test(path) || SETTINGS.test(path)) && METADATA.test(body))
+        risks.push({
+            rule: 'agent-metadata-address',
+            severity: 'high',
+            path,
+            line: lineOf(body, METADATA),
+        });
+    return risks;
+}
+
+function agentRisksOf(path: string, body: string): AgentRisk[] {
     try {
         if (WORKFLOW.test(path)) return workflowRisks(path, body);
         if (MCP.test(path)) return mcpRisks(path, body);
@@ -203,6 +224,18 @@ function mcpRisks(path: string, body: string): AgentRisk[] {
             !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(url)
         )
             risks.push({ rule: 'mcp-plain-http', severity: 'medium', ...at });
+        const command =
+            typeof server?.command === 'string' ? server.command : '';
+        if (
+            (/(^|\/)(ba|z|da)?sh$/.test(command) &&
+                args.some((a) => a === '-c')) ||
+            [command, ...args].some((a) => /\$\(|`/.test(a))
+        )
+            risks.push({
+                rule: 'mcp-shell-command',
+                severity: 'medium',
+                ...at,
+            });
         for (const values of [server?.env, server?.headers]) {
             if (!values || typeof values !== 'object') continue;
             const literal = Object.entries(values).find(
@@ -253,6 +286,62 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
         ? doc.permissions.allow
         : [];
     const bypass = doc?.permissions?.defaultMode === 'bypassPermissions';
+    const rules = allow.filter((a): a is string => typeof a === 'string');
+    const deny: string[] = Array.isArray(doc?.permissions?.deny)
+        ? doc.permissions.deny.filter((d: unknown) => typeof d === 'string')
+        : [];
+    const at = (re: RegExp) => lineOf(body, re);
+    // Writes without a prompt that reach the agent's own configuration.
+    const selfEdit = rules.find(
+        (r) =>
+            /^(Edit|Write|MultiEdit)$/.test(r) ||
+            /^(Edit|Write|MultiEdit)\((\*\*|\.\/?\*\*|[^)]*(\.claude|CLAUDE\.md|AGENTS\.md|\.mcp\.json)[^)]*)\)$/.test(
+                r,
+            ),
+    );
+    if (selfEdit)
+        risks.push({
+            rule: 'agent-self-edit',
+            severity: 'medium',
+            path,
+            line: at(new RegExp('"' + escape(selfEdit) + '"')),
+            facts: [named(selfEdit) ?? 'any file'],
+        });
+    const destructive = rules.find((r) =>
+        /^Bash\((git push|git reset --hard|rm( -[rf]+)?|sudo|terraform (apply|destroy)|kubectl (delete|apply)|helm (install|upgrade|uninstall)|aws |gcloud |az |npm publish|pnpm publish|gh (pr merge|release)|docker push)/.test(
+            r,
+        ),
+    );
+    if (destructive)
+        risks.push({
+            rule: 'agent-destructive-allowed',
+            severity: 'medium',
+            path,
+            line: at(new RegExp('"' + escape(destructive) + '"')),
+            facts: named(destructive) ? [destructive] : undefined,
+        });
+    // Network without a prompt, and secret files it may read: a prompt
+    // injection can send them out.
+    const network = rules.find((r) =>
+        /^(WebFetch|Bash\((curl|wget|nc|ssh|scp)\b[^)]*\))$/.test(r),
+    );
+    const readsSecrets = rules.some((r) =>
+        /^Read\([^)]*(\.env|secret|credentials|\.pem|id_rsa)[^)]*\)$/i.test(r),
+    );
+    const guarded = deny.some((d) => /\.env/.test(d));
+    if (network && (readsSecrets || !guarded))
+        risks.push({
+            rule: 'agent-exfiltration-path',
+            severity: readsSecrets ? 'high' : 'low',
+            path,
+            line: at(new RegExp('"' + escape(network) + '"')),
+            facts: [
+                network,
+                readsSecrets
+                    ? 'secret files allowed'
+                    : 'no deny rule for .env files',
+            ],
+        });
     if (bypass || allow.some((a) => a === 'Bash' || a === 'Bash(*)'))
         risks.push({
             rule: 'agent-unrestricted-shell',
