@@ -96,6 +96,8 @@ export interface IIssue {
      * link point there, whatever branch was scanned.
      */
     lastSeenCommitSha?: string;
+    candidateFixes?: { number: number; url: string }[];
+    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
     lastSeenAt?: string;
     resolvedAt?: string;
     consecutiveScanMisses?: number;

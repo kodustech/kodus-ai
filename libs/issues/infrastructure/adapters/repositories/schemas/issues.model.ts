@@ -9,6 +9,7 @@ import {
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import {
+    IIssue,
     IIssueEvidence,
     IIssueOccurrence,
     IIssueOwner,
@@ -62,6 +63,10 @@ export class IssuesModel extends CoreDocument {
 
     @Prop({ type: String, required: false, enum: Object.values(IssueSource) })
     public source?: IssueSource;
+    @Prop({ type: [Object], default: undefined })
+    public candidateFixes?: IIssue['candidateFixes'];
+    @Prop({ type: [Object], default: undefined })
+    public verifiedFixes?: IIssue['verifiedFixes'];
 
     @Prop({ type: String, required: false })
     public fingerprint?: string;
@@ -187,4 +192,14 @@ IssuesSchema.index(
 IssuesSchema.index(
     RELEASE_INDEX.scanIssueByAlias.key,
     RELEASE_INDEX.scanIssueByAlias.options,
+);
+
+IssuesSchema.index(
+    RELEASE_INDEX.fixIssuesByRepo.key,
+    RELEASE_INDEX.fixIssuesByRepo.options,
+);
+
+IssuesSchema.index(
+    RELEASE_INDEX.openIssuesByFile.key,
+    RELEASE_INDEX.openIssuesByFile.options,
 );

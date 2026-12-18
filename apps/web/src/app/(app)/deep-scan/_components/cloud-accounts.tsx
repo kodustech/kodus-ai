@@ -61,6 +61,7 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
                     undefined
                 }
             />
+            <h2 className="text-base font-semibold">Team cloud accounts</h2>
             {verified.map((c) => (
                 <section
                     key={c.id}

@@ -1,3 +1,12 @@
+import {
+    IssuesModel,
+    IssuesSchema,
+} from '@libs/issues/infrastructure/adapters/repositories/schemas/issues.model';
+import { ScanFixReview } from './application/scan-fix-review';
+import {
+    ScanFixJob,
+    ScanFixJobSchema,
+} from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import {
     AdvisoryMonitorModel,
@@ -66,6 +75,8 @@ import {
     imports: [
         NotificationModule,
         MongooseModule.forFeature([
+            { name: IssuesModel.name, schema: IssuesSchema },
+            { name: ScanFixJob.name, schema: ScanFixJobSchema },
             { name: AdvisoryMonitorModel.name, schema: AdvisoryMonitorSchema },
             { name: SecurityScanModel.name, schema: SecurityScanSchema },
             {
@@ -92,6 +103,7 @@ import {
         forwardRef(() => OrganizationModule),
     ],
     providers: [
+        ScanFixReview,
         AdvisoryMonitor,
         ScanNotifications,
         CloudConnections,
@@ -127,6 +139,7 @@ import {
         SecurityScanSchedulesUseCase,
     ],
     exports: [
+        ScanFixReview,
         AdvisoryMonitor,
         CloudConnections,
         SECURITY_SCAN_REPOSITORY_TOKEN,

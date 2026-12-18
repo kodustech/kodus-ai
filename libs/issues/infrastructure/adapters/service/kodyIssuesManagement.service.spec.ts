@@ -420,38 +420,146 @@ describe('KodyIssuesManagementService', () => {
     });
 
     describe('resolveExistingIssues', () => {
-        it('leaves scan findings to the next scan when a closed pull request removes their file', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+        beforeEach(() => {
+            pullRequestManagerServiceMock.getChangedFilesMetadata = jest
+                .fn()
+                .mockResolvedValue([{ filename: 'src/main.ts' }]);
+            pullRequestManagerServiceMock.enrichFilesWithContent = jest
+                .fn()
+                .mockResolvedValue([]);
+            issuesServiceMock.resolveOpenReviewIssues = jest.fn();
+        });
+        it('uses one lookup and no Git or AI calls for a 500-file PR without matching issues', async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([]);
+            const read = pullRequestManagerServiceMock.getChangedFilesMetadata;
+            await service.resolveExistingIssues(
+                baseParams,
+                Array.from({ length: 500 }, (_, i) => ({
+                    path: 'src/' + i + '.ts',
+                })),
+                undefined,
+            );
+            expect(issuesServiceMock.findByFileAndStatus).toHaveBeenCalledTimes(
+                1,
+            );
+            expect(read).not.toHaveBeenCalled();
+        });
+        it('only requests matching contents and groups verdicts per file for a large PR', async () => {
+            const files = Array.from({ length: 500 }, (_, i) => ({
+                path: 'src/' + i + '.ts',
+            }));
+            const filePath = 'src/77.ts';
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
                 .mockResolvedValue([
-                    { uuid: 'scan-1', source: 'security_scan' },
-                    { uuid: 'review-1' },
+                    { filePath, uuid: 'one' },
+                    { filePath, uuid: 'two' },
                 ]);
-            issuesServiceMock.updateStatusByIds = jest
-                .fn()
-                .mockResolvedValue([]);
-
-            await service.resolveExistingIssues(
-                baseParams,
-                [{ path: 'src/main.ts', status: 'removed', suggestions: [] }],
-                undefined,
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                files.map(({ path }) => ({ filename: path })),
             );
-
-            // The pull request may be closed without a merge, or merged into
-            // another branch than the one the scan read.
-            expect(issuesServiceMock.updateStatusByIds).toHaveBeenCalledTimes(1);
-            expect(issuesServiceMock.updateStatusByIds).toHaveBeenCalledWith(
-                ['review-1'],
-                'dismissed',
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: filePath, fileContent: 'updated' }],
             );
+            const resolve = jest.fn().mockResolvedValue({
+                issueVerificationResults: [
+                    { issueId: 'one', isIssuePresentInCode: false },
+                    { issueId: 'two', isIssuePresentInCode: true },
+                ],
+            });
+            kodyIssuesAnalysisServiceMock.resolveExistingIssues = resolve;
+            await service.resolveExistingIssues(baseParams, files, undefined);
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent.mock
+                    .calls[0][3],
+            ).toEqual([{ filename: filePath }]);
+            expect(resolve).toHaveBeenCalledTimes(1);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['one']);
         });
-
-        it('never asks the model whether a scan finding is still in the pull request', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+        it('does not resolve issues on close without merge, even when issue creation is disabled', async () => {
+            parametersServiceMock.findByKey.mockResolvedValue({
+                configValue: false,
+            });
+            const verify = jest
+                .spyOn(service, 'resolveExistingIssues')
+                .mockResolvedValue(undefined);
+            await service.processClosedPr({
+                ...baseParams,
+                pullRequest: { ...mockPullRequest, merged: false },
+            });
+            expect(verify).not.toHaveBeenCalled();
+            await service.processClosedPr({
+                ...baseParams,
+                pullRequest: { ...mockPullRequest, merged: true },
+            });
+            expect(verify).toHaveBeenCalledTimes(1);
+        });
+        it('only fetches matching files and leaves unreadable files open', async () => {
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
-                .mockResolvedValue([{ uuid: 'scan-1', source: 'security_scan' }]);
+                .mockResolvedValue([{ filePath: 'a', uuid: 'i' }]);
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: 'a' }, { filename: 'b' }],
+            );
+            await service.resolveExistingIssues(
+                baseParams,
+                [{ path: 'a', status: 'removed' }, { path: 'b' }],
+                undefined,
+            );
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent.mock
+                    .calls[0][3],
+            ).toEqual([{ filename: 'a' }]);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).not.toHaveBeenCalled();
+        });
+        it('resolves removed review files from Git even without a stored review, without sending them to the model', async () => {
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        filePath: 'src/main.ts',
+                        uuid: 'scan-1',
+                        source: 'security_scan',
+                    },
+                    { filePath: 'src/main.ts', uuid: 'review-1' },
+                ]);
+            pullRequestManagerServiceMock.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: 'src/main.ts', status: 'removed' }],
+            );
+            await service.processClosedPr({
+                ...baseParams,
+                prFiles: [],
+                pullRequest: { ...mockPullRequest, merged: true },
+            });
+            expect(
+                pullRequestManagerServiceMock.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                pullRequestManagerServiceMock.enrichFilesWithContent,
+            ).not.toHaveBeenCalled();
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['review-1']);
+        });
+        it('never asks the model whether a scan finding is still in the pull request', async () => {
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: 'src/main.ts', fileContent: 'fixed' }],
+            );
+            issuesServiceMock.findByFileAndStatus = jest
+                .fn()
+                .mockResolvedValue([
+                    {
+                        filePath: 'src/main.ts',
+                        uuid: 'scan-1',
+                        source: 'security_scan',
+                    },
+                ]);
             const resolve = jest.fn();
             (service as any).kodyIssuesAnalysisService.resolveExistingIssues =
                 resolve;
@@ -466,18 +574,28 @@ describe('KodyIssuesManagementService', () => {
         });
 
         it('resolves only an issue the model was shown', async () => {
-            jest.spyOn(service as any, 'getChangedFiles').mockResolvedValue([]);
+            pullRequestManagerServiceMock.enrichFilesWithContent.mockResolvedValue(
+                [{ filename: 'src/main.ts', fileContent: 'fixed' }],
+            );
             issuesServiceMock.findByFileAndStatus = jest
                 .fn()
-                .mockResolvedValue([{ uuid: 'review-1' }]);
-            issuesServiceMock.updateStatus = jest.fn().mockResolvedValue(null);
-            (service as any).kodyIssuesAnalysisService.resolveExistingIssues = jest.fn(async () => ({
-                issueVerificationResults: [
-                    { issueId: 'review-1', isIssuePresentInCode: false },
-                    // An id the model made up, or read from the PR.
-                    { issueId: 'another-org-issue', isIssuePresentInCode: false },
-                ],
-            }));
+                .mockResolvedValue([
+                    { filePath: 'src/main.ts', uuid: 'review-1' },
+                ]);
+            issuesServiceMock.resolveOpenReviewIssues = jest
+                .fn()
+                .mockResolvedValue(null);
+            (service as any).kodyIssuesAnalysisService.resolveExistingIssues =
+                jest.fn(async () => ({
+                    issueVerificationResults: [
+                        { issueId: 'review-1', isIssuePresentInCode: false },
+                        // An id the model made up, or read from the PR.
+                        {
+                            issueId: 'another-org-issue',
+                            isIssuePresentInCode: false,
+                        },
+                    ],
+                }));
 
             await service.resolveExistingIssues(
                 baseParams,
@@ -485,8 +603,12 @@ describe('KodyIssuesManagementService', () => {
                 undefined,
             );
 
-            expect(issuesServiceMock.updateStatus).toHaveBeenCalledTimes(1);
-            expect(issuesServiceMock.updateStatus).toHaveBeenCalledWith('review-1', 'resolved');
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                issuesServiceMock.resolveOpenReviewIssues,
+            ).toHaveBeenCalledWith('org-uuid', 'repo-123', ['review-1']);
         });
     });
 

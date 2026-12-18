@@ -80,9 +80,10 @@ export function DependencyAdvisories({
                 pinned Node version missed a security release. Alerts start
                 after the first check and go out only for what needs action now:
                 critical, high or malicious in code that ships, or a missed
-                Node.js security release. The rest stays here. While it is on,
-                this repository’s Supply Chain scans check the same list on
-                OSV.dev too.
+                Node.js security release. The rest stays here. Kodus refreshes
+                the list after Supply Chain scans and after merges that change a
+                lockfile. While it is on, this repository’s Supply Chain scans
+                check the same list on OSV.dev too.
             </p>
             {error && (
                 <p role="alert">
@@ -114,6 +115,25 @@ export function DependencyAdvisories({
                             Refresh
                         </button>
                     </div>
+                    {!!state.fixes?.length && (
+                        <details>
+                            <summary className="cursor-pointer">
+                                Past dependency fixes
+                            </summary>
+                            {state.fixes.map((fix) => (
+                                <p key={fix.sha}>
+                                    <a
+                                        href={fix.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-primary-light underline">
+                                        PR #{fix.number}
+                                    </a>{" "}
+                                    · {fix.ids.join(", ")}
+                                </p>
+                            ))}
+                        </details>
+                    )}
                     {state.partial && (
                         <p>
                             Partial inventory. Some dependencies couldn’t be

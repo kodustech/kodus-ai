@@ -98,6 +98,44 @@ export const RELEASE_INDEX = {
             partialFilterExpression: { fingerprintAliases: { $exists: true } },
         },
     },
+    openIssuesByFile: {
+        collection: 'issues',
+        key: { 'organizationId': 1, 'repository.id': 1, 'filePath': 1 },
+        options: {
+            name: 'open_issues_by_file',
+            partialFilterExpression: { status: 'open' },
+        },
+    },
+    fixIssuesByRepo: {
+        collection: 'issues',
+        key: {
+            'organizationId': 1,
+            'repository.id': 1,
+            'repository.host': 1,
+            'repository.platform': 1,
+            'status': 1,
+            'filePath': 1,
+        },
+        options: {
+            name: 'scan_fix_issues_by_repo',
+            partialFilterExpression: { source: 'security_scan' },
+        },
+    },
+    fixMonitorsByRepo: {
+        collection: 'security_scan_advisory_monitors',
+        key: { 'organizationId': 1, 'teamId': 1, 'repository.id': 1 },
+        options: { name: 'scan_fix_watches_by_repo' },
+    },
+    scanFixDue: {
+        collection: 'scan_fix_jobs',
+        key: { due: 1 },
+        options: { name: 'scan_fix_due' },
+    },
+    scanFixExpiry: {
+        collection: 'scan_fix_jobs',
+        key: { expires: 1 },
+        options: { name: 'scan_fix_expiry', expireAfterSeconds: 0 },
+    },
     advisoryMonitorsDue: {
         collection: 'security_scan_advisory_monitors',
         key: { nextCheck: 1 },

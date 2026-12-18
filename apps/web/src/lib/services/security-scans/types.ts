@@ -348,6 +348,7 @@ export type ScanEstimate = {
 >;
 
 export type AdvisoryMonitoring = {
+    fixes?: { number: number; url: string; sha: string; ids: string[] }[];
     enabled: boolean;
     checkedAt?: string;
     failed?: boolean;

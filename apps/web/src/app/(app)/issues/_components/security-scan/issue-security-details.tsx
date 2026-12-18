@@ -57,6 +57,26 @@ export const IssueSecurityFacts = ({
 
     return (
         <>
+            {security?.candidateFixes?.map((pr) => (
+                <a
+                    className="text-primary-light underline"
+                    target="_blank"
+                    rel="noreferrer"
+                    key={pr.number}
+                    href={pr.url}>
+                    Possible fix · PR #{pr.number}
+                </a>
+            ))}
+            {security?.verifiedFixes?.map((pr) => (
+                <a
+                    className="text-primary-light underline"
+                    target="_blank"
+                    rel="noreferrer"
+                    key={pr.sha}
+                    href={pr.url}>
+                    Fix verified in PR #{pr.number} · {pr.sha.slice(0, 7)}
+                </a>
+            ))}
             {(cwe || vulnerabilityClass) && (
                 <div className="flex gap-3">
                     <ShieldIcon className="text-secondary-light size-4.5 shrink-0" />

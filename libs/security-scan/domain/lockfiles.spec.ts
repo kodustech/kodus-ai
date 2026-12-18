@@ -1,4 +1,5 @@
 import {
+    isLockfile,
     imageRuntime,
     lockfileEcosystem,
     lockfilePackages,
@@ -278,4 +279,21 @@ it('reads exact runtime pins from version files and images', () => {
     });
     expect(imageRuntime('node:24-alpine', 'Dockerfile')).toBeUndefined();
     expect(imageRuntime('acme/node:24.1.0', 'Dockerfile')).toBeUndefined();
+});
+
+it('refreshes after a merge on every lockfile the inventory reads, nothing else', () => {
+    for (const path of [
+        'package-lock.json',
+        'web/pnpm-lock.yaml',
+        'yarn.lock',
+        'api/requirements.txt',
+        'poetry.lock',
+        'go.mod',
+        'Cargo.lock',
+        'Gemfile.lock',
+        'composer.lock',
+    ])
+        expect(isLockfile(path)).toBe(true);
+    for (const path of ['package.json', '.nvmrc', 'go.sum', 'src/yarn.lock.ts'])
+        expect(isLockfile(path)).toBe(false);
 });

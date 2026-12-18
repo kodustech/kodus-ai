@@ -1,3 +1,4 @@
+import { ScanFixReview } from '@libs/security-scan/application/scan-fix-review';
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { Injectable } from '@nestjs/common';
 
@@ -19,8 +20,20 @@ export class DeepScanSchedulesCronProvider {
     constructor(
         private readonly schedules: SecurityScanSchedulesUseCase,
         private readonly advisoryMonitor: AdvisoryMonitor,
+        private readonly fixes: ScanFixReview,
     ) {}
 
+    @GatedCron('* * * * *', { name: 'Deep Scan PR fixes' })
+    async checkPullRequests() {
+        try {
+            await this.fixes.runDue();
+        } catch {
+            this.logger.error({
+                context: DeepScanSchedulesCronProvider.name,
+                message: 'Could not process scan fix queue',
+            });
+        }
+    }
     @GatedCron('* * * * *', { name: 'Deep Scan dependency advisories' })
     async checkAdvisories() {
         try {

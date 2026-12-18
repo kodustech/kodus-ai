@@ -34,6 +34,7 @@ import {
     ImageChecks,
     SecretChecks,
 } from "./image-checks";
+import { repositoryKey } from "./repository-filter";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 const icons = {
@@ -338,7 +339,15 @@ export function sharedPackages(report: Report) {
                 ] as const,
         );
 }
-function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
+export function ScanReport({
+    scan,
+    view,
+    compact,
+}: {
+    scan: SecurityScan;
+    view: ReportView;
+    compact?: boolean;
+}) {
     const [report, set] = useState<Report>();
     const [message, status] = useState("");
     const supply =
@@ -384,52 +393,68 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                 if (e.currentTarget.open && !report) load();
             }}>
             <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-                {scan.status === "completed" && !gaps.length ? (
-                    <CircleCheck
-                        aria-label="Completed"
-                        className="text-success size-4 shrink-0"
-                    />
-                ) : scan.status === "completed" ? (
-                    <CircleAlert
-                        aria-label="Completed, partly read"
-                        className="text-warning size-4 shrink-0"
-                    />
+                {compact ? (
+                    <span className="text-primary-light text-xs font-medium">
+                        View report
+                    </span>
                 ) : (
-                    <CircleAlert className="text-warning size-4 shrink-0" />
-                )}
-                <div className="min-w-0 flex-1 basis-44">
-                    <div className="truncate font-medium">
-                        {scan.repository.fullName}
-                    </div>
-                    <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
-                        {analysisLabel(scan) || "Application context"}{" "}
-                        {scan.contextProfile !== "repository" &&
-                            !scan.contextProfile?.startsWith("c_") &&
-                            scan.contextProfile}
-                        {scan.status === "failed" && (
-                            <span className="text-danger">
-                                {code ? "Security scan failed" : "Scan failed"}
-                            </span>
+                    <>
+                        {scan.status === "completed" && !gaps.length ? (
+                            <CircleCheck
+                                aria-label="Completed"
+                                className="text-success size-4 shrink-0"
+                            />
+                        ) : scan.status === "completed" ? (
+                            <CircleAlert
+                                aria-label="Completed, partly read"
+                                className="text-warning size-4 shrink-0"
+                            />
+                        ) : (
+                            <CircleAlert className="text-warning size-4 shrink-0" />
                         )}
-                        {scan.status === "stopped_by_budget" &&
-                            " · Budget reached"}
-                    </div>
-                    {scan.status === "completed" && gaps.length > 0 && (
-                        <div className="text-warning mt-0.5 text-xs">
-                            Partly read:{" "}
-                            {gaps.map((g) => READ_GAP_TEXT[g]).join(", ")}. Not
-                            reading something is not the same as clean.
+                        <div className="min-w-0 flex-1 basis-44">
+                            <div className="truncate font-medium">
+                                {scan.repository.fullName}
+                            </div>
+                            <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
+                                {analysisLabel(scan) || "Scan report"}{" "}
+                                {scan.contextProfile !== "repository" &&
+                                    !scan.contextProfile?.startsWith("c_") &&
+                                    scan.contextProfile}
+                                {scan.status === "failed" && (
+                                    <span className="text-danger">
+                                        {code
+                                            ? "Security scan failed"
+                                            : "Scan failed"}
+                                    </span>
+                                )}
+                                {scan.status === "stopped_by_budget" &&
+                                    " · Budget reached"}
+                            </div>
+                            {scan.status === "completed" && gaps.length > 0 && (
+                                <div className="text-warning mt-0.5 text-xs">
+                                    Partly read:{" "}
+                                    {gaps
+                                        .map((g) => READ_GAP_TEXT[g])
+                                        .join(", ")}
+                                    . Not reading something is not the same as
+                                    clean.
+                                </div>
+                            )}
                         </div>
-                    )}
-                </div>
-                <time
-                    className="text-text-secondary text-xs tabular-nums"
-                    dateTime={scan.createdAt}>
-                    {new Date(scan.createdAt).toLocaleString(undefined, {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                    })}
-                </time>
+                        <time
+                            className="text-text-secondary text-xs tabular-nums"
+                            dateTime={scan.createdAt}>
+                            {new Date(scan.createdAt).toLocaleString(
+                                undefined,
+                                {
+                                    dateStyle: "medium",
+                                    timeStyle: "short",
+                                },
+                            )}
+                        </time>
+                    </>
+                )}
                 <ChevronDown
                     aria-hidden
                     className="text-text-secondary size-4 transition-transform group-open/report:rotate-180 motion-reduce:transition-none"
@@ -698,9 +723,9 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
 type ReportView = "overview" | Exclude<Analysis, "code">;
 /** What each report reads and how to get one, for its empty state. */
 const emptyHelp: Partial<Record<ReportView, string>> = {
-    supply: "Lists the packages your lockfiles pin, and the known advisories of those exact versions. Run deep scan on a repository with Supply Chain selected.",
+    supply: "Select Supply Chain when running a deep scan to review packages, advisories and the SBOM.",
     infrastructure:
-        "Reads the repository's Terraform, Dockerfiles, Kubernetes manifests and Helm charts: what it runs, the base images, the storage it declares. Run deep scan on a repository with Infrastructure selected; deep scans use the team's AI provider key.",
+        "Select Infrastructure to review Terraform, Dockerfiles, Kubernetes manifests and Helm charts.",
 };
 export function ApplicationResults({
     scans,
@@ -712,14 +737,24 @@ export function ApplicationResults({
     /** Render nothing, not the empty state, when there are no reports. */
     hideEmpty?: boolean;
 }) {
-    const reports = scans.filter(
-        (s) =>
-            s.contextProfile &&
-            (view === "overview" ||
-                (s.analyses?.includes(view) ??
-                    (view !== "cloud" || s.contextProfile !== "repository"))) &&
-            ["completed", "stopped_by_budget", "failed"].includes(s.status),
-    );
+    const seen = new Set<string>();
+    const reports = scans
+        .filter(
+            (s) =>
+                s.contextProfile &&
+                (view === "overview" ||
+                    (s.analyses?.includes(view) ??
+                        (view !== "cloud" ||
+                            s.contextProfile !== "repository"))) &&
+                ["completed", "stopped_by_budget", "failed"].includes(s.status),
+        )
+        .filter((scan) => {
+            if (view === "overview") return true;
+            const key = repositoryKey(scan.repository);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
     if (!reports.length)
         return view === "overview" || hideEmpty ? null : (
             <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-sm">
@@ -738,15 +773,19 @@ export function ApplicationResults({
         <section className="bg-card-lv1 overflow-hidden rounded-xl border text-sm">
             <h3 className="text-text-secondary flex items-center gap-2 border-b px-4 py-3 text-xs font-medium">
                 {view === "overview"
-                    ? "Application context"
-                    : analysisNames[view] + " reports"}
+                    ? "Scan report"
+                    : view === "supply"
+                      ? "Latest dependency reports"
+                      : view === "cloud"
+                        ? "Latest cloud reports"
+                        : "Latest infrastructure reports"}
                 <span className="bg-card-lv3 rounded-md px-1.5 tabular-nums">
                     {reports.length}
                 </span>
             </h3>
             <div className="divide-y">
                 {reports.map((scan) => (
-                    <Result view={view} key={scan.uuid} scan={scan} />
+                    <ScanReport view={view} key={scan.uuid} scan={scan} />
                 ))}
             </div>
         </section>

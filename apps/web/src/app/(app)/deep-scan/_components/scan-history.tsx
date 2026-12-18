@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { Button } from "@components/ui/button";
+import { type ReactNode } from "react";
 import {
     Sheet,
     SheetContent,
@@ -21,7 +20,6 @@ import {
     CheckCircle2Icon,
     CircleDashedIcon,
     CircleSlashIcon,
-    HistoryIcon,
     LoaderCircleIcon,
     XCircleIcon,
 } from "lucide-react";
@@ -33,11 +31,13 @@ import {
     formatScanSpend,
     SCAN_STATUS_LABEL,
 } from "../../issues/_components/security-scan/format";
+import { ScanReport } from "./application-context";
 import { CancelScanButton } from "./cancel-scan-button";
 import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
 import { NotExaminedAreas } from "./not-examined-areas";
 import { RefutedFindings } from "./refuted-findings";
+import { SchedulesButton } from "./schedules-dialog";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     queued: <CircleDashedIcon className="text-info" />,
@@ -48,13 +48,30 @@ const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     cancelled: <CircleSlashIcon className="text-text-tertiary" />,
 };
 
-/**
- * Every scan, newest first, one line each: what was scanned and how it ended,
- * then what it spent, covered and found. Opened from the header in a side
- * panel: the status banner already says what the latest one did.
- */
-export const ScanHistoryButton = ({ scans }: { scans: SecurityScan[] }) => {
-    const [open, setOpen] = useState(false);
+export function ScanHistory({ scans }: { scans: SecurityScan[] }) {
+    return (
+        <section className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">Recent scans</h2>
+                <SchedulesButton />
+            </div>
+            {scans.length ? (
+                <ul className="divide-card-lv3/60 border-card-lv3/60 bg-card-lv1 divide-y rounded-xl border">
+                    {scans.map((scan) => (
+                        <ScanRow key={scan.uuid} scan={scan} />
+                    ))}
+                </ul>
+            ) : (
+                <p className="text-text-secondary py-6 text-sm">
+                    No recent scans in this selection.
+                </p>
+            )}
+        </section>
+    );
+}
+
+// Email links may refer to scans outside the recent history window.
+export const LinkedScanSheet = () => {
     const [scanId, setScanId] = useQueryState("scan");
     const linked = useQuery({
         queryKey: ["deep-scan-history", scanId],
@@ -63,78 +80,65 @@ export const ScanHistoryButton = ({ scans }: { scans: SecurityScan[] }) => {
         retry: false,
         gcTime: 0,
     });
-    if (!scans.length && !scanId) return null;
+    if (!scanId) return null;
 
     return (
-        <>
-            <Button
-                size="sm"
-                variant="helper"
-                leftIcon={<HistoryIcon />}
-                onClick={() => setOpen(true)}>
-                Scan history
-                <span className="text-text-tertiary tabular-nums">
-                    {scans.length}
-                </span>
-            </Button>
+        <Sheet
+            open
+            onOpenChange={(next) => {
+                if (!next) setScanId(null);
+            }}>
+            <SheetContent className="w-full gap-0 py-0 sm:max-w-lg">
+                <SheetHeader className="border-card-lv3/60 border-b px-6 pt-5 pb-4">
+                    <SheetTitle>Scan details</SheetTitle>
+                    <SheetDescription>
+                        Status, coverage and usage for this scan.
+                    </SheetDescription>
+                </SheetHeader>
 
-            <Sheet
-                open={open || !!scanId}
-                onOpenChange={(next) => {
-                    setOpen(next);
-                    if (!next && scanId) setScanId(null);
-                }}>
-                <SheetContent className="w-full gap-0 py-0 sm:max-w-lg">
-                    <SheetHeader className="border-card-lv3/60 border-b px-6 pt-5 pb-4">
-                        <SheetTitle>Scan history</SheetTitle>
-                        <SheetDescription>
-                            {scanId
-                                ? "The requested scan appears first, followed by recent scans."
-                                : "Recent scans for repositories you can access, newest first."}
-                        </SheetDescription>
-                    </SheetHeader>
-
-                    <ul className="divide-card-lv3/60 min-h-0 flex-1 divide-y overflow-y-auto">
-                        {scanId &&
-                            (linked.data ? (
-                                <>
-                                    <ScanRow key={scanId} scan={linked.data} />
-                                    {linked.data.applicationReport?.monitoring
-                                        ?.enabled && (
-                                        <li className="p-3">
-                                            <DependencyAdvisories
-                                                scan={linked.data}
-                                                initial={
-                                                    linked.data
-                                                        .applicationReport
-                                                        .monitoring
-                                                }
-                                            />
-                                        </li>
-                                    )}
-                                </>
-                            ) : (
-                                <li
-                                    role="status"
-                                    className="text-text-secondary px-6 py-3 text-sm">
-                                    {linked.isFetching
-                                        ? "Loading scan…"
-                                        : "This scan is unavailable or you no longer have access."}
+                <ul className="divide-card-lv3/60 min-h-0 flex-1 divide-y overflow-y-auto">
+                    {linked.data ? (
+                        <>
+                            <ScanRow
+                                key={scanId}
+                                scan={linked.data}
+                                showReport={false}
+                            />
+                            {linked.data.applicationReport?.monitoring
+                                ?.enabled && (
+                                <li className="p-3">
+                                    <DependencyAdvisories
+                                        scan={linked.data}
+                                        initial={
+                                            linked.data.applicationReport
+                                                .monitoring
+                                        }
+                                    />
                                 </li>
-                            ))}
-                        {scans
-                            .filter((scan) => scan.uuid !== scanId)
-                            .map((scan) => (
-                                <ScanRow key={scan.uuid} scan={scan} />
-                            ))}
-                    </ul>
-                </SheetContent>
-            </Sheet>
-        </>
+                            )}
+                        </>
+                    ) : (
+                        <li
+                            role="status"
+                            className="text-text-secondary px-6 py-3 text-sm">
+                            {linked.isFetching
+                                ? "Loading scan…"
+                                : "This scan is unavailable or you no longer have access."}
+                        </li>
+                    )}
+                </ul>
+            </SheetContent>
+        </Sheet>
     );
 };
 
-const ScanRow = ({ scan }: { scan: SecurityScan }) => (
+const ScanRow = ({
+    scan,
+    showReport = true,
+}: {
+    scan: SecurityScan;
+    showReport?: boolean;
+}) => (
     <li className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 px-6 py-3">
         <span
             className="mt-0.5 [&_svg]:size-4"
@@ -179,5 +183,14 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
         <NotExaminedAreas scan={scan} />
         <RefutedFindings scan={scan} />
         <InstructionReview scan={scan} />
+        {showReport &&
+            scan.contextProfile &&
+            ["completed", "stopped_by_budget", "failed"].includes(
+                scan.status,
+            ) && (
+                <div className="col-span-full min-w-0 text-sm">
+                    <ScanReport scan={scan} view="overview" compact />
+                </div>
+            )}
     </li>
 );

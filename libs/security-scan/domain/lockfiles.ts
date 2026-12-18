@@ -42,6 +42,11 @@ export function lockfileEcosystem(path: string): Ecosystem | undefined {
     return LOCKFILES.find(([re]) => re.test(file))?.[1];
 }
 
+/** Any lockfile the inventory reads, npm and pnpm included. */
+export const isLockfile = (path: string) =>
+    /(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path) ||
+    !!lockfileEcosystem(path);
+
 const NAME = /^[\w@./:+-]{1,160}$/;
 const VERSION = /^\d+(\.\d+)*([.+-]?[\w.+-]*)?$/;
 const valid = (p: Pinned) =>

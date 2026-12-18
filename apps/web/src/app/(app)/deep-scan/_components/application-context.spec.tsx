@@ -426,3 +426,37 @@ it("counts advisories the scan looked up on OSV, and names other ecosystems", as
     expect(screen.getByText("PyPI · django@4.2.1")).toBeTruthy();
     expect(screen.queryByText("Not checked for vulnerabilities")).toBeNull();
 });
+
+it("shows only the latest matching report per repository and loads it on demand", () => {
+    const scan = {
+        uuid: "one",
+        repository: { id: "1", fullName: "org/api" },
+        createdAt: "2026-12-01",
+        status: "completed",
+        contextProfile: "repository",
+        analyses: ["supply"],
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockClear();
+    render(
+        <ApplicationResults
+            view="supply"
+            scans={[
+                { ...scan, uuid: "code", analyses: ["code"] },
+                scan,
+                { ...scan, uuid: "older" },
+                {
+                    ...scan,
+                    uuid: "other",
+                    repository: {
+                        ...scan.repository,
+                        id: "2",
+                        fullName: "org/ui",
+                    },
+                },
+            ]}
+        />,
+    );
+    expect(screen.getAllByText("org/api")).toHaveLength(1);
+    expect(screen.getByText("org/ui")).toBeTruthy();
+    expect(getSecurityScan).not.toHaveBeenCalled();
+});

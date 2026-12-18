@@ -20,10 +20,6 @@ const LABEL: Record<SeverityLevel, string> = {
     low: "Low",
 };
 
-/**
- * Open findings per severity, the first thing to read after the status:
- * each tile filters the list below to its tier, and a second click clears it.
- */
 export const SeveritySummary = ({
     findings,
     selected,
@@ -33,15 +29,16 @@ export const SeveritySummary = ({
     selected: SeverityLevel | null;
     onSelect: (severity: SeverityLevel | null) => void;
 }) => {
-    const open = findings.filter((f) => f.status === "open");
+    if (!findings.length && !selected) return null;
 
     return (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div className="flex flex-wrap gap-2">
             {ORDER.map((severity) => {
-                const count = open.filter(
+                const count = findings.filter(
                     (f) => f.severity === severity,
                 ).length;
                 const active = selected === severity;
+                if (!count && !active) return null;
                 return (
                     <button
                         key={severity}
@@ -54,7 +51,7 @@ export const SeveritySummary = ({
                             } as CSSProperties
                         }
                         className={cn(
-                            "bg-card-lv1 border-card-lv3/60 hover:border-card-lv3 flex flex-col gap-1 rounded-xl border px-4 py-3 text-left transition-colors",
+                            "bg-card-lv1 border-card-lv3/60 hover:border-card-lv3 inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-left transition-colors",
                             active && "border-(--tier) hover:border-(--tier)",
                         )}>
                         <span className="text-text-secondary flex items-center gap-2 text-xs">
@@ -66,14 +63,13 @@ export const SeveritySummary = ({
                         </span>
                         <span
                             className={cn(
-                                "text-2xl font-semibold tabular-nums",
+                                "text-xs font-medium tabular-nums",
                                 count === 0
                                     ? "text-text-tertiary"
                                     : "text-text-primary",
                             )}>
                             {count}
                         </span>
-                        <span className="text-text-tertiary text-xs">open</span>
                     </button>
                 );
             })}

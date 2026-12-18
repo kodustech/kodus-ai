@@ -7,8 +7,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
-import { analysisNames, type Analysis } from "@services/security-scans/types";
-import { FolderIcon } from "lucide-react";
+import { isSecurityScanActive } from "@services/security-scans/types";
+import { ArrowRight, FolderIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
@@ -27,29 +27,51 @@ import {
     type FindingsStatusFilter,
 } from "./_components/findings-list";
 import { FixQueue } from "./_components/fix-queue";
-import { InstructionReview } from "./_components/instruction-review";
-import { LinkedContractFindings } from "./_components/linked-contract-findings";
+import {
+    LinkedContractFindings,
+    linkedReports,
+} from "./_components/linked-contract-findings";
 import { RepositoryCombobox } from "./_components/repository-combobox";
 import {
     repositoryFilter,
     repositoryKey,
 } from "./_components/repository-filter";
-import { ScanHistoryButton } from "./_components/scan-history";
+import { LinkedScanSheet, ScanHistory } from "./_components/scan-history";
 import { ScanStatusBanner } from "./_components/scan-status-banner";
-import { SchedulesButton } from "./_components/schedules-dialog";
+import { SecurityOverview } from "./_components/security-overview";
 import { SeveritySummary } from "./_components/severity-summary";
 
-/**
- * Deep scan: scan a whole repository for vulnerabilities and work through
- * what it found. Read top to bottom: where scanning stands, how much is open
- * at each severity, the findings themselves; every scan run opens from the
- * header.
- */
+const tabs = {
+    overview: "Overview",
+    findings: "Findings",
+    dependencies: "Dependencies",
+    infrastructure: "Infrastructure",
+    scans: "Scans",
+};
+
+// Preserve bookmarks from the analysis tabs.
+function securityTab(view: string) {
+    switch (view) {
+        case "code":
+            return "findings";
+        case "supply":
+            return "dependencies";
+        case "cloud":
+            return "infrastructure";
+        default:
+            return Object.hasOwn(tabs, view) ? view : "overview";
+    }
+}
+
 export default function DeepScanPage() {
     const permissions = usePermissions();
     const { organizationId } = useAuth();
-    const { data: issues, isLoading } = useIssues();
-    const { data: recentScans, isFetched } = useSecurityScans();
+    const { data: issues, isLoading, isError: issuesError } = useIssues();
+    const {
+        data: recentScans,
+        isFetched,
+        isError: scansError,
+    } = useSecurityScans();
     const allScans = useMemo(
         () =>
             recentScans.filter(
@@ -63,14 +85,8 @@ export default function DeepScanPage() {
         defaultValue: "overview",
         clearOnDefault: true,
     });
-    const view: Analysis | "overview" = (
-        ["overview", ...Object.keys(analysisNames)] as string[]
-    ).includes(viewParam)
-        ? (viewParam as Analysis | "overview")
-        : "overview";
-    const setView = (value: Analysis | "overview") => {
-        setViewParam(value).catch(() => undefined);
-    };
+    const view = securityTab(viewParam);
+    const setView = (value: string) => setViewParam(value);
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
@@ -146,60 +162,50 @@ export default function DeepScanPage() {
         [findings, status, severity],
     );
 
-    const showCode =
-        view === "code" ||
-        (view === "overview" &&
-            (findings.length > 0 ||
-                !scans.length ||
-                scans.some(
-                    (scan) => scan.analyses?.includes("code") !== false,
-                )));
+    const open = findings.filter((f) => f.status === "open");
+    const linked = linkedReports(allScans, selectedRepository).reduce(
+        (sum, r) => sum + r.report.findings.length,
+        0,
+    );
+    function navigate(value: string, tier: SeverityLevel | null = null) {
+        setStatus("open");
+        setSeverity(tier);
+        setView(value);
+    }
     const repositoryPicker = repositories.length > 0 && (
         <RepositoryCombobox
             options={repositories}
             value={selectedRepository}
-            onChange={(next) => setRepositoryId(next || null)}
+            onChange={(next) => {
+                setSeverity(null);
+                setRepositoryId(next || null);
+            }}
             placeholder="Repository"
             allLabel="All repositories"
             size="sm"
             icon={<FolderIcon />}
-            className="w-72 max-w-full"
+            className="w-full max-w-full sm:w-72"
         />
     );
     return (
         <Page.Root>
             <Page.Header>
-                <div className="flex flex-col gap-1">
-                    <div className="flex items-center gap-2">
-                        <Page.Title>Deep scan</Page.Title>
-                        <Badge>Alpha</Badge>
-                    </div>
-                    <p className="text-text-secondary text-sm">
-                        Review AI findings and evidence across your
-                        repositories.
-                    </p>
+                <div className="flex items-center gap-2">
+                    <Page.Title>Security</Page.Title>
+                    <Badge>Alpha</Badge>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                    <ScanHistoryButton scans={allScans} />
-                    <SchedulesButton />
+                <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
+                    {repositoryPicker}
                     <RunSecurityScanButton history={allScans} />
                 </div>
             </Page.Header>
-
             <Page.Content>
-                <Tabs
-                    value={view}
-                    onValueChange={(value) => setView(value as typeof view)}
-                    className="min-w-0">
+                <Tabs value={view} onValueChange={setView} className="min-w-0">
                     <div className="overflow-x-auto">
                         <TabsList
-                            aria-label="Analysis"
+                            aria-label="Security"
                             className="text-text-secondary min-w-max">
-                            {Object.entries({
-                                overview: "Overview",
-                                ...analysisNames,
-                            }).map(([id, name]) => (
+                            {Object.entries(tabs).map(([id, name]) => (
                                 <TabsTrigger value={id} key={id}>
                                     {name}
                                 </TabsTrigger>
@@ -209,67 +215,173 @@ export default function DeepScanPage() {
                     <TabsContent
                         key={view}
                         value={view}
-                        className="min-w-0 gap-5 pt-5">
-                        {view === "overview" && (
-                            <ScanStatusBanner
-                                scans={scans}
-                                filtered={!!repositoryId}
-                            />
-                        )}
-                        {view === "overview" && scans[0] && (
-                            <InstructionReview scan={scans[0]} />
+                        className="min-w-0 gap-6 pt-5">
+                        {scansError && (
+                            <p role="alert">Could not load recent scans.</p>
                         )}
                         {view === "overview" && (
-                            <FixQueue scans={scans} findings={findings} />
-                        )}
-                        {!showCode && repositoryPicker}
-                        {showCode && (
                             <>
-                                <SeveritySummary
-                                    findings={findings}
-                                    selected={severity}
-                                    onSelect={(next) => {
-                                        setSeverity(next);
-                                        if (next) setStatus("open");
-                                    }}
-                                />
-
-                                <FindingsList
-                                    repositoryFilter={repositoryPicker}
-                                    findings={findings}
-                                    shown={shown}
-                                    loading={isLoading}
-                                    status={status}
-                                    onStatusChange={setStatus}
-                                    severity={severity}
-                                />
+                                {scans.some(isSecurityScanActive) && (
+                                    <ScanStatusBanner scans={scans} />
+                                )}
+                                <section className="bg-card-lv1 border-card-lv3/60 flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5">
+                                    <div className="flex flex-col gap-2">
+                                        <h2 className="text-base font-semibold sm:text-lg">
+                                            {issuesError
+                                                ? "Could not load code findings"
+                                                : isLoading
+                                                  ? "Loading code findings…"
+                                                  : open.length
+                                                    ? open.length +
+                                                      " open code finding" +
+                                                      (open.length === 1
+                                                          ? ""
+                                                          : "s")
+                                                    : "No open code findings"}
+                                        </h2>
+                                        {!issuesError && !isLoading && (
+                                            <SeveritySummary
+                                                findings={open}
+                                                selected={null}
+                                                onSelect={(tier) =>
+                                                    navigate("findings", tier)
+                                                }
+                                            />
+                                        )}
+                                        {linked > 0 && (
+                                            <p className="text-text-secondary text-sm">
+                                                {linked} linked repository{" "}
+                                                {linked === 1
+                                                    ? "finding"
+                                                    : "findings"}
+                                            </p>
+                                        )}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="text-primary-light inline-flex items-center gap-2 text-sm font-medium hover:underline"
+                                        onClick={() => navigate("findings")}>
+                                        View findings{" "}
+                                        <ArrowRight className="size-4" />
+                                    </button>
+                                </section>
+                                {!scansError && isFetched && !issuesError && (
+                                    <FixQueue
+                                        scans={scans}
+                                        findings={findings}
+                                    />
+                                )}
+                                {!scansError &&
+                                    (isFetched ? (
+                                        <SecurityOverview
+                                            scans={scans}
+                                            navigate={navigate}
+                                        />
+                                    ) : (
+                                        <p role="status">
+                                            Loading recent scans…
+                                        </p>
+                                    ))}
+                            </>
+                        )}
+                        {view === "findings" && (
+                            <>
+                                {issuesError ? (
+                                    <p role="alert">
+                                        Could not load code findings.
+                                    </p>
+                                ) : (
+                                    <FindingsList
+                                        findings={findings}
+                                        shown={shown}
+                                        loading={isLoading}
+                                        status={status}
+                                        onStatusChange={(next) => {
+                                            setStatus(next);
+                                            setSeverity(null);
+                                        }}
+                                        severity={severity}
+                                        filters={
+                                            <SeveritySummary
+                                                findings={findings.filter(
+                                                    (f) =>
+                                                        status === "all" ||
+                                                        f.status === status,
+                                                )}
+                                                selected={severity}
+                                                onSelect={setSeverity}
+                                            />
+                                        }
+                                    />
+                                )}
                                 <LinkedContractFindings
                                     scans={allScans}
                                     selection={selectedRepository}
                                 />
                             </>
                         )}
-                        {view === "cloud" && (
-                            <CloudAccounts
-                                scan={scans.find(
-                                    (s) =>
-                                        s.analyses?.includes("cloud") &&
-                                        s.status === "completed",
+                        {view !== "overview" &&
+                            view !== "findings" &&
+                            !isFetched && (
+                                <p role="status">Loading recent scans…</p>
+                            )}
+                        {view === "dependencies" &&
+                            isFetched &&
+                            !scansError && (
+                                <ApplicationResults
+                                    scans={scans}
+                                    view="supply"
+                                />
+                            )}
+                        {view === "infrastructure" && (
+                            <>
+                                <div className="bg-card-lv1 flex w-fit flex-wrap rounded-lg border p-1">
+                                    {(["infrastructure", "cloud"] as const).map(
+                                        (area) => (
+                                            <button
+                                                type="button"
+                                                key={area}
+                                                onClick={() => setView(area)}
+                                                aria-pressed={
+                                                    viewParam === area
+                                                }
+                                                className="text-text-secondary aria-pressed:bg-card-lv3 aria-pressed:text-text-primary rounded-md px-3 py-1.5 text-sm">
+                                                {area === "cloud"
+                                                    ? "Cloud environments"
+                                                    : "Infrastructure as code"}
+                                            </button>
+                                        ),
+                                    )}
+                                </div>
+                                {isFetched && !scansError && (
+                                    <ApplicationResults
+                                        key={viewParam}
+                                        scans={scans}
+                                        view={
+                                            viewParam === "cloud"
+                                                ? "cloud"
+                                                : "infrastructure"
+                                        }
+                                    />
                                 )}
-                            />
+                                {viewParam === "cloud" && (
+                                    <CloudAccounts
+                                        scan={scans.find(
+                                            (s) =>
+                                                s.analyses?.includes("cloud") &&
+                                                s.status === "completed",
+                                        )}
+                                    />
+                                )}
+                            </>
                         )}
-                        {view !== "code" && (
-                            <ApplicationResults
-                                key={view}
-                                scans={scans}
-                                view={view}
-                                hideEmpty={view === "cloud"}
-                            />
+                        {view === "scans" && isFetched && !scansError && (
+                            <ScanHistory scans={scans} />
                         )}
                     </TabsContent>
                 </Tabs>
             </Page.Content>
-
+            <LinkedScanSheet />
             <IssueDetailsRightSheet issues={shown} />
         </Page.Root>
     );
