@@ -9,11 +9,11 @@ import {
     CardHeader,
     CardTitle,
 } from "@components/ui/card";
+import { formatUsd } from "@services/usage/format";
 import {
     ModelPricingInfo,
     UsageByReviewResultContract,
 } from "@services/usage/types";
-import { formatUsd } from "@services/usage/format";
 
 import { rowCost } from "../_utils/cost";
 
@@ -46,6 +46,7 @@ interface RunRow {
     models: string[];
     tokens: number;
     cost: number;
+    partial: boolean;
 }
 
 /**
@@ -79,10 +80,12 @@ export const ReviewActivityTable = ({
                     models: [row.model],
                     tokens: row.total,
                     cost,
+                    partial: !!row.kodusPricingMissing,
                 });
             } else {
                 existing.tokens += row.total;
                 existing.cost += cost;
+                existing.partial ||= !!row.kodusPricingMissing;
                 if (!existing.models.includes(row.model)) {
                     existing.models.push(row.model);
                 }
@@ -147,7 +150,10 @@ export const ReviewActivityTable = ({
                                     {formatTokens(run.tokens)}
                                 </td>
                                 <td className="text-text-primary py-2 text-right font-mono">
-                                    {formatUsd(run.cost)}
+                                    {run.partial && run.cost === 0
+                                        ? "—"
+                                        : formatUsd(run.cost) +
+                                          (run.partial ? " (partial)" : "")}
                                 </td>
                             </tr>
                         ))}

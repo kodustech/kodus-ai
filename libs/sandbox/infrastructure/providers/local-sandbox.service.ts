@@ -45,6 +45,7 @@ import {
     isContainedRelativePath,
     SubmoduleGitHost,
 } from '@libs/sandbox/infrastructure/providers/submodule-fetch';
+import { isLocalSandboxPath } from '@libs/sandbox/infrastructure/services/local-sandbox-cleanup.service';
 import { sedLineRange } from '@libs/sandbox/infrastructure/providers/read-within-root';
 import { hasParentDirSegment } from '@libs/sandbox/infrastructure/providers/path-segments';
 
@@ -450,8 +451,6 @@ export class LocalSandboxService implements ISandboxProvider {
                 await this.applyLocalDiff(tempDir, unifiedDiff);
             }
 
-            const remoteCommands = this.buildRemoteCommands(tempDir);
-
             const capturedTempDir = tempDir;
             const cleanup = async () => {
                 try {
@@ -465,89 +464,7 @@ export class LocalSandboxService implements ISandboxProvider {
                 }
             };
 
-            const capturedRepoDir = tempDir;
-
-            // Privileged shell exec for infrastructure callers (graph build,
-            // AST extraction, sandbox bootstrap). Unlike `remoteCommands.exec`
-            // this does NOT whitelist programs — it runs the command through
-            // /bin/sh so mkdir, pipes, redirections, etc. work. That power
-            // comes with a safety contract: **callers MUST shell-quote any
-            // value that could come (directly or transitively) from user
-            // input** (PR filenames, branch names, commit messages, etc.).
-            //
-            // As a runtime tripwire we reject command substitution (`$(...)`
-            // and backticks) on the raw string. Internal infrastructure
-            // commands have no legitimate need to spawn subshells, and a
-            // leaked `$()` is the most common path from "string concatenation
-            // bug" to RCE. The block is conservative by design — if a real
-            // use case ever needs command substitution, it should opt in
-            // explicitly instead of piggybacking on this entry point.
-            const run = async (
-                command: string,
-                opts?: SandboxRunOptions,
-            ): Promise<SandboxRunResult> => {
-                // The local sandbox is the worker's own host: there is no
-                // root channel, and none is ever opened from a review.
-                if (opts?.asRoot) {
-                    return {
-                        stdout: '',
-                        stderr: 'Running as root is not available in the local sandbox',
-                        exitCode: 1,
-                    };
-                }
-                if (/`|\$\(/.test(command)) {
-                    this.logger.warn({
-                        message:
-                            'Rejected sandbox.run command containing shell substitution',
-                        context: LocalSandboxService.name,
-                        metadata: {
-                            preview: command.slice(0, 200),
-                        },
-                    });
-                    return {
-                        stdout: '',
-                        stderr: 'Command substitution ($(...) / backticks) is not allowed in sandbox.run',
-                        exitCode: 1,
-                    };
-                }
-
-                const execAsync = promisify(exec);
-                try {
-                    const { stdout, stderr } = await execAsync(command, {
-                        cwd: capturedRepoDir,
-                        signal: opts?.signal,
-                        timeout: opts?.timeoutMs ?? CMD_TIMEOUT_MS,
-                        maxBuffer: MAX_BUFFER,
-                        env: sandboxEnv(opts?.envs),
-                    });
-                    return {
-                        stdout: stdout || '',
-                        stderr: stderr || '',
-                        exitCode: 0,
-                    };
-                } catch (error: any) {
-                    opts?.signal?.throwIfAborted();
-                    return {
-                        stdout: error.stdout || '',
-                        stderr: error.stderr || '',
-                        exitCode: error.code ?? 1,
-                    };
-                }
-            };
-
-            const { readFile: sandboxReadFile, writeFile: sandboxWriteFile } =
-                this.buildSandboxFileAccess(capturedRepoDir);
-
-            return {
-                remoteCommands,
-                cleanup,
-                type: 'local' as const,
-                sandboxId: capturedRepoDir,
-                repoDir: capturedRepoDir,
-                run,
-                readFile: sandboxReadFile,
-                writeFile: sandboxWriteFile,
-            };
+            return this.buildLocalSandboxInstance(capturedTempDir, cleanup);
         } catch (error) {
             try {
                 await rm(tempDir, { recursive: true, force: true });
@@ -556,6 +473,113 @@ export class LocalSandboxService implements ISandboxProvider {
             }
             throw error;
         }
+    }
+
+    /**
+     * Build a usable sandbox for a local checkout a previous holder left on
+     * this worker's disk. The lease manager's joiner path calls this so a
+     * second consumer (chat while a review runs, or an overlapping review)
+     * shares the existing checkout instead of getting a null sandbox.
+     */
+    async reconnectSandbox(sandboxId: string): Promise<SandboxInstance | null> {
+        if (!isLocalSandboxPath(sandboxId)) return null;
+        try {
+            if (!(await lstat(sandboxId)).isDirectory()) return null;
+        } catch {
+            return null;
+        }
+        // The lease manager owns deletion when the last lease releases; a
+        // reconnected consumer must never remove a checkout another one holds.
+        return this.buildLocalSandboxInstance(sandboxId, async () => {});
+    }
+
+    private buildLocalSandboxInstance(
+        repoDir: string,
+        cleanup: () => Promise<void>,
+    ): SandboxInstance {
+        const remoteCommands = this.buildRemoteCommands(repoDir);
+
+        // Privileged shell exec for infrastructure callers (graph build,
+        // AST extraction, sandbox bootstrap). Unlike `remoteCommands.exec`
+        // this does NOT whitelist programs — it runs the command through
+        // /bin/sh so mkdir, pipes, redirections, etc. work. That power
+        // comes with a safety contract: **callers MUST shell-quote any
+        // value that could come (directly or transitively) from user
+        // input** (PR filenames, branch names, commit messages, etc.).
+        //
+        // As a runtime tripwire we reject command substitution (`$(...)`
+        // and backticks) on the raw string. Internal infrastructure
+        // commands have no legitimate need to spawn subshells, and a
+        // leaked `$()` is the most common path from "string concatenation
+        // bug" to RCE. The block is conservative by design — if a real
+        // use case ever needs command substitution, it should opt in
+        // explicitly instead of piggybacking on this entry point.
+        const run = async (
+            command: string,
+            opts?: SandboxRunOptions,
+        ): Promise<SandboxRunResult> => {
+            // The local sandbox is the worker's own host: there is no
+            // root channel, and none is ever opened from a review.
+            if (opts?.asRoot) {
+                return {
+                    stdout: '',
+                    stderr: 'Running as root is not available in the local sandbox',
+                    exitCode: 1,
+                };
+            }
+            if (/`|\$\(/.test(command)) {
+                this.logger.warn({
+                    message:
+                        'Rejected sandbox.run command containing shell substitution',
+                    context: LocalSandboxService.name,
+                    metadata: {
+                        preview: command.slice(0, 200),
+                    },
+                });
+                return {
+                    stdout: '',
+                    stderr: 'Command substitution ($(...) / backticks) is not allowed in sandbox.run',
+                    exitCode: 1,
+                };
+            }
+
+            const execAsync = promisify(exec);
+            try {
+                const { stdout, stderr } = await execAsync(command, {
+                    cwd: repoDir,
+                    signal: opts?.signal,
+                    timeout: opts?.timeoutMs ?? CMD_TIMEOUT_MS,
+                    maxBuffer: MAX_BUFFER,
+                    env: sandboxEnv(opts?.envs),
+                });
+                return {
+                    stdout: stdout || '',
+                    stderr: stderr || '',
+                    exitCode: 0,
+                };
+            } catch (error: any) {
+                opts?.signal?.throwIfAborted();
+                return {
+                    stdout: error.stdout || '',
+                    stderr: error.stderr || '',
+                    exitCode: error.code ?? 1,
+                };
+            }
+        };
+
+        const { readFile: sandboxReadFile, writeFile: sandboxWriteFile } =
+            this.buildSandboxFileAccess(repoDir);
+
+        return {
+            remoteCommands,
+            cleanup,
+            type: 'local' as const,
+            sandboxId: repoDir,
+            repoDir,
+            run,
+            readFile: sandboxReadFile,
+            writeFile: sandboxWriteFile,
+        };
     }
 
     /**
@@ -656,6 +680,17 @@ export class LocalSandboxService implements ISandboxProvider {
                 } catch (error: any) {
                     // rg exits with code 1 when no matches found
                     if (error.code === 1) return '';
+                    // A name with very many matches (generated docs) can print
+                    // past the stdout cap. Keep the complete matches collected
+                    // before it instead of failing the lookup, as the E2B
+                    // sandbox answers with its head too (#3087).
+                    if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+                        const head = String(error.stdout ?? '');
+                        const lastLine = head.lastIndexOf('\n');
+                        return `${
+                            lastLine >= 0 ? head.slice(0, lastLine + 1) : head
+                        }\n[output truncated]`;
+                    }
                     throw error;
                 }
             },

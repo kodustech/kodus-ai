@@ -65,6 +65,7 @@ import {
 } from '../../domain/previews';
 import { RuntimeRunAccessService } from '../run-access.service';
 import { sealForRuntime } from '../secret-sealer';
+import { SubmoduleUnavailableError } from '../submodule-tokens';
 import { botAuthored } from '../run-request-builder.service';
 
 // Preview URLs, the API side (docs/runtime/preview-urls.md §6.1, §9.3). Every
@@ -242,7 +243,7 @@ export class RuntimePreviewsService {
                 repositoryFullName: run.repositoryName,
                 side: side.data,
                 sha: side.data === 'pr' ? run.headSha : run.baseSha,
-                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
+                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId, env?.repositoryId === run.repositoryId ? { environmentId: run.environmentId, sha: side.data === 'pr' ? run.headSha : run.baseSha } : undefined),
                 openedBy: user.uuid!,
                 policy: this.policyOf(settings, env, fork, author.bot),
                 ...await this.previewBindings(env, previewId, !fork && !author.bot),
@@ -270,11 +271,13 @@ export class RuntimePreviewsService {
         const app = (await this.bindings?.pin(env, previewTokenBinding(previewId), true))?.app;
         return app ? {appBindings: app} : {};
     }
-    private async sealedToken(orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }, previewId: string): Promise<string> {
+    private async sealedToken(orgTeam: { organizationId: string; teamId: string }, repo: { repositoryId: string; repositoryName: string }, previewId: string, checkout?: { environmentId: string; sha: string }): Promise<string> {
         let token: string;
         try {
-            token = await this.repoTokens.issue({ ...orgTeam, ...repo });
-        } catch {
+            // The preview boots that commit: its token carries the submodules the environment's recipe lists (submodule-tokens.ts).
+            token = await this.repoTokens.issue({ ...orgTeam, ...repo, ...(checkout ? { checkout: { commits: [checkout.sha], environmentId: checkout.environmentId } } : {}) });
+        } catch (e) {
+            if (e instanceof SubmoduleUnavailableError) throw e;
             throw new ServiceUnavailableException('Kodus could not issue the download token for this repository.');
         }
         return sealForRuntime(this.config, token, previewTokenBinding(previewId));
@@ -346,7 +349,7 @@ export class RuntimePreviewsService {
                 repositoryFullName: env.repositoryName,
                 side: 'base',
                 sha: baked,
-                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId),
+                sealedRepoToken: await this.sealedToken(orgTeam, repo, previewId, { environmentId: env.environmentId, sha: baked }),
                 openedBy: user.uuid!,
                 policy: this.policyOf(settings, env, false),
                 ...await this.previewBindings(env, previewId, true),

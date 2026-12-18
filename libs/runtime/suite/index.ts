@@ -47,5 +47,5 @@ export type {
     QuarantinePolicy,
     QuarantinedTest,
 } from './quarantine';
-export { areaGlobPattern, parseAreaMap, PR_SELECTION_LIMITS, selectPrSpecs, specTagsOf, touchedAreasOf } from './pr-selection';
-export type { PrSelectionInput, PrSelectionResult, PrSelectionRule } from './pr-selection';
+export { areaGlobPattern, changedUnderRoot, parseAreaMap, PR_SELECTION_LIMITS, selectPrSpecs, specTagsOf, touchedAreasOf } from './pr-selection';
+export type { NoAreaReason, PrSelectionInput, PrSelectionResult, PrSelectionRule } from './pr-selection';

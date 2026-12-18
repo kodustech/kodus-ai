@@ -1988,3 +1988,25 @@ describe('providerRetryDelayMs (#2130 QA)', () => {
         ).toBe(LlmErrorCategory.RATE_LIMIT);
     });
 });
+
+it('recognizes gateway errors reconstructed from agent results', () => {
+    const error = Object.assign(new Error('route unavailable'), {
+        name: 'KodusRouteUnavailable',
+    });
+    expect(classifyLLMError(error).category).toBe(
+        LlmErrorCategory.GATEWAY_UNAVAILABLE,
+    );
+    expect(shouldFailoverToNextModel(error)).toBe(true);
+});
+
+it('classifies the deadline as transient without retrying the aborted slot', async () => {
+    const { timeoutSignal } = await import('./llm-call');
+    const signal = timeoutSignal(1);
+    await new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+    );
+    expect(classifyLLMError(signal.reason).category).toBe(
+        LlmErrorCategory.TRANSIENT,
+    );
+    expect(shouldFailoverToNextModel(signal.reason)).toBe(false);
+});

@@ -19,11 +19,15 @@ import {
 } from '@libs/code-review/domain/risk/assess-pr-risk';
 import {
     matchesRiskSnapshot,
+    RISK_NO_ACCESS_REASON,
     type RiskAssessmentResult,
 } from '@libs/code-review/domain/risk/risk-assessment';
 import { isByokConfig, LLM_TASK } from '@libs/llm/byok-config';
 import { resolveTaskSlot } from '@libs/llm/resolve-task-model';
-import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
+import {
+    PermissionValidationService,
+    ValidationErrorType,
+} from '@libs/ee/shared/services/permissionValidation.service';
 import { createLogger } from '@libs/core/log/logger';
 import type {
     CodeReviewConfig,
@@ -69,6 +73,15 @@ export interface PrRiskAssessmentResponse {
     fullPrFiles?: FileChange[];
 }
 
+const RISK_SETTINGS_UNRESOLVED_REASON =
+    'Kody could not resolve PR-wide risk settings.';
+const RISK_PREVIEW_TRIAL_LIMIT_REASON =
+    'The trial PR reviews are used up, so Kody cannot preview risk. Connect your own model key or subscribe to keep previewing.';
+const RISK_PREVIEW_CREDITS_REASON =
+    'Kody cannot preview risk: the organization has no Kodus credits left.';
+const RISK_PREVIEW_BYOK_REASON =
+    'Kody cannot preview risk: this plan needs your own model key.';
+
 @Injectable()
 export class PrRiskAssessmentService {
     readonly stageName = 'PrRiskAssessmentService';
@@ -100,17 +113,15 @@ export class PrRiskAssessmentService {
             },
             fullPrFiles,
         });
+        const riskActive =
+            context.codeReviewConfig?.riskAssessmentActive === true;
         // Also set when only approval settings failed: then no assessment was
         // part of this review, and that failure is not the risk stage's.
-        if (context.riskConfigurationUnavailable)
-            return unavailable(
-                'Kody could not resolve PR-wide risk settings.',
-                context.codeReviewConfig?.riskAssessmentActive !== true ||
-                    undefined,
-            );
+        if (context.riskConfigurationUnavailable && !riskActive)
+            return unavailable(RISK_SETTINGS_UNRESOLVED_REASON, true);
         // Absent is a legacy configuration, handled by the existing approval
         // path until the scope migration explicitly enables shared assessment.
-        if (context.codeReviewConfig?.riskAssessmentActive !== true) {
+        if (!riskActive) {
             return { assessment: { status: 'disabled' }, fullPrFiles };
         }
         if (context.origin === 'cli')
@@ -119,18 +130,37 @@ export class PrRiskAssessmentService {
                 true,
             );
         try {
+            const { organizationAndTeamData, repository, pullRequest } =
+                context;
+            // Nothing failed: the organization does not have the feature. The
+            // result still holds approval, but the review is not incomplete. A
+            // lookup that failed throws, and is reported as a failure below.
+            // First, because without access no setting below matters.
+            if (
+                !(await this.access.isEnabled(organizationAndTeamData, {
+                    throwOnLookupFailure: true,
+                }))
+            ) {
+                return unavailable(RISK_NO_ACCESS_REASON, true);
+            }
+            if (context.riskConfigurationUnavailable)
+                return unavailable(RISK_SETTINGS_UNRESOLVED_REASON);
+            // A review reaches this stage only after its prerequisites checked
+            // the license, the trial's review credits and BYOK. A preview runs
+            // from the settings page or the CLI with none of that in front of
+            // it, so it checks the same rules here: a trial with its reviews
+            // used up must not keep calling a Kodus-paid model.
+            if (context.origin === 'preview') {
+                const blocked = await this.previewBlockedReason(
+                    organizationAndTeamData,
+                );
+                if (blocked) return unavailable(blocked, true);
+            }
             const criteria = riskCriteriaSchema.safeParse(
                 context.codeReviewConfig.riskCriteria ?? [],
             );
             if (!criteria.success)
                 return unavailable('Risk criteria are invalid.');
-            const { organizationAndTeamData, repository, pullRequest } =
-                context;
-            if (!(await this.access.isEnabled(organizationAndTeamData))) {
-                return unavailable(
-                    'Risk assessment is unavailable for this organization.',
-                );
-            }
             const organizationId = organizationAndTeamData.organizationId;
             const headSha = pullRequest.head?.sha;
             const baseSha = pullRequest.base?.sha;
@@ -261,6 +291,7 @@ export class PrRiskAssessmentService {
             };
         }
     }
+
     /** Which rules the PR's opener puts out of play, read from the provider. */
     private async authorScope(
         context: PrRiskAssessmentRequest,
@@ -302,5 +333,35 @@ export class PrRiskAssessmentService {
                 },
             });
         return scope;
+    }
+
+    /**
+     * Why a preview may not call a model, or undefined when it may. Same
+     * gate as a review, on the risk task's model, without a PR author's
+     * seat (a preview has none) and without spending a trial review credit.
+     * A license read that failed throws, and the preview reports a failure.
+     */
+    private async previewBlockedReason(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string | undefined> {
+        const gate = await this.permissions.validateExecutionPermissions(
+            organizationAndTeamData,
+            undefined,
+            this.stageName,
+            { task: LLM_TASK.riskAssessment, requireUserSeat: false },
+        );
+        if (gate.allowed) return undefined;
+        switch (gate.errorType) {
+            case ValidationErrorType.LICENSE_UNAVAILABLE:
+                throw new Error('The license service did not answer.');
+            case ValidationErrorType.PLAN_LIMIT_EXCEEDED:
+                return RISK_PREVIEW_TRIAL_LIMIT_REASON;
+            case ValidationErrorType.CREDITS_EXHAUSTED:
+                return RISK_PREVIEW_CREDITS_REASON;
+            case ValidationErrorType.BYOK_REQUIRED:
+                return RISK_PREVIEW_BYOK_REASON;
+            default:
+                return RISK_NO_ACCESS_REASON;
+        }
     }
 }

@@ -95,7 +95,7 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
         @Inject(CodeManagementService)
         private readonly codeManagement: GitConnection,
         @Inject(GithubService)
-        private readonly github: Pick<GithubService, 'issueRepositoryDownloadToken'>,
+        private readonly github: Pick<GithubService, 'issueRepositoryDownloadToken'> & Partial<Pick<GithubService, 'issueSubmoduleDownloadToken'>>,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly listings: RepositoryListings,
         @Optional() @Inject(RUNTIME_API_CONFIG)
@@ -127,6 +127,30 @@ export class CodeManagementRepoTokenIssuer implements RuntimeRepoTokenIssuer {
             }
             // Never forward the platform error: it may carry request details.
             throw new BadGatewayException('GitHub did not issue the repository download token');
+        }
+    }
+
+    /**
+     * A git submodule's repository token: the environment's repository must be served by a GitHub App connection, and the App's
+     * installation must reach the submodule's repository (it need not be among the team's). Every refusal names the repository
+     * and the path, so a setup fails saying what to grant.
+     */
+    async issueForSubmodule(input: RepoInput & { fullName: string; path: string }): Promise<string> {
+        const { organizationAndTeamData, platform } = await connectionOf(this.codeManagement, this.listings, input);
+        const refuse = (why: string): never => {
+            const message = `Cannot fetch the submodule ${input.path} (${input.fullName}): ${why}`;
+            throw new ServiceUnavailableException(message, { cause: new RepositoryAccessRefusedError('repository_unreachable', message) });
+        };
+        if (platform !== PlatformType.GITHUB || !this.github.issueSubmoduleDownloadToken) refuse('submodules are fetched from GitHub only');
+        try {
+            const { token } = await this.github.issueSubmoduleDownloadToken!({ organizationAndTeamData, fullName: input.fullName });
+            return token;
+        } catch (error) {
+            if (error instanceof RepositoryDownloadTokenError) {
+                if (error.reason === 'unexpected_scope') throw new BadGatewayException('GitHub answered a submodule download token wider than asked');
+                return refuse(error.message);
+            }
+            throw new BadGatewayException('GitHub did not issue the submodule download token');
         }
     }
 

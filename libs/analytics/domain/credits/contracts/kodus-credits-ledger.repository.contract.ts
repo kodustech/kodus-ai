@@ -1,3 +1,4 @@
+import type { Receipt } from '@libs/llm/providers/kodus/receipt';
 export const KODUS_CREDITS_LEDGER_REPOSITORY_TOKEN = Symbol.for(
     'KodusCreditsLedgerRepository',
 );
@@ -10,6 +11,7 @@ export type KodusCreditCharge = {
     correlationId?: string;
     prNumber?: number;
     modelId: string;
+    receipt?: Receipt;
     area?: string;
     route?: string;
     tokens: {
@@ -45,6 +47,7 @@ export type KodusCreditChargeEntry = {
     correlationId?: string;
     prNumber?: number;
     modelId: string;
+    receipt?: Receipt;
     area?: string;
     route?: string;
     tokens: {
@@ -78,10 +81,11 @@ export interface IKodusCreditsLedgerRepository {
         cursor: Date,
         sweptAt: Date,
     ): Promise<void>;
-    /** Kodus-routed spans with token usage in (after, upTo], oldest first. */
+    /** Unjournaled calls in (after, upTo] plus recently published older calls within the bounded replay window, oldest first. */
     findKodusRoutedSpans(params: {
         organizationId: string;
         after: Date;
+        publishedAfter?: Date;
         upTo: Date;
         limit: number;
     }): Promise<KodusRoutedSpan[]>;

@@ -2,7 +2,7 @@ import { type ClaimState, isClaimStateIn, isFinalClaimState, LIVE_CLAIM_STATES, 
 import { type AcquireRequest, type Blocked, buildCacheLogFields, type Claim, claimCeilingSeconds, isolationUnavailable, machineMinutesExhausted, prImageUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { isolationSatisfies } from '@libs/runtime/contracts/isolation';
 import { LATEST_IMAGE } from '@libs/runtime/gate/gate';
-import { type BootPhases, type ClaimRepo, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
+import { type BootPhases, type ClaimRepo, type ClaimSubmodule, type ClaimRunIdentity, type ClaimSecret, type Envelope, type LayerBuild, MAX_SHARED_IMAGES, type MessageBody, recipeContentForCell, type RepoRef, SANDBOX_ENVIRONMENT_ID, type SharedImage, type ToolLayerPlan } from '@libs/runtime/protocol';
 import { redactPatterns } from '@libs/runtime/redaction';
 import { bootOutputOf } from '@libs/runtime/run/boot-failure';
 import { type HubSource, isSourceKeyOf, LINK_SOURCE_REFUSED, type RepoSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
@@ -17,7 +17,7 @@ import { boundKeyOfRunSide } from '@libs/runtime/placement/candidate-pools';
 import { claimIdFor } from '../../shared/claim-id';
 import { DEFAULT_SANDBOX_MEMORY_MB } from '../../shared/config';
 import { inSpan } from '../../shared/observability/tracing';
-import { authoredFilesUnsupported, grantsSize, recipeCapabilityBlocker, sizeUnavailable, supports, workspaceUnsupported } from '../cell-capabilities';
+import { authoredFilesUnsupported, grantsSize, recipeCapabilityBlocker, sizeUnavailable, submodulesUnsupported, supports, workspaceUnsupported } from '../cell-capabilities';
 import type { CellConnection, CellConnectionRegistry } from '../gateway/cell-connections';
 import type { CellSession, ClaimCause, ClaimMetering, ClaimRow, EvictedBuildStateRow, HubStore } from '../hub-store';
 import { CellUnavailableError, ClaimRef, ClaimScopeError, HubLog, HubMetrics, ReadyOutcome } from '../hub-types';
@@ -99,6 +99,8 @@ export type AcquireInput = AcquireRequest & { expose: Claim['manifest']['expose'
      * whose hello names workspace. Never logged but by alias.
      */
     repos?: AcquireRepo[];
+    /** The claim's repository's git submodules (claim.acquire submodules): sent only to a cell whose hello names submodules. */
+    submodules?: ClaimSubmodule[];
 };
 
 /** The ids every claim log line carries. */
@@ -127,10 +129,10 @@ function claimRecipe(r: NonNullable<AcquireInput['recipe']>, fillSupported: bool
  * (its own repository's and every other one's), whatever the cell's own
  * redactor missed: what the hub records, logs and hands back never holds one.
  */
-function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos' | 'repoSource'>): T {
+function withoutTokens<T>(value: T, req: Pick<AcquireInput, 'repoToken' | 'repos' | 'repoSource' | 'submodules'>): T {
     // A link is as secret as a token for its few minutes: the whole URL, and its token alone.
     const links = [req.repoSource, ...(req.repos ?? []).map((r) => r.repoSource)].flatMap((s) => (s?.kind === 'link' ? [s.url, new URL(s.url).searchParams.get('token') ?? ''] : []));
-    const tokens = [req.repoToken ?? '', ...(req.repos ?? []).map((r) => r.repoToken ?? ''), ...links].filter((t) => t.length >= 8).sort((a, b) => b.length - a.length);
+    const tokens = [req.repoToken ?? '', ...(req.repos ?? []).map((r) => r.repoToken ?? ''), ...(req.submodules ?? []).map((s) => s.repoToken), ...links].filter((t) => t.length >= 8).sort((a, b) => b.length - a.length);
     const text = JSON.stringify(value);
     if (text === undefined || !tokens.some((t) => text.includes(t))) return value;
     let out = text;
@@ -763,6 +765,11 @@ export class ClaimService {
             this.log('warn', 'claim.workspace_unsupported', { ...ids, repos: req.repos.map((r) => r.alias) });
             return workspaceUnsupported(req.repos.map((r) => r.alias));
         }
+        if (req.submodules?.length && !supports(session, 'submodules')) {
+            // A cell that cannot fetch them would boot with the submodules' directories empty.
+            this.log('warn', 'claim.submodules_unsupported', { ...ids, submodules: req.submodules.map((s) => s.path) });
+            return submodulesUnsupported(req.submodules.map((s) => s.path));
+        }
         if (req.consumer === 'runtime' && req.ref.side === 'pr') {
             const evicted = await this.evictedBuildState(cellId, req);
             const refusal = evictedStateRefusal(evicted, readyTimeoutMinutes(req.consumer, req.ref.side, req.setupBootMs) * 60_000);
@@ -966,6 +973,8 @@ export class ClaimService {
                     ...(identity ? { identity } : {}),
                     // Only to a cell whose hello names workspace (refused before admission otherwise).
                     ...(req.repos?.length ? { repos: req.repos.map((r) => ({ alias: r.alias, repo: r.repo, sha: r.sha, ...(r.repoSource ? cellSourceOf(r.repoSource) : { repoToken: r.repoToken! }) })) } : {}),
+                    // Only to a cell whose hello names submodules (refused before admission otherwise).
+                    ...(req.submodules?.length ? { submodules: req.submodules.map((s) => ({ path: s.path, repo: s.repo, sha: s.sha, repoToken: s.repoToken })) } : {}),
                     ...(secrets.length ? { secrets } : {}),
                     ...(secretsToken ? { secretsToken } : {}),
                     ...(sharedImages.length ? { sharedImages } : {}),
