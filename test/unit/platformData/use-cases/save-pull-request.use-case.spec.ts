@@ -566,4 +566,184 @@ describe('SavePullRequestUseCase', () => {
             expect(elapsed).toBeLessThan(1500);
         });
     });
+
+    describe('a git host that refuses the stored credential', () => {
+        const hostError = (props: Record<string, unknown>, message: string) =>
+            Object.assign(new Error(message), props);
+        const refused401 = () =>
+            hostError({ status: 401, request: {} }, 'Unauthorized');
+
+        const githubOpened = {
+            payload: {
+                action: 'opened',
+                pull_request: mockPullRequest,
+                repository: mockRepository,
+                sender: { id: 'user-1' },
+            },
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request',
+        };
+
+        const azureActive = {
+            payload: {
+                resource: {
+                    status: 'active',
+                    pullRequestId: 42,
+                    title: 'Test PR',
+                    repository: mockRepository,
+                    sourceRefName: 'refs/heads/feature',
+                    targetRefName: 'refs/heads/main',
+                    createdBy: { id: 'user-1' },
+                },
+                resourceContainers: { project: { id: 'project-1' } },
+            },
+            platformType: PlatformType.AZURE_REPOS,
+            event: 'git.pullrequest.created',
+        };
+
+        const gitlabOpen = {
+            payload: {
+                object_attributes: {
+                    iid: 42,
+                    title: 'Test MR',
+                    source_branch: 'feature-branch',
+                    target_branch: 'main',
+                    last_commit: { id: 'abc123' },
+                    source: { path_with_namespace: 'org/test-repo' },
+                    target: {
+                        path_with_namespace: 'org/test-repo',
+                        default_branch: 'main',
+                    },
+                    labels: [],
+                    action: 'open',
+                },
+                project: {
+                    id: 'repo-789',
+                    name: 'test-repo',
+                    path: 'test-repo',
+                    path_with_namespace: 'org/test-repo',
+                },
+                repository: {
+                    name: 'test-repo',
+                    url: 'git@gitlab.com:org/test-repo.git',
+                    homepage: 'https://gitlab.com/org/test-repo',
+                },
+                user: { id: 'user-1', username: 'testuser' },
+            },
+            platformType: PlatformType.GITLAB,
+            event: 'Merge Request Hook',
+        };
+
+        const savedOptions = () =>
+            mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                .calls[0][9];
+
+        it('saves the pull request when the file list is refused, keeping the stored files and commits', async () => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                refused401(),
+            );
+            const warn = jest.spyOn((useCase as any).logger, 'warn');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[0].number).toBe(42);
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({ filesUnchanged: true });
+            expect(
+                mockCodeManagementService.getCommitsForPullRequestForCodeReview,
+            ).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        status: 401,
+                        pullRequest: 42,
+                        platformType: PlatformType.GITHUB,
+                        organizationAndTeamData: mockOrganizationAndTeamData,
+                    }),
+                }),
+            );
+        });
+
+        it('saves the pull request when the commit list is refused after the files were read', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                refused401(),
+            );
+
+            await useCase.execute(azureActive);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({ filesUnchanged: true });
+        });
+
+        it('saves the pull request on a 403 that is not a rate limit', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                hostError(
+                    { response: { status: 403, headers: {} } },
+                    'insufficient_scope',
+                ),
+            );
+
+            await useCase.execute(gitlabOpen);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            expect(savedOptions()).toEqual({ filesUnchanged: true });
+        });
+
+        it.each([
+            [
+                'a GitHub rate limit answered as 403',
+                hostError(
+                    {
+                        status: 403,
+                        request: {},
+                        response: {
+                            status: 403,
+                            headers: { 'x-ratelimit-remaining': '0' },
+                        },
+                    },
+                    'API rate limit exceeded',
+                ),
+            ],
+            [
+                'a server error',
+                hostError({ status: 500, request: {} }, 'Server Error'),
+            ],
+            [
+                'a missing pull request',
+                hostError({ status: 404, request: {} }, 'Not Found'),
+            ],
+        ])('does not save on %s', async (_case, error) => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                error,
+            );
+            const logError = jest.spyOn((useCase as any).logger, 'error');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).not.toHaveBeenCalled();
+            expect(logError).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Failed to save pull request data for PR#42',
+                }),
+            );
+        });
+    });
 });

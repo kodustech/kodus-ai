@@ -14,6 +14,7 @@ import {
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { stripCurlyBracesFromUUIDs } from '@libs/platform/domain/platformIntegrations/types/webhooks/webhooks-bitbucket.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
+import { codeHostCredentialRefusal } from '@libs/platform/infrastructure/adapters/services/code-host-credential-refusal';
 import {
     IPullRequestsService,
     PULL_REQUESTS_SERVICE_TOKEN,
@@ -188,48 +189,42 @@ export class SavePullRequestUseCase {
 
                 let changedFiles: any[] = [];
                 let pullRequestCommits: any[] = [];
+                // A refused credential still saves the PR, without files and
+                // commits: its run is listed on Reviews only with a record.
+                let filesUnchanged = !shouldFetchFromApi;
 
                 if (shouldFetchFromApi) {
-                    // Sequential + per-call 429 retry. Previously this was a
-                    // Promise.all of two parallel provider calls, which on
-                    // gitlab webhook bursts (post-2026-04-29 d51ece1a2) was
-                    // pinning the @gitbeaker retry budget — both calls would
-                    // race the same per-endpoint rate limit and 429 in
-                    // lockstep, causing webhook handler 500s and the review
-                    // pipeline never starting. Sequential cuts in-flight
-                    // calls from 2→1; with429Retry honours Retry-After and
-                    // recovers from transient bursts. The extra ~300ms of
-                    // wall time per webhook is below the human noise floor.
-                    changedFiles = await with429Retry(
-                        () =>
-                            this.codeManagement.getFilesByPullRequestId(
-                                {
-                                    organizationAndTeamData,
-                                    prNumber: pullRequest?.number,
-                                    repository,
-                                },
+                    try {
+                        ({ changedFiles, pullRequestCommits } =
+                            await this.fetchFilesAndCommits({
+                                organizationAndTeamData,
                                 platformType,
-                            ),
-                        {
-                            label: `saveSync:getFiles PR#${pullRequest?.number}`,
-                        },
-                    );
-                    pullRequestCommits = await with429Retry(
-                        () =>
-                            this.codeManagement.getCommitsForPullRequestForCodeReview(
-                                {
-                                    organizationAndTeamData,
-                                    repository: {
-                                        id: repository.id,
-                                        name: repository.name,
-                                    },
-                                    prNumber: pullRequestWithUserData.number,
-                                },
-                            ),
-                        {
-                            label: `saveSync:getCommits PR#${pullRequestWithUserData.number}`,
-                        },
-                    );
+                                repository,
+                                prNumber: pullRequestWithUserData.number,
+                            }));
+                    } catch (error) {
+                        const refusal = codeHostCredentialRefusal(error);
+                        if (!refusal) {
+                            throw error;
+                        }
+                        this.logger.warn({
+                            message:
+                                'Code host refused the credential; saving the pull request without files and commits',
+                            context: SavePullRequestUseCase.name,
+                            metadata: {
+                                status: refusal.status,
+                                repository: repository?.name,
+                                repositoryId: repository?.id,
+                                pullRequest: pullRequestWithUserData?.number,
+                                organizationAndTeamData,
+                                platformType,
+                                event,
+                            },
+                        });
+                        changedFiles = [];
+                        pullRequestCommits = [];
+                        filesUnchanged = true;
+                    }
                 }
 
                 try {
@@ -248,7 +243,7 @@ export class SavePullRequestUseCase {
                             // commits are the stored ones. Re-saving them from
                             // the stored copy rewrote every file of the PR on
                             // every such event.
-                            { filesUnchanged: !shouldFetchFromApi },
+                            { filesUnchanged },
                         );
 
                     return result;
@@ -282,6 +277,42 @@ export class SavePullRequestUseCase {
                 });
             }
         }
+    }
+
+    private async fetchFilesAndCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        platformType: PlatformType;
+        repository: { id: string; name: string };
+        prNumber: number;
+    }): Promise<{ changedFiles: any[]; pullRequestCommits: any[] }> {
+        const { organizationAndTeamData, platformType, repository, prNumber } =
+            params;
+        // Sequential + per-call 429 retry. Previously this was a Promise.all
+        // of two parallel provider calls, which on gitlab webhook bursts
+        // (post-2026-04-29 d51ece1a2) was pinning the @gitbeaker retry budget
+        // — both calls would race the same per-endpoint rate limit and 429 in
+        // lockstep, causing webhook handler 500s and the review pipeline never
+        // starting. Sequential cuts in-flight calls from 2→1; with429Retry
+        // honours Retry-After and recovers from transient bursts. The extra
+        // ~300ms of wall time per webhook is below the human noise floor.
+        const changedFiles = await with429Retry(
+            () =>
+                this.codeManagement.getFilesByPullRequestId(
+                    { organizationAndTeamData, prNumber, repository },
+                    platformType,
+                ),
+            { label: `saveSync:getFiles PR#${prNumber}` },
+        );
+        const pullRequestCommits = await with429Retry(
+            () =>
+                this.codeManagement.getCommitsForPullRequestForCodeReview({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                    prNumber,
+                }),
+            { label: `saveSync:getCommits PR#${prNumber}` },
+        );
+        return { changedFiles, pullRequestCommits };
     }
 
     private isValidPullRequestAction(params: {
