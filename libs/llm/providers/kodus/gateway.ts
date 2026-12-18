@@ -3,6 +3,7 @@ import {
     kodusAttempt,
     KodusRouteCooling,
     KodusRouteNotStarted,
+    KodusRouteSaturated,
     KodusCompletionUnconfirmed,
 } from './route-error';
 import {
@@ -296,6 +297,8 @@ export function gatewayFetch(
             candidates.reverse();
         const attempt = kodusAttempt.getStore();
         let queueBudget = kodusQueueTimeout.getStore();
+        let queueTimedOut = false;
+        let admitted = false;
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;
@@ -372,6 +375,7 @@ export function gatewayFetch(
                         );
                     // A preceding job can open the circuit while this one queues.
                     if (cooling()) return null;
+                    admitted = true;
                     let verifiedAt: string;
                     try {
                         verifiedAt = await waitForShared(
@@ -692,6 +696,7 @@ export function gatewayFetch(
             )
                 .catch((error) => {
                     if (!(error instanceof BYOKQueueTimeout)) throw error;
+                    queueTimedOut = true;
                     // A saturated route never dispatched. Let an idle alternate
                     // start immediately without spending a second queue budget.
                     if (queueBudget) queueBudget = 1;
@@ -741,6 +746,12 @@ export function gatewayFetch(
             );
         if (Number.isFinite(resumeAt))
             throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));
+        // A genuine pricing failure or provider refusal still needs reporting.
+        if (queueTimedOut && !admitted)
+            throw new KodusRouteSaturated(
+                'Kodus provider capacity is busy. Queue wait expired for ' +
+                    offering.id,
+            );
         throw new KodusRouteNotStarted(
             'No available Kodus route within the verified price limit for ' +
                 offering.id,

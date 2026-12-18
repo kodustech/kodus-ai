@@ -18,6 +18,9 @@ export class KodusCompletionUnconfirmed extends KodusRouteUnavailable {}
 // A route rejected the call before any billable completion could start.
 export class KodusRouteNotStarted extends KodusRouteUnavailable {}
 
+// No eligible provider admitted the request before the queue deadline.
+export class KodusRouteSaturated extends KodusRouteNotStarted {}
+
 /** A cooling route rejected this step before sending any completion. */
 export class KodusRouteCooling extends KodusRouteNotStarted {
     constructor(

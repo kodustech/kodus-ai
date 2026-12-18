@@ -16,7 +16,11 @@ type WrappedModel = ReturnType<typeof wrapLanguageModel>;
 type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
-import { KodusRouteCooling, KodusRouteNotStarted } from './providers/kodus/route-error';
+import {
+    KodusRouteCooling,
+    KodusRouteNotStarted,
+    KodusRouteSaturated,
+} from './providers/kodus/route-error';
 import {
     runWithBYOKLimiter,
     getLimiterForSlot,
@@ -321,6 +325,7 @@ export function wrapByokModel(
                             // error alert. Keep only the final failed attempt.
                             const wait =
                                 err instanceof KodusRouteCooling ||
+                                err instanceof KodusRouteSaturated ||
                                 classified?.category ===
                                     LlmErrorCategory.RATE_LIMIT;
                             if (!wait || !holdReport(err, report)) {

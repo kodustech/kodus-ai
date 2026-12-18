@@ -17,6 +17,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { reportRateLimitOnlyIfFinal } from './rate-limit-window';
 import { createLogger } from '@libs/core/log/logger';
 import { LLM_ERROR_TAG, LLM_SUCCESS_TAG } from '@libs/llm/log-tags';
 import type { NormalizedModel } from '@libs/llm/byok-config';
@@ -228,6 +229,22 @@ export async function runWithModelFailover<T>(
     opts: { runName: string; organizationId?: string },
 ): Promise<T> {
     const attempts = distinctAttempts(slots);
+    // A queued Kodus step can fail before dispatch and still be recovered
+    // by the next model. Decide held reports after the whole cascade.
+    const execute = () => runAttempts(attempts, runOne, opts);
+    return attempts.length > 1 && attempts[0]?.provider === 'kodus'
+        ? reportRateLimitOnlyIfFinal(execute)
+        : execute();
+}
+
+async function runAttempts<T>(
+    attempts: Array<NormalizedModel | undefined>,
+    runOne: (
+        slot: NormalizedModel | undefined,
+        control: FailoverAttemptControl,
+    ) => Promise<T>,
+    opts: { runName: string; organizationId?: string },
+): Promise<T> {
 
     for (let i = 0; i < attempts.length; i++) {
         let unsafeToRetry = false;

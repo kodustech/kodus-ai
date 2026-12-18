@@ -1,6 +1,6 @@
 import { BYOKProvider } from '../../model-providers';
 import { runWithBYOKLimiter } from '../../byok-limiter';
-import { kodusAttempt } from './route-error';
+import { kodusAttempt, KodusRouteSaturated } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
 import {
@@ -1395,6 +1395,102 @@ describe('explicit gateway deadlines', () => {
             } finally {
                 setLlmObservability(previous);
             }
+        },
+    );
+
+    it('reports terminal capacity failure without a fallback', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+        const { release } = holdSilk(200);
+        const reporter = jest.fn();
+        const blocker = generate();
+        await jest.advanceTimersByTimeAsync(1);
+        const failed = LLM.run({
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: offer.id,
+                apiKey: '',
+            },
+            organizationId: 'org-queue',
+            runName: 'queued-loop',
+            messages: [{ role: 'user', content: 'ping' }],
+            loop: { tools: {}, maxSteps: 1 },
+            queueTimeoutMs: 500,
+            reporter,
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(501);
+        release.resolve();
+        expect(await blocker).toBe('OK');
+        expect(await failed).toBeInstanceOf(KodusRouteSaturated);
+        expect(reporter).toHaveBeenCalledTimes(1);
+        expect(reporter.mock.calls[0][0]).toMatchObject({
+            errorMessage:
+                'Kodus provider capacity is busy. Queue wait expired for ' +
+                offer.id,
+            category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
+        });
+    });
+
+    it.each([200, 401])(
+        'reports only terminal failures when five loops hit a full queue (fallback HTTP %i)',
+        async (status) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+            process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+            const { sent, release } = holdSilk(200);
+            const gateway = global.fetch;
+            const reporter = jest.fn();
+            global.fetch = async (url, init) => {
+                if (!String(url).startsWith('https://fireworks.invalid/'))
+                    return gateway(url, init);
+                sent.push('F');
+                return status === 200
+                    ? success()
+                    : Response.json(
+                          { error: { message: 'fallback key rejected' } },
+                          { status },
+                      );
+            };
+            const blocker = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            const calls = Array.from({ length: 5 }, () =>
+                LLM.run({
+                    byokConfig: {
+                        provider: BYOKProvider.KODUS,
+                        model: offer.id,
+                        apiKey: '',
+                        fallback: {
+                            provider: BYOKProvider.KODUS,
+                            model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                            apiKey: '',
+                        },
+                    },
+                    organizationId: 'org-queue',
+                    runName: 'queued-loop',
+                    messages: [{ role: 'user', content: 'ping' }],
+                    loop: { tools: {}, maxSteps: 1 },
+                    reporter,
+                }).then(
+                    (answer) => answer.text,
+                    (error) => error.statusCode,
+                ),
+            );
+            await jest.advanceTimersByTimeAsync(19999);
+            expect(reporter).not.toHaveBeenCalled();
+            await jest.advanceTimersByTimeAsync(2);
+            release.resolve();
+            expect(await blocker).toBe('OK');
+            expect(await Promise.all(calls)).toEqual(
+                Array(5).fill(status === 200 ? 'OK' : 401),
+            );
+            expect(sent).toEqual(['S', 'F', 'F', 'F', 'F', 'F']);
+            expect(reporter).toHaveBeenCalledTimes(status === 200 ? 0 : 5);
+            for (const [report] of reporter.mock.calls)
+                expect(report).toMatchObject({
+                    organizationId: 'org-queue',
+                    httpStatus: 401,
+                });
         },
     );
 
