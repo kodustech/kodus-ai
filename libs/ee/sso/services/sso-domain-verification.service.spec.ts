@@ -38,11 +38,13 @@ describe('SSODomainVerificationService', () => {
     const make = () => {
         const cache = makeCache();
         const notification = { emit: jest.fn(async () => {}) };
+        const ssoConfigService = { find: jest.fn(async () => [] as any[]) };
         const svc = new SSODomainVerificationService(
             cache as any,
             notification as any,
+            ssoConfigService as any,
         );
-        return { svc, cache, notification };
+        return { svc, cache, notification, ssoConfigService };
     };
 
     const emittedToken = (notification: { emit: jest.Mock }): string =>
@@ -53,6 +55,77 @@ describe('SSODomainVerificationService', () => {
     });
 
     describe('cloud mode (API_CLOUD_MODE=true)', () => {
+        it('refuses a public email provider domain', async () => {
+            const { svc, notification } = make();
+            await expect(
+                svc.requestDomainVerification({
+                    organizationId: orgTeam.organizationId,
+                    organizationName: orgTeam.organizationName,
+                    domain: 'Gmail.com',
+                    contactEmail: 'someone@gmail.com',
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_NOT_ALLOWED',
+                }),
+            });
+            expect(notification.emit).not.toHaveBeenCalled();
+        });
+
+        it('refuses a disposable email domain', async () => {
+            const { svc } = make();
+            await expect(
+                svc.requestDomainVerification({
+                    organizationId: orgTeam.organizationId,
+                    organizationName: orgTeam.organizationName,
+                    domain: 'mailinator.com',
+                    contactEmail: 'someone@mailinator.com',
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_NOT_ALLOWED',
+                }),
+            });
+        });
+
+        it('refuses a domain held by the active SSO of another organization', async () => {
+            const { svc, notification, ssoConfigService } = make();
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-2' } },
+            ]);
+            await expect(
+                svc.requestDomainVerification({
+                    organizationId: orgTeam.organizationId,
+                    organizationName: orgTeam.organizationName,
+                    domain: 'acme.com',
+                    contactEmail: 'admin@acme.com',
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_ALREADY_CLAIMED',
+                }),
+            });
+            expect(ssoConfigService.find).toHaveBeenCalledWith({
+                domains: ['acme.com'],
+                active: true,
+            });
+            expect(notification.emit).not.toHaveBeenCalled();
+        });
+
+        it('lets the organization that already holds the domain verify it again', async () => {
+            const { svc, notification, ssoConfigService } = make();
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-1' } },
+            ]);
+            await svc.requestDomainVerification({
+                organizationId: orgTeam.organizationId,
+                organizationName: orgTeam.organizationName,
+                domain: 'acme.com',
+                contactEmail: 'admin@acme.com',
+            });
+            expect(notification.emit).toHaveBeenCalledTimes(1);
+        });
+
         it('rejects a contact email that is not at the domain', async () => {
             const { svc, notification } = make();
             await expect(
@@ -144,6 +217,22 @@ describe('SSODomainVerificationService', () => {
     describe('self-hosted mode (API_CLOUD_MODE=false)', () => {
         beforeEach(() => {
             (environment as any).API_CLOUD_MODE = false;
+        });
+
+        it('does not apply the cloud domain rules', async () => {
+            const { svc, ssoConfigService } = make();
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-2' } },
+            ]);
+            await expect(
+                svc.requestDomainVerification({
+                    organizationId: orgTeam.organizationId,
+                    organizationName: orgTeam.organizationName,
+                    domain: 'gmail.com',
+                    contactEmail: 'admin@gmail.com',
+                }),
+            ).resolves.toMatchObject({ domain: 'gmail.com', sent: false });
+            expect(ssoConfigService.find).not.toHaveBeenCalled();
         });
 
         it('auto-verifies without emailing a token', async () => {

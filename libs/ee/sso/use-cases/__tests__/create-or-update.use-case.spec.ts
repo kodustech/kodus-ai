@@ -1,4 +1,10 @@
+jest.mock('@libs/ee/configs/environment', () => ({
+    environment: { API_CLOUD_MODE: true },
+}));
+
 import { BadRequestException } from '@nestjs/common';
+
+import { environment } from '@libs/ee/configs/environment';
 
 import {
     SSOConnectionTestStatus,
@@ -16,6 +22,7 @@ describe('CreateOrUpdateSSOConfigUseCase', () => {
 
     const makeSut = () => {
         const ssoConfigService = {
+            find: jest.fn().mockResolvedValue([]),
             findOne: jest.fn(),
             create: jest.fn(),
             update: jest.fn(),
@@ -44,6 +51,167 @@ describe('CreateOrUpdateSSOConfigUseCase', () => {
             ssoDomainVerificationService,
         };
     };
+
+    afterEach(() => {
+        (environment as any).API_CLOUD_MODE = true;
+    });
+
+    const persistedConfig = (overrides: Record<string, unknown> = {}) => ({
+        uuid: 'cfg-1',
+        protocol: SSOProtocol.SAML,
+        providerConfig: validProviderConfig,
+        domains: ['acme.com'],
+        active: false,
+        domainVerification: { verifiedDomains: [] },
+        ...overrides,
+    });
+
+    describe('cloud domain rules', () => {
+        it('refuses creating a config with a public email provider domain', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+
+            await expect(
+                useCase.execute({
+                    organizationId: 'org-1',
+                    protocol: SSOProtocol.SAML,
+                    providerConfig: validProviderConfig,
+                    active: false,
+                    domains: ['gmail.com'],
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_NOT_ALLOWED',
+                }),
+            });
+            expect(ssoConfigService.create).not.toHaveBeenCalled();
+        });
+
+        it('refuses adding a public email provider domain to an existing config', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.findOne.mockResolvedValue(persistedConfig());
+
+            await expect(
+                useCase.execute({
+                    organizationId: 'org-1',
+                    uuid: 'cfg-1',
+                    domains: ['acme.com', 'gmail.com'],
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_NOT_ALLOWED',
+                }),
+            });
+            expect(ssoConfigService.update).not.toHaveBeenCalled();
+        });
+
+        it('refuses activating a config whose domain is active in another organization', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.findOne.mockResolvedValue(persistedConfig());
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-2' } },
+            ]);
+
+            await expect(
+                useCase.execute({
+                    organizationId: 'org-1',
+                    uuid: 'cfg-1',
+                    active: true,
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_ALREADY_CLAIMED',
+                }),
+            });
+            expect(ssoConfigService.update).not.toHaveBeenCalled();
+        });
+
+        it('refuses creating a config with a domain active in another organization', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-2' } },
+            ]);
+
+            await expect(
+                useCase.execute({
+                    organizationId: 'org-1',
+                    protocol: SSOProtocol.SAML,
+                    providerConfig: validProviderConfig,
+                    active: false,
+                    domains: ['acme.com'],
+                }),
+            ).rejects.toMatchObject({
+                response: expect.objectContaining({
+                    code: 'SSO_DOMAIN_ALREADY_CLAIMED',
+                }),
+            });
+        });
+
+        it('lets an organization re-save the domain its own active config holds', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.findOne.mockResolvedValue(
+                persistedConfig({ active: true }),
+            );
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-1' } },
+            ]);
+            ssoConfigService.update.mockResolvedValue({
+                uuid: 'cfg-1',
+                toJson: () => ({ uuid: 'cfg-1', active: false }),
+            });
+
+            await useCase.execute({
+                organizationId: 'org-1',
+                uuid: 'cfg-1',
+                active: false,
+                domains: ['acme.com'],
+            });
+
+            expect(ssoConfigService.update).toHaveBeenCalled();
+        });
+
+        it('still lets a config holding a refused domain be switched off', async () => {
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.findOne.mockResolvedValue(
+                persistedConfig({ active: true, domains: ['gmail.com'] }),
+            );
+            ssoConfigService.update.mockResolvedValue({
+                uuid: 'cfg-1',
+                toJson: () => ({ uuid: 'cfg-1', active: false }),
+            });
+
+            await useCase.execute({
+                organizationId: 'org-1',
+                uuid: 'cfg-1',
+                active: false,
+                domains: ['gmail.com'],
+            });
+
+            expect(ssoConfigService.update).toHaveBeenCalled();
+        });
+
+        it('does not apply the rules on self-hosted', async () => {
+            (environment as any).API_CLOUD_MODE = false;
+            const { useCase, ssoConfigService } = makeSut();
+            ssoConfigService.find.mockResolvedValue([
+                { active: true, organization: { uuid: 'org-2' } },
+            ]);
+            ssoConfigService.create.mockResolvedValue({
+                uuid: 'cfg-1',
+                toJson: () => ({ uuid: 'cfg-1' }),
+            });
+
+            await useCase.execute({
+                organizationId: 'org-1',
+                protocol: SSOProtocol.SAML,
+                providerConfig: validProviderConfig,
+                active: false,
+                domains: ['gmail.com'],
+            });
+
+            expect(ssoConfigService.find).not.toHaveBeenCalled();
+            expect(ssoConfigService.create).toHaveBeenCalled();
+        });
+    });
 
     it('requires successful test when creating an active SSO config', async () => {
         const { useCase } = makeSut();

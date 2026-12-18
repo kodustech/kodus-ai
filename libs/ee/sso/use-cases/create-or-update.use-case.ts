@@ -17,6 +17,10 @@ import {
 import { SSODomainVerificationService } from '../services/sso-domain-verification.service';
 import { SSOTestSessionService } from '../services/sso-test-session.service';
 import {
+    assertSSODomainsAllowed,
+    assertSSODomainsNotClaimed,
+} from '../utils/sso-domain-rules.util';
+import {
     buildSSOConfigFingerprint,
     normalizeDomains,
 } from '../utils/sso-fingerprint.util';
@@ -124,6 +128,19 @@ export class CreateOrUpdateSSOConfigUseCase {
             return resolvedRecords;
         };
 
+        const assertDomainRules = async (domainsToCheck: string[]) => {
+            if (!environment.API_CLOUD_MODE || !domainsToCheck.length) {
+                return;
+            }
+
+            assertSSODomainsAllowed(domainsToCheck);
+            await assertSSODomainsNotClaimed(
+                this.ssoConfigService,
+                organizationId,
+                domainsToCheck,
+            );
+        };
+
         if (uuid) {
             const ssoConfig = await this.ssoConfigService.findOne({
                 uuid,
@@ -153,6 +170,20 @@ export class CreateOrUpdateSSOConfigUseCase {
                 providerConfig: targetProviderConfig,
                 domains: targetDomains,
             });
+
+            // Switching off or re-saving an inactive config with the domains
+            // it already had stays possible; anything that adds a domain or
+            // turns the config on goes through the rules.
+            const persistedDomains = new Set(
+                normalizeDomains(ssoConfig.domains || []),
+            );
+            await assertDomainRules(
+                targetActive
+                    ? targetDomains
+                    : targetDomains.filter(
+                          (domain) => !persistedDomains.has(domain),
+                      ),
+            );
 
             let nextConnectionTest = ssoConfig.connectionTest;
             const persistedDomainVerificationRecords =
@@ -269,6 +300,8 @@ export class CreateOrUpdateSSOConfigUseCase {
             providerConfig,
             domains: normalizedDomains,
         });
+
+        await assertDomainRules(normalizedDomains);
 
         let connectionTest;
         let domainVerification;

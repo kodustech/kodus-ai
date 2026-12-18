@@ -7,11 +7,20 @@ import { CacheService } from '@libs/core/cache/cache.service';
 import { environment } from '@libs/ee/configs/environment';
 import {
     BadRequestException,
+    Inject,
     Injectable,
     NotFoundException,
 } from '@nestjs/common';
 
+import {
+    ISSOConfigService,
+    SSO_CONFIG_SERVICE_TOKEN,
+} from '../domain/contracts/ssoConfig.service.contract';
 import { SSODomainVerificationRecord } from '../domain/interfaces/ssoConfig.interface';
+import {
+    assertSSODomainsAllowed,
+    assertSSODomainsNotClaimed,
+} from '../utils/sso-domain-rules.util';
 import { normalizeDomains } from '../utils/sso-fingerprint.util';
 
 const DOMAIN_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -36,6 +45,8 @@ export class SSODomainVerificationService {
     constructor(
         private readonly cacheService: CacheService,
         private readonly notificationService: NotificationService,
+        @Inject(SSO_CONFIG_SERVICE_TOKEN)
+        private readonly ssoConfigService: ISSOConfigService,
     ) {}
 
     private tokenKey(token: string): string {
@@ -103,6 +114,15 @@ export class SSODomainVerificationService {
         this.assertDomainContactEmail(normalizedDomain, normalizedEmail, {
             requireDomainMatch: environment.API_CLOUD_MODE,
         });
+
+        if (environment.API_CLOUD_MODE) {
+            assertSSODomainsAllowed([normalizedDomain]);
+            await assertSSODomainsNotClaimed(
+                this.ssoConfigService,
+                params.organizationId,
+                [normalizedDomain],
+            );
+        }
 
         // Self-hosted skip: in self-hosted mode the deployment is
         // single-tenant and the admin already controls the box (DB,

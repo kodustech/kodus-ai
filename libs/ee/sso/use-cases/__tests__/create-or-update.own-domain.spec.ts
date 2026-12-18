@@ -17,7 +17,12 @@ describe('CreateOrUpdateSSOConfigUseCase — the admin’s own domain', () => {
             getDomainVerificationStatus: jest.fn().mockResolvedValue(null),
         };
         const useCase = new CreateOrUpdateSSOConfigUseCase(
-            { findOne: jest.fn(), create: jest.fn(), update: jest.fn() } as any,
+            {
+                find: jest.fn().mockResolvedValue([]),
+                findOne: jest.fn(),
+                create: jest.fn(),
+                update: jest.fn(),
+            } as any,
             {
                 getSession: jest.fn(),
                 toConnectionTestMetadata: jest.fn(),
