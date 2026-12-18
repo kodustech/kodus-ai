@@ -6,12 +6,13 @@ import {
 
 import { CreateIntegrationUseCase } from './create-integration.use-case';
 
+const mockLogger = {
+    log: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+};
 jest.mock('@libs/core/log/logger', () => ({
-    createLogger: () => ({
-        log: jest.fn(),
-        warn: jest.fn(),
-        error: jest.fn(),
-    }),
+    createLogger: () => mockLogger,
 }));
 
 const ORG = 'org-1';
@@ -196,6 +197,21 @@ describe('CreateIntegrationUseCase — connections', () => {
                 codeManagementService.createAuthIntegration.mock
                     .calls as unknown[][]
             )[0][0] as Record<string, unknown>;
+        // What the provider is asked to store for a credential update of
+        // conn-2, beside the request's own fields.
+        const updateOfConn2 = (fields: Record<string, unknown>) => ({
+            ...fields,
+            connectionId: 'conn-2',
+            newConnection: false,
+            organizationAndTeamData: {
+                organizationId: ORG,
+                teamId: TEAM,
+                integrationId: 'conn-2',
+            },
+            userId: 'user-1',
+        });
+
+        beforeEach(() => mockLogger.log.mockClear());
 
         it('keeps the Azure organization the connection holds when the request leaves it blank', async () => {
             const { useCase, codeManagementService } = build({
@@ -217,12 +233,44 @@ describe('CreateIntegrationUseCase — connections', () => {
             });
 
             expect(sentToProvider(codeManagementService)).toEqual(
-                expect.objectContaining({
+                updateOfConn2({
+                    integrationType: 'AZURE_REPOS',
+                    authMode: 'token',
                     token: 'new-pat',
                     orgName: 'acme',
                     orgUrl: 'https://dev.azure.com/acme',
                 }),
             );
+        });
+
+        it('logs which bound fields it kept, never the new or the stored secret', async () => {
+            const { useCase } = build({
+                existingConnection: connection('AZURE_REPOS', {
+                    orgName: 'acme',
+                    orgUrl: 'https://dev.azure.com/acme',
+                    token: 'stored-canary-secret',
+                    authMode: 'token',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'AZURE_REPOS',
+                authMode: 'token',
+                token: 'new-canary-secret',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            const updated = mockLogger.log.mock.calls.find(
+                ([entry]) => entry?.message === 'connection_updated',
+            )?.[0];
+            expect(updated.metadata.keptStoredFields).toEqual([
+                'orgName',
+                'orgUrl',
+            ]);
+            const logged = JSON.stringify(mockLogger.log.mock.calls);
+            expect(logged).not.toContain('new-canary-secret');
+            expect(logged).not.toContain('stored-canary-secret');
         });
 
         it('keeps the Bitbucket Cloud username and email, and a given email wins', async () => {
@@ -243,7 +291,9 @@ describe('CreateIntegrationUseCase — connections', () => {
                 organizationAndTeamData: { teamId: TEAM },
             });
             expect(sentToProvider(blank.codeManagementService)).toEqual(
-                expect.objectContaining({
+                updateOfConn2({
+                    integrationType: 'BITBUCKET',
+                    authMode: 'token',
                     token: 'new-api-token',
                     username: 'build-bot',
                     email: 'old@example.test',
@@ -260,7 +310,10 @@ describe('CreateIntegrationUseCase — connections', () => {
                 organizationAndTeamData: { teamId: TEAM },
             });
             expect(sentToProvider(given.codeManagementService)).toEqual(
-                expect.objectContaining({
+                updateOfConn2({
+                    integrationType: 'BITBUCKET',
+                    authMode: 'token',
+                    token: 'new-api-token',
                     username: 'build-bot',
                     email: 'new@example.test',
                 }),
@@ -287,7 +340,9 @@ describe('CreateIntegrationUseCase — connections', () => {
             });
 
             expect(sentToProvider(codeManagementService)).toEqual(
-                expect.objectContaining({
+                updateOfConn2({
+                    integrationType: 'BITBUCKET',
+                    authMode: 'basic',
                     token: 'new-password',
                     host: 'https://bitbucket.example.test',
                     username: 'svc-kodus',
@@ -314,7 +369,9 @@ describe('CreateIntegrationUseCase — connections', () => {
             });
 
             expect(sentToProvider(codeManagementService)).toEqual(
-                expect.objectContaining({
+                updateOfConn2({
+                    integrationType: 'GITHUB',
+                    authMode: 'token',
                     token: 'new-pat',
                     host: 'https://github.example.test',
                 }),

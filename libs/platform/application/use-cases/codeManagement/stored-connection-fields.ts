@@ -22,45 +22,54 @@ const isBlank = (value: unknown): boolean =>
     value === null ||
     (typeof value === 'string' && !value.trim());
 
+/** The non-secret part of a credential request: what it is bound to. */
+export type CredentialBinding = {
+    integrationType?: string;
+    authMode?: string;
+    orgName?: unknown;
+    orgUrl?: unknown;
+    username?: unknown;
+    email?: unknown;
+    host?: unknown;
+};
+
 /**
- * The request of a credential update on an existing connection, with each
- * bound field it leaves blank taken from the stored credential. A field the
- * request gives wins. Secrets are never copied.
+ * The bound fields a credential update on an existing connection leaves blank,
+ * taken from its stored credential. A field the request gives wins. Only the
+ * binding is read, never the request's secret, and no stored secret is copied.
  */
-export function withStoredConnectionFields<
-    P extends { integrationType?: string; authMode?: string },
->(
-    params: P,
+export function storedConnectionFields(
+    binding: CredentialBinding,
     connection:
         | {
               platform?: string;
               authIntegration?: { authDetails?: Record<string, unknown> };
           }
         | undefined,
-): P {
-    if (!params?.authMode || params.authMode === AuthMode.OAUTH) {
-        return params;
+): Record<string, string> {
+    if (!binding?.authMode || binding.authMode === AuthMode.OAUTH) {
+        return {};
     }
-    const platform = parsePlatformType(params.integrationType);
+    const platform = parsePlatformType(binding.integrationType);
     if (!platform || parsePlatformType(connection?.platform) !== platform) {
-        return params;
+        return {};
     }
     const stored = connection?.authIntegration?.authDetails;
     const fields = BOUND_FIELDS[platform];
     if (!stored || !fields) {
-        return params;
+        return {};
     }
 
-    const kept: Record<string, unknown> = {};
+    const kept: Record<string, string> = {};
     for (const field of fields) {
         const value = stored[field];
         if (
-            isBlank((params as Record<string, unknown>)[field]) &&
+            isBlank(binding[field as keyof CredentialBinding]) &&
             typeof value === 'string' &&
             value.trim()
         ) {
             kept[field] = value;
         }
     }
-    return { ...params, ...kept };
+    return kept;
 }

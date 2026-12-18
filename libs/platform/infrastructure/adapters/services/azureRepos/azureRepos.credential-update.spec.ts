@@ -68,16 +68,14 @@ describe('AzureReposService: updating the credential of an existing connection',
         expect(result).toEqual(
             expect.objectContaining({ success: true, integrationId: 'conn-1' }),
         );
-        const authDetails = storedAfterUpdate();
-        expect(decrypt(authDetails.token)).toBe('new-pat');
-        expect(authDetails).toEqual(
-            expect.objectContaining({
-                authMode: AuthMode.TOKEN,
-                orgName: 'stored-org',
-                orgUrl: 'https://dev.azure.com/stored-org',
-                organization: { id: 'org-id', name: 'Stored Org' },
-            }),
-        );
+        const { token, ...rest } = storedAfterUpdate();
+        expect(decrypt(token)).toBe('new-pat');
+        expect(rest).toEqual({
+            authMode: AuthMode.TOKEN,
+            orgName: 'stored-org',
+            orgUrl: 'https://dev.azure.com/stored-org',
+            organization: { id: 'org-id', name: 'Stored Org' },
+        });
     });
 
     it('keeps a stored field the new credential leaves out', async () => {
@@ -88,8 +86,25 @@ describe('AzureReposService: updating the credential of an existing connection',
             orgUrl: undefined as unknown as string,
         });
 
-        const authDetails = storedAfterUpdate();
-        expect(decrypt(authDetails.token)).toBe('new-pat');
-        expect(authDetails.orgUrl).toBe('https://dev.azure.com/stored-org');
+        const { token, ...rest } = storedAfterUpdate();
+        expect(decrypt(token)).toBe('new-pat');
+        expect(rest).toEqual({
+            authMode: AuthMode.TOKEN,
+            orgName: 'stored-org',
+            orgUrl: 'https://dev.azure.com/stored-org',
+            organization: { id: 'org-id', name: 'Stored Org' },
+        });
+    });
+
+    it('keeps the stored organization when the given one is blank', async () => {
+        await service.updateAuthIntegration({
+            organizationAndTeamData,
+            authDetails: { organization: { id: ' ', name: '' } },
+        });
+
+        expect(storedAfterUpdate().organization).toEqual({
+            id: 'org-id',
+            name: 'Stored Org',
+        });
     });
 });

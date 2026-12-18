@@ -38,7 +38,7 @@ import {
     PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 
-import { withStoredConnectionFields } from './stored-connection-fields';
+import { storedConnectionFields } from './stored-connection-fields';
 
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 100;
@@ -86,6 +86,7 @@ export class CreateIntegrationUseCase implements IUseCase {
     public async execute(params: any): Promise<any> {
         const authMode = params?.authMode ?? AuthMode.OAUTH;
         let request = params;
+        let keptStoredFields: Record<string, string> = {};
 
         const organizationAndTeamData: {
             organizationId: string;
@@ -118,7 +119,19 @@ export class CreateIntegrationUseCase implements IUseCase {
             // A credential update sends the new secret; what the credential
             // is bound to (Azure organization, Bitbucket account and server,
             // GitHub Enterprise host) stays the connection's.
-            request = withStoredConnectionFields(params, connection);
+            keptStoredFields = storedConnectionFields(
+                {
+                    integrationType: params?.integrationType,
+                    authMode: params?.authMode,
+                    orgName: params?.orgName,
+                    orgUrl: params?.orgUrl,
+                    username: params?.username,
+                    email: params?.email,
+                    host: params?.host,
+                },
+                connection,
+            );
+            request = { ...params, ...keptStoredFields };
         }
         // A GitHub App link carries the request in its sealed state, tied
         // to this flow; the request's own flag serves the token paths.
@@ -212,9 +225,7 @@ export class CreateIntegrationUseCase implements IUseCase {
                     authMode,
                     actorUserId: this.request.user?.uuid,
                     // Names only: which bound fields the update kept.
-                    keptStoredFields: Object.keys(request).filter(
-                        (field) => request[field] !== params?.[field],
-                    ),
+                    keptStoredFields: Object.keys(keptStoredFields),
                 },
             });
         }
