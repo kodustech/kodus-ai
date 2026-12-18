@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Switch } from "@components/ui/switch";
 import {
@@ -169,9 +170,14 @@ function AdvisoryList({ packages }: { packages: PackageAlert[] }) {
                         key={p.name + "@" + p.version}
                         className="flex flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
-                            <IssueSeverityLevelBadge
-                                severity={p.advisories[0].severity}
-                            />
+                            {p.advisories[0].severity === "unknown" ? (
+                                // The badge reads an unknown level as low.
+                                <Badge variant="helper">Not rated</Badge>
+                            ) : (
+                                <IssueSeverityLevelBadge
+                                    severity={p.advisories[0].severity}
+                                />
+                            )}
                             <code className="break-all">
                                 {p.name}@{p.version}
                             </code>
