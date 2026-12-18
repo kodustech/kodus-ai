@@ -173,6 +173,8 @@ export interface SecurityScanRecord {
     outcome?: SecurityScanOutcomeCounts;
     /** What the independent check set aside, and why: shown, never read back. */
     refutedFindings?: import('./refuted-findings').RefutedRecord[];
+    /** What its application report could not read; kept beside it for lists. */
+    readGaps?: import('./read-gaps').ReadGap[];
     /** Model the scan ran on, as `provider:model`. */
     modelName?: string;
     /**

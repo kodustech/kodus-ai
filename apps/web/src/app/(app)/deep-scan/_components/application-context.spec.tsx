@@ -327,3 +327,52 @@ it("shows a fully read account's bucket versioning once, in the account check", 
     expect(screen.queryByText(/aws · Prod · uploads/)).toBeNull();
     expect(screen.getByText(/gcp · Data · exports/)).toBeTruthy();
 });
+
+it("never shows a partly read scan as clean: no green check, and packages not looked up say so", async () => {
+    const scan = {
+        uuid: "three",
+        repository: { fullName: "org/partly" },
+        analyses: ["supply", "cloud"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+        readGaps: ["cloud", "advisories"],
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "org/partly", revision: "abc" },
+                    resources: [],
+                    packages: [
+                        {
+                            name: "left-pad",
+                            parent: "root",
+                            version: "1.3.0",
+                            path: "package-lock.json",
+                            advisories: [],
+                        },
+                    ],
+                    partial: false,
+                },
+            ],
+        },
+    } as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    expect(screen.queryByLabelText("Completed")).toBeNull();
+    expect(screen.getByLabelText("Completed, partly read")).toBeTruthy();
+    expect(
+        screen.getByText(
+            /a cloud account was not fully read, packages were not checked/,
+        ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("org/partly"));
+    expect(
+        await screen.findByText("Not checked for vulnerabilities"),
+    ).toBeTruthy();
+    expect(screen.queryByText(/with advisories/)).toBeNull();
+});

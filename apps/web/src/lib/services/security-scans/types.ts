@@ -239,6 +239,8 @@ export type SecurityScan = {
                     service?: string;
                 };
             }[];
+            /** The checkout had more credential places than the scan keeps. */
+            secretsMore?: true;
         }[];
     };
     contractReport?: {
@@ -265,6 +267,8 @@ export type SecurityScan = {
         cwe?: string;
         rationale: string;
     }[];
+    /** What the application report could not read; absent on older scans. */
+    readGaps?: ("cloud" | "advisories" | "files")[];
     createdAt: string;
     updatedAt: string;
 };

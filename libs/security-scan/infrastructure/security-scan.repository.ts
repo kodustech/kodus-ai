@@ -14,6 +14,7 @@ import {
 import { SecurityScanModel } from './security-scan.model';
 import { SecurityScanCoverageModel } from './security-scan-coverage.model';
 import type { CoverageEntry } from '../domain/coverage-ledger';
+import { readGaps } from '../domain/read-gaps';
 import type { VulnClass } from '../domain/surface/surface.types';
 
 export const SECURITY_SCAN_REPOSITORY_TOKEN = Symbol.for(
@@ -292,7 +293,14 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                     ...guardFilter(guard),
                 },
                 {
-                    $set: changes,
+                    // The list leaves the report out: what it could not
+                    // read is kept beside it, so no list shows it as clean.
+                    $set: changes.applicationReport
+                        ? {
+                              ...changes,
+                              readGaps: readGaps(changes.applicationReport),
+                          }
+                        : changes,
                     ...(ended || released
                         ? {
                               $unset: {
@@ -590,6 +598,7 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.refutedFindings?.length && {
             refutedFindings: o.refutedFindings,
         }),
+        ...(o.readGaps?.length && { readGaps: o.readGaps }),
         modelName: o.modelName,
         ...(o.modelId ? { modelId: o.modelId } : {}),
         ...(o.mode ? { mode: o.mode } : {}),

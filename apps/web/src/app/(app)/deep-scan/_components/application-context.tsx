@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
+import { READ_GAP_TEXT, readGaps } from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     analysisNames,
@@ -347,6 +348,8 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
         (view === "overview" || view === "infrastructure") &&
         (!scan.analyses || scan.analyses.includes("infrastructure"));
     const code = !scan.analyses || scan.analyses.includes("code");
+    // Older scans carry no gaps: read them from the report once it is open.
+    const gaps = scan.readGaps ?? (report ? readGaps(report) : []);
     // On the Cloud tab, an AWS account the scan read in full shows its
     // buckets' versioning in the account check: not twice.
     const fullyRead = new Set(
@@ -381,10 +384,15 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                 if (e.currentTarget.open && !report) load();
             }}>
             <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
-                {scan.status === "completed" ? (
+                {scan.status === "completed" && !gaps.length ? (
                     <CircleCheck
                         aria-label="Completed"
                         className="text-success size-4 shrink-0"
+                    />
+                ) : scan.status === "completed" ? (
+                    <CircleAlert
+                        aria-label="Completed, partly read"
+                        className="text-warning size-4 shrink-0"
                     />
                 ) : (
                     <CircleAlert className="text-warning size-4 shrink-0" />
@@ -406,6 +414,13 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                         {scan.status === "stopped_by_budget" &&
                             " · Budget reached"}
                     </div>
+                    {scan.status === "completed" && gaps.length > 0 && (
+                        <div className="text-warning mt-0.5 text-xs">
+                            Partly read:{" "}
+                            {gaps.map((g) => READ_GAP_TEXT[g]).join(", ")}. Not
+                            reading something is not the same as clean.
+                        </div>
+                    )}
                 </div>
                 <time
                     className="text-text-secondary text-xs tabular-nums"
@@ -648,12 +663,18 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                                                 p.name + "@" + p.version,
                                                 p.parent,
                                                 p.path,
-                                                p.advisories.join(", ") || "—",
+                                                p.advisories.join(", ") ||
+                                                    (report.catalog
+                                                        ? "—"
+                                                        : "Not checked"),
                                             ])}
                                         advisories={
-                                            s.packages.filter(
-                                                (p) => p.advisories.length,
-                                            ).length
+                                            report.catalog
+                                                ? s.packages.filter(
+                                                      (p) =>
+                                                          p.advisories.length,
+                                                  ).length
+                                                : "unchecked"
                                         }
                                     />
                                 )}
@@ -731,7 +752,8 @@ function EvidenceTable({
     title: string;
     headers: string[];
     rows: string[][];
-    advisories?: number;
+    /** How many have advisories, or "unchecked" when none were looked up. */
+    advisories?: number | "unchecked";
 }) {
     const [limit, setLimit] = useState(25);
     return (
@@ -742,15 +764,21 @@ function EvidenceTable({
                     className="text-text-secondary size-4 -rotate-90 group-open/evidence:rotate-0"
                 />
                 {title}
-                {advisories !== undefined && (
-                    <span
-                        className={
-                            advisories
-                                ? "text-primary-light"
-                                : "text-text-secondary"
-                        }>
-                        {advisories} with advisories
+                {advisories === "unchecked" ? (
+                    <span className="text-warning">
+                        Not checked for vulnerabilities
                     </span>
+                ) : (
+                    advisories !== undefined && (
+                        <span
+                            className={
+                                advisories
+                                    ? "text-primary-light"
+                                    : "text-text-secondary"
+                            }>
+                            {advisories} with advisories
+                        </span>
+                    )
                 )}
             </summary>
             {rows.length > 0 && (

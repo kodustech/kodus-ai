@@ -126,6 +126,26 @@ describe('SecurityScanRepository: one active scan per repository', () => {
         expect(findOne).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps what an application report could not read beside it, for the list that leaves the report out', async () => {
+        const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
+        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const applicationReport = {
+            partial: false,
+            catalog: false,
+            sources: [{ packages: [{}], partial: false }],
+            accounts: [{ status: 'failed' }],
+            buckets: [],
+        } as any;
+
+        await repository.update('id-1', { applicationReport } as any);
+
+        const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        expect(write.$set).toEqual({
+            applicationReport,
+            readGaps: ['cloud', 'advisories'],
+        });
+    });
+
     it('frees the key when the scan ends and appends what it reported in the same write', async () => {
         const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
         const repository = new SecurityScanRepository({ findOneAndUpdate } as any);

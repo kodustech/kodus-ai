@@ -1,3 +1,4 @@
+import type { ReadGap } from '../domain/read-gaps';
 import type { RefutedRecord } from '../domain/refuted-findings';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
@@ -84,6 +85,9 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: [Object], default: undefined })
     public refutedFindings?: RefutedRecord[];
+
+    @Prop({ type: [String], default: undefined })
+    public readGaps?: ReadGap[];
 
     @Prop({ type: String })
     public modelName?: string;
