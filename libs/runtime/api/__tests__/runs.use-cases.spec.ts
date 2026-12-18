@@ -439,7 +439,7 @@ describe('Run again', () => {
         const request = s.outbox.rows[0].payload.payload;
         expect(await s.targets.get(res.runId)).toEqual(runTargetOf(request, PlatformType.GITHUB));
         expect(await s.targets.get(res.runId)).toMatchObject({ organizationId: ORG, repositoryId: REPO, pullRequestNumber: 7, headSha: SHA, attempt: 2 });
-        // Each side's token carries the recipe's submodules at that side's commit, read from the environment's setup.
+        // Each side's token carries the pins, at that side's commit, of the submodules the environment's setup commit declares.
         expect(s.repoTokens.issue).toHaveBeenCalledWith({ organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', checkout: { commits: [expect.stringMatching(/^[0-9a-f]{40}$/)], environmentId: 'env-1' } });
         // One token per side: each claim revokes the token it fetched with.
         expect(s.repoTokens.issue).toHaveBeenCalledTimes(2);

@@ -283,8 +283,9 @@ export class RuntimeSetupRequester {
         let repoToken: string;
         try {
             // With the submodules the recipe lists, at this commit (submodule-tokens.ts): a path the App cannot reach blocks here.
+            // This default-branch head is the commit being set up, so it is the setup commit their repositories come from.
             // No recipe text here (the cell reads the committed one): the issuer reads it at the commit.
-            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [head.sha], ...(parsed?.ok ? { submodules: parsed.recipe.submodules ?? [] } : {}) } });
+            repoToken = await this.repoTokens.issue({ ...orgTeam, ...repo, checkout: { commits: [head.sha], setup: { sha: head.sha }, ...(parsed?.ok ? { submodules: parsed.recipe.submodules ?? [] } : {}) } });
         } catch (e) {
             return blocked('token_unavailable', safeMessage(e, 'The repository download token could not be issued.'), { ...base, ref, recipe });
         }

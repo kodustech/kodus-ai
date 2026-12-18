@@ -506,8 +506,13 @@ export interface RepoCheckout {
     submodules?: readonly string[];
     /** The environment whose serving setup's recipe decides, when `setup` is not passed. */
     environmentId?: string;
-    /** The environment's setup: its recipe when it is not the repository's (inferred, authored, submitted). */
-    setup?: { sha?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
+    /**
+     * The environment's setup: `sha` is the setup commit on the default branch, the only commit whose recipe and .gitmodules
+     * say which submodules there are and which repository each one is (the other commits give only their pins); `recipe` is
+     * the recipe it booted. Absent, without `sha`, or with a `state` other than active (and no active serving setup for
+     * `environmentId`): no submodule token.
+     */
+    setup?: { sha?: string; state?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
 }
 
 /** The Git connection a source comes from: with the ticket's org, team and repository, the parts of its source scope (`sourceScope`). */
