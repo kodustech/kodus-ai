@@ -1406,6 +1406,93 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
+    it.each([false, true])(
+        'ignores caller cancellations in the primary queue but reports its deadline (fallback %s)',
+        async (withFallback) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+            const { sent, release } = holdSilk(200);
+            const blocker = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            const reporter = jest.fn();
+            const run = (signal: AbortSignal) =>
+                LLM.run({
+                    byokConfig: {
+                        provider: BYOKProvider.KODUS,
+                        model: offer.id,
+                        apiKey: '',
+                        fallback: withFallback
+                            ? {
+                                  provider: BYOKProvider.KODUS,
+                                  model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                                  apiKey: '',
+                              }
+                            : undefined,
+                    },
+                    organizationId: 'org-queue',
+                    runName: 'queued-primary',
+                    messages: [{ role: 'user', content: 'ping' }],
+                    loop: { tools: {}, maxSteps: 1 },
+                    signal,
+                    reporter,
+                }).catch((error) => error);
+            const callers = Array.from(
+                { length: 5 },
+                () => new AbortController(),
+            );
+            const cancelled = callers.map(({ signal }) => run(signal));
+            const manual = new AbortController();
+            const stopped = run(manual.signal);
+            const deadline = createAgentRunContext({
+                runId: 'queued-deadline',
+                timeoutMs: 10_001,
+            });
+            const expired = run(deadline.ctx.signal).finally(deadline.cleanup);
+            await jest.advanceTimersByTimeAsync(10_000);
+            const reason = new Error('Caller stopped the review');
+            for (const caller of callers) caller.abort(reason);
+            manual.abort();
+            const stoppedError = await stopped;
+            const results = await Promise.all(cancelled);
+            const reportsBeforeDeadline = reporter.mock.calls.length;
+            await jest.advanceTimersByTimeAsync(1);
+            release.resolve();
+            expect(await blocker).toBe('OK');
+            for (const result of results) expect(result).toBe(reason);
+            // The limiter uses its standard rejection if Jest creates the
+            // DOMException outside the local Error realm.
+            const queueAbort =
+                '[BYOK-QUEUE-ABORTED] kodus-gateway:kodus-platform was cancelled before acquiring an LLM concurrency slot';
+            if (manual.signal.reason instanceof Error) {
+                expect(stoppedError).toBe(manual.signal.reason);
+            } else {
+                expect(stoppedError.message).toBe(queueAbort);
+            }
+            expect(reportsBeforeDeadline).toBe(0);
+            expect(deadline.ctx.signal.reason.name).toBe('TimeoutError');
+            const failure = await expired;
+            if (deadline.ctx.signal.reason instanceof Error) {
+                expect(failure).toBe(deadline.ctx.signal.reason);
+            } else {
+                expect(failure.message).toBe(queueAbort);
+            }
+            expect(reporter.mock.calls).toStrictEqual([
+                [
+                    {
+                        organizationId: 'org-queue',
+                        provider: 'kodus',
+                        errorMessage: failure.message,
+                        category: LlmErrorCategory.TRANSIENT,
+                        httpStatus: undefined,
+                        routingRefusal: undefined,
+                    },
+                ],
+            ]);
+            expect(sent).toEqual(['S']);
+        },
+    );
+
     it('reports terminal capacity failure without a fallback', async () => {
         process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
         delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;

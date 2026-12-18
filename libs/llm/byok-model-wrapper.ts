@@ -25,6 +25,7 @@ import {
     runWithBYOKLimiter,
     getLimiterForSlot,
 } from '@libs/llm/byok-to-vercel';
+import { wasAbortedBeforeSlot } from './byok-limiter';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     readAiSdkUsageFromError,
@@ -266,6 +267,17 @@ export function wrapByokModel(
                         noteAnswered(rateLimitKey(slot, opts.organizationId));
                         return answer;
                     } catch (err) {
+                        // The gateway queues inside fetch. An explicit cancel
+                        // before admission is not a provider failure. Keep
+                        // reporting real queue deadlines.
+                        const signal = params?.abortSignal;
+                        if (
+                            signal?.aborted &&
+                            signal.reason?.name !== 'TimeoutError' &&
+                            wasAbortedBeforeSlot(signal)
+                        ) {
+                            throw err;
+                        }
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
                         let classified: ClassifiedErrorInfo | undefined;
