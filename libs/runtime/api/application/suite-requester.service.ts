@@ -83,7 +83,8 @@ export class RuntimeSuiteRequester {
     async requestCi(input: { environment: ProductEnvironment; prNumber: number; askedBy?: string; eventHead?: string; expectedHead?: string; benchmark?: { maxShards: number; reuseRunner: boolean; specs?: string[] } }): Promise<SuiteCiOutcome> {
         const env = input.environment;
         const bench = input.benchmark;
-        if (bench && (!input.askedBy || !input.expectedHead || !this.config.revisionCommands)) return { status: 'skipped', reason: 'worker_upgrade_required' };
+        // A benchmark is new with the worker that reads it, so it carries manualCi without waiting for `revisionCommands`.
+        if (bench && (!input.askedBy || !input.expectedHead)) return { status: 'skipped', reason: 'worker_upgrade_required' };
         if (!(await this.release?.isEnabledFor(env.organizationId))) return { status: 'skipped', reason: 'not_released' };
         const orgTeam = { organizationId: env.organizationId, teamId: env.teamId };
         const repo = { repositoryId: env.repositoryId, repositoryName: env.repositoryName };
@@ -190,7 +191,7 @@ export class RuntimeSuiteRequester {
                     ...(env.repositoryName.includes('/') ? { repositoryFullName: env.repositoryName } : {}),
                     mode: 'ci',
                     ...(bench ? { benchmark: { maxShards: bench.maxShards, reuseRunner: bench.reuseRunner }, ...(bench.specs ? { specs: bench.specs } : {}) } : {}),
-                    ...(input.askedBy && this.config.revisionCommands ? { manualCi: true as const } : {}),
+                    ...(bench || (input.askedBy && this.config.revisionCommands) ? { manualCi: true as const } : {}),
                     ...(setup?.key ? { setupKey: setup.key } : {}),
                     suiteSource: suite.source,
                     prNumber: input.prNumber,

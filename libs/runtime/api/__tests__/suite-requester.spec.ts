@@ -312,12 +312,20 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             expect(new Set(commands(w.outbox).map((c) => c.suiteRunId)).size).toBe(3);
         });
 
-        it('refuses a moved head, and a request without a pinned head or a worker that reads manual CI', async () => {
+        it('refuses a moved head and a request without a pinned head', async () => {
             expect(await bench({ head: { headSha: 'e'.repeat(40) } }).out).toEqual({ status: 'skipped', reason: 'head_changed' });
-            expect(await bench({}, { expectedHead: undefined }).out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
-            const legacy = bench({ revisionCommands: false });
-            expect(await legacy.out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
-            expect(commands(legacy.w.outbox)).toEqual([]);
+            const unpinned = bench({}, { expectedHead: undefined });
+            expect(await unpinned.out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
+            expect(commands(unpinned.w.outbox)).toEqual([]);
+        });
+
+        // Production runs with API_RUNTIME_REVISION_COMMANDS off: a manual CI there carries no manualCi, a benchmark always does.
+        it('carries manualCi while revision commands are off, where a manual CI does not', async () => {
+            const { w, out } = bench({ revisionCommands: false });
+            expect(await out).toMatchObject({ status: 'requested' });
+            expect(commands(w.outbox)[0]).toMatchObject({ manualCi: true, benchmark: { maxShards: 1, reuseRunner: true } });
+            await w.step.requestCi({ environment: env(), prNumber: 42, askedBy: '7' });
+            expect(commands(w.outbox)[1]).not.toHaveProperty('manualCi');
         });
 
         it('writes no merge-unavailable check on the PR', async () => {
