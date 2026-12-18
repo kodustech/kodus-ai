@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import axios from 'axios';
 
 import { AuthProvider } from '@libs/core/domain/enums';
+import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 
 import { AuthService } from './auth.service';
 
@@ -229,9 +230,12 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
         ).rejects.toBeInstanceOf(UnauthorizedException);
 
         expect(warn).toHaveBeenCalledTimes(1);
-        const logged = warn.mock.calls[0][0] as any;
-        expect(logged.message).toContain('no verified email');
-        expect(JSON.stringify(logged)).not.toContain(TOKEN);
+        expect(warn).toHaveBeenCalledWith({
+            message:
+                'GitHub /user/emails lookup failed; rejecting OAuth login (no verified email)',
+            context: 'AuthService',
+            metadata: { error: 'Request failed with status code 403' },
+        });
     });
 
     it('rejects a GitHub token with no verified email', async () => {
@@ -361,7 +365,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             });
             expect(mockedGet).toHaveBeenCalledWith(
                 'https://gitlab.acme.internal/api/v4/user',
-                expect.anything(),
+                {
+                    headers: { Authorization: 'Bearer valid' },
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                },
             );
         } finally {
             if (prev === undefined) delete process.env.WEB_GITLAB_OAUTH_URL;
@@ -385,7 +392,10 @@ describe('AuthService.verifyOAuthProviderEmail', () => {
             await svc.verifyOAuthProviderEmail(AuthProvider.GITLAB, 'valid');
             expect(mockedGet).toHaveBeenCalledWith(
                 'https://gitlab.com/api/v4/user',
-                expect.anything(),
+                {
+                    headers: { Authorization: 'Bearer valid' },
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                },
             );
         } finally {
             if (prev !== undefined) process.env.WEB_GITLAB_OAUTH_URL = prev;

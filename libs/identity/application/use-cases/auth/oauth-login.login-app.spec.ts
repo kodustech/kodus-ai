@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import axios from 'axios';
 
 import { AuthProvider } from '@libs/core/domain/enums/auth-provider.enum';
+import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
 import { AuthService } from '@libs/identity/infrastructure/adapters/services/auth/auth.service';
 
 import { OAuthLoginUseCase } from './oauth-login.use-case';
@@ -38,10 +39,13 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
             emailVerifiedAt: new Date(),
         } as any);
         const logger = (authService as any).logger;
-        const logs = [
-            jest.spyOn(logger, 'warn').mockImplementation(() => undefined),
-            jest.spyOn(logger, 'error').mockImplementation(() => undefined),
-        ];
+        const warn = jest
+            .spyOn(logger, 'warn')
+            .mockImplementation(() => undefined);
+        const error = jest
+            .spyOn(logger, 'error')
+            .mockImplementation(() => undefined);
+        const logs = [warn, error];
         const signUp = { execute: jest.fn() };
         const useCase = new OAuthLoginUseCase(
             authService,
@@ -52,6 +56,8 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
         return {
             login,
             signUp,
+            warn,
+            error,
             logged: () => JSON.stringify(logs.flatMap((l) => l.mock.calls)),
             run: (provider: AuthProvider) =>
                 useCase.execute('Dev', 'dev@example.com', TOKEN, provider),
@@ -140,15 +146,18 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
             expect(post).toHaveBeenCalledWith(
                 GITHUB_CHECK,
                 { access_token: TOKEN },
-                expect.objectContaining({
+                {
+                    // Basic auth only: the token travels in the body.
+                    headers: {
+                        'Accept': 'application/vnd.github+json',
+                        'X-GitHub-Api-Version': '2022-11-28',
+                        'User-Agent': 'kodus-auth',
+                    },
                     auth: { username: 'github-app', password: SECRET },
-                    timeout: expect.any(Number),
-                }),
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                },
             );
-            // Basic auth only: the token travels in the body.
-            expect(post.mock.calls[0][2].headers).not.toHaveProperty(
-                'Authorization',
-            );
+            expect(post).toHaveBeenCalledTimes(1);
         });
 
         it.each([
@@ -161,7 +170,14 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
 
             await expectRefused(ctx, AuthProvider.GITHUB);
             expect(get).not.toHaveBeenCalled();
-            expect(ctx.logged()).toContain(String(status));
+            expect(ctx.warn).toHaveBeenCalledTimes(1);
+            expect(ctx.warn).toHaveBeenCalledWith({
+                message:
+                    'Provider login not confirmed for the configured github OAuth app',
+                context: 'AuthService',
+                metadata: { provider: AuthProvider.GITHUB, status },
+            });
+            expect(ctx.error).not.toHaveBeenCalled();
         });
 
         it('refuses an answer that does not name the configured app', async () => {
@@ -178,7 +194,13 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
             const ctx = setup();
 
             await expectRefused(ctx, AuthProvider.GITHUB);
-            expect(ctx.logged()).toContain(name);
+            expect(ctx.error).toHaveBeenCalledTimes(1);
+            expect(ctx.error).toHaveBeenCalledWith({
+                message: `Provider login is not configured: ${name} is not set on the API. Use the same value as the web.`,
+                context: 'AuthService',
+                metadata: { variable: name },
+            });
+            expect(ctx.warn).not.toHaveBeenCalled();
             expect(post).not.toHaveBeenCalled();
             expect(get).not.toHaveBeenCalled();
         });
@@ -213,7 +235,11 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
                 ]);
                 expect(get.mock.calls[0][1]).toEqual({
                     headers: { Authorization: `Bearer ${TOKEN}` },
-                    timeout: expect.any(Number),
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
+                });
+                expect(get.mock.calls[1][1]).toEqual({
+                    headers: { Authorization: `Bearer ${TOKEN}` },
+                    timeout: INTEGRATION_REQUEST_TIMEOUT_MS,
                 });
             },
         );
@@ -242,7 +268,14 @@ describe('OAuthLoginUseCase with the configured OAuth app', () => {
             const ctx = setup();
 
             await expectRefused(ctx, AuthProvider.GITLAB);
-            expect(ctx.logged()).toContain('WEB_OAUTH_GITLAB_CLIENT_ID');
+            expect(ctx.error).toHaveBeenCalledTimes(1);
+            expect(ctx.error).toHaveBeenCalledWith({
+                message:
+                    'Provider login is not configured: WEB_OAUTH_GITLAB_CLIENT_ID is not set on the API. Use the same value as the web.',
+                context: 'AuthService',
+                metadata: { variable: 'WEB_OAUTH_GITLAB_CLIENT_ID' },
+            });
+            expect(ctx.warn).not.toHaveBeenCalled();
             expect(get).not.toHaveBeenCalled();
         });
     });
