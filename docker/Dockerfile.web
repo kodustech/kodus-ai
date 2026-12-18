@@ -69,6 +69,8 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     step's cause with the worker's own rule. It imports nothing.
 #   - libs/runtime/run/host-failure-words.ts — the environment page reads a
 #     host failure back from the words the worker wrote. It imports nothing.
+#   - libs/runtime/run/tested-entry-points.ts — the Runs list and the PR list count
+#     the entry points a Run compared. It imports types only.
 #   - libs/runtime/contracts/suite-ci-events.ts — shared event defaults and path validation.
 #   - libs/runtime/contracts/blocker-signatures.ts — the Run page offers the next
 #     machine size for the same memory failures the blocker catalog does, and the
@@ -94,6 +96,7 @@ COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts
 COPY libs/runtime/run/browser-refusal-words.ts ./libs/runtime/run/browser-refusal-words.ts
 COPY libs/runtime/run/failure-cause.ts ./libs/runtime/run/failure-cause.ts
 COPY libs/runtime/run/host-failure-words.ts ./libs/runtime/run/host-failure-words.ts
+COPY libs/runtime/run/tested-entry-points.ts ./libs/runtime/run/tested-entry-points.ts
 COPY libs/identity/domain/account-password.ts ./libs/identity/domain/account-password.ts
 
 WORKDIR /usr/src/app/apps/web
