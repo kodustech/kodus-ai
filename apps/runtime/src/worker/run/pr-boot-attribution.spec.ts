@@ -40,6 +40,9 @@ describe('infraBootBlocker: a PR boot failure is excused only by what the cell o
         ['the machine size the cell cannot grant', blocked('resources', 'size_unavailable', 'above what this cell grants')],
         ["the PR's source could not be staged for the hub", blocked('platform', 'source_unavailable', 'the product answered 502 for the source')],
         ["the PR's source ticket expired before it was staged", blocked('platform', 'source_expired', 'the source ticket expired before it was redeemed')],
+        ["a submodule the cell could not download", blocked('platform', 'submodule_fetch', 'submodule packages/commons (o/commons at 2b317c2197e8): tarball: download status 404')],
+        ['a submodule the product could not mint a token for', blocked('platform', 'submodule_unavailable', 'the recipe lists packages/commons and the claim carries no token for it')],
+        ['a cell too old to fetch submodules', blocked('platform', 'submodules_unsupported', 'cell-1 does not fetch submodules')],
     ])('is the cell\'s: %s', (_label, b) => {
         expect(infraBootBlocker(b)).toBe(true);
     });

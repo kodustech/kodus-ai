@@ -16,6 +16,12 @@ describe('resolveRecipeResources before admission', () => {
         });
         expect(resolveRecipeResources({ ceiling })).toEqual({ ok: true });
     });
+    it('falls back to the default size only when neither the admin nor the recipe names one', () => {
+        const fallback = { cpus: 4, memoryMb: 8192 };
+        expect(resolveRecipeResources({ fallback, ceiling })).toEqual({ ok: true, size: fallback });
+        expect(resolveRecipeResources({ recipe: { cpus: 2, memoryMb: 4096 }, fallback, ceiling })).toEqual({ ok: true, size: { cpus: 2, memoryMb: 4096 } });
+        expect(resolveRecipeResources({ admin: { cpus: 8, memoryMb: 16384 }, fallback, ceiling })).toEqual({ ok: true, size: { cpus: 8, memoryMb: 16384 } });
+    });
     it('never clamps an above-plan admin or recipe size', () => {
         for (const fields of [
             { recipe: { cpus: 16, memoryMb: 16384 } },

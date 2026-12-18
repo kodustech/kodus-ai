@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { type IsolationMinimum, isolationSatisfies } from '@libs/runtime/contracts/isolation';
+import { DEFAULT_MACHINE_SIZE_PRESET, presetOfSize, runnableShapesOf, shapeFor, type MachineSize, type MachineSizePreset } from '@libs/runtime/contracts/machine-size';
 
 // Which pools may take a claim, in order (docs/runtime/host-providers.md §6.2).
 // Pure: the worker's cell directory reads the pool rows and runs this inside
@@ -27,39 +28,14 @@ export interface PoolView {
      * placed on it waits as a demand until the fleet can start its host, instead of finding no cell.
      */
     recovering?: boolean;
-    /** What one perRun host of the pool's class holds (the controller's word, from the provider adapter); absent: unknown, so the pair is assumed to fit. */
-    hostClass?: HostCapacity;
     /** The hosts of the pool's class the provider account holds awake at once (the controller's word); absent: no limit known. */
     maxHosts?: number;
-    /** perRun.ownHostPerSide: a Run's base and PR always get a host each, whatever their size (the PR's code never shares a machine with the base). */
-    ownHostPerSide?: boolean;
-}
-
-/** What a host holds, in MB and CPUs, before the cell's own reserve. */
-export interface HostCapacity {
-    memoryMb: number;
-    cpus: number;
-}
-
-/** A Run's two sides: the machine size each claims. */
-export interface PairSize {
-    memoryMb: number;
-    cpus: number;
-}
-
-/** What the cell keeps for the host itself (Docker, the cell, egress): the cell's -memory-reserve-mb default. */
-export const CELL_MEMORY_RESERVE_MB = 1024;
-
-/**
- * Whether a Run's base and PR claims together fit one host of the class: their memory (both sides run at once)
- * against the host's memory less the cell's reserve. Memory is the hard limit (a workload over it is OOM-killed); CPU
- * is a share and never splits a pair: a side that asks more CPUs than the host has runs on the host's CPUs, slower
- * (the cell clamps it, dockergvisor/size.go grantedCPUs), as Kubernetes throttles CPU and kills on memory. Unknown
- * capacity: it fits (today's single host), because placement must not split on a guess.
- */
-export function pairFitsHost(pair: PairSize, host: HostCapacity | undefined, reserveMb: number = CELL_MEMORY_RESERVE_MB): boolean {
-    if (!host) return true;
-    return pair.memoryMb * 2 <= host.memoryMb - reserveMb;
+    /**
+     * The machine size preset one host of the pool is (its VM shape: agent37 4x8 is small, 4x16 medium, 4x32 large, 8x64
+     * xlarge; `presetOfAgent37Size`). A sized claim goes only to a perRun pool of its preset. Absent: the pool's shape is not
+     * known (a fake or a pooled pool), and it takes any size, as before.
+     */
+    serves?: MachineSizePreset;
 }
 
 export interface PlacementAsk {
@@ -73,10 +49,13 @@ export interface PlacementAsk {
     /** An environment's own setup (consumer 'setup'): its key names the perRun host bound to that setup. */
     setupKey?: string;
     isolation?: IsolationMinimum;
-    /** A Run's side (consumer 'runtime'): which side is placed, so a pair that does not fit one host gets one key per side. */
+    /** A Run's side (consumer 'runtime'): which side is placed; each side has a host of its own (`run:<org>/<run>/<side>`). */
     side?: RunSide;
-    /** The machine size of each of the Run's sides (the environment's size): with the pool's host class, decides whether the pair splits. */
-    sideSize?: PairSize;
+    /**
+     * The machine size the claim asks (the environment's size): it picks the VM shape, so only perRun pools that serve its
+     * preset (`presetOfSize`, the smallest preset that holds it) are candidates. Absent: any shape, as before.
+     */
+    size?: MachineSize;
 }
 
 /**
@@ -93,8 +72,19 @@ export interface Placement {
     perRun: string[];
     /** The key a perRun host's cell is bound to: present when a perRun pool is a candidate. */
     boundKey?: string;
-    /** The Run's pair does not fit one host of the first perRun pool: each side has its own bound key (run:<org>/<run>/<side>). */
+    /** A Run placed on a perRun pool: each side has its own bound key (run:<org>/<run>/<side>), so two sides never share a VM. */
     splitSides?: boolean;
+    /**
+     * The claim's size names a preset (or none, above the largest) that no perRun pool the org may use serves, while some
+     * serve other presets: nothing is placed, and the claim is refused `size_unavailable` rather than put on another shape.
+     */
+    sizeUnserved?: boolean;
+    /**
+     * No perRun pool runs the claim's own shape, so it goes to the smallest larger shape a pool runs (a rollout before the
+     * pools of every shape exist): `from` is the preset asked, `to` the shape it runs on. The directories log it
+     * (`placement.size_upsized`).
+     */
+    upsized?: { from: MachineSizePreset; to: MachineSizePreset };
 }
 
 /** The key that binds a perRun host to one side of one Run of one org, for a pair that does not fit one host. */
@@ -142,33 +132,54 @@ export function candidatePools(pools: readonly PoolView[], ask: PlacementAsk): P
     // An environment's own setup gets its own host too: with only perRun pools there is no other machine to run it on.
     const setupBound = ask.consumer === 'setup' && !!ask.setupKey;
     const runBound = (ask.consumer === 'runtime' && !!ask.runId) || suiteBound || setupBound;
-    const usable = pools.filter(
+    const admitted = pools.filter((p) => (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) && !p.cordoned);
+    // The size picks the VM shape (shapeOfAsk): a perRun pool of another shape never takes the claim (a small Run never pays a
+    // 32 GB host, and a large one never lands where its cell cannot grant it). A pool of unknown shape takes any size.
+    const shape = runBound ? shapeOfAsk(admitted, ask) : undefined;
+    const preset = shape?.runsOn;
+    const shaped = (p: PoolView) => p.lifecycle !== 'perRun' || !runBound || shape === undefined || p.serves === undefined || p.serves === preset;
+    const usable = admitted.filter(
         (p) =>
-            (p.scope === own || (p.scope === 'kodus' && (!p.allowOrgs || p.allowOrgs.includes(ask.organizationId)))) &&
-            !p.cordoned &&
             (p.scalable || p.recovering === true) &&
             (p.lifecycle !== 'perRun' || runBound) &&
+            shaped(p) &&
             (!ask.isolation || !p.labels.isolation || isolationSatisfies(p.labels.isolation, ask.isolation)),
     );
-    if (!usable.some((p) => p.provider !== 'static')) return null;
+    if (!usable.some((p) => p.provider !== 'static')) {
+        // No pool of the claim's shape nor of a larger one, while the org may use pools of other shapes: said, never placed on a smaller shape.
+        const unserved = !!shape && shape.runsOn === null && !admitted.some((p) => p.lifecycle === 'perRun' && shaped(p));
+        if (unserved && !usable.length) return { pools: [], perRun: [], sizeUnserved: true };
+        return null;
+    }
     const ordered = [...usable].sort((a, b) => Number(b.scope === own) - Number(a.scope === own) || b.weight - a.weight || a.poolId.localeCompare(b.poolId));
     const perRunPools = ordered.filter((p) => p.lifecycle === 'perRun');
     const perRun = perRunPools.map((p) => p.poolId);
-    // Decided here, where the host class and the size meet: a pair that cannot share the first perRun host gets a host per
-    // side, and so does every pair when that pool asks for it (ownHostPerSide).
+    // A Run placed on a perRun pool gets a host per side, always: the size is one VM, and the PR's code never shares a
+    // machine with the base it is compared to.
     const first = perRunPools[0];
-    const splitSides =
-        ask.consumer === 'runtime' &&
-        !!ask.runId &&
-        !!first &&
-        ordered[0] === first &&
-        (first.ownHostPerSide === true || (!!ask.sideSize && !pairFitsHost(ask.sideSize, first.hostClass)));
+    const splitSides = ask.consumer === 'runtime' && !!ask.runId && !!first && ordered[0] === first;
     return {
         pools: ordered.map((p) => p.poolId),
         perRun,
         ...(perRun.length ? { boundKey: boundKeyOf(ask, suiteBound, setupBound, splitSides) } : {}),
         ...(splitSides ? { splitSides } : {}),
+        ...(shape?.asked && shape.runsOn && shape.runsOn !== shape.asked && perRunPools.some((p) => p.serves === shape.runsOn) ? { upsized: { from: shape.asked, to: shape.runsOn } } : {}),
     };
+}
+
+/**
+ * The VM shape a run-bound claim goes to (contracts/machine-size.ts shapeFor): the preset its size names (`presetOfSize`, the
+ * smallest that holds it; no size, a record written before sizes, is the default preset S), on the shapes the org's perRun
+ * pools run (`runnableShapesOf`: an account that cannot hold a Run's two VMs runs none). Its own shape when a pool runs it;
+ * else the smallest larger one (`runsOn` above `asked`: an upsize, which the directories log as `placement.size_upsized`); null
+ * when none as large is run. The rule is decided on the pools the org may use, scalable or not, so a breaker open on a pool
+ * never moves an environment to another shape. Undefined: no pool of a known shape, so any shape takes it, as before shapes.
+ */
+function shapeOfAsk(admitted: readonly PoolView[], ask: PlacementAsk): { asked: MachineSizePreset | null; runsOn: MachineSizePreset | null } | undefined {
+    const perRun = admitted.filter((p) => p.lifecycle === 'perRun');
+    if (!perRun.some((p) => p.serves !== undefined)) return undefined;
+    const asked = ask.size ? presetOfSize(ask.size) : DEFAULT_MACHINE_SIZE_PRESET;
+    return { asked, runsOn: shapeFor(asked, runnableShapesOf(perRun)) };
 }
 
 function boundKeyOf(ask: PlacementAsk, suiteBound: boolean, setupBound: boolean, splitSides = false): string {
@@ -186,6 +197,12 @@ export function templateSetupKey(organizationId: string, key: string | undefined
     if (!key) return null;
     const prefix = `template:${organizationId}/`;
     return key.startsWith(prefix) && key.length > prefix.length && !key.slice(prefix.length).includes('/') ? key : null;
+}
+
+/** The host a setup's claim has to itself: a template build's (its template key), else the environment's own setup's. */
+export function setupHostKey(organizationId: string, boundKey: string | undefined, setupKey: string | undefined): string | null {
+    if (boundKey) return templateSetupKey(organizationId, boundKey);
+    return setupKey ? boundKeyOfSetup(organizationId, setupKey) : null;
 }
 
 /**

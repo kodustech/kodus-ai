@@ -44,14 +44,14 @@ const POOL = parseHostPool({
         await runtimeDb.drop();
     });
 
-    // Behavior: one reconcile pass records the host class the provider reports, and placement reads it back from the pool row.
-    it('the fleet writes the pool host class and placement splits an 8192 MB pair on it, one key per side', async () => {
+    // Behavior: one reconcile pass records the host class the provider reports, and placement gives each side its own key.
+    it('the fleet writes the pool host class and placement gives each side of an 8192 MB pair its own key', async () => {
         const started: string[] = [];
         await reconcileOnce({ store, start: async (i) => void started.push(i.boundKey), providerFor: (k) => (k === 'fake' ? provider : undefined), installation: 'it', now: Date.now, log: () => undefined });
         const row = (await pool.query(`SELECT * FROM runtime.runtime_host_pools WHERE pool_id='fake-perrun'`)).rows[0];
+        expect(row.status.hostClass).toEqual({ memoryMb: 16_384, cpus: 8 });
         const view = poolViewOf(row);
-        expect(view.hostClass).toEqual({ memoryMb: 16_384, cpus: 8 });
-        const ask = { organizationId: 'org-a', consumer: 'runtime', runId: 'run-1', sideSize: { memoryMb: 8192, cpus: 4 } };
+        const ask = { organizationId: 'org-a', consumer: 'runtime', runId: 'run-1', size: { memoryMb: 8192, cpus: 4 } };
         expect(candidatePools([view], { ...ask, side: 'base' })?.boundKey).toBe('run:org-a/run-1/base');
         expect(candidatePools([view], { ...ask, side: 'pr' })?.boundKey).toBe('run:org-a/run-1/pr');
     });

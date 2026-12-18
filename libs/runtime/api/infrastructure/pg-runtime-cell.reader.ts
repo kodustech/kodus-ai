@@ -1,8 +1,9 @@
 import type { QueryResultRow } from 'pg';
 
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
+import { presetOfPoolClass } from '@libs/runtime/fleet/pool';
 
-import type { RuntimeCell, RuntimeCellReader, SandboxCellFactsReader, SandboxCellFactsRow, RuntimeCellTokenReader, RuntimeCellTokenRow } from '../domain/ports';
+import type { RuntimeCell, RuntimeCellReader, RuntimeMachineGrantFacts, RuntimeMachineGrantReader, SandboxCellFactsReader, SandboxCellFactsRow, RuntimeCellTokenReader, RuntimeCellTokenRow } from '../domain/ports';
 
 interface CellRow extends QueryResultRow {
     cell_id: string;
@@ -129,5 +130,31 @@ export class PgSandboxCellFactsReader extends PgRuntimeReadOnly implements Sandb
             poolTarget: r.sandbox_pool_target,
             poolReady: r.sandbox_pool_ready,
         }));
+    }
+}
+
+/** The perRun pools an org may be placed on ($1), not cordoned: its own, and the Kodus pools whose admission does not leave it out (candidate-pools.ts). */
+const USABLE_POOLS_SQL = `SELECT pool_id, spec, status FROM runtime.runtime_host_pools
+  WHERE cordoned_at IS NULL AND provider <> 'static' AND lifecycle = 'perRun'
+    AND (scope = 'org:' || $1 OR (scope = 'kodus' AND (spec #> '{admission,allowOrgs}' IS NULL OR spec #> '{admission,allowOrgs}' ? $1)))
+  LIMIT 200`;
+
+const OWN_CELLS_SQL = `SELECT EXISTS (SELECT 1 FROM runtime.runtime_cells WHERE organization_id = $1 AND owner = 'customer' AND status <> 'revoked') AS own`;
+
+/** The VM shapes the org's perRun pools serve (runtime_host_pools: the class's shape and the account's ceiling), read-only. */
+export class PgRuntimeMachineGrantReader extends PgRuntimeReadOnly implements RuntimeMachineGrantReader {
+    async factsFor(organizationId: string): Promise<RuntimeMachineGrantFacts> {
+        const [pools, own] = await Promise.all([
+            this.query<{ pool_id: string; spec: { hostClass?: unknown } | null; status: { maxHosts?: unknown } | null }>(USABLE_POOLS_SQL, [organizationId]),
+            this.query<{ own: boolean }>(OWN_CELLS_SQL, [organizationId]),
+        ]);
+        return {
+            pools: pools.map((r) => {
+                const serves = presetOfPoolClass(r.spec?.hostClass);
+                const maxHosts = r.status?.maxHosts;
+                return { poolId: r.pool_id, ...(serves ? { serves } : {}), ...(Number.isInteger(maxHosts) ? { maxHosts: maxHosts as number } : {}) };
+            }),
+            ownCells: own[0]?.own === true,
+        };
     }
 }

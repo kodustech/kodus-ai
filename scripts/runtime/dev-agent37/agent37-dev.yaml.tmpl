@@ -1,6 +1,12 @@
 # Rendered by scripts/runtime/dev-up.sh. Editing the rendered file does nothing until
 # `runtime-fleet apply` runs (the script does it). The base is an agent37 template built by
 # scripts/runtime/dev-agent37/build-cell-base.sh.
+#
+# The environment's machine size IS the VM: one perRun pool per agent37 shape (S 4x8, M 4x16, L 4x32, XL 8x64), and
+# placement sends a sized claim only to the pool of its shape (libs/runtime/placement/candidate-pools.ts). This first
+# document is the 4x32 class; dev-up.sh appends the same class for 4x8, 4x16 and 8x64 (name and size changed only), so
+# the network list below is written once. A Run needs two VMs of its shape awake at once: on an account of 40 GB awake,
+# S and M are offered, L and XL are not (the fleet fails their Runs `account_too_small`, the API does not offer them).
 kind: HostClass
 name: agent37-4x32-cell
 provider: agent37
@@ -92,11 +98,56 @@ labels:
   tenancy: run
 weight: 100
 admission: { allowOrgs: [@@ORGS@@] }
+# The L pool (it keeps the name the dev stack had, so its templates and kept hosts stay valid).
 # An agent37 host registers in 6-35 s; a few hang for 7-10 min. Replace one after 3 min rather than wait 10 (dev 2026-12-04).
-# One warm host per environment, kept 30 min after its last Run, so back-to-back PR Runs start without waiting for a boot
-# (an agent37 boot from the template took 4.5-12 min on dev, 2026-12-05). The account holds one 32 GB host awake: the warm host is it.
-perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120, warm: { perEnvironment: 1, idleMinutes: 30, maxHosts: 1 } }
+# No warm host: one VM awake holds the account's room other shapes' Runs wait for (reclaim is per pool).
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
 health: { maxConsecutiveFailures: 3 }
 # 4 vCPU / 32 GB ($0.0877/h) + 100 GB disk ($0.09/GB/month)
 price: { usdPerHostHour: 0.10, source: list }
+@@IMAGE_STORE@@
+---
+kind: HostPool
+name: agent37-dev-s
+scope: kodus
+provider: agent37
+hostClass: agent37-4x8-cell
+lifecycle: perRun
+labels: { backend: docker-gvisor, isolation: sandboxed-container, arch: x86_64, tenancy: run }
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
+health: { maxConsecutiveFailures: 3 }
+# 4 vCPU / 8 GB ($0.0301/h) + 100 GB disk
+price: { usdPerHostHour: 0.043, source: list }
+@@IMAGE_STORE@@
+---
+kind: HostPool
+name: agent37-dev-m
+scope: kodus
+provider: agent37
+hostClass: agent37-4x16-cell
+lifecycle: perRun
+labels: { backend: docker-gvisor, isolation: sandboxed-container, arch: x86_64, tenancy: run }
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
+health: { maxConsecutiveFailures: 3 }
+# 4 vCPU / 16 GB ($0.0493/h) + 100 GB disk
+price: { usdPerHostHour: 0.062, source: list }
+@@IMAGE_STORE@@
+---
+kind: HostPool
+name: agent37-dev-xl
+scope: kodus
+provider: agent37
+hostClass: agent37-8x64-cell
+lifecycle: perRun
+labels: { backend: docker-gvisor, isolation: sandboxed-container, arch: x86_64, tenancy: run }
+weight: 100
+admission: { allowOrgs: [@@ORGS@@] }
+perRun: { registrationTimeoutSeconds: 180, maxRunMinutes: 120 }
+health: { maxConsecutiveFailures: 3 }
+# 8 vCPU / 64 GB ($0.1753/h) + 100 GB disk
+price: { usdPerHostHour: 0.188, source: list }
 @@IMAGE_STORE@@

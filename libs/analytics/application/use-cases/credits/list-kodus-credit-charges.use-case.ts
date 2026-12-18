@@ -25,6 +25,13 @@ export type KodusCreditChargeView = {
     correlationId?: string;
     prNumber?: number;
     model: string;
+    upstream?: string;
+    pricing?: {
+        inputPerMillion: number;
+        outputPerMillion: number;
+        cacheReadPerMillion?: number;
+        cacheWritePerMillion?: number;
+    };
     area?: string;
     route?: string;
     tokens: {
@@ -72,6 +79,10 @@ export class ListKodusCreditChargesUseCase {
                 correlationId: charge.correlationId,
                 prNumber: charge.prNumber,
                 model: charge.modelId,
+                ...(charge.receipt && {
+                    upstream: charge.receipt.upstream,
+                    pricing: charge.receipt.pricing,
+                }),
                 area: charge.area,
                 route: charge.route,
                 tokens: charge.tokens,

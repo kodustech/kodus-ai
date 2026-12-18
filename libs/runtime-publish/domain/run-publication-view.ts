@@ -29,7 +29,7 @@ export type PublicationViewStatus =
     | 'not_expected';
 
 /** Skip reasons a reader may see; anything else (and every failure message) stays in the row. */
-const SHOWN_SKIP_REASONS = ['checks_unavailable', 'status_permission_missing', 'stale_comment', 'stale_check'] as const;
+const SHOWN_SKIP_REASONS = ['checks_unavailable', 'status_permission_missing', 'comment_permission_missing', 'stale_comment', 'stale_check'] as const;
 export type ShownSkipReason = (typeof SHOWN_SKIP_REASONS)[number];
 
 export interface PublicationKindView {

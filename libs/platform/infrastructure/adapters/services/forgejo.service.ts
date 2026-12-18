@@ -1125,7 +1125,9 @@ export class ForgejoService implements Omit<
                 ref: pr.base?.ref ?? '',
                 sha: pr.base?.sha,
                 repo: {
-                    id: repoWithDefaults.id,
+                    // The repository that answered, not the one asked for: a
+                    // name reused after a rename must not look like a match.
+                    id: pr.base?.repo?.id?.toString() ?? repoWithDefaults.id,
                     name: baseRepositoryName,
                     defaultBranch: repoWithDefaults.default_branch,
                     fullName: repositoryFullName,
@@ -5473,7 +5475,9 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
-                                    ...(params.signal && { signal: params.signal }),
+                                    ...(params.signal && {
+                                        signal: params.signal,
+                                    }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5525,7 +5529,11 @@ export class ForgejoService implements Omit<
                             }
 
                             if (result?.error) return null;
-                            if (!params.prLevel && thumbsUp === 0 && thumbsDown === 0) {
+                            if (
+                                !params.prLevel &&
+                                thumbsUp === 0 &&
+                                thumbsDown === 0
+                            ) {
                                 return null;
                             }
 

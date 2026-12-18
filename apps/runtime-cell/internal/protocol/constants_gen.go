@@ -61,6 +61,8 @@ const (
 	FeatureUploadForm            = "uploadForm"
 	FeatureHubSource             = "hubSource"
 	FeatureLinkSource            = "linkSource"
+	FeatureBakeFailureDetail     = "bakeFailureDetail"
+	FeatureSubmodules            = "submodules"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -121,6 +123,8 @@ var CellFeatures = []string{
 	FeatureUploadForm,
 	FeatureHubSource,
 	FeatureLinkSource,
+	FeatureBakeFailureDetail,
+	FeatureSubmodules,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):
@@ -151,6 +155,7 @@ var HubAcceptedFeatures = []string{
 	FeatureBuildManifests,
 	FeatureBrowserRefusal,
 	FeatureClaimMemoryPeak,
+	FeatureBakeFailureDetail,
 }
 
 // ClaimScopedTypeNames is CLAIM_SCOPED_TYPES (libs/runtime/protocol/envelope.ts): the message types that act on one claim, whose envelope must name it (claimId).
@@ -268,6 +273,9 @@ const MaxExercisedLinesPerFile = 2000
 
 // MaxClaimSecrets is MAX_CLAIM_SECRETS (libs/runtime/protocol/messages.ts): the most org secrets one claim carries.
 const MaxClaimSecrets = 100
+
+// MaxBakeFailureDetail is MAX_BAKE_FAILURE_DETAIL (libs/runtime/protocol/messages.ts): the most characters of a failed bake's error text (image.bake_failed detail, the cell.seal nack message).
+const MaxBakeFailureDetail = 512
 
 // MaxSharedImages is MAX_SHARED_IMAGES (libs/runtime/protocol/messages.ts): the most images one image.shared or claim.acquire sharedImages names.
 const MaxSharedImages = 64

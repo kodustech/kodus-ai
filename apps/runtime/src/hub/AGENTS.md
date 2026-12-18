@@ -67,6 +67,7 @@ Imports these Runtime modules:
 - [`libs/runtime/fleet`](../../../../libs/runtime/fleet/AGENTS.md)
 - [`libs/runtime/probe`](../../../../libs/runtime/probe/AGENTS.md)
 - [`libs/runtime/protocol`](../../../../libs/runtime/protocol/AGENTS.md)
+- [`libs/runtime/redaction`](../../../../libs/runtime/redaction/AGENTS.md)
 - [`libs/runtime/run`](../../../../libs/runtime/run/AGENTS.md)
 - [`libs/runtime/run/adapters`](../../../../libs/runtime/run/adapters/AGENTS.md)
 - [`libs/runtime/telemetry`](../../../../libs/runtime/telemetry/AGENTS.md)

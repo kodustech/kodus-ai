@@ -384,6 +384,16 @@ export class CodeManagementRuntimeGitAdapter implements RuntimeGitPort {
         return answer === undefined ? 'unsupported_platform' : answer;
     }
 
+    async readSubmoduleAtCommit(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'> {
+        const answer = await this.codeManagement.getSubmoduleAtRef({
+            organizationAndTeamData: { organizationId: input.organizationId, teamId: input.teamId },
+            repository: { id: input.repositoryId, ...splitFullName(input.repositoryName) } as { id: string; name: string; owner?: string },
+            path: input.path,
+            ref: input.sha,
+        });
+        return answer === undefined ? 'unsupported_platform' : answer;
+    }
+
     async readFileAtCommit(
         input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'> {
@@ -543,7 +553,9 @@ export class IntegrationConfigOrgRepositories implements RuntimeOrgRepositories 
     ) {}
 
     async list(organizationId: string) {
-        const team = await this.teams.findOneByOrganizationId(organizationId);
+        // The org's workspace: its first active team. A plain findOne by org
+        // can land on a removed team, whose repositories row is empty.
+        const team = await this.teams.findFirstCreatedTeam(organizationId);
         const teamId = team?.uuid;
         if (!teamId) return { teamId: '', repositories: [] };
         const rows = await this.integrationConfig.findAllOfTeamByConfigKey(

@@ -71,6 +71,12 @@ BEGIN
     IF to_regclass('runtime.runtime_suite_baseline_requests') IS NOT NULL THEN
       EXECUTE 'GRANT SELECT (suite_run_id, environment_id, organization_id, repository_id, main_sha, state, reason, requested_at) ON runtime.runtime_suite_baseline_requests TO kodus_runtime_reader';
     END IF;
+    -- The perRun pools an org may be placed on: their class's VM shape is the machine size they serve, and the account's
+    -- ceiling (status.maxHosts) whether a Run's two VMs fit (pg-runtime-cell.reader.ts). The spec is also read for its
+    -- admission list; a pool spec holds no secret (libs/runtime/fleet/pool.ts). No write.
+    IF to_regclass('runtime.runtime_host_pools') IS NOT NULL THEN
+      EXECUTE 'GRANT SELECT (pool_id, status, cordoned_at, provider, scope, spec, lifecycle) ON runtime.runtime_host_pools TO kodus_runtime_reader';
+    END IF;
     IF to_regclass('runtime.runtime_stops') IS NOT NULL THEN
       EXECUTE 'GRANT SELECT (scope, organization_id, cleared_at) ON runtime.runtime_stops TO kodus_runtime_reader';
     END IF;

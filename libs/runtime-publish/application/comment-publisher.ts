@@ -22,6 +22,7 @@ import type { PublicationStore, PublishedCommentRef } from '../domain/runtime-pu
 import type { CodeManagementPort, CommentAuthorPort, CommentSlotWait, OwnCommentAuthor, PlatformComment } from '../domain/runtime-publish.ports';
 import type { EvidenceImagesPort } from './evidence-images';
 import { PublicationBusyError, PublicationFailedError, type PublishOptions, type PublishOutcome, type PublishTarget } from './publication-outcome';
+import { CommentPermissionRefusedError } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 
 type Logger = ReturnType<typeof createLogger>;
 
@@ -118,10 +119,21 @@ export class CommentPublisher {
             // Recorded before the call: if the answer is lost, the next holder
             // looks for the marked comment first.
             await this.commentSlots.update(pr, owner, { createPending: true });
-            const created = await this.codeManagement.createIssueComment(
-                params,
-                platformType,
-            );
+            let created: Awaited<ReturnType<CodeManagementPort['createIssueComment']>>;
+            try {
+                created = await this.codeManagement.createIssueComment({ ...params, refusal: 'throw' }, platformType);
+            } catch (error) {
+                if (!(error instanceof CommentPermissionRefusedError)) throw error;
+                // Only the customer can fix it: no retry, and the Run page says which permission the token needs.
+                await this.commentSlots.update(pr, owner, { createPending: false });
+                this.logger.warn({
+                    message: 'Runtime comment skipped: the token connected to Kodus cannot write comments on this repository',
+                    context: PUBLISH_LOG_CONTEXT,
+                    metadata: { key: msg.key, organizationId: scope.organizationId },
+                });
+                await this.publications.complete(msg.key, { status: 'skipped', reason: 'comment_permission_missing' });
+                return { outcome: 'skipped', key: msg.key, reason: 'comment_permission_missing' };
+            }
             const comment = toPublishedCommentRef(created, platformType);
             if (!comment) {
                 throw new PublicationFailedError(

@@ -13,7 +13,7 @@ import { PgRunProjectionStore } from '@libs/runtime/run/adapters/pg-run-projecti
 import { PgSql } from '@libs/runtime/run/adapters/pg-sql';
 import { RuntimeMetrics } from '@libs/runtime/telemetry';
 import { configureDegrade } from '../shared/observability/degrade';
-import { RuntimeLogger } from '../shared/observability/logger';
+import { placementLog, RuntimeLogger } from '../shared/observability/logger';
 
 import { PgCellDirectory, pgTransaction } from '../shared/persistence/cell-directory';
 import { PgHostPoolReader } from '../shared/persistence/host-pools';
@@ -206,7 +206,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                         new HubClient({
                             tls: config.tls?.workerCert && config.tls.workerKey ? { cert: config.tls.workerCert, key: config.tls.workerKey, ca: config.tls.ca } : undefined,
                             testOnlyToken: config.testOnlyPlaintext?.internalToken,
-                            cellDirectory: new PgCellDirectory(pool, { sharedClaimCap: config.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool) }),
+                            cellDirectory: new PgCellDirectory(pool, { sharedClaimCap: config.orgSharedClaimCap, inTransaction: pgTransaction(pool), pools: new PgHostPoolReader(pool), log: placementLog('runtime-worker') }),
                             hubBaseUrl: config.hubUrl,
                         }),
                 },
@@ -214,7 +214,7 @@ export class RuntimeWorkerModule implements OnApplicationShutdown {
                     provide: ADMISSION_COORDINATOR,
                     inject: [RUNTIME_PG_POOL, HUB_CLIENT, LOCK_SCOPED_PG],
                     useFactory: (pool: Pool, hub: HubClient, sql: LockScopedPg) => config.durableAdmission
-                        ? new AdmissionCoordinator(new PgAdmissionStore(pool, sql), new HubPhysicalAdmissionClient(hub, new PgPhysicalAdmissionDirectory(sql, { sharedClaimCap: config.orgSharedClaimCap, inTransaction: fn => sql.transaction(fn), pools: new PgHostPoolReader(pool) })), config.admission)
+                        ? new AdmissionCoordinator(new PgAdmissionStore(pool, sql), new HubPhysicalAdmissionClient(hub, new PgPhysicalAdmissionDirectory(sql, { sharedClaimCap: config.orgSharedClaimCap, inTransaction: fn => sql.transaction(fn), pools: new PgHostPoolReader(pool), log: placementLog('runtime-worker') })), config.admission)
                         : undefined,
                 },
                 {

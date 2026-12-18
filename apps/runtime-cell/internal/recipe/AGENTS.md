@@ -32,7 +32,7 @@ The environment recipe, `.kodus/workspace.yaml`: how a checkout boots, in the fo
 
 ## Module map
 
-Files (7, tests apart): `fakes.go`, `needs.go`, `recipe.go`, `resources.go`, `suite.go`, `validate.go`, `validation.go`
+Files (8, tests apart): `fakes.go`, `needs.go`, `recipe.go`, `resources.go`, `submodules.go`, `suite.go`, `validate.go`, `validation.go`
 
 Imports these Runtime modules:
 

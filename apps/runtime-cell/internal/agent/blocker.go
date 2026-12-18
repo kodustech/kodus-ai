@@ -32,7 +32,8 @@ func blockerErr(kind protocol.BlockerKind, signature string, err error) error {
 
 // failedBody is claim.failed: what blocked the claim, by kind and signature.
 func failedBody(err error) *protocol.ClaimFailedBody {
-	reason, _ := redact.ClipMiddle(err.Error(), redact.MaxReason)
+	// The app's first exception line survives the cut: a crash's reason is its `Error:` line, not its stack's end.
+	reason, _ := redact.ClipMiddleKeepingException(err.Error(), redact.MaxReason)
 	b := &protocol.ClaimFailedBody{Kind: protocol.BlockerKindUnknown, Signature: "claim", Reason: reason}
 	var be *blockerError
 	if errors.As(err, &be) {

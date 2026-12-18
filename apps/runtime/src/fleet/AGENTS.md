@@ -10,6 +10,7 @@ runtime-fleet (docs/runtime/host-providers.md §4.1, §7.0): the process that ma
 - `fleet-engine.ts` `FleetEngine`: the DBOS registration and launch; `perRunWorkflowId`.
 - `reconcile.ts` `reconcileOnce`: demand to workflows, pool status (breaker, provider quotas), the orphan pass. `fleet-reconciler.ts`: its timer under `DistributedLocks`.
 - `fleet-store.ts` `PgFleetStore`: hosts, host events, pool status, the fleet's side of demand; `fleetHostId`, `HOST_FAILURES`, `HOST_REASONS`.
+- `provider-account-signal.ts`: the one ops line for a refusal of Kodus's own provider account (`fleet.provider.account_refused`: no balance, suspended, credentials; never a full account), logged by a Run host's create (`per-run-host.ts`) and a template's (`template/setup-host.ts`).
 - `hub-fleet-client.ts`: the hub's `/internal/fleet/*` routes over mTLS with the fleet's own certificate.
 - `providers/`: the provider registry and the adapters.
 
@@ -47,7 +48,7 @@ runtime-fleet (docs/runtime/host-providers.md §4.1, §7.0): the process that ma
 
 ## Module map
 
-Files (15, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `host-logs.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `spare-hosts.ts`, `testing.ts`
+Files (16, tests apart): `egress-hosts.ts`, `fleet-command.ts`, `fleet-engine.ts`, `fleet-metrics.ts`, `fleet-reconciler.ts`, `fleet-store.ts`, `host-logs.ts`, `hub-fleet-client.ts`, `main.ts`, `per-run-host.ts`, `pool-apply.ts`, `provider-account-signal.ts`, `reconcile.ts`, `runtime-fleet.module.ts`, `spare-hosts.ts`, `testing.ts`
 
 Imports these Runtime modules:
 

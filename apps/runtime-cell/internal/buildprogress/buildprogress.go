@@ -137,6 +137,10 @@ type stepOutput struct {
 	exited     bool
 	exitCode   int
 	segfaulted bool
+	killed     bool
+	// selfKill: the step's own command sends SIGKILL (`kill -9 $PID` on a
+	// server it started), so a "Killed" line it prints is no memory evidence.
+	selfKill bool
 }
 
 // keptLine is a line a step printed with its place in the step's output, so
@@ -175,7 +179,22 @@ type Failure struct {
 	// of SIGSEGV, though the command itself exited with another status (a
 	// dpkg script under gVisor: dpkg fails and the RUN exits 100).
 	Segfaulted bool
+	// Killed: a line the step printed says a process of its command was
+	// SIGKILLed (a shell's "Killed", a runner's "signal SIGKILL"), though the
+	// command itself may have exited with another status (pnpm exits 1 when
+	// its webpack child is killed). Inside a build whose context the cell did
+	// not cancel, that is the kernel's OOM killer at the builder's memory.
+	Killed bool
 }
+
+// killedLine is how a shell, or a tool that ran a child, says the child was
+// SIGKILLed: the shell's bare "Killed" (after BuildKit's "#19 52.70 "), bash's
+// "line 1:    42 Killed    node build.js", a runner's "signal SIGKILL".
+// selfKillCommand is a step command that sends SIGKILL itself: kill, pkill,
+// killall or timeout with signal 9 / KILL in any of their spellings.
+var selfKillCommand = regexp.MustCompile(`\b(?:kill|pkill|killall|timeout)\b[^;&|\n]*?(?:\s-(?:9|KILL|SIGKILL)\b|\s-s\s*(?:9|KILL|SIGKILL)\b|--signal[ =](?:9|KILL|SIGKILL)\b)`)
+
+var killedLine = regexp.MustCompile(`^(?:#\d+\s+[\d.]+\s+)?Killed$|:\s+\d+\s+Killed\s|\bsignal:? SIGKILL\b`)
 
 // segfaultLine is how a shell, or a tool that ran a child, says the child died
 // of SIGSEGV.
@@ -270,6 +289,7 @@ func (t *Tracker) Line(line string) {
 			t.importID = id
 		}
 		t.output(id).cacheMount = strings.Contains(rest, "--mount=type=cache")
+		t.output(id).selfKill = selfKillCommand.MatchString(rest)
 	default:
 		t.status(id, rest, now)
 	}
@@ -372,6 +392,9 @@ func (t *Tracker) printed(id int, line string) {
 	if !o.segfaulted && segfaultLine.MatchString(line) {
 		o.segfaulted = true
 	}
+	if !o.killed && killedLine.MatchString(line) {
+		o.killed = true
+	}
 	if len(o.errors) < MaxErrorLines && errorLine.MatchString(line) && t.kept < maxKeptLines {
 		o.errors = append(o.errors, keptLine{o.printed, cleanLine(line)})
 		t.kept++
@@ -401,7 +424,7 @@ func (t *Tracker) Failure() (Failure, bool) {
 		f.Step = "#" + strconv.Itoa(t.failedFirst)
 	}
 	if o := t.out[t.failedFirst]; o != nil {
-		f.ProcessExit, f.CacheMount, f.ExitCode, f.Segfaulted = o.exited, o.cacheMount, o.exitCode, o.segfaulted
+		f.ProcessExit, f.CacheMount, f.ExitCode, f.Segfaulted, f.Killed = o.exited, o.cacheMount, o.exitCode, o.segfaulted, o.killed && !o.selfKill
 		// An error line that is still in the tail is told once, where it was printed.
 		for _, l := range o.errors {
 			if len(o.tail) == 0 || l.n < o.tail[0].n {

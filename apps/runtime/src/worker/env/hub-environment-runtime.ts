@@ -11,15 +11,15 @@ import type { IsolationMinimum } from '@libs/runtime/contracts/isolation';
 import { bootTimedOut, environmentHealthOf, isBlocked, isolationUnavailable, readyTimeoutMinutes } from '@libs/runtime/environment';
 import { typedBlocked } from '@libs/runtime/environment/typed-blocker';
 import type { Probe } from '@libs/runtime/probe';
-import type { CellFeature, ClaimRepo, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
+import type { CellFeature, ClaimRepo, ClaimSubmodule, EvidenceRequest, ExercisedRequest, ExercisedResult, RepoRef } from '@libs/runtime/protocol';
 import { type ClaimWorkspace, type RunStreamEvent, workspaceSideOf } from '@libs/runtime/run';
 import { traceHeaders } from '@libs/runtime/telemetry';
 
 import { describeMachineSize, type MachineSize } from '@libs/runtime/contracts/machine-size';
-import { boundKeyOfRunSide, boundKeyOfSuite, type RunSide } from '@libs/runtime/placement/candidate-pools';
+import { boundKeyOfRunSide, boundKeyOfSuite, setupHostKey, type RunSide } from '@libs/runtime/placement/candidate-pools';
 import { repositoryAliasOf } from '@libs/runtime/contracts/workspace';
 
-import { SETUP_FAILED_PREFIX } from '@libs/runtime/blockers/catalog';
+import { hostFailureMessage } from '@libs/runtime/run/host-failure-words';
 import { type CellDirectory, type CellLocation, type CellRefusal, type CellWant, isCellRefusal } from '../../shared/persistence/cell-directory';
 import { claimIdFor, isSetupChildSuffix } from '../../shared/claim-id';
 import { CellUnavailableError, HubNotFound, HubRefused, HubUnreachableError, MemberCleanupPendingError, NoCellConnectedError } from '../../shared/errors';
@@ -31,6 +31,7 @@ import { canonicalEvidenceKey } from '../../shared/evidence/file-evidence-store'
 import { degrade, settled } from '../../shared/observability/degrade';
 import type { SecretOpener } from '../secrets/sealed-tokens';
 import { isSourceTicket } from '@libs/runtime/run/source-ticket';
+import { openRepoToken, submodulesAtCommit } from '@libs/runtime/contracts/repo-token-bundle';
 import { LINK_SOURCE_REFUSED, type RepoSource, SOURCE_PRIMARY } from '../../shared/evidence/source-objects';
 import type { SourceFailureSignature, SourceStager } from './source-stager';
 
@@ -337,24 +338,23 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 return {
                     kind: 'resources',
                     signature: 'no_capacity',
-                    message: `a host of pool ${r.pool} is starting for this claim; the claim was not started yet`,
+                    message: 'a machine is starting for this; the claim was not started yet',
                 };
             }
             return {
                 kind: 'resources',
                 signature: 'no_capacity',
-                message: `every cell that may serve this organization is full${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'host' : 'hosts'})` : ''}${r.pool ? ` in pool ${r.pool}` : ''}; the claim was not started`,
+                message: `every machine that may serve this organization is busy${r.hosts ? ` (${r.hosts} ${r.hosts === 1 ? 'machine' : 'machines'})` : ''}; the claim was not started`,
             };
         case 'host_unavailable':
             return {
                 kind: 'capacity',
                 signature: 'host_unavailable',
+                // Plain words for the user, never the pool or the reason code (run/host-failure-words.ts); the card and the diagnosis read the reason back from them.
                 message:
                     r.reason === 'template_host_replaced'
                         ? 'a later template build holds this environment\'s setup host; this build\'s setup ends without a host'
-                        : r.reason === 'template_failed'
-                          ? `${SETUP_FAILED_PREFIX}: the template this Run waited for ended failed, so no host was started; fix the setup, then run it again`
-                          : `the host of pool ${r.pool} for this Run could not be started (${r.reason}); run it again`,
+                        : hostFailureMessage(r.reason),
             };
         case 'isolation_unavailable':
             return isolationUnavailable(r.isolation).blockers[0];
@@ -365,6 +365,13 @@ function refusalBlocker(r: CellRefusal): Blocked['blockers'][number] {
                 message: `the Run's other side ran on ${r.driver}${r.isolation ? ` (${r.isolation})` : ''}, and no connected cell that may serve this organization runs it now; both sides must run on one backend, so the claim was not started`,
             };
         case 'size_unavailable': {
+            if (r.unserved) {
+                return {
+                    kind: 'resources',
+                    signature: 'size_unavailable',
+                    message: `asked ${describeMachineSize(r.size)}, and no machine of that size serves this organization yet; the claim was not started`,
+                };
+            }
             const largest = r.largest ? `the largest any of them grants is ${describeMachineSize(r.largest)}` : 'none of them grants a machine size (a cell older than machine sizes grants none)';
             return {
                 kind: 'resources',
@@ -413,8 +420,10 @@ export function sameBackendAs(req: Pick<AcquireRequest, 'organizationId' | 'runI
 }
 
 /** The key of the host that serves this claim alone: a suite shard's, or one side's of a Run split across hosts. */
-function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake'>): string | undefined {
+function ownHostKey(req: Pick<AcquireRequest, 'organizationId' | 'consumer' | 'runId' | 'suiteRunId' | 'shard' | 'ref' | 'skipBake' | 'boundKey' | 'setupKey'>): string | undefined {
     if (req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined) return boundKeyOfSuite(req.organizationId, req.suiteRunId, req.shard);
+    // A template build's setup runs on the host bound to its template key; an environment's own setup on its perRun host.
+    if (req.consumer === 'setup') return setupHostKey(req.organizationId, req.boundKey, req.setupKey) ?? undefined;
     const side = runSideOf(req);
     if (side && req.runId) return boundKeyOfRunSide(req.organizationId, req.runId, side);
     return undefined;
@@ -428,16 +437,16 @@ export function runSideOf(req: Pick<AcquireRequest, 'consumer' | 'runId' | 'ref'
 }
 
 /**
- * The size the claim asks. On a host bound to this claim alone the host is paid whole and nothing else runs there, so the
- * claim asks everything the cell grants (never less than it asked): a suite shard at the environment's size left the
- * app 4.6 GB of a 16 GB host, and the functions emulator of a large repository died of OOM halfway through the suite.
- * Anywhere else (a shared cell, both sides on one Run host) the asked size is kept.
+ * The size the claim asks. On a host bound to this claim alone (a Run's side, a suite shard, a setup, a template build) the
+ * environment's size IS that VM: placement chose the pool of its shape, the host is paid whole and nothing else runs there,
+ * so the claim asks exactly what the cell grants, never the preset's nominal number (a large claim asked 32768 MB of a 32 GB
+ * VM whose cell grants 29729 MB and was refused). Anywhere else (a shared cell) the asked size is kept.
  */
 export function sizeOnOwnHost(req: AcquireRequest, cell: Pick<CellLocation, 'boundKey' | 'maxClaimSize'>): MachineSize | undefined {
     const max = cell.maxClaimSize;
     const own = ownHostKey(req);
     if (!max || !own || cell.boundKey !== own) return req.size;
-    return { memoryMb: Math.max(req.size?.memoryMb ?? 0, max.memoryMb), cpus: Math.max(req.size?.cpus ?? 0, max.cpus) };
+    return { memoryMb: max.memoryMb, cpus: max.cpus };
 }
 
 /** A repository of the workspace has no download token for the side: nothing is sent, and the blocker names it. */
@@ -490,7 +499,35 @@ const needsLinkSource = (f: ClaimFetch) => sourcesOf(f).some((s) => s.kind === '
 type RepoFetch = { repoToken: string } | { repoSource: RepoSource };
 /** A member repository as the hub's acquire route takes it. */
 type AcquireRepo = Omit<ClaimRepo, 'repoToken' | 'repoSource'> & RepoFetch;
-type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[] } & RepoFetch;
+type ClaimFetch = { repo: RepoRef; repos?: AcquireRepo[]; submodules?: ClaimSubmodule[] } & RepoFetch;
+
+/** The cell feature a claim needs when its recipe lists git submodules (claim.acquire submodules). */
+export const SUBMODULES_FEATURE: CellFeature = 'submodules';
+
+/**
+ * A recipe submodule the product resolved for other commits than the claim's: the cell would boot it empty, so nothing is sent.
+ * The setup or Run boots again with tokens minted for its commits.
+ */
+export function submoduleUnpinned(paths: readonly string[], sha: string): Blocked {
+    const blocker: Blocker = {
+        kind: 'platform',
+        signature: 'submodule_unavailable',
+        message: `the git submodules ${paths.join(', ')} were not resolved for the commit ${sha.slice(0, 12)}; the claim was not started`,
+    };
+    return { status: 'blocked', blockers: [blocker] };
+}
+
+/**
+ * The primary's opened token, without the submodules it carries, and the claim.acquire submodules of the claim's commit.
+ * Blocked when the token carries a submodule with no pin for that commit.
+ */
+function withSubmodules(opened: string, repo: RepoRef, sha: string): { token: string; submodules?: ClaimSubmodule[] } | Blocked {
+    const { token, submodules } = openRepoToken(opened);
+    if (!submodules.length) return { token };
+    const at = submodulesAtCommit(submodules, sha);
+    if (at.unpinned.length) return submoduleUnpinned(at.unpinned, sha);
+    return { token, submodules: at.fetch.map((s) => ({ path: s.path, repo: { ...repo, fullName: s.fullName }, sha: s.sha, repoToken: s.token })) };
+}
 
 /** The primary's alias is not the one the cell gives its directory: the members' `../<alias>` paths would not meet. */
 function workspacePrimaryAlias(alias: string, fullName: string): Blocked {
@@ -664,8 +701,8 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
             // A suite shard: its own perRun host, bound to `suite:<org>/<suiteRun>/<shard>`.
             ...(req.consumer === 'suite' && req.suiteRunId && req.shard !== undefined ? { suiteRunId: req.suiteRunId, shard: req.shard } : {}),
             // A repository fetched from the hub, or from the forge's link: only a cell whose hello names the feature may take the claim.
-            ...(needsHubSource(fetch) || needsLinkSource(fetch)
-                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : [])] }
+            ...(needsHubSource(fetch) || needsLinkSource(fetch) || fetch.submodules?.length
+                ? { requiredFeatures: [...(needsHubSource(fetch) ? [HUB_SOURCE_FEATURE] : []), ...(needsLinkSource(fetch) ? [LINK_SOURCE_FEATURE] : []), ...(fetch.submodules?.length ? [SUBMODULES_FEATURE] : [])] }
                 : {}),
         });
         if (!cell) throw new NoCellConnectedError('no cell is connected for this organization');
@@ -741,23 +778,28 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         };
         if (!ws) {
             const sealed = req.ref?.side === 'pr' && this.run.sealedPrRepoToken ? this.run.sealedPrRepoToken : this.run.sealedRepoToken;
-            const primary = await via(this.secrets.open(sealed, this.run.tokenBinding), req.ref?.sha, () => ({ repositoryId: this.run.repositoryId, repositoryName: this.run.repo.fullName }), SOURCE_PRIMARY);
-            return 'status' in primary ? primary : { repo: this.run.repo, ...primary };
+            const opened = withSubmodules(this.secrets.open(sealed, this.run.tokenBinding), this.run.repo, req.ref?.sha);
+            if ('status' in opened) return opened;
+            const primary = await via(opened.token, req.ref?.sha, () => ({ repositoryId: this.run.repositoryId, repositoryName: this.run.repo.fullName }), SOURCE_PRIMARY);
+            return 'status' in primary ? primary : { repo: this.run.repo, ...primary, ...(opened.submodules ? { submodules: opened.submodules } : {}) };
         }
         const side = workspaceSideOf(req.ref.side);
         // The cell lays the primary out under the alias of its name (repositoryAliasOf), which the protocol does not carry.
         if (ws.members.length && repositoryAliasOf(ws.primary.fullName) !== ws.primary.alias) return workspacePrimaryAlias(ws.primary.alias, ws.primary.fullName);
         for (const r of [ws.primary, ...ws.members]) if (!r[side].sealedToken) return workspaceTokenMissing(r.alias, side);
         const open = (sealed: string | undefined) => this.secrets.open(sealed!, this.run.tokenBinding);
+        const primaryRepo = { ...this.run.repo, fullName: ws.primary.fullName };
+        const opened = withSubmodules(open(ws.primary[side].sealedToken), primaryRepo, ws.primary[side].sha);
+        if ('status' in opened) return opened;
         const [primary, ...members] = await Promise.all([
-            via(open(ws.primary[side].sealedToken), ws.primary[side].sha, () => ({ repositoryId: ws.primary.repositoryId, repositoryName: ws.primary.fullName }), SOURCE_PRIMARY),
+            via(opened.token, ws.primary[side].sha, () => ({ repositoryId: ws.primary.repositoryId, repositoryName: ws.primary.fullName }), SOURCE_PRIMARY),
             ...ws.members.map((m) => via(open(m[side].sealedToken), m[side].sha, () => ({ repositoryId: m.repositoryId, repositoryName: m.fullName }), m.alias, true)),
         ]);
         // The first that failed, in the workspace's order (the primary first).
         const blocked = [primary, ...members].find((f): f is Blocked => 'status' in f);
         if (blocked) return blocked;
         const repos = ws.members.map((m, i): AcquireRepo => ({ alias: m.alias, repo: { ...this.run.repo, fullName: m.fullName }, sha: m[side].sha, ...(members[i] as RepoFetch) }));
-        return { repo: { ...this.run.repo, fullName: ws.primary.fullName }, ...(primary as RepoFetch), ...(repos.length ? { repos } : {}) };
+        return { repo: primaryRepo, ...(primary as RepoFetch), ...(repos.length ? { repos } : {}), ...(opened.submodules ? { submodules: opened.submodules } : {}) };
     }
 
     /**

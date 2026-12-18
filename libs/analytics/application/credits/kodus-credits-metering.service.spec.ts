@@ -18,6 +18,7 @@ jest.mock('@libs/core/log/logger', () => ({
     }),
 }));
 
+import { kodusModelPricing } from '@libs/llm/providers/kodus/catalog';
 import { KodusCreditsLedgerRepository } from '@libs/analytics/infrastructure/adapters/repositories/kodus-credits-ledger.repository';
 import {
     DEBIT_BATCH_SIZE,
@@ -61,9 +62,21 @@ function harness(opts: {
 }) {
     const charges: Charge[] = opts.charges ?? [];
     const telemetryModel = {
-        aggregate: jest.fn(() => chain(opts.spans ?? [])),
+        collection: { name: 'observability_telemetry' },
+        aggregate: jest.fn((pipeline: any[]) => {
+            const match = pipeline[0].$match;
+            const { $gt, $lte } = match.timestamp;
+            return chain((opts.spans ?? []).filter(
+                (row) => row.timestamp > $gt && row.timestamp <= $lte,
+            ));
+        }),
     };
     const chargeModel = {
+        collection: {
+            name: 'kodus_credit_charges',
+            indexes: async () => [{ key: { spanId: 1 }, unique: true, name: 'spanId_1' }],
+            findOne: jest.fn(async () => null),
+        },
         updateOne: jest.fn(async (filter: any, update: any) => {
             const exists = charges.some((c) => c.spanId === filter.spanId);
             if (exists) return { upsertedCount: 0, matchedCount: 1 };
@@ -283,6 +296,24 @@ describe('sweepOrganization — journaling', () => {
         expect(entries.map((e: any) => e.usageKey)).toEqual(['span:s9']);
     });
 
+    it.each([20, 45, 80])(
+        'debits a %i-minute agent span once when it lands after the cursor has passed its start',
+        async (duration) => {
+            const spans: ReturnType<typeof span>[] = [];
+            const { service, debit, charges } = harness({ spans });
+            // The run ends ten minutes before NOW. Its start appears after a
+            // delayed flush, while a sweep has already advanced the cursor.
+            await service.sweepOrganization('org-1', minutesAgo(2));
+            spans.push(span('long-run', { at: minutesAgo(duration + 10) }));
+            const first = await service.sweepOrganization('org-1', minutesAgo(1));
+            const replay = await service.sweepOrganization('org-1', NOW);
+
+            expect([first.debited, replay.debited]).toEqual([1, 0]);
+            expect(charges.map((c) => c.spanId)).toEqual(['long-run']);
+            expect(debit).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it('re-reads from cursor − overlap, and advances the cursor to the window end', async () => {
         const cursor = minutesAgo(20);
         const { service, telemetryModel, sweepState } = harness({ spans: [], cursor });
@@ -292,6 +323,75 @@ describe('sweepOrganization — journaling', () => {
         const filter = (telemetryModel.aggregate.mock.calls[0] as any[])[0][0].$match;
         expect(filter.timestamp.$gt.getTime()).toBe(cursor.getTime() - SWEEP_OVERLAP_MS);
         expect(sweepState.cursor!.getTime()).toBe(NOW.getTime() - SWEEP_SETTLE_MS);
+    });
+
+    it('does not advance the sweep or debit when span uniqueness is missing', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        chargeModel.collection.indexes = async () => [];
+        await expect(service.sweepOrganization('org-1', NOW)).rejects.toThrow(
+            new Error('Kodus credits require a unique spanId index'),
+        );
+        expect(sweepState.cursor).toBeUndefined();
+        expect(chargeModel.bulkWrite).not.toHaveBeenCalled();
+        expect(debit).not.toHaveBeenCalled();
+    });
+
+    it('blocks a listed index that is still building', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        const building = new Error('hint provided does not correspond to an existing index');
+        chargeModel.collection.findOne.mockRejectedValueOnce(building);
+        await expect(service.sweepOrganization('org-1', NOW)).rejects.toBe(building);
+        expect(chargeModel.collection.findOne.mock.calls).toEqual([
+            [{ spanId: '__index_readiness__' }, { hint: 'spanId_1', projection: { _id: 1 } }],
+        ]);
+        expect(sweepState.cursor).toBeUndefined();
+        expect(chargeModel.bulkWrite).not.toHaveBeenCalled();
+        expect(debit).not.toHaveBeenCalled();
+    });
+
+    it('retries the window if journaling fails after reading the spans', async () => {
+        const { service, chargeModel, sweepState, debit } = harness({ spans: [span('s1')] });
+        chargeModel.bulkWrite.mockRejectedValueOnce(new Error('index removed'));
+        const failed = await service.sweepOrganization('org-1', NOW);
+        expect(failed.failed).toBe(1);
+        expect(sweepState.cursor).toBeUndefined();
+        expect(debit).not.toHaveBeenCalled();
+        const retried = await service.sweepOrganization('org-1', NOW);
+        expect(retried.journaled).toBe(1);
+        expect(retried.debited).toBe(1);
+    });
+
+    it('settles already journaled charges once while a persistent write failure holds the cursor', async () => {
+        const { service, chargeModel, sweepState, debit, charges } = harness({
+            spans: [span('broken')],
+            charges: [{
+                spanId: 'prior', organizationId: 'org-1', teamId: 'team-1',
+                modelId: 'kodus:model', amountUsd: 0.01,
+                status: 'pending', spanAt: minutesAgo(30),
+            }],
+        });
+        chargeModel.bulkWrite.mockRejectedValue(new Error('write refused'));
+        const first = await service.sweepOrganization('org-1', NOW);
+        const second = await service.sweepOrganization('org-1', NOW);
+        expect([first.failed, second.failed]).toEqual([1, 1]);
+        expect([first.debited, second.debited]).toEqual([1, 0]);
+        expect(charges[0].status).toBe('debited');
+        expect(debit).toHaveBeenCalledTimes(1);
+        expect(sweepState.cursor).toBeUndefined();
+    });
+
+    it('keeps the cursor when a capped page contains only late publications', async () => {
+        const cursor = minutesAgo(5);
+        const spans = Array.from({ length: SWEEP_SPAN_CAP }, (_, i) => ({
+            ...span(`late-${i}`, { at: minutesAgo(60) }),
+            kodusPublishedAt: minutesAgo(3),
+        }));
+        const { service, sweepState } = harness({ spans, cursor });
+
+        const summary = await service.sweepOrganization('org-1', NOW);
+
+        expect(summary.journaled).toBe(SWEEP_SPAN_CAP);
+        expect(sweepState.cursor).toEqual(cursor);
     });
 
     it('on a capped read the cursor stops at the last span seen (no gap)', async () => {
@@ -392,4 +492,37 @@ describe('sweepOrganization — debiting', () => {
         expect(again.debited).toBe(1);
         expect(charges[0].status).toBe('debited');
     });
+});
+
+it.each([
+    ['deepseek-v4.1-flash-1017', 'deepseek-v4.1-flash-fast', 0.01, 0.002, 0.08, 0.014],
+    ['deepseek-v4.1-flash-1214', 'deepseek-v4.1-flash-1214', 0.04, 0.003, 0.12, 0.0335],
+] as const)('bills %s once from its serving quote and never guesses a missing quote', async (
+    model, served, inputPerMillion, cacheReadPerMillion, outputPerMillion, amountUsd,
+) => {
+    const previous = process.env.API_KODUS_PROVIDER_MODELS;
+    process.env.API_KODUS_PROVIDER_MODELS = 'deepseek-v4.1-flash-1214';
+    try {
+        expect(kodusModelPricing(model)?.inputPerMillion).toBe(
+            model === 'deepseek-v4.1-flash-1214' ? 0.08 : undefined,
+        );
+        const usage = span('served', { model, cacheRead: 500000 });
+        const kodusReceipt = {
+            selection: model, upstream: 'refuseless', model: served, fallback: true,
+            verifiedAt: minutesAgo(11).toISOString(),
+            pricing: { inputPerMillion, cacheReadPerMillion, outputPerMillion },
+        };
+        const { service, charges, debit } = harness({ spans: [
+            { ...usage, attributes: { ...usage.attributes, kodusReceipt } },
+            span('missing', { model }),
+        ] });
+        await service.sweepOrganization('org-1', NOW);
+        await service.sweepOrganization('org-1', NOW);
+        expect(charges[0]).toMatchObject({ receipt: kodusReceipt, amountUsd, status: 'debited' });
+        expect(charges[1].status).toBe('unpriced');
+        expect(debit).toHaveBeenCalledTimes(1);
+    } finally {
+        if (previous === undefined) delete process.env.API_KODUS_PROVIDER_MODELS;
+        else process.env.API_KODUS_PROVIDER_MODELS = previous;
+    }
 });

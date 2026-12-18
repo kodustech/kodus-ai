@@ -137,6 +137,9 @@ export class ClaimImageService {
         // A cell that does not decode machineSize would make the pool at its default size, which a
         // sized Run's claim never adopts: it is asked for no machines instead (draining any it kept).
         const sizedOnOldCell = !!req.machineSize && !supports(session ?? {}, 'poolMachineSize');
+        // A host bound to one claim is the environment's VM: its machines are made at what the cell grants, never the preset's
+        // nominal number, which the cell refuses above its grant (a 32 GB VM's cell grants 29729 MB of a large preset).
+        if (req.machineSize && session?.boundKey && session.maxClaimSize) req = { ...req, machineSize: { memoryMb: Math.min(req.machineSize.memoryMb, session.maxClaimSize.memoryMb), cpus: Math.min(req.machineSize.cpus, session.maxClaimSize.cpus) } };
         const body = { orgId: req.organizationId, environmentId: req.environmentId, imageId: req.imageId, size: sizedOnOldCell ? 0 : req.size };
         const reply = await this.connections.request(cellId, 'pool.target', req.machineSize && !sizedOnOldCell ? { ...body, machineSize: req.machineSize } : body);
         if (reply.type === 'nack') {

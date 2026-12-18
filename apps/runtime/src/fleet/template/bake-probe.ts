@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 
 import { cacheNotSaved } from '@libs/runtime/environment';
+import { clipChars } from '@libs/runtime/redaction';
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 import { boundKeyOfTemplate } from '@libs/runtime/placement/candidate-pools';
 import { templateKeyOf } from '@libs/runtime/run/build-inputs';
@@ -45,10 +46,42 @@ export function bakeFingerprintOf(rec: Pick<EnvironmentSetupRecord, 'bakeRefsDig
     return null;
 }
 
+/**
+ * The setup blockers the product raised before anything booted (runtime-commands.ts SETUP_REQUEST_BLOCKER_KINDS) that no other
+ * pool, cell base or retry can change: the repository download token could not be issued (the repository is no longer
+ * connected), there is no commit to build, the platform cannot be read, the recipe cannot be read or is invalid. A Git API that
+ * did not answer (`setup:git_unavailable`) can pass, and backs off as any failure does.
+ */
+export const SETUP_REFUSED_SIGNATURES: ReadonlySet<string> = new Set(['setup:token_unavailable', 'setup:no_ref', 'setup:unsupported_platform', 'setup:recipe_unreadable', 'setup:recipe_invalid']);
+/** The most a blocker's cause takes in the template row's failure: one line the environment screen shows. */
+export const BAKE_CAUSE_MAX = 300;
+
+/** The blocked setup's first blocker as `<signature>: <message>`, on one line and bounded; undefined when it names none. */
+export function blockedCauseOf(rec: Pick<EnvironmentSetupRecord, 'blockers'>): string | undefined {
+    const b = rec.blockers?.[0];
+    if (!b?.signature) return undefined;
+    const text = `${b.signature}${b.message ? `: ${b.message}` : ''}`.replace(/\s+/g, ' ').trim();
+    return text.length > BAKE_CAUSE_MAX ? `${clipChars(text, BAKE_CAUSE_MAX - 3)}...` : text;
+}
+
+/**
+ * When the environment's setup last ended: a template build's setup refusal older than it holds nothing (TemplateStore.holds),
+ * so a new setup (the repository connected again, a recipe fixed) builds again. Undefined when the record does not say.
+ */
+export function setupAtOf(rec: Pick<EnvironmentSetupRecord, 'finishedAt' | 'updatedAt'>): Date | undefined {
+    const t = Date.parse(rec.finishedAt ?? rec.updatedAt ?? '');
+    return Number.isFinite(t) ? new Date(t) : undefined;
+}
+
 /** What a finished or running setup record says about its bake: the same for a template's own setup and for an adopted host's. */
 function bakeStateOf(rec: EnvironmentSetupRecord): BakeState {
     if (rec.state === 'setting_up') return { state: 'running' };
-    if (rec.state === 'blocked') return { state: 'failed', reason: 'bake_failed' };
+    if (rec.state === 'blocked') {
+        // The blocker goes with the failure (dev 2026-12-16: the row said only `bake_failed` while the setup said why).
+        const cause = blockedCauseOf(rec);
+        const refused = !!rec.blockers?.[0] && SETUP_REFUSED_SIGNATURES.has(rec.blockers[0].signature);
+        return { state: 'failed', reason: refused ? 'setup_refused' : 'bake_failed', ...(cause ? { cause } : {}) };
+    }
     const fingerprint = bakeFingerprintOf(rec);
     if (!fingerprint) return { state: 'failed', reason: 'bake_failed' };
     return { state: 'done', ...(rec.imageId ? { baked: true as const } : {}), fingerprint, ref: rec.refSource === 'default_branch' ? 'default_branch' : 'other', ...(rec.sha ? { sha: rec.sha } : {}), ...(rec.cellId ? { cellId: rec.cellId } : {}), ...(cacheNotSaved(rec.bootTiming?.buildSteps?.buildCache) ? { cacheSaved: false as const } : {}) };

@@ -109,6 +109,18 @@ export const RULE_EXAMPLES: RuleExample[] = [
         input: { kind: 'resources', signature: 'out_of_memory', message: 'the build passed 12288m and was killed' },
     },
     {
+        rule: 'build_out_of_memory',
+        behavior: 'reads a process a builder killed for its memory as resources, a larger machine or a lighter build, never a retry at the same size',
+        card: { kind: 'resources', signature: 'build_out_of_memory', fixes: ['bump_machine', 'fix_recipe', 'retry_setup'] },
+        input: { kind: 'resources', signature: 'build_out_of_memory', message: 'build app passed 3072m, the memory each build got (Small)' },
+    },
+    {
+        rule: 'compose_up_oom',
+        behavior: 'reads a service killed for its memory while the project came up as resources',
+        card: { kind: 'resources', signature: 'compose_up_oom', fixes: ['bump_machine', 'fix_recipe', 'retry_setup'] },
+        input: { kind: 'toolchain', signature: 'compose_up_oom', message: 'service api: OOMKilled' },
+    },
+    {
         rule: 'builder_failed',
         behavior: "reads a builder that stopped under the build as the cell's",
         card: { kind: 'platform', signature: 'builder_failed', fixes: ['retry_setup'] },
@@ -135,7 +147,7 @@ export const RULE_EXAMPLES: RuleExample[] = [
     {
         rule: 'size_unavailable',
         behavior: 'reads a machine size no cell grants as a smaller size to choose',
-        card: { kind: 'resources', signature: 'size_unavailable', fixes: ['bump_machine', 'use_own_cell'] },
+        card: { kind: 'resources', signature: 'size_unavailable', fixes: ['smaller_machine', 'use_own_cell'] },
         input: { kind: 'resources', signature: 'size_unavailable', message: 'asked large, the cell grants medium' },
     },
     {
@@ -178,6 +190,12 @@ export const RULE_EXAMPLES: RuleExample[] = [
         behavior: "reads a cell too old for Kody's build files as an update to make",
         card: { kind: 'platform', signature: 'authored_files_unsupported', fixes: ['retry_setup'] },
         input: { kind: 'platform', signature: 'authored_files_unsupported', message: 'the cell does not write authored files' },
+    },
+    {
+        rule: 'submodules_unsupported',
+        behavior: 'reads a cell too old to fetch git submodules as an update to make',
+        card: { kind: 'platform', signature: 'submodules_unsupported', fixes: ['retry_setup'] },
+        input: { kind: 'platform', signature: 'submodules_unsupported', message: 'the cell does not fetch git submodules' },
     },
     {
         rule: 'authored_files',
@@ -437,8 +455,8 @@ export const RULE_EXAMPLES: RuleExample[] = [
     },
     {
         rule: 'fallback',
-        behavior: 'keeps a known kind the cell named when no rule read the logs, with a retry',
-        card: { kind: 'native_dep', signature: 'compose_up', fixes: ['retry_setup'] },
+        behavior: "keeps a known kind the cell named when no rule read the logs; the project's own build is the dev's to read, a retry only if temporary",
+        card: { kind: 'native_dep', signature: 'compose_up', fixes: ['read_build_error', 'retry_setup'] },
         input: { kind: 'native_dep', signature: 'compose_up', message: '' },
     },
 ];

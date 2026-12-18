@@ -1,0 +1,5 @@
+version: 1
+submodules: [../commons]
+services:
+  compose:
+    files: [docker-compose.yml]

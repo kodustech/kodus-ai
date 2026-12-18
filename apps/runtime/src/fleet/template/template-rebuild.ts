@@ -4,10 +4,10 @@ import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
 import type { DistributedLocks } from '../../shared/persistence/locks';
 import type { FleetMetrics } from '../fleet-metrics';
-import { bakeFingerprintOf } from './bake-probe';
+import { bakeFingerprintOf, setupAtOf } from './bake-probe';
 import type { SetupCandidatesReader } from './setup-candidates-store';
 import { TEMPLATE_FAILURE_BACKOFF_MS, type TemplateStore } from './template-store';
-import type { TemplateBuildTrigger } from './template-trigger';
+import { shapedPools, type ImagePool, type TemplateBuildTrigger } from './template-trigger';
 import { staleReason, type TemplateFreshnessPolicy } from './template-freshness';
 import { staleBuild } from './template-watchdog';
 
@@ -34,8 +34,8 @@ export interface TemplateRebuildDeps {
     freshness?: TemplateFreshnessPolicy;
     /** The setup host ids the provider lists as alive; null when it could not be asked. Absent: the watchdog never judges by the host. */
     liveSetupHosts?(): Promise<Set<string> | null>;
-    /** The image provider's perRun pools of the fleet, with the orgs each admits. */
-    imagePools(): Promise<Array<{ poolId: string; pool: HostPool }>>;
+    /** The image provider's perRun pools of the fleet, with the orgs each admits and each pool's account ceiling (`maxHosts`), so the shape rule reads what placement reads. */
+    imagePools(): Promise<ImagePool[]>;
     trigger: Pick<TemplateBuildTrigger, 'onSetupFinished' | 'onMainKept'>;
     /** The image provider's saved templates. Absent: stranded snapshots are left where they are. */
     images?: Pick<HostImagePort, 'remove' | 'get'>;
@@ -83,7 +83,9 @@ export class TemplateRebuildPass {
         let triggered = 0;
         for (const rec of candidates) {
             if (!eligible(rec)) continue;
-            const why = await this.needsBuild(rec, pools.filter((p) => admitted(p, rec.organizationId)), now);
+            // Only the pools of the environment's shape: a pool of another shape never holds its template, and read as `new`
+            // every pass it hid the freshness of the template the Runs boot from.
+            const why = await this.needsBuild(rec, shapedPools(rec, pools.filter((p) => admitted(p, rec.organizationId))), now);
             if (!why) {
                 // The template is kept although main moved: the main commit still gets its baseline suite run (e2e-suites.md section 2.1).
                 await this.d.trigger.onMainKept(rec);
@@ -145,20 +147,22 @@ export class TemplateRebuildPass {
         const fingerprint = bakeFingerprintOf(rec);
         if (!fingerprint) return null;
         const failedAfter = new Date(now - REBUILD_FAILURE_BACKOFF_MS);
+        const setupAt = setupAtOf(rec);
         let stale: 'max_age' | 'max_main_commits' | 'base_revision' | null = null;
         // A template of the pool's former cell base holds nothing: the pool moved to a new cell, and the template is built again on it.
         for (const p of pools) {
             const cellBase = cellBaseOf(p.pool.hostClass) ?? '';
-            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase }, failedAfter))) return 'new';
+            // A build that failed on an older revision of this base holds nothing back: the base rebuilt under its name may fix it.
+            const current = await this.baseRevisionOf(cellBase);
+            if (!(await this.d.templates.holds({ organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, fingerprint, cellBase, baseRevision: current }, failedAfter, setupAt))) return 'new';
             if (!this.d.freshness && !this.d.images) continue;
             const key = { organizationId: rec.organizationId, environmentId: rec.environmentId, poolId: p.poolId, cellBase, inputKey: fingerprint };
             const ready = await this.d.templates.readyOfKey(key);
             if (!ready) continue;
             if (this.d.freshness && rec.sha) await this.d.templates.noteMain(key, rec.sha);
             // The base rebuilt under the same name: the template holds the old cell code (dev 2026-12-04, three hand-made `replaced`).
-            const current = await this.baseRevisionOf(cellBase);
             const reason = current && ready.baseRevision && current !== ready.baseRevision ? 'base_revision' : this.d.freshness ? staleReason(ready, this.d.freshness) : null;
-            if (reason && !(await this.d.templates.refreshInFlight(key, failedAfter))) stale ??= reason;
+            if (reason && !(await this.d.templates.refreshInFlight({ ...key, baseRevision: current }, failedAfter, setupAt))) stale ??= reason;
         }
         return stale;
     }

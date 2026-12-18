@@ -50,6 +50,31 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain('Write your ENTIRE response in pt-BR');
         expect(prompt).toContain('LANGUAGE REQUIREMENTS (NON-NEGOTIABLE)');
     });
+
+    it('tells the agent that reviews resolve implemented threads and when to mention Kody', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            'the review resolves the threads of suggestions it verifies as implemented',
+        );
+        expect(prompt).toContain(
+            "In Kody's own thread, mention Kody unless implicit replies are on and the thread is under its reply cap",
+        );
+        expect(prompt).toContain('on Forgejo, always mention Kody');
+        expect(prompt).not.toContain('does not need to mention Kody');
+    });
+
+    it('requires reading the current code before confirming a fix', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toMatch(
+            /Before confirming that a finding is fixed[\s\S]*read the cited file at the current head/,
+        );
+        expect(prompt).toMatch(
+            /If no repository tool is available, say you could not verify it/,
+        );
+        expect(prompt).toContain('do not invent requirements');
+    });
 });
 
 describe('buildIdentifiersBlock', () => {
