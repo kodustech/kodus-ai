@@ -89,7 +89,12 @@ export function inventoryEvidence(
             supply: {
                 links,
                 uniqueVersions: packages.size,
-                advisoryIndexAvailable: report.catalog,
+                advisoryIndexAvailable:
+                    report.catalog ||
+                    (report.sources.some((s) => s.packages.length) &&
+                        report.sources.every(
+                            (s) => !s.packages.length || s.advisoriesChecked,
+                        )),
                 sample: examples.values(),
             },
         }),

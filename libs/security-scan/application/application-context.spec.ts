@@ -520,3 +520,81 @@ describe('an AWS key the sweep found, with Leaked keys on', () => {
         expect(result.sources[0].secretRisks![0].key).toBeUndefined();
     });
 });
+describe('advisories during the scan', () => {
+    const source = {
+        repository: { ...repository, revision: 'a'.repeat(40) },
+        packages: [
+            {
+                name: 'lodash',
+                version: '4.17.20',
+                path: 'package-lock.json',
+                parent: 'root',
+                advisories: [],
+            },
+            {
+                name: 'django',
+                version: '4.2.1',
+                path: 'requirements.txt',
+                parent: 'root',
+                advisories: [],
+                ecosystem: 'PyPI' as const,
+            },
+        ],
+        resources: [],
+        partial: false,
+    };
+    const linked = {
+        ...source,
+        repository: {
+            ...source.repository,
+            id: 'other',
+            fullName: 'example/other',
+        },
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it('asks OSV only when Dependency alerts are on, and only for the scanned repository', async () => {
+        const fetchMock = jest
+            .spyOn(globalThis, 'fetch')
+            .mockResolvedValue(
+                Response.json({ results: [{ vulns: [{ id: 'GHSA-1' }] }, {}] }),
+            );
+        const off = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source],
+            false,
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(off.sources[0].advisoriesChecked).toBeUndefined();
+
+        const on = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source, linked],
+            false,
+            undefined,
+            undefined,
+            true,
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(on.sources[0].advisoriesChecked).toBe(true);
+        expect(on.sources[0].packages.map((p) => p.advisories)).toEqual([
+            ['GHSA-1'],
+            [],
+        ]);
+        // Another repository's owner did not agree to it.
+        expect(on.sources[1].advisoriesChecked).toBeUndefined();
+    });
+
+    it('leaves the packages unchecked, never clean, when OSV fails', async () => {
+        jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('down'));
+        const report = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source],
+            false,
+            undefined,
+            undefined,
+            true,
+        );
+        expect(report.sources[0].advisoriesChecked).toBeUndefined();
+    });
+});

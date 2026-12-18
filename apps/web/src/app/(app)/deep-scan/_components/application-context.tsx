@@ -660,16 +660,26 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                                                     a.advisories.length,
                                             )
                                             .map((p) => [
-                                                p.name + "@" + p.version,
-                                                p.parent,
+                                                (p.ecosystem &&
+                                                p.ecosystem !== "npm"
+                                                    ? p.ecosystem + " · "
+                                                    : "") +
+                                                    p.name +
+                                                    "@" +
+                                                    p.version,
+                                                p.parent === "lockfile"
+                                                    ? "—"
+                                                    : p.parent,
                                                 p.path,
                                                 p.advisories.join(", ") ||
-                                                    (report.catalog
+                                                    (report.catalog ||
+                                                    s.advisoriesChecked
                                                         ? "—"
                                                         : "Not checked"),
                                             ])}
                                         advisories={
-                                            report.catalog
+                                            report.catalog ||
+                                            s.advisoriesChecked
                                                 ? s.packages.filter(
                                                       (p) =>
                                                           p.advisories.length,
@@ -765,9 +775,15 @@ function EvidenceTable({
                 />
                 {title}
                 {advisories === "unchecked" ? (
-                    <span className="text-warning">
-                        Not checked for vulnerabilities
-                    </span>
+                    <>
+                        <span className="text-warning">
+                            Not checked for vulnerabilities
+                        </span>
+                        <span className="text-text-secondary font-normal">
+                            Turn on Dependency alerts to check them on OSV.dev
+                            from the next scan.
+                        </span>
+                    </>
                 ) : (
                     advisories !== undefined && (
                         <span

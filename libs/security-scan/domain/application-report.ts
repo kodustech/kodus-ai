@@ -60,6 +60,8 @@ export type Source = {
     }[];
     /** The checkout had more credential places than the sweep keeps. */
     secretsMore?: true;
+    /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
+    advisoriesChecked?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
     runtimes?: Runtime[];
 };

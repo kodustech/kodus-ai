@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { monitorKey } from '../domain/advisory-monitor-key';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
@@ -60,12 +61,7 @@ export function readNodeReleases(signal: AbortSignal, request = fetch) {
     return nodeReleases.data;
 }
 
-const keyOf = ({ organizationId, teamId, repository: r }: SecurityScanRecord) =>
-    createHash('sha256')
-        .update(
-            JSON.stringify([organizationId, teamId, r.platform, r.host, r.id]),
-        )
-        .digest('hex');
+const keyOf = monitorKey;
 
 @Injectable()
 export class AdvisoryMonitor {

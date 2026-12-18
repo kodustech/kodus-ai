@@ -376,3 +376,53 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
     ).toBeTruthy();
     expect(screen.queryByText(/with advisories/)).toBeNull();
 });
+it("counts advisories the scan looked up on OSV, and names other ecosystems", async () => {
+    const scan = {
+        uuid: "four",
+        repository: { fullName: "org/osv" },
+        analyses: ["supply"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+        readGaps: [],
+    } as unknown as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "org/osv", revision: "abc" },
+                    resources: [],
+                    advisoriesChecked: true,
+                    packages: [
+                        {
+                            name: "django",
+                            parent: "root",
+                            version: "4.2.1",
+                            path: "requirements.txt",
+                            advisories: ["PYSEC-1"],
+                            ecosystem: "PyPI",
+                        },
+                        {
+                            name: "left-pad",
+                            parent: "root",
+                            version: "1.3.0",
+                            path: "package-lock.json",
+                            advisories: [],
+                        },
+                    ],
+                    partial: false,
+                },
+            ],
+        },
+    } as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    expect(screen.getByLabelText("Completed")).toBeTruthy();
+    fireEvent.click(screen.getByText("org/osv"));
+    expect(await screen.findByText("1 with advisories")).toBeTruthy();
+    expect(screen.getByText("PyPI · django@4.2.1")).toBeTruthy();
+    expect(screen.queryByText("Not checked for vulnerabilities")).toBeNull();
+});

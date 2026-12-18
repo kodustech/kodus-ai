@@ -184,6 +184,8 @@ export type SecurityScan = {
                 platform?: string;
             };
             partial: boolean;
+            /** Looked up on OSV during the scan: Dependency alerts were on. */
+            advisoriesChecked?: true;
             packages: {
                 name: string;
                 version: string;

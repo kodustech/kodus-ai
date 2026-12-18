@@ -19,7 +19,11 @@ import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
+import { monitorKey } from '../domain/advisory-monitor-key';
 
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
@@ -160,7 +164,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
         private readonly linkedContracts?: LinkedRabbitContracts,
         private readonly cloudConnections?: CloudConnections,
+        @Optional()
+        @InjectModel(AdvisoryMonitorModel.name)
+        private readonly advisoryMonitors?: Model<AdvisoryMonitorModel>,
     ) {}
+
+    /** Dependency alerts are on for this repository: its owner agreed to OSV. */
+    private async osvAllowed(scan: SecurityScanRecord) {
+        if (scan.analyses && !scan.analyses.includes('supply')) return false;
+        try {
+            return !!(await this.advisoryMonitors?.exists({
+                _id: monitorKey(scan),
+            }));
+        } catch {
+            return false;
+        }
+    }
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
         const job = await this.jobRepository.findOne(jobId);
@@ -705,6 +724,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       linked?.partial ?? false,
                       signal,
                       this.cloudConnections,
+                      inventory && (await this.osvAllowed(scan)),
                   )
                 : undefined;
         // Where the repository's code names the resources the account read

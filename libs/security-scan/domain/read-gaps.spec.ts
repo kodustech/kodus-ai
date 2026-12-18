@@ -28,3 +28,14 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'files',
     ]);
 });
+it('counts packages looked up on OSV during the scan as checked', () => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: false,
+            sources: [
+                { packages: [1], partial: false, advisoriesChecked: true },
+            ],
+        }),
+    ).toEqual([]);
+});

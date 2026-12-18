@@ -9,12 +9,19 @@ export type ReadGap = 'cloud' | 'advisories' | 'files';
 export function readGaps(report: {
     partial: boolean;
     catalog: boolean;
-    sources: { packages: unknown[]; partial: boolean }[];
+    sources: {
+        packages: unknown[];
+        partial: boolean;
+        advisoriesChecked?: boolean;
+    }[];
     accounts?: { status: string }[];
 }): ReadGap[] {
     const gaps: ReadGap[] = [];
     if (report.accounts?.some((a) => a.status !== 'read')) gaps.push('cloud');
-    if (!report.catalog && report.sources.some((s) => s.packages.length))
+    if (
+        !report.catalog &&
+        report.sources.some((s) => s.packages.length && !s.advisoriesChecked)
+    )
         gaps.push('advisories');
     if (report.partial || report.sources.some((s) => s.partial))
         gaps.push('files');

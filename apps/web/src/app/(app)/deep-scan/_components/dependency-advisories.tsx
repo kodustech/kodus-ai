@@ -78,7 +78,9 @@ export function DependencyAdvisories({
                 see if a pinned Node version missed a security release. Alerts
                 start after the first check and go out only for what needs
                 action now: critical, high or malicious in code that ships, or a
-                missed Node.js security release. The rest stays here.
+                missed Node.js security release. The rest stays here. While it
+                is on, this repository’s Supply Chain scans check the same list
+                on OSV.dev too.
             </p>
             {error && (
                 <p role="alert">

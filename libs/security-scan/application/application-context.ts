@@ -13,6 +13,7 @@ import { isAgentFile, SKILL } from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import { checkKeys } from './leaked-keys';
+import { publishedAdvisories } from '../domain/npm-advisories';
 import {
     declaredKinds,
     storageKinds,
@@ -317,6 +318,11 @@ export async function buildReport(
     partial: boolean,
     signal?: AbortSignal,
     store?: CloudConnections,
+    /**
+     * Dependency alerts are on for the scanned repository: its owner agreed
+     * to send its pinned package names to OSV, so the scan asks it too.
+     */
+    osv?: boolean,
 ): Promise<ApplicationReport> {
     const profiles = await resolveCloud(
         scan.contextProfile,
@@ -392,6 +398,16 @@ export async function buildReport(
               }
             : source,
     );
+    if (osv)
+        sources = await Promise.all(
+            sources.map((source) =>
+                source.repository.id === scan.repository.id &&
+                source.repository.host === scan.repository.host &&
+                source.packages.length
+                    ? withOsv(source, signal)
+                    : source,
+            ),
+        );
     const read = await accounts;
     signal?.throwIfAborted();
     // Interleave connections so a large environment cannot crowd others out of the AI sample.
@@ -410,6 +426,41 @@ export async function buildReport(
             buckets.some((b) => b.status === 'unknown') ||
             read.some((a) => a.status !== 'read'),
     };
+}
+
+/**
+ * The scanned repository's packages with the advisory IDs OSV lists for
+ * their exact versions. A failed lookup leaves the source as it was: not
+ * checked, never clean.
+ */
+async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
+    try {
+        const timeout = AbortSignal.timeout(30_000);
+        const snapshot = await publishedAdvisories(
+            source,
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+        );
+        const ids = new Map(
+            snapshot.packages.map((p) => [
+                (p.ecosystem ?? 'npm') + ':' + p.name + '@' + p.version,
+                p.ids.slice(0, 8),
+            ]),
+        );
+        return {
+            ...source,
+            advisoriesChecked: true,
+            packages: source.packages.map((p) => ({
+                ...p,
+                advisories:
+                    ids.get(
+                        (p.ecosystem ?? 'npm') + ':' + p.name + '@' + p.version,
+                    ) ?? p.advisories,
+            })),
+        };
+    } catch {
+        signal?.throwIfAborted();
+        return source;
+    }
 }
 
 /** Findings kept per connection on the scan: the rest stay in the account check. */
