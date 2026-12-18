@@ -68,3 +68,28 @@ it('puts every area in one order: severity, then how sure, then area', () => {
 it('says what the latest scan no longer lists', () => {
     expect(fixedSince(['a', 'b', 'b'], ['b', 'c'])).toEqual(['a']);
 });
+
+it('titles an image item by what is wrong with it, never by the bare reference', () => {
+    const queue = fixQueue({
+        checks: [
+            {
+                key: 'image:environment',
+                title: 'environment',
+                severity: 'medium',
+                source: 'Not a stage of this Dockerfile: a build context passed in by the build, or an image from Docker Hub.',
+                resources: [{ id: 'kit/Dockerfile:98' }],
+            },
+            {
+                key: 'image:node:24-slim',
+                title: 'node:24-slim',
+                severity: 'medium',
+                source: 'Version tag: the publisher can push it again',
+                resources: [{ id: 'Dockerfile:1' }],
+            },
+        ],
+    });
+    expect(queue.map((i) => i.title)).toEqual([
+        'FROM names no stage of this Dockerfile: environment',
+        'Base image not pinned to a digest: node:24-slim',
+    ]);
+});

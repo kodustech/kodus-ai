@@ -36,6 +36,17 @@ const areaRank: Record<QueueArea, number> = {
 const severityOf = (s: string): QueueSeverity =>
     s in rank ? (s as QueueSeverity) : 'low';
 
+/**
+ * An image check is titled by its reference alone, which reads fine under
+ * "Images" but says nothing in a mixed queue: say what is wrong with it.
+ */
+function checkTitle(c: { key: string; title: string; source?: string }) {
+    if (!c.key.startsWith('image:')) return c.title;
+    if (c.source?.includes('build context'))
+        return 'FROM names no stage of this Dockerfile: ' + c.title;
+    return 'Base image not pinned to a digest: ' + c.title;
+}
+
 export function fixQueue(input: {
     findings?: {
         uuid: string;
@@ -49,6 +60,7 @@ export function fixQueue(input: {
         key: string;
         title: string;
         severity: string;
+        source?: string;
         resources: { id: string }[];
     }[];
     packages?: {
@@ -76,7 +88,7 @@ export function fixQueue(input: {
             key: c.key,
             area: 'repository',
             severity: severityOf(c.severity),
-            title: c.title,
+            title: checkTitle(c),
             ...(c.resources[0]
                 ? {
                       where:
