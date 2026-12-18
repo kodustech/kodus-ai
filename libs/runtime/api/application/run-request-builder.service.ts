@@ -87,6 +87,13 @@ export class EnvironmentNotPreparedException extends ConflictException {
     }
 }
 
+/** The environment and the commits of a Run's primary repository, so its download tokens carry the recipe's submodules. */
+export interface RunCheckout {
+    environmentId: string;
+    baseSha: string;
+    headSha: string;
+}
+
 @Injectable()
 export class RuntimeRunRequestBuilder {
     private readonly logger = createLogger(RuntimeRunRequestBuilder.name);
@@ -197,13 +204,15 @@ export class RuntimeRunRequestBuilder {
         const maxTokens = this.maxTokensFor(head.fork);
         // Every commit is pinned before any token is minted: a repository Kodus cannot read stops the Run with nothing issued.
         const pins = members.length > 1 ? await this.pinWorkspace({ ...orgTeam, members, own: own.repositoryId, head, pinned: input.workspace }) : undefined;
-        const tokens = await this.mintTokens({ ...orgTeam, ...repo, runId, attempt, prNumber, fork: head.fork });
+        // The environment's primary repository carries the recipe's submodules: their tokens ride with its own (submodule-tokens.ts).
+        const checkout = own.repositoryId === env.repositoryId ? { environmentId: env.environmentId, baseSha: head.baseSha, headSha: head.headSha } : undefined;
+        const tokens = await this.mintTokens({ ...orgTeam, ...repo, runId, attempt, prNumber, fork: head.fork, checkout });
         const linked = await this.linkedTasksOf({ ...orgTeam, repositoryName: repo.repositoryName, head });
         // The author's own words, even when the code review replaced the body with Kody's summary (intent-oracle.md).
         const description = this.descriptions
             ? await this.descriptions.forRun({ organizationId: env.organizationId, repositoryId: own.repositoryId, prNumber }, head.description)
             : head.description;
-        const workspace = pins ? await this.sealWorkspace({ ...orgTeam, pins, runId }) : undefined;
+        const workspace = pins ? await this.sealWorkspace({ ...orgTeam, pins, runId, environmentId: env.environmentId }) : undefined;
         const ownMember = members.find((m) => m.repositoryId === own.repositoryId);
         const fullName =
             input.repositoryFullName ??
@@ -378,6 +387,7 @@ export class RuntimeRunRequestBuilder {
         organizationId: string;
         teamId: string;
         runId: string;
+        environmentId: string;
         pins: Awaited<ReturnType<RuntimeRunRequestBuilder['pinWorkspace']>>;
     }): Promise<RunWorkspaceRepository[]> {
         return Promise.all(
@@ -385,7 +395,8 @@ export class RuntimeRunRequestBuilder {
                 const entry = { repositoryId: member.repositoryId, fullName: member.fullName, alias: member.alias, role: member.role, ...ref };
                 if (ref.source === 'pull_request') return entry;
                 const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: member.repositoryId, repositoryName: member.repositoryName };
-                const [base, pr] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+                const side = (sha: string) => (member.role === 'primary' ? { checkout: { commits: [sha], environmentId: input.environmentId } } : {});
+                const [base, pr] = await Promise.all([this.repoTokens.issue({ ...repo, ...side(ref.baseSha) }), this.repoTokens.issue({ ...repo, ...side(ref.headSha) })]);
                 return {
                     ...entry,
                     sealedRepoToken: sealForRuntime(this.config, base, input.runId),
@@ -416,7 +427,8 @@ export class RuntimeRunRequestBuilder {
                 const member = members.find((m) => m.repositoryId === ref.repositoryId);
                 if (!member) return undefined;
                 const repo = { organizationId: input.env.organizationId, teamId: input.env.teamId, repositoryId: member.repositoryId, repositoryName: member.repositoryName };
-                const [base, pr] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+                const side = (sha: string) => (member.role === 'primary' ? { checkout: { commits: [sha], environmentId: input.env.environmentId } } : {});
+                const [base, pr] = await Promise.all([this.repoTokens.issue({ ...repo, ...side(ref.baseSha) }), this.repoTokens.issue({ ...repo, ...side(ref.headSha) })]);
                 return { repositoryId: member.repositoryId, sealedRepoToken: sealForRuntime(this.config, base, input.runId), sealedPrRepoToken: sealForRuntime(this.config, pr, input.runId) };
             }),
         );
@@ -438,6 +450,7 @@ export class RuntimeRunRequestBuilder {
         attempt: number;
         prNumber: number;
         fork: boolean;
+        checkout?: RunCheckout;
     }): Promise<Pick<RuntimeRunRequested, 'repoToken' | 'prRepoToken' | 'runToken'>> {
         const { repoToken, prRepoToken } = await this.mintRepoTokens(input);
         const runToken = signRunToken(
@@ -462,11 +475,13 @@ export class RuntimeRunRequestBuilder {
      * runId: a fork approval, and a Run whose own expired while it waited for
      * room on a cell (POST /internal/runtime/run-repo-tokens).
      */
-    async mintRepoTokens(input: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string; runId: string }): Promise<{ repoToken: string; prRepoToken: string }> {
+    async mintRepoTokens(input: { organizationId: string; teamId: string; repositoryId: string; repositoryName: string; runId: string; checkout?: RunCheckout }): Promise<{ repoToken: string; prRepoToken: string }> {
         this.ensureTokenConfig();
         const repo = { organizationId: input.organizationId, teamId: input.teamId, repositoryId: input.repositoryId, repositoryName: input.repositoryName };
-        // One per side: each claim revokes the token it fetched with.
-        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue(repo), this.repoTokens.issue(repo)]);
+        const c = input.checkout;
+        const side = (sha: string) => (c ? { checkout: { commits: [sha], environmentId: c.environmentId } } : {});
+        // One per side: each claim revokes the token it fetched with. With `checkout`, each bundles the submodules its commit pins.
+        const [repoToken, prRepoToken] = await Promise.all([this.repoTokens.issue({ ...repo, ...(c ? side(c.baseSha) : {}) }), this.repoTokens.issue({ ...repo, ...(c ? side(c.headSha) : {}) })]);
         return { repoToken: sealForRuntime(this.config, repoToken, input.runId), prRepoToken: sealForRuntime(this.config, prRepoToken, input.runId) };
     }
 

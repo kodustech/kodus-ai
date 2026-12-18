@@ -384,6 +384,11 @@ export interface RuntimeGitPort {
         input: OrgTeam & { repositoryId: string; repositoryName: string; integrationId?: string; path: string; sha: string; maxBytes: number },
     ): Promise<string | null | 'unsupported_platform'>;
     /**
+     * The commit the submodule gitlink at `path` pins in commit `sha`, null when that path is not a submodule there, and
+     * `unsupported_platform` when this platform cannot read it here. Throws on a Git API failure.
+     */
+    readSubmoduleAtCommit?(input: OrgTeam & { repositoryId: string; repositoryName: string; path: string; sha: string }): Promise<{ sha: string } | null | 'unsupported_platform'>;
+    /**
      * Several files at one commit, each answered as readFileAtCommit would
      * (text, null when not there), in as few Git API calls as the platform
      * allows (GitHub: one GraphQL query per 50 files). `unsupported_platform`
@@ -482,7 +487,27 @@ export interface RuntimeRepoTokenIssuer {
      * an org connected with a PAT a source ticket (`run/source-ticket.ts`),
      * never the PAT.
      */
-    issue(input: OrgTeam & { repositoryId: string; repositoryName: string }): Promise<string>;
+    issue(input: OrgTeam & { repositoryId: string; repositoryName: string; checkout?: RepoCheckout }): Promise<string>;
+    /**
+     * A token for a git submodule's repository, named by owner/name (application/submodule-tokens.ts): GitHub App
+     * installations only. Throws naming the repository and the path when the App does not reach it.
+     */
+    issueForSubmodule?(input: OrgTeam & { repositoryId: string; repositoryName: string; fullName: string; path: string }): Promise<string>;
+}
+
+/**
+ * The commits a download token will fetch and where the recipe they boot comes from, so the issuer bundles the tokens of the
+ * submodules it lists (application/submodule-tokens.ts). Absent: the repository's token alone.
+ */
+export interface RepoCheckout {
+    /** The repository commits the token will fetch (a pooled suite token: main and the PR head). */
+    commits: readonly string[];
+    /** The submodule paths, when the caller already parsed the recipe. */
+    submodules?: readonly string[];
+    /** The environment whose serving setup's recipe decides, when `setup` is not passed. */
+    environmentId?: string;
+    /** The environment's setup: its recipe when it is not the repository's (inferred, authored, submitted). */
+    setup?: { sha?: string; recipe?: { state?: string; content?: string; origin?: string } | null } | null;
 }
 
 /** The Git connection a source comes from: with the ticket's org, team and repository, the parts of its source scope (`sourceScope`). */

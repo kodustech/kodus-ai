@@ -288,6 +288,21 @@ export const diskCapacityRule = bySignature('disk_capacity', ({ input }) => ({
     ],
 }));
 
+/** The recipe lists git submodules and the cell's build cannot fetch them: nothing was sent, so nothing booted with them empty. */
+export const submodulesUnsupportedRule = bySignature('submodules_unsupported', ({ input }) => ({
+    kind: 'platform',
+    signature: 'submodules_unsupported',
+    title: 'This host is too old to fetch the git submodules your recipe lists',
+    evidence: evidenceOf({ text: input.message }),
+    fixes: [
+        {
+            ...retry,
+            label: 'Update the host, then run it again',
+            detail: 'Nothing booted and your repository is not the cause. Only a newer host fetches the submodules a recipe lists in `submodules`. On your own host, update it to the current build; on Kodus hosts, run it again once they are updated.',
+        },
+    ],
+}));
+
 /**
  * Kody's recipe needs the build files it wrote, and the cell's build cannot write them:
  * nothing was sent. Booted without them, it would name files the checkout lacks.

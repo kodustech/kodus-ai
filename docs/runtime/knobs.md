@@ -688,7 +688,7 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 55 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 56 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
@@ -696,6 +696,7 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `CLAIM_TOKEN_RETRY_DELAYS_MS` | `apps/runtime/src/hub/claims/claim-secret-tokens.ts:88` | 0.25, 0.5, 1, 2, 4, 8 s | the hub resends a claim token request OpenBao never got (no connection, 503, 429); a token create that may have landed is never resent. Then `claim.secrets.token_unminted` (or the claim fails `secret_token_unminted` for an environment credential) |
 | `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | fallback for a RunDeps without `queueTimeoutMs` (tests); the worker always passes RUNTIME_QUEUE_TIMEOUT_MS (default `DEFAULT_QUEUE_TIMEOUT_MS`, 2 h, `apps/runtime/src/shared/config.ts`) |
 | `QUEUE_LINE_EVERY_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 2 s | how often each replica releases the Runs queue line (also after every enqueue); one replica at a time (lock `runtime-worker/queue-line`). Non-durable path only |
+| `RECIPE_MAX_SUBMODULES`, `MAX_CLAIM_SUBMODULES`, `MAX_REPO_TOKEN_BUNDLE_CHARS` | `libs/runtime/protocol/recipe.ts`, `protocol/messages.ts`, `contracts/repo-token-bundle.ts` | 16, 16, 5,500 chars | the git submodules one recipe lists and one claim fetches; the sealed token that carries their download tokens must stay under a message's 8 KiB, so a recipe whose submodule tokens do not fit fails the mint naming the size |
 | `RUN_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:123` | 45 min | booting/testing budget of a Run |
 | `SUITE_STAGE_MARGIN_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:125` | 5 min | time a Run keeps for exercised read, verdict and publish after the suite stage |
 | `BASE_FIRST_MAX_MS / BASE_FIRST_POLL_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:346` | 20 s / 1 s | how long the PR side waits for the base side to start first |

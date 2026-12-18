@@ -2,7 +2,9 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/netguard"
@@ -66,6 +68,10 @@ func (a *Agent) checkRecipeRequirements(c *claims.Claim, repo string) error {
 	}
 	if rec == nil {
 		return nil
+	}
+	// A claim without the submodules its recipe lists would build with their directories empty.
+	if missing := missingSubmodules(rec.Submodules, c.Acquire); len(missing) > 0 {
+		return blockerErr(protocol.BlockerKindPlatform, "submodule_unavailable", fmt.Errorf("the recipe lists the git submodules %s, and this claim did not bring them; run it again with a current Kodus", strings.Join(missing, ", ")))
 	}
 	if err := rec.RequirePinnedFakes(); err != nil {
 		return blockerErr(protocol.BlockerKindRecipeOutdated, "fake_image_pin_required", err)

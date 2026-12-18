@@ -129,6 +129,7 @@ import {
     RUNTIME_CLOCK,
     RUNTIME_ENVIRONMENT_READER,
     RUNTIME_GIT_PORT,
+    type RuntimeEnvironmentSetupReader, type RuntimeGitPort,
     RUNTIME_LLM_PROVIDER,
     RUNTIME_LLM_USAGE_STORE,
     RUNTIME_REPO_TOKEN_ISSUER,
@@ -206,6 +207,7 @@ import { RuntimeCliOrJwtGuard } from './infrastructure/runtime-cli-auth.guard';
 import { ByokRuntimeAgentRunnerFactory, ByokRuntimeLlmProvider, permissionSlotResolver } from './infrastructure/byok-runtime-llm.provider';
 import { CodeManagementRepoTokenIssuer, CodeManagementSourceTarballAdapter } from './infrastructure/repo-token-issuer.adapter';
 import { DevStubRepoTokenIssuer, DevStubRuntimeGit, devGitStubFile } from './infrastructure/dev-stub-git.adapter';
+import { SubmoduleAwareRepoTokenIssuer } from './application/submodule-tokens';
 import { RUNTIME_PLATFORM_RESOLVER, RuntimeRunEnqueuer } from './application/runtime-run-enqueuer.service';
 import { RuntimeDefaultBranchPushSetup } from './application/default-branch-push-setup.service';
 import { RuntimeSetupRequester } from './application/runtime-setup-requester.service';
@@ -547,10 +549,11 @@ const useCases = [
         },
         {
             provide: RUNTIME_REPO_TOKEN_ISSUER,
-            inject: [CodeManagementRepoTokenIssuer],
-            useFactory: (real: CodeManagementRepoTokenIssuer) => {
+            inject: [CodeManagementRepoTokenIssuer, RUNTIME_GIT_PORT, RUNTIME_ENVIRONMENT_SETUP_READER],
+            useFactory: (real: CodeManagementRepoTokenIssuer, git: RuntimeGitPort, setups: RuntimeEnvironmentSetupReader) => {
                 const file = devGitStubFile();
-                return file ? new DevStubRepoTokenIssuer(file, real) : real;
+                // Every token minted for a claim bundles the submodules the recipe lists (submodule-tokens.ts).
+                return new SubmoduleAwareRepoTokenIssuer(file ? new DevStubRepoTokenIssuer(file, real) : real, git, setups);
             },
         },
         {

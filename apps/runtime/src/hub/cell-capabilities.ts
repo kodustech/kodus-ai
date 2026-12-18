@@ -90,6 +90,17 @@ export function workspaceUnsupported(aliases: readonly string[]): Blocked {
     return { status: 'blocked', blockers };
 }
 
+/**
+ * The blocker of a claim whose recipe lists git submodules, for a cell that cannot fetch them (its hello names no
+ * submodules): nothing is sent and nothing boots, so the setup never bakes an image with their directories empty.
+ */
+export function submodulesUnsupported(paths: readonly string[]): Blocked {
+    return {
+        status: 'blocked',
+        blockers: [{ kind: 'platform', signature: 'submodules_unsupported', message: `this cell's build does not fetch git submodules (its hello names no submodules), so ${paths.join(', ')} would be empty; upgrade the cell; the claim was not started` }],
+    };
+}
+
 /** Whether the cell grants `size` to one claim. */
 export const grantsSize = (caps: Partial<CellCapabilities>, size: MachineSize): boolean =>
     supports(caps, 'claimSize') && !!caps.maxClaimSize && fitsWithin(size, caps.maxClaimSize);

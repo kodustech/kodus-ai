@@ -164,6 +164,9 @@ function resolvedSize(d: {
 
 /** The suite block (docs/runtime/e2e-suites.md section 3): the repository's own e2e suite, run by the worker. */
 export const SUITE_RUNNERS = ['cypress', 'playwright', 'custom'] as const;
+/** The most submodules one recipe fetches (each is one more download and one more token per machine). */
+export const RECIPE_MAX_SUBMODULES = 16;
+
 export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 24, maxTimeoutSeconds: 7200, prSelectionHeaderLines: 200 } as const;
 /** `suite.pr_selection`: a tag name is letters, digits, `_` and `-`, starting with a letter; a value is one token. */
 export const SUITE_TAG_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
@@ -317,6 +320,12 @@ const RecipeSuiteSchema = z.strictObject({
             areas: z
                 .strictObject({
                     file: z.string().min(1).max(512).describe('A JSON file at the pull request head, relative to the repository root: { "<area>": ["<glob>", ...] }. A changed file that matches a glob touches its area.'),
+                    root: z
+                        .string()
+                        .min(1)
+                        .max(512)
+                        .optional()
+                        .describe("The directory the map's globs are relative to, from the repository root (default: the root). Only a changed file inside it can touch an area, matched with this prefix taken off."),
                     tag: suiteTag.describe('The spec header tag that names its areas: `// @<tag> a b`, split on whitespace.'),
                     when: suiteTagEquals.optional().describe("Only a spec whose first `// @<tag>` value is this one runs for its areas."),
                 })
@@ -408,6 +417,13 @@ export const RecipeSchema = z.strictObject({
     roles: RecipeRolesSchema.optional(),
     login: RecipeLoginSchema.optional(),
     expose: z.unknown().optional().describe("Runo's: how its VM is reached from outside; a cell ignores it."),
+    submodules: z
+        .array(z.string().min(1).max(512))
+        .max(RECIPE_MAX_SUBMODULES)
+        .optional()
+        .describe(
+            "Git submodules to fetch into the checkout, by path from the repository root. Each is downloaded at the commit its gitlink pins, from the URL .gitmodules gives that path (its `update` setting is ignored), with a token for that repository only. Kodus's GitHub App must reach the repository, else the setup fails.",
+        ),
 });
 export type RecipeDoc = z.infer<typeof RecipeSchema>;
 
@@ -447,6 +463,8 @@ export interface Recipe {
     seededSQL?: true;
     /** services.needs with every alias resolved; absent when the recipe needs no other repository. */
     needs?: RecipeNeed[];
+    /** The submodule paths to fetch into the checkout, normalized (no `./`, no trailing `/`); absent when the recipe lists none. */
+    submodules?: string[];
     /**
      * The keys the recipe sets that no cell acts on yet (recipe.Unapplied in
      * the cell, held to the same list by the recipe contract): the cell boots
@@ -493,7 +511,7 @@ export interface RecipeSuite {
 export interface RecipePrSelection {
     headerLines: number;
     always?: { tag: string; value: string };
-    areas?: { file: string; tag: string; when?: { tag: string; value: string } };
+    areas?: { file: string; tag: string; when?: { tag: string; value: string }; root?: string };
 }
 
 /** One other repository a recipe boots beside its own, its alias resolved. */
@@ -570,6 +588,29 @@ export const isControlEnv = (name: string) => {
     const n = name.toUpperCase();
     return CONTROL_ENV_NAMES.has(n) || CONTROL_ENV_PREFIXES.some((p) => n.startsWith(p));
 };
+
+/** A submodule path as the recipe, .gitmodules and the cell compare it: no leading `./`, no trailing `/`. */
+export function normalizeSubmodulePath(p: string): string {
+    return p.replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+}
+
+/**
+ * Why the recipe's submodule list cannot be fetched, or undefined: each a path inside the repository that is not the root,
+ * written plainly, said once, and none inside another (a submodule is one archive extracted into an empty directory).
+ */
+function submodulesError(paths: readonly string[] | undefined): string | undefined {
+    const seen: string[] = [];
+    for (const p of paths ?? []) {
+        if (!insideRepo(p) || p === '.' || posix.normalize(p) !== p || p.includes('\\')) return `submodules: ${JSON.stringify(p)} must be a path inside the repo, written plainly (no ., .. or //)`;
+        if (p.split('/').includes('.git')) return `submodules: ${JSON.stringify(p)} names a .git directory`;
+        for (const q of seen) {
+            if (q === p) return `submodules: ${JSON.stringify(p)} twice`;
+            if (p.startsWith(`${q}/`) || q.startsWith(`${p}/`)) return `submodules: ${JSON.stringify(p)} and ${JSON.stringify(q)} overlap`;
+        }
+        seen.push(p);
+    }
+    return undefined;
+}
 
 /** filepath.IsLocal on a Unix cell: relative and never above the repo. */
 const insideRepo = (p: string) => {
@@ -691,6 +732,7 @@ function suiteRules(s: RecipeSuite): string | undefined {
     for (const u of s.unskippable) if (u === '@') return `suite.unskippable: bad entry ${JSON.stringify(u)}`;
     if (s.prSelection && !s.prSelection.always && !s.prSelection.areas) return 'suite.pr_selection: name always, areas or both';
     if (s.prSelection?.areas && !insideRepo(s.prSelection.areas.file)) return `suite.pr_selection.areas.file: ${JSON.stringify(s.prSelection.areas.file)} must be a path inside the repo`;
+    if (s.prSelection?.areas?.root !== undefined && !insideRepo(s.prSelection.areas.root)) return `suite.pr_selection.areas.root: ${JSON.stringify(s.prSelection.areas.root)} must be a path inside the repo`;
     if (s.results?.junit !== undefined && !insideRepo(s.results.junit)) return `suite.results.junit: ${JSON.stringify(s.results.junit)} must be a path inside the repo`;
     if ((s.results?.artifacts.length ?? 0) > SUITE_LIMITS.artifacts) return `suite.results.artifacts: at most ${SUITE_LIMITS.artifacts} paths`;
     for (const a of s.results?.artifacts ?? []) if (!insideRepo(a)) return `suite.results.artifacts: ${JSON.stringify(a)} must be a path inside the repo`;
@@ -699,6 +741,8 @@ function suiteRules(s: RecipeSuite): string | undefined {
 
 /** The rules every cell enforces (validate.go), in its order, on the resolved recipe. */
 function recipeRules(r: Recipe): string | undefined {
+    const subs = submodulesError(r.submodules);
+    if (subs) return subs;
     if (r.filesCopy.length) return 'files.copy is refused in a cell: env files never go to the machine; use a fake';
     if (r.composeFiles.length > RECIPE_LIMITS.composeFiles) return `services.compose.files: at most ${RECIPE_LIMITS.composeFiles} files`;
     for (const f of r.composeFiles) if (!insideRepo(f)) return `services.compose.files: ${JSON.stringify(f)} must be a path inside the repo`;
@@ -892,7 +936,14 @@ export function parseRecipe(text: string): RecipeParseResult {
                           headerLines: x.pr_selection.header_lines ?? DEFAULT_PR_SELECTION_HEADER_LINES,
                           ...(x.pr_selection.always ? { always: { ...x.pr_selection.always } } : {}),
                           ...(x.pr_selection.areas
-                              ? { areas: { file: x.pr_selection.areas.file, tag: x.pr_selection.areas.tag, ...(x.pr_selection.areas.when ? { when: { ...x.pr_selection.areas.when } } : {}) } }
+                              ? {
+                                    areas: {
+                                        file: x.pr_selection.areas.file,
+                                        tag: x.pr_selection.areas.tag,
+                                        ...(x.pr_selection.areas.when ? { when: { ...x.pr_selection.areas.when } } : {}),
+                                        ...(x.pr_selection.areas.root !== undefined ? { root: x.pr_selection.areas.root } : {}),
+                                    },
+                                }
                               : {}),
                       },
                   }
@@ -939,6 +990,7 @@ export function parseRecipe(text: string): RecipeParseResult {
         ...(d.fakes ? { fakes } : {}),
         ...((d.services?.expose ?? []).some((e) => e.readonly_user_from_seed === true) ? { seededSQL: true as const } : {}),
         ...(needs.length ? { needs } : {}),
+        ...(d.submodules?.length ? { submodules: d.submodules.map(normalizeSubmodulePath) } : {}),
         ...(suite ? { suite } : {}),
         ...(d.roles && Object.keys(d.roles).length
             ? { roles: Object.fromEntries(Object.entries(d.roles).map(([n, r]) => [n, { header: r.header, ...(r.scheme !== undefined ? { scheme: r.scheme } : {}), service: r.service, env: r.env }])) }
