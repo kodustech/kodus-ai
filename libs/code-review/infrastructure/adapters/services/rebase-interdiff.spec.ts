@@ -818,10 +818,21 @@ describe('completePatch', () => {
         ).toBe(true);
     });
 
-    it('takes context lines a host sent without their leading space', () => {
-        expect(completePatch(hunk('@@ -1,3 +1,3 @@', '', '-b', '+B', ''))).toBe(
-            true,
+    it('refuses a hunk cut after a change pair, even with a final newline', () => {
+        // -1,3 +1,3 with its last `-c` and `+C` cut: the final newline is not
+        // a context line standing in for them.
+        expect(completePatch(`${hunk('@@ -1,3 +1,3 @@', ' a', ' b')}\n`)).toBe(
+            false,
         );
+    });
+
+    it('takes context lines a host sent without their leading space', () => {
+        expect(
+            completePatch(hunk('@@ -1,3 +1,3 @@', ' a', '', '-b', '+B')),
+        ).toBe(true);
+        expect(
+            completePatch(`${hunk('@@ -1,2 +1,2 @@', '-b', '+B', '')}\n`),
+        ).toBe(true);
     });
 
     it('refuses a hunk cut short or longer than its header counts', () => {

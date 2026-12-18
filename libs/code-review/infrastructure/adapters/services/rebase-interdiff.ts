@@ -91,37 +91,26 @@ function splitHunks(patch: string): Hunk[] {
 const HUNK_COUNTS = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 /**
- * Every hunk of the patch carries the lines its header counts. Blank lines
- * count as context (some hosts strip the leading space), and the blank lines
- * a hunk ends with may be the patch's final newline. A file with no patch has
- * no hunk to check.
+ * Every hunk of the patch carries exactly the lines its header counts. A
+ * blank line is context (some hosts strip the leading space); only the empty
+ * element after the patch's final newline is not a line. A file with no patch
+ * has no hunk to check.
  */
 export function completePatch(patch: string | undefined): boolean {
     if (!patch) return true;
-    let open: { old: number; new: number; blank: number } | null = null;
-    const closes = () =>
-        !open ||
-        (open.old === open.new && open.old >= 0 && open.old <= open.blank);
-    for (const raw of patch.split('\n')) {
+    const lines = patch.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    let open: { old: number; new: number } | null = null;
+    const closes = () => !open || (open.old === 0 && open.new === 0);
+    for (const raw of lines) {
         const line = raw.replace(/\r$/, '');
         const header = HUNK_COUNTS.exec(line);
         if (header) {
             if (!closes()) return false;
-            open = {
-                old: Number(header[1] ?? 1),
-                new: Number(header[2] ?? 1),
-                blank: 0,
-            };
+            open = { old: Number(header[1] ?? 1), new: Number(header[2] ?? 1) };
             continue;
         }
         if (!open || line.startsWith('\\')) continue;
-        if (!line) {
-            open.blank++;
-            continue;
-        }
-        open.old -= open.blank;
-        open.new -= open.blank;
-        open.blank = 0;
         if (line.startsWith('-')) open.old--;
         else if (line.startsWith('+')) open.new--;
         else {
