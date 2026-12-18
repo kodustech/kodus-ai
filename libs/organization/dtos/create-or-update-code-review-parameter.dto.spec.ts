@@ -338,11 +338,27 @@ describe('CreateOrUpdateCodeReviewParameterDto — findingDismissal', () => {
         });
     });
 
+    const rejection = async (configValue: Record<string, unknown>) => {
+        try {
+            await through(configValue);
+        } catch (error) {
+            return (error as { getResponse: () => unknown }).getResponse();
+        }
+        throw new Error('expected the pipe to reject');
+    };
+
     it.each([
         { users: [''] },
+        { users: ['\u200b'] },
         { users: 'ana' },
         { users: [], logins: ['ana'] },
-    ])('rejects %j', async (findingDismissal) => {
-        await expect(through({ findingDismissal })).rejects.toThrow();
+    ])('rejects %j for its own shape', async (findingDismissal) => {
+        await expect(rejection({ findingDismissal })).resolves.toEqual({
+            statusCode: 400,
+            message: [
+                'configValue.findingDismissal takes `users` (provider user ids) and `teams` (team slugs), each a list of up to 100 non-empty strings.',
+            ],
+            error: 'Bad Request',
+        });
     });
 });

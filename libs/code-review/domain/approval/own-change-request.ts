@@ -42,6 +42,28 @@ export const isCriticalFinding = (finding: { severity?: string }) =>
     finding.severity?.toLowerCase() === SeverityLevel.CRITICAL;
 
 /**
+ * Whether a finding's thread is resolved on the host, and its resolution
+ * counts, by the finding's comment id. The first comment per key decides.
+ */
+function resolvedThreads(
+    comments: HostReviewComment[],
+    platformType: PlatformType,
+    uncounted?: ReadonlySet<string>,
+): (commentId: string) => boolean {
+    const resolvedByKey = new Map<string, boolean>();
+    for (const comment of comments) {
+        const key = hostCommentKey(comment, platformType);
+        if (key && !resolvedByKey.has(key)) {
+            resolvedByKey.set(
+                key,
+                comment.isResolved === true && !uncounted?.has(key),
+            );
+        }
+    }
+    return (commentId) => resolvedByKey.get(String(commentId)) === true;
+}
+
+/**
  * Whether one of the findings behind Kody's change request is still open on
  * the host. It fails closed: with no finding on record there is nothing to
  * check the request against, and a comment the host does not list counts as
@@ -54,18 +76,8 @@ export function hasOpenFinding(
     uncounted?: ReadonlySet<string>,
 ): boolean {
     if (!commentIds.length) return true;
-
-    const resolvedByKey = new Map<string, boolean>();
-    for (const comment of comments) {
-        const key = hostCommentKey(comment, platformType);
-        if (key && !resolvedByKey.has(key)) {
-            resolvedByKey.set(
-                key,
-                comment.isResolved === true && !uncounted?.has(key),
-            );
-        }
-    }
-    return commentIds.some((id) => resolvedByKey.get(String(id)) !== true);
+    const resolved = resolvedThreads(comments, platformType, uncounted);
+    return commentIds.some((id) => !resolved(id));
 }
 
 const named = (person: ThreadPerson | null | undefined) =>
@@ -171,10 +183,8 @@ export function hasOpenChangeRequestFinding(
     const commentOnly = (changeRequest.commentIds ?? []).filter(
         (id) => String(id ?? '') !== '' && !covered.has(String(id)),
     );
-    if (
-        commentOnly.length &&
-        hasOpenFinding(commentOnly, comments, platformType, uncounted)
-    ) {
+    const resolved = resolvedThreads(comments, platformType, uncounted);
+    if (commentOnly.some((id) => !resolved(id))) {
         return true;
     }
     return suggestionIds.some((id) => {
@@ -188,9 +198,6 @@ export function hasOpenChangeRequestFinding(
             return false;
         }
         const commentId = commentOf(id);
-        return (
-            !commentId ||
-            hasOpenFinding([commentId], comments, platformType, uncounted)
-        );
+        return !commentId || !resolved(commentId);
     });
 }

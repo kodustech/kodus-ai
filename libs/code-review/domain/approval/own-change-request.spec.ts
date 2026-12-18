@@ -328,7 +328,7 @@ describe('unlistedResolutions', () => {
                     id: 9,
                     threadId: 5,
                     isResolved: true,
-                    replyAuthors: [{ id: 'author' }, { id: 'LEAD' }],
+                    replyAuthors: [{ id: 'author' }, { id: 'lead' }],
                 },
             ],
             PlatformType.AZURE_REPOS,

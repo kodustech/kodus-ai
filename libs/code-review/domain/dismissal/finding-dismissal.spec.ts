@@ -3,6 +3,7 @@ import {
     createDismissalJudge,
     findingDismissalListOf,
     normalizePersonId,
+    settingsDismissalJudge,
 } from './finding-dismissal';
 
 describe('findingDismissalSchema', () => {
@@ -13,6 +14,19 @@ describe('findingDismissalSchema', () => {
                 teams: ['platform'],
             }),
         ).toEqual({ users: ['123', '{ab-cd}'], teams: ['platform'] });
+    });
+
+    it('rejects an entry made only of invisible characters', () => {
+        expect(
+            findingDismissalSchema.safeParse({ users: ['\u200b\u2060'] })
+                .success,
+        ).toBe(false);
+        expect(
+            findingDismissalSchema.safeParse({ teams: [' \ufeff '] }).success,
+        ).toBe(false);
+        expect(
+            findingDismissalSchema.safeParse({ users: ['\u200b42'] }).success,
+        ).toBe(true);
     });
 
     it('rejects an empty entry and unknown keys', () => {
@@ -45,6 +59,17 @@ describe('findingDismissalListOf', () => {
         expect(list!.teams).toEqual(['Leads']);
     });
 
+    it('drops invisible characters from the listed ids and teams', () => {
+        const list = findingDismissalListOf({
+            findingDismissal: {
+                users: ['\u200b42\u200d'],
+                teams: ['\ufeffacme/leads '],
+            },
+        });
+        expect([...list!.users]).toEqual(['42']);
+        expect(list!.teams).toEqual(['acme/leads']);
+    });
+
     it('ignores entries that are not strings, as a hand-written config can hold', () => {
         const list = findingDismissalListOf({
             findingDismissal: { users: [7, null, ''] as never, teams: [] },
@@ -59,6 +84,27 @@ describe('normalizePersonId', () => {
         expect(normalizePersonId('{AB-CD}')).toBe('ab-cd');
         expect(normalizePersonId('  ')).toBeUndefined();
         expect(normalizePersonId(null)).toBeUndefined();
+    });
+
+    it('folds the case of GUIDs, which hosts print either way', () => {
+        expect(normalizePersonId('6F9619FF-8B86-D011-B42D-00C04FC964FF')).toBe(
+            '6f9619ff-8b86-d011-b42d-00c04fc964ff',
+        );
+        expect(
+            normalizePersonId('{6F9619FF-8B86-D011-B42D-00C04FC964FF}'),
+        ).toBe(normalizePersonId('6f9619ff-8b86-d011-b42d-00c04fc964ff'));
+    });
+
+    it('keeps the case of an Azure descriptor, whose encoded part is case-sensitive', () => {
+        expect(normalizePersonId('aad.NzQxZTk2Mz')).toBe('aad.NzQxZTk2Mz');
+        expect(normalizePersonId('aad.NzQxZTk2Mz')).not.toBe(
+            normalizePersonId('aad.nzqxztk2mz'),
+        );
+    });
+
+    it('drops invisible characters, which survive a trim', () => {
+        expect(normalizePersonId('\u200b42\u2060')).toBe('42');
+        expect(normalizePersonId('\u200b')).toBeUndefined();
     });
 });
 
@@ -96,6 +142,40 @@ describe('createDismissalJudge', () => {
             'allowed',
         );
         expect(membership).toHaveBeenCalledWith('devs', 'ana');
+    });
+
+    it('stops at the first team that says member', async () => {
+        const membership = jest.fn().mockResolvedValue('member');
+        const judge = createDismissalJudge(
+            list([], ['leads', 'devs', 'ops']),
+            membership,
+        );
+        await expect(judge.standing({ id: '7', handle: 'ana' })).resolves.toBe(
+            'allowed',
+        );
+        expect(membership).toHaveBeenCalledTimes(1);
+        expect(membership).toHaveBeenCalledWith('leads', 'ana');
+    });
+
+    it('asks the host about one team at a time', async () => {
+        let inFlight = 0;
+        let most = 0;
+        const membership = jest.fn().mockImplementation(async () => {
+            inFlight += 1;
+            most = Math.max(most, inFlight);
+            await new Promise((resolve) => setImmediate(resolve));
+            inFlight -= 1;
+            return 'not-member';
+        });
+        const judge = createDismissalJudge(
+            list([], ['a', 'b', 'c', 'd']),
+            membership,
+        );
+        await expect(judge.standing({ id: '7', handle: 'ana' })).resolves.toBe(
+            'not-allowed',
+        );
+        expect(membership).toHaveBeenCalledTimes(4);
+        expect(most).toBe(1);
     });
 
     it('is unavailable when no team says member and one could not be checked', async () => {
@@ -151,5 +231,38 @@ describe('createDismissalJudge', () => {
         );
         await judge.standing({ id: '1', handle: 'ana' });
         expect(judge.teamChecks()).toBe(2);
+    });
+});
+
+describe('settingsDismissalJudge', () => {
+    const host = { getApprovalTeamMembership: jest.fn() };
+    const org = { organizationId: 'org-1', teamId: 'team-1' };
+    const repository = { id: 'repo-1', name: 'billing-api' };
+
+    it('confirms nobody when the review settings are invalid: they drop the list with them', async () => {
+        const judge = settingsDismissalJudge(
+            { reviewSettingsError: 'Risk or approval settings are invalid' },
+            host,
+            org,
+            repository,
+        );
+        await expect(
+            judge!.standing({ id: '42', handle: 'ana' }),
+        ).resolves.toBe('unavailable');
+        expect(judge!.teamChecks()).toBe(0);
+        expect(host.getApprovalTeamMembership).not.toHaveBeenCalled();
+    });
+
+    it('judges by the list otherwise, and is undefined without one', async () => {
+        const judge = settingsDismissalJudge(
+            { findingDismissal: { users: ['42'] } },
+            host,
+            org,
+            repository,
+        );
+        await expect(judge!.standing({ id: '42' })).resolves.toBe('allowed');
+        expect(
+            settingsDismissalJudge({}, host, org, repository),
+        ).toBeUndefined();
     });
 });

@@ -30,7 +30,10 @@ import {
     hostCommentKey,
     unlistedResolutions,
 } from '@libs/code-review/domain/approval/own-change-request';
-import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
+import {
+    repositoryDismissalJudge,
+    settingsDismissalJudge,
+} from '@libs/code-review/domain/dismissal/finding-dismissal';
 import {
     normalizeImplementationStatus,
     resolvesSuggestionThread,
@@ -1392,9 +1395,10 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             )
                         ).some(Boolean),
                     // A list set in the repository's kodus-config.yml counts
-                    // too; a read that fails keeps the request.
+                    // too. A read that fails keeps the request; invalid review
+                    // settings, which drop the list, confirm nobody.
                     dismissal: async () =>
-                        repositoryDismissalJudge(
+                        settingsDismissalJudge(
                             await this.codeBaseConfigService.getConfig(
                                 organizationAndTeamData,
                                 {

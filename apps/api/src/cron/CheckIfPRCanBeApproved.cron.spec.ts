@@ -670,8 +670,8 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
             });
 
             it.each([
-                ['a listed person replied', 'guid-42', true],
-                ['only someone not listed replied', 'guid-7', false],
+                ['a listed person replied', 'aad.NDI', true],
+                ['only someone not listed replied', 'aad.Nw', false],
             ])(
                 'on Azure, approves a resolved thread only when %s',
                 async (_label, replier, approves) => {
@@ -696,7 +696,7 @@ describe('CheckIfPRCanBeApprovedCronProvider (deterministic logic)', () => {
                             suggestions: [{ comment: { id: 100 } }],
                         }),
                         codeReviewConfig: {
-                            findingDismissal: { users: ['GUID-42'] },
+                            findingDismissal: { users: ['aad.NDI'] },
                         },
                         teamAutomationId: 'ta-1',
                     });

@@ -1,6 +1,17 @@
 import { z } from 'zod';
 
-const entries = z.array(z.string().trim().min(1).max(200)).max(100);
+/** Format characters (zero-width spaces, BOMs) survive a trim but match nothing. */
+export const withoutInvisibleCharacters = (value: string) =>
+    value.replace(/\p{Cf}/gu, '').trim();
+
+const entries = z
+    .array(
+        z
+            .string()
+            .transform(withoutInvisibleCharacters)
+            .pipe(z.string().min(1).max(200)),
+    )
+    .max(100);
 
 /**
  * Who may dismiss Kody's review findings (#2952): replying in a finding's

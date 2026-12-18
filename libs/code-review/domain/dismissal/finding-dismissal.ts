@@ -1,4 +1,7 @@
-import type { FindingDismissalConfig } from '@libs/core/infrastructure/config/types/general/finding-dismissal';
+import {
+    type FindingDismissalConfig,
+    withoutInvisibleCharacters,
+} from '@libs/core/infrastructure/config/types/general/finding-dismissal';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 /** Someone in a review thread, as the code host names them. */
@@ -20,18 +23,21 @@ export interface FindingDismissalList {
     teams: readonly string[];
 }
 
+const GUID_SHAPED = /^[0-9a-f-]+$/i;
+
 /**
  * An id as every side of the comparison reads it: the settings, the webhook,
  * the thread reads. Bitbucket wraps uuids in braces on some of them, and
- * Azure's GUIDs come in either case.
+ * GUIDs come in either case; anything else keeps its case, since an Azure
+ * descriptor's encoded part is case-sensitive.
  */
 export function normalizePersonId(id: unknown): string | undefined {
     if (typeof id !== 'string' && typeof id !== 'number') return undefined;
-    const value = String(id)
-        .trim()
-        .replace(/^\{|\}$/g, '')
-        .toLowerCase();
-    return value || undefined;
+    const value = withoutInvisibleCharacters(String(id)).replace(
+        /^\{|\}$/g,
+        '',
+    );
+    return (GUID_SHAPED.test(value) ? value.toLowerCase() : value) || undefined;
 }
 
 /**
@@ -66,10 +72,10 @@ export function findingDismissalListOf(
             .map(normalizePersonId)
             .filter((id): id is string => !!id),
     );
-    const teams = (Array.isArray(setting?.teams) ? setting.teams : []).filter(
-        (team): team is string =>
-            typeof team === 'string' && team.trim() !== '',
-    );
+    const teams = (Array.isArray(setting?.teams) ? setting.teams : [])
+        .filter((team): team is string => typeof team === 'string')
+        .map(withoutInvisibleCharacters)
+        .filter((team) => team !== '');
     return users.size || teams.length ? { users, teams } : undefined;
 }
 
@@ -114,13 +120,15 @@ export function createDismissalJudge(
             if (!id && !person?.handle) return 'not-allowed';
             const handle = person?.handle?.trim();
             if (!handle) return 'unavailable';
-            const answers = await Promise.all(
-                list.teams.map((team) => memberOf(team, handle)),
-            );
-            if (answers.includes('member')) return 'allowed';
-            return answers.includes('unavailable')
-                ? 'unavailable'
-                : 'not-allowed';
+            // One team at a time, so a long list never fans out into a burst
+            // of host calls, and none past the first that says member.
+            let unavailable = false;
+            for (const team of list.teams) {
+                const answer = await memberOf(team, handle);
+                if (answer === 'member') return 'allowed';
+                if (answer === 'unavailable') unavailable = true;
+            }
+            return unavailable ? 'unavailable' : 'not-allowed';
         },
     };
 }
@@ -162,4 +170,35 @@ export function repositoryDismissalJudge(
             author: handle,
         }),
     );
+}
+
+/**
+ * `repositoryDismissalJudge` for a resolved config that may carry invalid
+ * review settings. Those drop the list with the rest of them
+ * (`unavailableReviewSettings`), so a list may have been there: the judge
+ * then confirms nobody.
+ */
+export function settingsDismissalJudge(
+    config:
+        | {
+              findingDismissal?: FindingDismissalConfig;
+              reviewSettingsError?: string;
+          }
+        | undefined,
+    host: TeamMembershipHost,
+    organizationAndTeamData: OrganizationAndTeamData,
+    repository: { id: string; name: string },
+): DismissalJudge | undefined {
+    if (!config?.reviewSettingsError)
+        return repositoryDismissalJudge(
+            config,
+            host,
+            organizationAndTeamData,
+            repository,
+        );
+    return {
+        list: { users: new Set(), teams: [] },
+        teamChecks: () => 0,
+        standing: async () => 'unavailable',
+    };
 }
