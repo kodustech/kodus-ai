@@ -68,7 +68,9 @@ export function FindingDismissalSettings({ canEdit }: { canEdit: boolean }) {
                 list people or teams here. With a list, a finding someone else
                 resolves keeps holding automatic approval, and Kody keeps
                 raising a finding only they argued with. A code change still
-                closes a finding for everyone.
+                closes a finding for everyone. Azure Repos and Bitbucket Data
+                Center don&apos;t say who resolved a thread, so there any reply
+                from someone listed lets anyone&apos;s resolve count.
             </p>
 
             <Controller
