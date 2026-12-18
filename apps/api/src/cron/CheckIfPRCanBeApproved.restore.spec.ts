@@ -479,17 +479,47 @@ describe('Restoring an approval the host removed when the branch moved', () => {
         }
     });
 
-    it('leaves the host alone until the next push once approvals are off', async () => {
+    it('reads the settings, not the host, while approvals stay off, and the host again after a push', async () => {
         const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
         try {
-            const { provider, codeManagement } = build();
+            const { provider, codeManagement, executions } = build();
+            const reviewed = reviewedRun();
+            let newest = 'run-1';
+            executions.findLatestExecutionByFilters.mockImplementation(
+                async (filter: any) =>
+                    filter.status
+                        ? reviewed
+                        : { uuid: newest, status: AutomationStatus.SKIPPED },
+            );
             const off = { pullRequestApprovalActive: false };
 
             await restore(provider, off);
             now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
             await restore(provider, off);
-
             expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(1);
+
+            newest = 'run-2';
+            await restore(provider, off);
+            expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(2);
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('restores once approvals are turned back on, without a push', async () => {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            const { provider, codeManagement } = build({
+                live: [livePr(), livePr(), livePr()],
+            });
+
+            await expect(
+                restore(provider, { pullRequestApprovalActive: false }),
+            ).resolves.toBe(false);
+            now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
+            await expect(restore(provider)).resolves.toBe(true);
+
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
         } finally {
             now.mockRestore();
         }
@@ -516,6 +546,29 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             prNumber: 7,
             reason: 'The PR changed while Kody restored its approval.',
         });
+        expect(executions.update).not.toHaveBeenCalled();
+    });
+
+    it('withdraws the approval when the newest run cannot be read after it', async () => {
+        const { provider, codeManagement, executions } = build();
+        const reviewed = reviewedRun();
+        let reads = 0;
+        executions.findLatestExecutionByFilters.mockImplementation(
+            async (filter: any) => {
+                if (!filter.status?.includes(AutomationStatus.ERROR))
+                    return reviewed;
+                // Read before the checks, before approving, then after it.
+                if (++reads === 3) throw new Error('db down');
+                return reviewed;
+            },
+        );
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+        expect(
+            codeManagement.dismissOwnPullRequestApprovals,
+        ).toHaveBeenCalledTimes(1);
         expect(executions.update).not.toHaveBeenCalled();
     });
 

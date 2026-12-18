@@ -275,6 +275,11 @@ export class CheckIfPRCanBeApprovedCronProvider {
     /** When each PR snapshot was last read for #3101, and until when it waits. */
     private readonly restoreChecks = new Map<string, number>();
     private readonly restoreUnreadable = new Map<string, number>();
+    /** Runs a setting refused, and the paths whose settings refused them. */
+    private readonly restoreSettled = new Map<
+        string,
+        { until: number; paths: string[] }
+    >();
     /**
      * The proof that a snapshot holds the reviewed code, by reviewed run and
      * the four shas: the host removed the approval on push, and the interdiff
@@ -2025,11 +2030,24 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (this.restoreCoolingDown(runKey)) return false;
             pauseRun = () =>
                 this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
-            // A setting, not the PR, refuses: a push records a run and ends it.
-            const settled = (reason: string) => {
-                this.pauseRestore(runKey, RESTORE_RECHECK_SETTLED_MS);
-                return skip(reason);
-            };
+            // A setting refused on an earlier pass: until it changes, the
+            // settings are read again, not the host. A push records a run and
+            // ends it.
+            const refusedBefore = this.restoreSettled.get(runKey);
+            if (refusedBefore && refusedBefore.until > Date.now()) {
+                const now = await input.configFor(refusedBefore.paths);
+                if (
+                    !now ||
+                    now.reviewSettingsError ||
+                    (await this.settingRefusal(
+                        now,
+                        platformType,
+                        organizationAndTeamData,
+                    ))
+                )
+                    return false;
+            }
+            this.restoreSettled.delete(runKey);
             // Any newer run that failed, or is still going, speaks for the PR,
             // even with skipped ones (the rebase changed nothing) after it.
             const reviewedIsNewest = async () =>
@@ -2185,8 +2203,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
             const config = await input.configFor(changedPaths);
             // A settings read that failed is read again on the next pass.
             if (!config || config.reviewSettingsError) return false;
-            if (!config.pullRequestApprovalActive)
-                return settled('approvals are off');
+            const refusal = await this.settingRefusal(
+                config,
+                platformType,
+                organizationAndTeamData,
+            );
+            if (refusal) {
+                this.keepRestoreSettled(runKey, changedPaths);
+                return skip(refusal);
+            }
 
             const loadComments = () =>
                 runWithBoundedTimeout(
@@ -2230,8 +2255,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             );
             let decision: ApprovalDecision;
             if (named) {
-                if (!this.approvalPolicies)
-                    return settled('approval policies are unavailable');
+                if (!this.approvalPolicies) return false;
                 const summary = data.approvalReviewSummary;
                 if (!summary?.complete || summary.prFindings > 0)
                     return skip('the review has PR-level findings');
@@ -2262,18 +2286,6 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     return skip(evaluated.decision.reason);
                 decision = evaluated.decision;
             } else {
-                if (
-                    platformType === PlatformType.AZURE_REPOS &&
-                    configured.labels?.length
-                )
-                    return settled('Azure Repos cannot read PR labels');
-                if (
-                    policyActive &&
-                    !(await this.conditionalApprovalAccess.isEnabled(
-                        organizationAndTeamData,
-                    ))
-                )
-                    return settled('conditional approval is not enabled');
                 const delivered = (pr.suggestions ?? []).filter(
                     (suggestion) => suggestion?.comment?.id,
                 );
@@ -2410,10 +2422,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 FINAL_PROVIDER_TIMEOUT_MS,
                 'approval restore confirmation snapshot',
             ).catch(() => undefined);
+            // A read that fails counts as moved: the approval is withdrawn.
+            const stillNewest = await reviewedIsNewest().catch(() => false);
             if (
                 afterPr?.head?.sha !== headSha ||
                 afterPr?.base?.sha !== baseSha ||
-                !(await reviewedIsNewest())
+                !stillNewest
             ) {
                 await this.codeManagementService
                     .dismissOwnPullRequestApprovals({
@@ -2494,6 +2508,51 @@ export class CheckIfPRCanBeApprovedCronProvider {
         } finally {
             pauseRun?.();
         }
+    }
+
+    /**
+     * Why the team's settings refuse a restore, whatever the PR holds: only a
+     * change to the settings, or a push, lifts it.
+     */
+    private async settingRefusal(
+        config: CodeReviewConfig,
+        platformType: PlatformType,
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string | undefined> {
+        if (!config.pullRequestApprovalActive) return 'approvals are off';
+        if (usesNamedApprovalPolicies(config))
+            return this.approvalPolicies
+                ? undefined
+                : 'approval policies are unavailable';
+        const configured = approvalPolicyFromConfig(config);
+        if (
+            platformType === PlatformType.AZURE_REPOS &&
+            configured.labels?.length
+        )
+            return 'Azure Repos cannot read PR labels';
+        const policy = approvalPolicyForPlatform(configured, platformType);
+        const policyActive = !!(
+            policy?.labels?.length ||
+            policy?.authors?.length ||
+            policy?.assessRisk ||
+            policy?.sensitivePaths?.length
+        );
+        if (
+            policyActive &&
+            !(await this.conditionalApprovalAccess.isEnabled(
+                organizationAndTeamData,
+            ))
+        )
+            return 'conditional approval is not enabled';
+        return undefined;
+    }
+
+    private keepRestoreSettled(key: string, paths: string[]): void {
+        if (this.restoreSettled.size >= 5000) this.restoreSettled.clear();
+        this.restoreSettled.set(key, {
+            until: Date.now() + RESTORE_RECHECK_SETTLED_MS,
+            paths,
+        });
     }
 
     private keepRestoreProof(

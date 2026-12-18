@@ -72,10 +72,14 @@ export function lastKodyApproval(
     const own = data?.approvalDecision;
     const kody = data?.kodyApproved;
     if (own ? own.kind !== 'approve' : !kody?.headSha) return undefined;
-    return {
-        reviewedHeadSha: own?.reviewedHeadSha ?? kody?.headSha,
-        reviewedBaseSha: own?.reviewedBaseSha ?? kody?.baseSha,
-    };
+    // One record gives the whole pair: two records may name two snapshots.
+    if (own?.reviewedHeadSha)
+        return {
+            reviewedHeadSha: own.reviewedHeadSha,
+            reviewedBaseSha: own.reviewedBaseSha,
+        };
+    if (!kody?.headSha) return undefined;
+    return { reviewedHeadSha: kody.headSha, reviewedBaseSha: kody.baseSha };
 }
 
 /** A list the interdiff reported, and empty: a missing one is no evidence. */

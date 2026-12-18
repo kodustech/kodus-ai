@@ -172,6 +172,21 @@ describe('lastKodyApproval', () => {
         ).toEqual({ reviewedHeadSha: 'h0', reviewedBaseSha: 'b0' });
     });
 
+    it('never mixes the head of one record with the base of another', () => {
+        expect(
+            lastKodyApproval({
+                approvalDecision: { kind: 'approve', reviewedHeadSha: 'h1' },
+                kodyApproved: { headSha: 'h0', baseSha: 'b0' },
+            }),
+        ).toEqual({ reviewedHeadSha: 'h1', reviewedBaseSha: undefined });
+        expect(
+            lastKodyApproval({
+                approvalDecision: { kind: 'approve' },
+                kodyApproved: { headSha: 'h0', baseSha: 'b0' },
+            }),
+        ).toEqual({ reviewedHeadSha: 'h0', reviewedBaseSha: 'b0' });
+    });
+
     it('finds none when neither the review nor a check approved', () => {
         expect(
             lastKodyApproval({
