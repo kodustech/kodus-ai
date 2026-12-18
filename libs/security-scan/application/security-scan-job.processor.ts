@@ -9,6 +9,7 @@ import {
     proposeChains,
 } from './attack-chains';
 import { notExaminedAreas } from '../domain/coverage-gaps';
+import { mergeRefuted } from '../domain/refuted-findings';
 import type { AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type SecretRisk } from './secret-sweep';
@@ -1083,6 +1084,14 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 : {}),
         };
 
+        // What the independent check set aside, and why: shown to the team,
+        // never read back to suppress a later finding.
+        const refutedFindings = mergeRefuted(
+            scan.refutedFindings,
+            result.refuted ?? [],
+        );
+        const refutedWrite = refutedFindings.length ? { refutedFindings } : {};
+
         // The provider stopped answering (quota, key, or every call failing):
         // what was read is kept, nothing is resolved, and no continuation is
         // queued to fail the same way on the rest of the plan.
@@ -1092,6 +1101,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 spend: meter.snapshot(),
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             throw new ScanFailure(
@@ -1116,6 +1126,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 // still be billed: its reservation passes to the next slice.
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             await this.enqueueContinuation(scan, orgTeam);
@@ -1158,6 +1169,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 spend: meter.snapshot(),
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             throw new ScanFailure(SCAN_MOSTLY_FAILED_MESSAGE);
@@ -1276,6 +1288,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             progress: result.progress,
             spend: foldingMeter.committedSpend(),
             coverage,
+            ...refutedWrite,
             outcome: counts,
             finishedAt: new Date().toISOString(),
         });

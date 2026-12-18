@@ -457,6 +457,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 progress: 0,
                 reported: 0,
                 applicationReport: 0,
+                refutedFindings: 0,
             })
             .sort({ createdAt: -1 })
             .limit(limit)
@@ -474,7 +475,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 ...sameRepository(repository),
                 status: { $in: ACTIVE },
             })
-            .select({ units: 0, progress: 0, reported: 0 })
+            .select({ units: 0, progress: 0, reported: 0, refutedFindings: 0 })
             .exec();
         return doc ? toRecord(doc) : null;
     }
@@ -586,6 +587,9 @@ function toRecord(doc: any): SecurityScanRecord {
         reported: o.reported ?? [],
         coverage: o.coverage,
         outcome: o.outcome,
+        ...(o.refutedFindings?.length && {
+            refutedFindings: o.refutedFindings,
+        }),
         modelName: o.modelName,
         ...(o.modelId ? { modelId: o.modelId } : {}),
         ...(o.mode ? { mode: o.mode } : {}),

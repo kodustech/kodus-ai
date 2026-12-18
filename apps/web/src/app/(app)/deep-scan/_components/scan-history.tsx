@@ -37,6 +37,7 @@ import { CancelScanButton } from "./cancel-scan-button";
 import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
 import { NotExaminedAreas } from "./not-examined-areas";
+import { RefutedFindings } from "./refuted-findings";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
     queued: <CircleDashedIcon className="text-info" />,
@@ -176,6 +177,7 @@ const ScanRow = ({ scan }: { scan: SecurityScan }) => (
             <CancelScanButton scan={scan} size="xs" />
         </span>
         <NotExaminedAreas scan={scan} />
+        <RefutedFindings scan={scan} />
         <InstructionReview scan={scan} />
     </li>
 );

@@ -256,6 +256,15 @@ export type SecurityScan = {
     error?: string;
     startedAt?: string;
     finishedAt?: string;
+    /** Detail only: what the independent check set aside, and why. */
+    refutedFindings?: {
+        title: string;
+        filePath: string;
+        startLine: number;
+        vulnerabilityClass: SecurityVulnerabilityClass;
+        cwe?: string;
+        rationale: string;
+    }[];
     createdAt: string;
     updatedAt: string;
 };

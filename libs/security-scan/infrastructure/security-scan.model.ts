@@ -1,3 +1,4 @@
+import type { RefutedRecord } from '../domain/refuted-findings';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 
 import { CoreDocument } from '@libs/core/infrastructure/repositories/model/mongodb';
@@ -80,6 +81,9 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: Object })
     public outcome?: SecurityScanOutcomeCounts;
+
+    @Prop({ type: [Object], default: undefined })
+    public refutedFindings?: RefutedRecord[];
 
     @Prop({ type: String })
     public modelName?: string;

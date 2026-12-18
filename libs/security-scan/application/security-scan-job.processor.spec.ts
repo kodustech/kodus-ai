@@ -1924,6 +1924,34 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         );
     });
 
+    it('keeps what the independent check refuted, and why', async () => {
+        const { processor, scans } = setup({
+            unitEvents: [],
+            result: finishedResult({
+                findings: [],
+                refuted: [
+                    {
+                        finding,
+                        rationale: 'guarded by requireAdmin at app.ts:4',
+                    },
+                ],
+            }),
+        });
+
+        await processor.process('job-1');
+
+        const final = scans.update.mock.calls
+            .map((c: unknown[]) => c[1] as any)
+            .filter((c: any) => c?.refutedFindings)
+            .at(-1);
+        expect(final?.refutedFindings).toEqual([
+            expect.objectContaining({
+                filePath: finding.filePath,
+                rationale: 'guarded by requireAdmin at app.ts:4',
+            }),
+        ]);
+    });
+
     it('stores whether the independent check judged the finding', async () => {
         const { processor, issuesService } = setup({
             unitEvents: [

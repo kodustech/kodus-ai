@@ -171,6 +171,8 @@ export interface SecurityScanRecord {
     reported?: ScanReportedFinding[];
     coverage?: SecurityScanCoverage;
     outcome?: SecurityScanOutcomeCounts;
+    /** What the independent check set aside, and why: shown, never read back. */
+    refutedFindings?: import('./refuted-findings').RefutedRecord[];
     /** Model the scan ran on, as `provider:model`. */
     modelName?: string;
     /**
