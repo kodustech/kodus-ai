@@ -313,7 +313,14 @@ export class AstGraphRepository {
         params: unknown[],
     ): Promise<number> {
         const result = await manager.queryRunner!.query(sql, params, true);
-        return result.affected ?? 0;
+        // The published counts are built from these; a guessed zero would
+        // publish wrong totals, so the write fails instead.
+        if (typeof result.affected !== 'number') {
+            throw new Error(
+                `The database did not report how many graph rows changed: ${sql.split(' WHERE')[0]}`,
+            );
+        }
+        return result.affected;
     }
 
     /**

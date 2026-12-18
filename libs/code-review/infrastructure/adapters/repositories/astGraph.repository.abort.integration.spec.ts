@@ -347,7 +347,8 @@ const run =
                         (SELECT count(*)::int FROM ast_edges WHERE repo_id = $1) AS edges`,
                 [repoId],
             );
-            expect(await readPublishedRevision(repoId)).toMatchObject({
+            expect(await readPublishedRevision(repoId)).toEqual({
+                astGraphStatus: AstGraphStatus.READY,
                 astGraphSha: 'narrowed',
                 astGraphNodeCount: actual.nodes,
                 astGraphEdgeCount: actual.edges,

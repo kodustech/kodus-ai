@@ -525,11 +525,16 @@ describe('GraphIndexerService', () => {
                 ['src/edited.ts', 'src/index.ts', 'src/removed.ts'],
                 [node('src/edited.ts', 'h-new')],
                 [edge('src/index.ts')],
-                expect.objectContaining({ sha: newSha }),
+                {
+                    sha: newSha,
+                    expectedSha: 'prior',
+                    signal: undefined,
+                    job: undefined,
+                },
             );
         });
 
-        it('keeps the stored graph, without a retryable error, when the stored hashes cannot be read', async () => {
+        it('keeps the stored graph and retries when the stored hashes cannot be read', async () => {
             mockAstGraphRepo.storedFileHashes.mockRejectedValue(
                 Object.assign(
                     new Error('canceling statement due to statement timeout'),
@@ -547,7 +552,7 @@ describe('GraphIndexerService', () => {
                 .catch((error) => error);
             expect(failure).toBeInstanceOf(Error);
             expect(classifyGraphJobError(failure)).toBe(
-                ErrorClassification.PERMANENT,
+                ErrorClassification.RETRYABLE,
             );
             expect(mockAstGraphRepo.incrementalUpdate).not.toHaveBeenCalled();
         });

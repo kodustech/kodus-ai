@@ -210,10 +210,11 @@ describe('MongoDBExporter (log flush resilience)', () => {
         });
 
         expect(warn).toHaveBeenCalledTimes(1);
-        const metadata = warn.mock.calls[0][0].metadata;
-        expect(metadata.messageLength).toBe(4 * 1024);
-        expect(metadata.messagePreview.length).toBeLessThan(1024);
-        expect(metadata).not.toHaveProperty('message');
+        expect(warn.mock.calls[0][0].metadata).toEqual({
+            maxLogDocumentBytes: (exporter as any).maxLogDocumentBytes,
+            messageLength: 4 * 1024,
+            component: 'test-component',
+        });
         expect((exporter as any).logBuffer).toHaveLength(0);
     });
 

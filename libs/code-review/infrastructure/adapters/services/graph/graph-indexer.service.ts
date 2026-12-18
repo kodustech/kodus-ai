@@ -293,11 +293,11 @@ export class GraphIndexerService {
 
             const write = changedFiles
                 ? { filePaths: changedFiles, nodes, edges }
-                : await this.snapshotWrite(repositoryId, {
-                      nodes,
-                      edges,
-                      fileHashes,
-                  });
+                : await this.snapshotWrite(
+                      repositoryId,
+                      { nodes, edges, fileHashes },
+                      signal,
+                  );
             signal?.throwIfAborted();
             const persistStart = Date.now();
             // A full snapshot still publishes as an incremental: it must not
@@ -423,25 +423,19 @@ export class GraphIndexerService {
     private async snapshotWrite(
         repositoryId: string,
         snapshot: GraphSnapshot,
+        signal?: AbortSignal,
     ): Promise<{
         filePaths: string[] | undefined;
         nodes: GraphNodeJson[];
         edges: GraphEdgeJson[];
     }> {
         const readStart = Date.now();
-        let stored: Awaited<ReturnType<AstGraphRepository['storedFileHashes']>>;
-        try {
-            stored = await this.astGraphRepo.storedFileHashes(repositoryId);
-        } catch (error) {
-            // Writing every row instead is the statement that times out on
-            // large repositories. Keep the stored graph, and do not retry the
-            // same read: the next merge queues another update. No `cause`, so
-            // the failure is not classified by the driver error's code.
-            const reason = error instanceof Error ? error.message : String(error);
-            throw new Error(
-                `Could not compare the graph snapshot with the stored graph: ${reason}`,
-            );
-        }
+        signal?.throwIfAborted();
+        // A failed read keeps the stored graph and fails the attempt with the
+        // driver's error, so a timeout or a lost connection is retried like
+        // any other graph write. It never falls back to writing every row.
+        const stored = await this.astGraphRepo.storedFileHashes(repositoryId);
+        signal?.throwIfAborted();
         const changed = snapshotChangedFiles(stored, snapshot);
         this.logger.log({
             message: changed

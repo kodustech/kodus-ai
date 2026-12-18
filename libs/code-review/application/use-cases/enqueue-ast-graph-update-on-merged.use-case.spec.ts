@@ -1,5 +1,6 @@
 import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
+import { HandlerType } from '@libs/core/workflow/domain/enums/handler-type.enum';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 
@@ -67,7 +68,12 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
 
         const result = await subject.execute(input);
 
-        expect(result).toMatchObject({ enqueued: true, jobId: 'job-new' });
+        expect(result).toEqual({
+            enqueued: true,
+            jobType: 'incremental',
+            jobId: 'job-new',
+            filesCount: 1,
+        });
         expect(enqueue).toHaveBeenCalledTimes(1);
     });
 
@@ -76,12 +82,30 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
 
         const result = await subject.execute(input);
 
-        expect(result).toMatchObject({ enqueued: true, jobId: 'job-new' });
-        expect(enqueue).toHaveBeenCalledWith(
-            expect.objectContaining({
-                workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
-                correlationId: 'repo-1',
-            }),
-        );
+        expect(result).toEqual({
+            enqueued: true,
+            jobType: 'incremental',
+            jobId: 'job-new',
+            filesCount: 1,
+        });
+        expect(enqueue).toHaveBeenCalledWith({
+            correlationId: 'repo-1',
+            workflowType: WorkflowType.AST_GRAPH_INCREMENTAL,
+            handlerType: HandlerType.SIMPLE_FUNCTION,
+            payload: {
+                repositoryId: 'repo-1',
+                changedFiles: ['src/a.ts'],
+                newSha: input.newSha,
+                cloneUrl: '',
+                defaultBranch: 'main',
+                fullName: 'org/repo',
+                platform: PlatformType.GITHUB,
+                organizationAndTeamData: input.organizationAndTeamData,
+            },
+            status: JobStatus.PENDING,
+            priority: 0,
+            retryCount: 0,
+            maxRetries: 3,
+        });
     });
 });
