@@ -52,7 +52,15 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
         );
     return (
         <div className="space-y-4">
-            <CloudPriorities priorities={priorities} codeRead={codeRead} />
+            <CloudPriorities
+                priorities={priorities}
+                codeRead={codeRead}
+                readAt={
+                    detail.data?.finishedAt ??
+                    detail.data?.startedAt ??
+                    undefined
+                }
+            />
             {verified.map((c) => (
                 <section
                     key={c.id}

@@ -4,6 +4,7 @@ import { Button } from "@components/ui/button";
 import type { AccountFinding } from "@services/security-scans/cloud";
 import { groupIssues } from "@services/security-scans/cloud-issues";
 import type { SecurityScan } from "@services/security-scans/types";
+import { formatDistanceToNow } from "date-fns";
 import { Sparkles } from "lucide-react";
 
 import { anchor } from "../../settings/plugins/_components/cloud-account-check";
@@ -20,10 +21,16 @@ type Priority = NonNullable<
 export function CloudPriorities({
     priorities,
     codeRead,
+    readAt,
 }: {
     priorities: Priority[];
     /** Whether the scan read the repository, so it knew what the code uses. */
     codeRead: boolean;
+    /**
+     * When the scan that ranked them read the account: the account check
+     * below may be a later read, so the ranking says how old it is.
+     */
+    readAt?: string;
 }) {
     if (!priorities.length) return null;
     const show = (p: Priority) => {
@@ -49,6 +56,15 @@ export function CloudPriorities({
                 <Sparkles aria-hidden className="size-4" />
                 What to act on first
             </h3>
+            {readAt && !Number.isNaN(Date.parse(readAt)) && (
+                <p className="text-text-tertiary text-xs">
+                    Ranked from what the scan read{" "}
+                    {formatDistanceToNow(new Date(readAt), {
+                        addSuffix: true,
+                    })}
+                    . Run a new scan to rank a newer read.
+                </p>
+            )}
             {!codeRead && (
                 <p className="text-text-secondary text-xs">
                     This scan did not read the repository, so the ranking does

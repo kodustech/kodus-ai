@@ -43,3 +43,18 @@ it("says when the ranking could not know what the code uses, and shows nothing w
     rerender(<CloudPriorities priorities={[priority]} codeRead={false} />);
     expect(screen.getByText(/did not read the repository/)).toBeTruthy();
 });
+
+it("says how old the read the ranking came from is", () => {
+    const { rerender } = render(
+        <CloudPriorities
+            priorities={[priority]}
+            codeRead
+            readAt={new Date(Date.now() - 3 * 86_400_000).toISOString()}
+        />,
+    );
+    expect(
+        screen.getByText(/Ranked from what the scan read 3 days ago/),
+    ).toBeTruthy();
+    rerender(<CloudPriorities priorities={[priority]} codeRead readAt="bad" />);
+    expect(screen.queryByText(/Ranked from/)).toBeNull();
+});
