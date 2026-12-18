@@ -87,6 +87,15 @@ describe('decideStatedIntent on kr-shop (docs/runtime/intent-oracle.md)', () => 
         const said = check('intent-1', '`charge` is what the card is charged, so it must equal `total`.', { kind: 'sameAs', path: '$.charge', other: '$.total' });
         const base = { status: 404, body: { error: 'not found' } };
 
+        it('a login wall on the PR (401) is a credential the probe needs: no intent mismatch, no described change, no new endpoint', () => {
+            const ok = check('intent-1', 'The quote answers 200 with the charge.', { kind: 'status', status: 200 });
+            const { decision, steps } = replay(p, base, { status: 401, body: { error: 'Unauthorized', statusCode: 401 } }, { added: true, intent: [ok, said] });
+            expect(decision).toMatchObject({ verdict: 'inconclusive' });
+            const out = decideStatedIntent(decision, steps, [ok, said], { mismatch: true, pinnedImageId: IMAGE, requestBody: p.spec.kind === 'http' ? p.spec.body : undefined });
+            expect(out.decision.verdict).toBe('inconclusive');
+            expect(out.statedIntents).toEqual([]);
+        });
+
         it('the bug (#7) charges the subtotal: an intent mismatch, never a finding', () => {
             const pr = { status: 200, body: { item: 'monitor', quantity: 2, subtotal: 400, discount: 80, total: 320, charge: 400 } };
             const { decision, steps } = replay(p, base, pr, { added: true, intent: [said] });
