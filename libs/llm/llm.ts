@@ -30,6 +30,8 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
+import { LlmErrorCategory } from './error-classifier';
+import { KodusRouteUnavailable } from './providers/kodus/route-error';
 import { reportRateLimitOnlyIfFinal } from './rate-limit-window';
 import { timeoutSignal } from '@libs/llm/llm-call';
 import { enabledOffering } from '@libs/llm/providers/kodus/routes';
@@ -44,6 +46,7 @@ import {
 } from '@libs/llm/structured-review-call';
 import {
     runAgentLoopCall,
+    type AgentLoopParams,
     type AgentLoopSeams,
 } from '@libs/llm/agent-loop-call';
 import {
@@ -207,20 +210,38 @@ export class LLM {
                 control: FailoverAttemptControl,
             ) => {
                 let report = reporter;
-                let onInitialQueueTimeout: (() => void) | undefined;
+                let fallback: AgentLoopParams['fallback'];
                 if (
+                    attemptSlot &&
                     attemptSlot !== slot &&
                     reporter &&
                     slot?.provider === 'kodus'
                 ) {
-                    // A deadline can end the fallback in its limiter, before
-                    // the model wrapper has a chance to report anything.
-                    onInitialQueueTimeout = () => {
-                        fallbackQueueExpired = true;
-                    };
                     report = (failure) => {
                         fallbackReported = true;
                         reporter(failure);
+                    };
+                    fallback = {
+                        onInitialQueueTimeout: () => {
+                            fallbackQueueExpired = true;
+                        },
+                        onSetupError: (error) => {
+                            // Builder errors can contain credentials. Only
+                            // report the affected provider and a safe message.
+                            const unavailable =
+                                error instanceof KodusRouteUnavailable;
+                            const failure = {
+                                organizationId: req.organizationId,
+                                provider: attemptSlot.provider,
+                                category: unavailable
+                                    ? LlmErrorCategory.GATEWAY_UNAVAILABLE
+                                    : LlmErrorCategory.CONFIG_INVALID,
+                                errorMessage: unavailable
+                                    ? 'The fallback Kodus route is unavailable.'
+                                    : 'Could not initialize the fallback model. Check its configuration and credentials.',
+                            };
+                            report?.(failure);
+                        },
                     };
                 }
                 return runAgentLoopCall({
@@ -233,7 +254,7 @@ export class LLM {
                     attrs: req.attrs,
                     organizationId: req.organizationId,
                     reporter: report,
-                    onInitialQueueTimeout,
+                    fallback,
                     queueTimeoutMs: req.queueTimeoutMs,
                     provider: req.provider,
                     providerOptions: req.providerOptions,

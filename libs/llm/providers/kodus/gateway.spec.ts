@@ -1551,6 +1551,61 @@ describe('explicit gateway deadlines', () => {
         }
     });
 
+    it.each([BYOKProvider.GOOGLE_VERTEX, BYOKProvider.KODUS])(
+        'reports a fallback setup failure on %s without disclosing credentials',
+        async (provider) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            delete process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY;
+            const { sent, release } = holdSilk(200);
+            const reporter = jest.fn();
+            const blocker = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            const vertex = provider === BYOKProvider.GOOGLE_VERTEX;
+            const failure = LLM.run({
+                byokConfig: {
+                    provider: BYOKProvider.KODUS,
+                    model: offer.id,
+                    apiKey: '',
+                    fallback: {
+                        provider,
+                        model: vertex
+                            ? 'gemini-2.5-pro'
+                            : 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        apiKey: vertex ? 'invalid-ciphertext' : '',
+                    },
+                },
+                organizationId: 'org-queue',
+                runName: 'fallback-setup',
+                messages: [{ role: 'user', content: 'ping' }],
+                loop: { tools: {}, maxSteps: 1 },
+                reporter,
+            }).catch((error) => error);
+            await jest.advanceTimersByTimeAsync(20_001);
+            release.resolve();
+            expect(await blocker).toBe('OK');
+            const error = await failure;
+            expect(sent).toEqual(['S']);
+            expect(error.name).toBe(
+                vertex ? 'TypeError' : 'KodusRouteUnavailable',
+            );
+            expect(reporter.mock.calls).toStrictEqual([
+                [
+                    {
+                        organizationId: 'org-queue',
+                        provider,
+                        category: vertex
+                            ? LlmErrorCategory.CONFIG_INVALID
+                            : LlmErrorCategory.GATEWAY_UNAVAILABLE,
+                        errorMessage: vertex
+                            ? 'Could not initialize the fallback model. Check its configuration and credentials.'
+                            : 'The fallback Kodus route is unavailable.',
+                    },
+                ],
+            ]);
+        },
+    );
+
     it.each([200, 401, 'step failure'])(
         'reports only terminal failures when five loops hit a full queue (fallback %s)',
         async (status) => {

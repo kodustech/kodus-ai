@@ -303,8 +303,11 @@ export interface AgentLoopSeams {
 }
 
 export interface AgentLoopParams {
-    /** The loop expired waiting for capacity before its first answer. */
-    onInitialQueueTimeout?: () => void;
+    /** Failures outside the model wrapper's reporting boundary. */
+    fallback?: {
+        onInitialQueueTimeout: () => void;
+        onSetupError: (error: unknown) => void;
+    };
     /** The resolved BYOK slot (or undefined → managed default). */
     byokConfig?: NormalizedModel;
     /** System prompt (cache-marked here when the provider honors inline markers). */
@@ -376,19 +379,29 @@ export async function runAgentLoopCall(
     // ── access + tuning + reasoning: the SAME montagem the one-shot uses ──
     // `reasoningEffortDefault: 'none'` preserves the "honor the slot, no extra
     // default" policy (an unset slot adds no reasoning).
-    const inv = resolveModelConfig(slot, {
-        runName,
-        organizationId,
-        reporter,
-        provider: params.provider,
-        queueTimeoutMs: params.queueTimeoutMs,
-        // Default reasoning effort matches what conversation / business / fetcher
-        // used before this primitive (resolveModelConfig's own 'low' default).
-        // The review finder never relies on it — it passes a providerOptions
-        // override — so leaving the default here changes nothing for the finder.
-        openrouterProviderOrder: (slot as any)?.openrouterProviderOrder,
-        openrouterAllowFallbacks: (slot as any)?.openrouterAllowFallbacks,
-    });
+    let inv: ReturnType<typeof resolveModelConfig>;
+    try {
+        inv = resolveModelConfig(slot, {
+            runName,
+            organizationId,
+            reporter,
+            provider: params.provider,
+            queueTimeoutMs: params.queueTimeoutMs,
+            // Default reasoning effort matches what conversation / business / fetcher
+            // used before this primitive (resolveModelConfig's own 'low' default).
+            // The review finder never relies on it — it passes a providerOptions
+            // override — so leaving the default here changes nothing for the finder.
+            openrouterProviderOrder: (slot as any)?.openrouterProviderOrder,
+            openrouterAllowFallbacks: (slot as any)?.openrouterAllowFallbacks,
+        });
+    } catch (error) {
+        try {
+            params.fallback?.onSetupError(error);
+        } catch {
+            // Reporting must never replace the model setup failure.
+        }
+        throw error;
+    }
     // Optional: default callers retain the exact resolved model. The same
     // wrapper reaches retries and repair, so neither can spend outside a lease.
     const model = loop.modelCallBudget ? wrapLanguageModel({
@@ -543,7 +556,7 @@ export async function runAgentLoopCall(
         model,
         params.provider ?? slot?.provider,
         {
-            onInitialQueueTimeout: params.onInitialQueueTimeout,
+            onInitialQueueTimeout: params.fallback?.onInitialQueueTimeout,
             key: rateLimitKey(slot, organizationId),
             totalMs: (slot as { fallback?: unknown } | undefined)?.fallback
                 ? RATE_LIMIT_WINDOW_BUDGET_MS
