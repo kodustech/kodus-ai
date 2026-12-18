@@ -87,6 +87,7 @@ function range(start: string, end: string) {
 export function fileEstimate(quote: ScanEstimate, scope: Scope) {
     const code = scope.analyses.includes("code");
     const inventory = scope.analyses.some((a) => a !== "code");
+    const cloud = scope.analyses.includes("cloud") && quote.cloudTriage;
     const plan = code ? quote[scope.mode] : undefined;
     if (code && !plan) return;
     const wantsReview =
@@ -101,6 +102,7 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
         ...(extra ? [extra] : []),
         ...(plan ? [plan] : []),
         ...(inventory ? [quote.inventory] : []),
+        ...(cloud ? [cloud] : []),
     ];
     return {
         ...combine(parts),
@@ -111,6 +113,7 @@ export function fileEstimate(quote: ScanEstimate, scope: Scope) {
                 plan.files.toLocaleString("en-US") +
                     (plan.files === 1 ? " file" : " files"),
             inventory && "Inventory review",
+            cloud && "Cloud ranking",
             extra &&
                 (scope.businessPolicies?.length
                     ? "Policy review"

@@ -146,3 +146,13 @@ it('accounts for per-policy samples in one capped answer', () => {
     );
     expect(q.policyReviews[2].high.tokens).toBe(7800 + 4096);
 });
+
+describe('cloud ranking', () => {
+    it('quotes the request that ranks a cloud account read', () => {
+        const quote = estimateScan([], [], null, '');
+        expect(quote.cloudTriage.tokens).toBeGreaterThan(0);
+        expect(quote.cloudTriage.high!.tokens).toBeGreaterThan(
+            quote.cloudTriage.tokens,
+        );
+    });
+});

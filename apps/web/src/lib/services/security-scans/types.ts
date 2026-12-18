@@ -347,6 +347,8 @@ export type ScanUsage = { tokens: number; usd?: number };
 type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
 export type ScanEstimate = {
     inventory: UsageEstimate;
+    /** Ranking the cloud account findings; absent from older APIs. */
+    cloudTriage?: UsageEstimate;
     instructions?: UsageEstimate;
     policyReviews?: UsageEstimate[];
 } & Partial<

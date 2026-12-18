@@ -189,3 +189,29 @@ it("uses the policy count once even with report focus", () => {
         })?.tokens,
     ).toBe(220);
 });
+
+it("adds the cloud ranking request when the cloud analysis is chosen", () => {
+    const quote = {
+        full: { tokens: 9000, usd: 0.45, files: 3, unknownSizes: 0 },
+        incremental: { tokens: 3000, usd: 0.15, files: 1, unknownSizes: 0 },
+        inventory: { tokens: 2000, usd: 0.1 },
+        cloudTriage: { tokens: 4000, usd: 0.2 },
+    };
+    const { rerender } = render(
+        <ScanCost
+            history={[]}
+            quote={quote}
+            scope={{ ...scope, analyses: ["supply", "cloud"] }}
+        />,
+    );
+    expect(screen.getByText("$0.30")).toBeTruthy();
+    expect(screen.getByText(/Inventory review · Cloud ranking/)).toBeTruthy();
+    rerender(
+        <ScanCost
+            history={[]}
+            quote={quote}
+            scope={{ ...scope, analyses: ["supply"] }}
+        />,
+    );
+    expect(screen.getByText("$0.10")).toBeTruthy();
+});

@@ -109,6 +109,13 @@ export function estimateScan(
         flash ? request(280, 150) : request(400, 250),
         request(6000, 4096),
     );
+    // Ranking what a cloud account read found: one request over the
+    // account summaries, its answer capped at 4096 tokens (cloud-triage.ts).
+    const cloudTriage = range(
+        request(3000, 1200),
+        request(1200, 400),
+        request(12000, 4096),
+    );
     // Policies share a single request and answer ceiling. These scenarios
     // allow for a separate evidence sample and explanation per rule.
     const policyReviews = [1, 2, 3].map((n) =>
@@ -120,7 +127,8 @@ export function estimateScan(
             request(1800 + 2000 * n, 4096),
         ),
     );
-    if (!tree.length) return { inventory, instructions, policyReviews };
+    if (!tree.length)
+        return { inventory, instructions, policyReviews, cloudTriage };
     const blobs = new Map<string, string>();
     const sources = new Map<string, number | undefined>();
     for (const item of tree) {
@@ -200,6 +208,7 @@ export function estimateScan(
         inventory,
         instructions,
         policyReviews,
+        cloudTriage,
         full: code(false),
         incremental: code(true),
     };

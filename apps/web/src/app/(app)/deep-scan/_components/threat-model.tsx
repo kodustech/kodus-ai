@@ -3,7 +3,15 @@
 import { useState } from "react";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
+import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from "@components/ui/select";
 import {
     useThreatModel,
     type TeamMark,
@@ -73,12 +81,10 @@ export function ThreatModel({ scan }: { scan?: SecurityScan }) {
                     Threat model of {scan.repository?.name ?? "this repository"}
                 </h3>
                 <p className="text-text-secondary text-xs">
-                    Where outside input enters the code and what it can reach,
-                    as the last scan mapped it. Mark what matters to you: scans
-                    read those areas first and the auditors take your marks into
-                    account. A mark never lowers a finding’s severity or hides
-                    one; to stop acting on a finding, accept the risk with a
-                    review date.
+                    Tell the scan which parts of the code matter most, such as
+                    where payments or customer data live. Marked areas are read
+                    first in the next scan. A mark never hides a finding or
+                    lowers its severity.
                 </p>
             </header>
             {mark && !adding && (
@@ -86,7 +92,7 @@ export function ThreatModel({ scan }: { scan?: SecurityScan }) {
                     size="xs"
                     variant="helper"
                     onClick={() => setAdding(true)}>
-                    Mark a file or folder
+                    Mark an area
                 </Button>
             )}
             {mark && adding && (
@@ -99,17 +105,25 @@ export function ThreatModel({ scan }: { scan?: SecurityScan }) {
                     }}
                 />
             )}
-            {!areas.length && (
-                <p className="text-text-secondary">
-                    No areas yet: run a deep scan with Code to map this
-                    repository.
-                </p>
+            {!areas.length && !adding && (
+                <div className="bg-card-lv2 space-y-1 rounded-lg p-4">
+                    <p className="font-medium">Nothing mapped yet</p>
+                    <p className="text-text-secondary text-xs">
+                        After a deep scan with Code Security, each file that
+                        takes outside input appears here, with its permission
+                        checks and risky operations (database, shell, network).
+                        You can mark a folder now and the next scan reads it
+                        first.
+                    </p>
+                </div>
             )}
-            <ul className="divide-y rounded-lg border">
-                {areas.map((area) => (
-                    <AreaRow key={area.path} area={area} mark={mark} />
-                ))}
-            </ul>
+            {areas.length > 0 && (
+                <ul className="divide-y rounded-lg border">
+                    {areas.map((area) => (
+                        <AreaRow key={area.path} area={area} mark={mark} />
+                    ))}
+                </ul>
+            )}
             {unmarkedSeen.length > 0 && (
                 <p className="text-text-secondary text-xs">
                     {unmarkedSeen.length} mapped{" "}
@@ -225,8 +239,6 @@ function MarkForm({
         ...(note.trim() ? { note: note.trim() } : {}),
     };
     const any = !!(exposure || criticality || chosen.length);
-    const selectClass =
-        "border-card-lv3 bg-card-lv2 text-text-primary h-8 rounded-lg border px-2 text-xs";
     return (
         <form
             className="bg-card-lv2 space-y-2 rounded-lg p-3"
@@ -238,50 +250,42 @@ function MarkForm({
                 <Input
                     autoFocus
                     aria-label="File or folder"
-                    placeholder="src/payments/ (a folder ends with /)"
+                    placeholder="File or folder, e.g. src/payments/"
                     maxLength={200}
                     value={path}
                     onChange={(e) => setPath(e.target.value)}
                 />
             )}
             <div className="flex flex-wrap gap-2">
-                <select
-                    aria-label="Exposure"
+                <Choice
+                    label="Exposure"
+                    placeholder="Exposure"
                     value={exposure}
-                    onChange={(e) => setExposure(e.target.value)}
-                    className={selectClass}>
-                    <option value="">Exposure…</option>
-                    {Object.entries(exposures).map(([k, v]) => (
-                        <option key={k} value={k}>
-                            {v}
-                        </option>
-                    ))}
-                </select>
-                <select
-                    aria-label="Criticality"
+                    onChange={setExposure}
+                    options={exposures}
+                />
+                <Choice
+                    label="Criticality"
+                    placeholder="Criticality"
                     value={criticality}
-                    onChange={(e) => setCriticality(e.target.value)}
-                    className={selectClass}>
-                    <option value="">Criticality…</option>
-                    {Object.entries(criticalities).map(([k, v]) => (
-                        <option key={k} value={k}>
-                            {v}
-                        </option>
-                    ))}
-                </select>
+                    onChange={setCriticality}
+                    options={criticalities}
+                />
             </div>
             <fieldset className="flex flex-wrap gap-3 text-xs">
                 <legend className="text-text-secondary mb-1">
                     Data it handles
                 </legend>
                 {Object.entries(assets).map(([k, v]) => (
-                    <label key={k} className="inline-flex items-center gap-1">
-                        <input
-                            type="checkbox"
+                    <label
+                        key={k}
+                        className="inline-flex cursor-pointer items-center gap-1.5">
+                        <Checkbox
+                            size="icon-xs"
                             checked={chosen.includes(k)}
-                            onChange={(e) =>
+                            onCheckedChange={(on) =>
                                 setChosen(
-                                    e.target.checked
+                                    on === true
                                         ? [...chosen, k]
                                         : chosen.filter((c) => c !== k),
                                 )
@@ -293,7 +297,7 @@ function MarkForm({
             </fieldset>
             <Input
                 aria-label="Note for your team"
-                placeholder="Note for your team (not sent to the AI). No secrets or customer data."
+                placeholder="Note for your team (optional, never sent to the AI)"
                 maxLength={300}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
@@ -320,5 +324,43 @@ function MarkForm({
                 </Button>
             </div>
         </form>
+    );
+}
+
+const NOT_SET = "none";
+
+/** One of a fixed list, or none: the design system's select. */
+function Choice({
+    label,
+    placeholder,
+    value,
+    onChange,
+    options,
+}: {
+    label: string;
+    placeholder: string;
+    value: string;
+    onChange: (value: string) => void;
+    options: Record<string, string>;
+}) {
+    return (
+        <Select
+            value={value || undefined}
+            onValueChange={(v) => onChange(v === NOT_SET ? "" : v)}>
+            <SelectTrigger
+                size="sm"
+                aria-label={label}
+                className="inline-flex w-auto gap-1.5 px-3 whitespace-nowrap">
+                <SelectValue placeholder={placeholder} />
+            </SelectTrigger>
+            <SelectContent>
+                {Object.entries(options).map(([k, v]) => (
+                    <SelectItem key={k} value={k}>
+                        {v}
+                    </SelectItem>
+                ))}
+                {value && <SelectItem value={NOT_SET}>Not set</SelectItem>}
+            </SelectContent>
+        </Select>
     );
 }
