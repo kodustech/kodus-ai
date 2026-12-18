@@ -145,10 +145,8 @@ export class CodeHostCredentialAlertService {
             }
 
             if (notified) {
-                const platform = await this.platformLabelOf(
-                    input,
-                    integrationId,
-                );
+                const { platform, credentialKind } =
+                    await this.connectionNoticeOf(input, integrationId);
                 try {
                     await this.notificationService.emit({
                         event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
@@ -159,6 +157,7 @@ export class CodeHostCredentialAlertService {
                             repoName: repository?.fullName ?? repository?.name,
                             prUrl,
                             integrationId,
+                            ...(credentialKind && { credentialKind }),
                         },
                     });
                 } catch (error) {
@@ -219,43 +218,68 @@ export class CodeHostCredentialAlertService {
     }
 
     /**
-     * The host as the notice names it: a Bitbucket connection with a server
-     * of its own is Data Center, one without is Cloud. A record that can't be
-     * read names neither, so no product's advice reaches the wrong owners.
+     * What the notice says about the connection, from its auth record: the
+     * host (a Bitbucket connection with a server of its own is Data Center,
+     * one without is Cloud), and whether its credential is the customer's to
+     * update or an app installation or OAuth grant to reconnect, as Settings
+     * → Git offers it. A record that can't be read names neither.
      */
-    private async platformLabelOf(
+    private async connectionNoticeOf(
         input: CodeHostCredentialRefusalReport,
         integrationId: string | undefined,
-    ): Promise<string> {
-        if (input.platformType !== PlatformType.BITBUCKET) {
-            return codeHostLabel(input.platformType);
-        }
+    ): Promise<{ platform: string; credentialKind?: 'token' | 'app' }> {
+        const unknown = { platform: codeHostLabel(input.platformType) };
+        let authDetails: { host?: string; authMode?: AuthMode } | undefined;
         try {
-            const authDetails =
-                await this.integrationService.getPlatformAuthDetails<{
-                    host?: string;
-                }>(
-                    { ...input.organizationAndTeamData, integrationId },
-                    PlatformType.BITBUCKET,
-                );
-            if (!authDetails) {
-                return codeHostLabel(input.platformType);
-            }
-            return authDetails.host?.trim()
-                ? 'Bitbucket Data Center'
-                : 'Bitbucket Cloud';
+            authDetails = await this.integrationService.getPlatformAuthDetails<{
+                host?: string;
+                authMode?: AuthMode;
+            }>(
+                { ...input.organizationAndTeamData, integrationId },
+                input.platformType,
+            );
         } catch (error) {
             this.logger.warn({
                 message:
-                    'Could not read whether a rejected Bitbucket credential is Data Center',
+                    'Could not read the connection of a rejected credential',
                 context: CodeHostCredentialAlertService.name,
                 error,
                 metadata: {
                     organizationAndTeamData: input.organizationAndTeamData,
+                    platform: input.platformType,
                     integrationId,
                 },
             });
-            return codeHostLabel(input.platformType);
+            return unknown;
+        }
+        if (!authDetails) {
+            return unknown;
+        }
+
+        const { authMode } = authDetails;
+        switch (input.platformType) {
+            case PlatformType.BITBUCKET:
+                return {
+                    platform: authDetails.host?.trim()
+                        ? 'Bitbucket Data Center'
+                        : 'Bitbucket Cloud',
+                    credentialKind: 'token',
+                };
+            case PlatformType.GITHUB:
+                return {
+                    ...unknown,
+                    credentialKind:
+                        authMode === AuthMode.TOKEN ? 'token' : 'app',
+                };
+            case PlatformType.GITLAB:
+            case PlatformType.FORGEJO:
+                return {
+                    ...unknown,
+                    credentialKind:
+                        authMode === AuthMode.OAUTH ? 'app' : 'token',
+                };
+            default:
+                return { ...unknown, credentialKind: 'token' };
         }
     }
 

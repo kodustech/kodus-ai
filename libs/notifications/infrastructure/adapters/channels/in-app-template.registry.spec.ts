@@ -199,14 +199,49 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             );
         });
 
-        it('links to the credential update of the connection it names', () => {
+        it.each([undefined, 'token'])(
+            'links to the credential update of the connection it names (credential %s)',
+            (credentialKind) => {
+                expect(
+                    build({
+                        platform: 'GitLab',
+                        httpStatus: 401,
+                        integrationId: 'conn 1',
+                        credentialKind,
+                    }).ctaUrl,
+                ).toBe('/settings/git?updateCredential=conn%201');
+            },
+        );
+
+        it('sends an app or OAuth connection refused access to its installation, or to reconnect', () => {
+            expect(
+                build({
+                    platform: 'GitHub',
+                    httpStatus: 403,
+                    repoName: 'acme/api',
+                    integrationId: 'conn-1',
+                    credentialKind: 'app',
+                }),
+            ).toEqual({
+                title: 'Reviews skipped: GitHub refused access to acme/api',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request in acme/api. Reviews of acme/api are skipped until the integration can read it again: check the repository access of its app installation or of the account it was connected with, or reconnect the integration in Settings → Git.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
+        it('tells an OAuth connection whose grant was rejected to reconnect, not to update a credential', () => {
             expect(
                 build({
                     platform: 'GitLab',
                     httpStatus: 401,
-                    integrationId: 'conn 1',
-                }).ctaUrl,
-            ).toBe('/settings/git?updateCredential=conn%201');
+                    integrationId: 'conn-1',
+                    credentialKind: 'app',
+                }),
+            ).toEqual({
+                title: 'Reviews stopped: GitLab rejected the credential',
+                body: 'GitLab answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until the integration is reconnected in Settings → Git.',
+                ctaUrl: '/settings/git',
+            });
         });
 
         it('does not tell Bitbucket Data Center owners about Cloud API tokens', () => {

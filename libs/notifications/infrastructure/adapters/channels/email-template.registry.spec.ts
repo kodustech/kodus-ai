@@ -225,6 +225,27 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             expect(html).toContain('acme/api');
         });
 
+        it('links an app or OAuth connection to the Git settings, not to a credential update', () => {
+            const result = EMAIL_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(
+                {
+                    ...EMAIL_PAYLOADS[
+                        NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+                    ]!,
+                    credentialKind: 'app',
+                },
+                CTX,
+            );
+            const html = renderToStaticMarkup(result.react);
+
+            expect(html).toContain(
+                'href="https://app.example.com/settings/git"',
+            );
+            expect(html).not.toContain('updateCredential');
+            expect(html).toContain('reconnected in Settings → Git');
+        });
+
         it('counts a notice per connection and per refused repository in its footer', () => {
             const result = EMAIL_TEMPLATE_REGISTRY[
                 NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
