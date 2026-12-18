@@ -13,7 +13,7 @@ import { RuntimeSuiteRetrier } from '../application/suite-retrier.service';
 import { RuntimeSuiteSelection } from '../application/suite-selection.service';
 import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase } from '../application/use-cases/suite.use-cases';
 import type { ProductEnvironment, RuntimeGitPort } from '../domain/ports';
-import type { RuntimeSuiteReader, StoredSelectionState, StoredSuiteResultRecord, StoredSuiteRun } from '../domain/suite';
+import type { RuntimeSuiteReader, StoredSelectionState, StoredSpecStatsSummary, StoredSuiteResultRecord, StoredSuiteRun } from '../domain/suite';
 import { clock, config, FakeOutbox, NOW, openSealed, ORG, OTHER_ORG, OTHER_REPO, REPO, realAuthorization, run, storeWith, TEAM, user } from './fixtures';
 
 jest.mock('@libs/core/log/logger', () => ({ createLogger: () => ({ log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }) }));
@@ -72,11 +72,16 @@ class FakeSuiteReader implements RuntimeSuiteReader {
     async usageOfMonth() {
         return { rows: [], savings: null };
     }
+    stats: StoredSpecStatsSummary | null | Error = null;
+    async specStatsSummary() {
+        if (this.stats instanceof Error) throw this.stats;
+        return this.stats;
+    }
 }
 
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null; runs?: typeof RUN[]; env?: ProductEnvironment | null } = {}) {
+async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null; runs?: typeof RUN[]; env?: ProductEnvironment | null; setup?: Record<string, unknown> } = {}) {
     const reader = new FakeSuiteReader();
     if (o.suite !== null) reader.runs.push(o.suite ?? stored());
     const runs = await storeWith(...(o.runs ?? [RUN]));
@@ -100,7 +105,7 @@ async function world(o: { suite?: StoredSuiteRun | null; recipe?: string | null;
         get: new GetRuntimeRunSuiteUseCase(access, reader),
         retry: new RetryRuntimeRunSuiteUseCase(access, reader, retrier),
         artifact: new GetRuntimeRunSuiteArtifactUseCase(access, reader, config(), clock),
-        environmentSuite: new GetRuntimeEnvironmentSuiteUseCase(environments, authorization, members, reader, git as any, { get: async () => ({ sha: MAIN }) } as any, config()),
+        environmentSuite: new GetRuntimeEnvironmentSuiteUseCase(environments, authorization, members, reader, git as any, { get: async () => o.setup ?? { sha: MAIN } } as any, config()),
         resume: new ResumeSuiteSelectionUseCase(environments, authorization, members, selection),
     };
 }
@@ -211,7 +216,8 @@ describe('GET /runtime/environments/:id/suite', () => {
     it('reads what the recipe declares at the main commit, the last baseline and the selection state', async () => {
         const w = await world();
         const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
-        expect(v.recipe).toEqual({ runner: 'playwright', specs: 'e2e/**/*.spec.ts', command: 'npx playwright test {specs} --reporter=junit', cwd: 'apps/web', results: 'results/*.xml', shards: 3, gate: 'strict', baseline: true });
+        expect(v.recipe).toEqual({ runner: 'playwright', specs: 'e2e/**/*.spec.ts', command: 'npx playwright test {specs} --reporter=junit', cwd: 'apps/web', results: 'results/*.xml', shards: 3, gate: 'strict', baseline: true, source: 'repository', tuning: 'declared', maxHosts: 3 });
+        expect(v.hints).toBeUndefined();
         expect(v.lastBaseline).toMatchObject({ sha: MAIN, specs: 24, passed: 22, failed: 2 });
         expect(v.selection).toEqual({ enabled: true });
         // The deployment's default (API_RUNTIME_SUITE_CI) until the environment says otherwise.
@@ -224,6 +230,42 @@ describe('GET /runtime/environments/:id/suite', () => {
         w.reader.baselineRequest = { sha: MAIN, state: 'skipped', reason: 'no_suite' };
         const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
         expect(v.baselineRequest).toEqual({ sha: MAIN, state: 'skipped', reason: 'no_suite' });
+    });
+
+    // One contract for every recipe source: the repository's file, a recipe saved in Kodus (Cloud or Git configuration) and a generated one.
+    const TUNED = 'version: 1\nsuite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n  shards: 4\n  batch: { specs: 2, target: 90s }\n';
+    const booted = (origin: string) => ({ sha: MAIN, recipe: { state: 'found', content: TUNED, sha: MAIN, origin } });
+
+    it('applies the tuning of a recipe saved in Kodus (Cloud or Git), read from the setup, like a committed one', async () => {
+        const w = await world({ recipe: null, setup: booted('submitted') });
+        const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+        expect(v.recipe).toMatchObject({ runner: 'cypress', source: 'environment', origin: 'submitted', tuning: 'declared', maxHosts: 4, shards: 4, batch: { specs: 2, targetSeconds: 90 } });
+    });
+
+    it('says a generated recipe is automatic: its shards and batch are left to the engine, as the worker does', async () => {
+        for (const origin of ['inferred', 'authored']) {
+            const w = await world({ recipe: null, setup: booted(origin) });
+            const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+            expect(v.recipe).toMatchObject({ source: 'environment', origin, tuning: 'automatic', maxHosts: 24 });
+            expect(v.recipe?.batch).toBeUndefined();
+        }
+    });
+
+    it('is automatic for a committed recipe with no tuning keys', async () => {
+        const w = await world({ recipe: 'version: 1\nsuite:\n  runner: cypress\n  command: npx cypress run --spec "{specs}"\n  specs: "cypress/e2e/**/*.cy.ts"\n' });
+        const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+        expect(v.recipe).toMatchObject({ source: 'repository', tuning: 'automatic', maxHosts: 24 });
+    });
+
+    it('carries the measured hints, and still loads with none when the durations cannot be read', async () => {
+        const w = await world();
+        w.reader.stats = { specs: 30, totalMs: 30 * 45_000, longestMs: 150_000, shardStartMs: 30_000, claimMs: 20_000 };
+        const v = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+        expect(v.hints).toContainEqual({ kind: 'spec_cap', longestSeconds: 150, suggestedSeconds: 480 });
+        w.reader.stats = new Error('read-only pool down');
+        const after = await w.environmentSuite.execute({ user: owner, environmentId: 'env-1' });
+        expect(after.recipe).toBeDefined();
+        expect(after.hints).toBeUndefined();
     });
 
     it('has no recipe section when the recipe declares no suite, and is another organization\'s 404', async () => {

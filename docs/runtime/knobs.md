@@ -676,6 +676,20 @@ Stored in the product Postgres, written through the API (`apps/api/src/controlle
 | egress `recommendedEnabled` | PUT `/runtime/egress/settings`, `runtime-org-admin.controller.ts:81` (owner), dto `runtime.dto.ts:84`; defaults `domain/ports.ts:1091` | bool, true | Kodus recommended egress list; off: installs from registries fail | no |
 | egress `whoMayAdd` | same | owners, owners_and_repo_admins, nobody; `owners` | who may add a host to an environment | no |
 
+## Recipe suite tuning (`suite:` in the recipe)
+
+Optional keys of the recipe's `suite:` block (`libs/runtime/protocol/recipe.ts`, held to the cell's `internal/recipe/suite.go` by the recipe fixtures). Each one is applied only in a recipe committed in the repository or saved in Kodus (Cloud or Git configuration, origin `submitted`); in a recipe Kodus inferred or Kody wrote it is left to the engine (`suiteShardCeiling`, `suiteBatchOf`, applied by the worker's `suiteConfigOf` and the product's `declaredSuite` alike). Left out, everything is automatic. The cell never acts on them; `recipe-for-cell.ts` hands the cell the recipe without `fail_fast`, `batch` and a `shards` above 16, which a cell base built before this change refuses.
+
+| Key | Range / default | Effect |
+|---|---|---|
+| `suite.shards` | 1..24 / automatic (up to 24, `RUNTIME_SUITE_MAX_HOSTS`, the pool and the org's fair share) | a ceiling on the hosts a run spreads over; the engine may use fewer |
+| `suite.batch.specs` | 1..50 / automatic (`pullSize`, at least 8) | the most spec files one runner command takes; 1 runs each spec in its own command; also holds with nothing measured yet (an unmeasured spec then weighs nothing against the target) |
+| `suite.batch.target` | 30s..30m / automatic (180 s, or the shard's share of the measured work) | about how much measured work one command takes; a spec longer than it still goes alone |
+| `suite.fail_fast` | bool / true | false: the first pass never stops on a share of red specs in its first batch |
+| `suite.timeout.spec`, `.shard`, `.total` | 1s..2h / none, 25 min, none | caps; the measured hints suggest `spec` and `shard` |
+
+Coverage pulls, a late runner and a pull near the shard's cap still take one spec whatever `batch` says. With a recipe `batch` the deployment's short Cypress batches (`RUNTIME_SUITE_SHORT_CYPRESS_BATCHES`) are off for that suite.
+
 ## Claim ceilings
 
 `HARD_EXPIRY_MINUTES` (`libs/runtime/environment/environment-runtime.ts`) is the only place a claim ceiling is written. It has three consequences, none of them hand-written:
@@ -734,6 +748,8 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `RERUN_TIMEOUT_MS / MAIN_HOST_ATTEMPTS` | `apps/runtime/src/worker/suite/suite-engine.ts:208` | 12 min / 2 | re-run phase cap; attempts to get each main host |
 | `SUITE_MAIN_RERUN_HOSTS` | `libs/runtime/protocol/recipe.ts` | 6 | main's re-run spreads its failed specs over up to this many template hosts side by side (shards 63..68); the product mints one download token for each |
 | `DEFAULT_SHARD_TIMEOUT_MS` | `apps/runtime/src/worker/suite/suite-config.ts:8` | 25 min | one suite shard |
+| `RUNNER_CAPABILITIES` | `libs/runtime/suite/runners.ts` | cypress: `,` in order, results at spec end, short batches; playwright and custom: ` `, none of those | what the engine assumes of a runner (how `{specs}` is joined, whether a pull stopped at its spec cap names the spec that held it, whether a CI pull is bounded near the shard cap, whether short batches apply); a new runner is a row here |
+| `TUNING_*` | `libs/runtime/suite/tuning.ts` | 5 specs measured; spec cap 3x the longest (>= 60 s), rounded up to the minute; host start > 50% of a shard's target; runner start > 25% of a batch | when Settings, Flows shows a measured suggestion (`suiteTuningHints`, from `runtime_suite_spec_stats` rows of the last 30 days, `SPEC_STATS_WINDOW_DAYS`) |
 | `PR_SELECTION_LIMITS`, `DEFAULT_PR_SELECTION_HEADER_LINES` | `libs/runtime/suite/pr-selection.ts`, `libs/runtime/protocol/recipe.ts` | 2000 specs, 512 KiB a spec, 256 KiB map, 500 areas, 5000 globs, 4 `**` a glob / 12 lines | `suite.pr_selection` (e2e-suites.md 6.3): past any of them the product sends no selection and the worker selects as without one |
 | `SUITE_CHECK_TIMEOUT_MS` | `apps/runtime/src/worker/setup/suite-check.ts:14` | 6 min | suite check during setup |
 | `ACQUIRE_TIMEOUT_MS / SNAPSHOT_TIMEOUT_MS` | `apps/runtime/src/worker/sandbox/sandbox.service.ts:50` | 4 min / 10 min | code sandbox acquire; snapshot |
