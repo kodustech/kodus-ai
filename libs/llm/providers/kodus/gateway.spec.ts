@@ -1423,11 +1423,15 @@ describe('explicit gateway deadlines', () => {
         expect(await blocker).toBe('OK');
         expect(await failed).toBeInstanceOf(KodusRouteSaturated);
         expect(reporter).toHaveBeenCalledTimes(1);
-        expect(reporter.mock.calls[0][0]).toMatchObject({
+        expect(reporter.mock.calls[0][0]).toStrictEqual({
             errorMessage:
                 'Kodus provider capacity is busy. Queue wait expired for ' +
                 offer.id,
             category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
+            httpStatus: undefined,
+            organizationId: 'org-queue',
+            provider: 'kodus',
+            routingRefusal: undefined,
         });
     });
 
@@ -1487,9 +1491,13 @@ describe('explicit gateway deadlines', () => {
             expect(sent).toEqual(['S', 'F', 'F', 'F', 'F', 'F']);
             expect(reporter).toHaveBeenCalledTimes(status === 200 ? 0 : 5);
             for (const [report] of reporter.mock.calls)
-                expect(report).toMatchObject({
+                expect(report).toStrictEqual({
                     organizationId: 'org-queue',
                     httpStatus: 401,
+                    category: LlmErrorCategory.AUTH_INVALID,
+                    errorMessage: 'fallback key rejected',
+                    provider: 'kodus',
+                    routingRefusal: undefined,
                 });
         },
     );
