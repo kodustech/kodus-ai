@@ -375,6 +375,15 @@ export class SecurityScansController {
         });
     }
 
+    /** Cloud account findings, and what is written from them: the account check's grant. */
+    private managesPlugins(): Promise<boolean> {
+        return this.authorizationService.check({
+            user: this.request.user,
+            action: Action.Manage,
+            resource: ResourceType.PluginSettings,
+        });
+    }
+
     private issueRepositories() {
         return this.authorizationService.getRepositoryScope({
             user: this.request.user,
@@ -545,6 +554,7 @@ export class SecurityScansController {
             (await this.visibleRepositories()) ?? undefined,
             Number.isInteger(asked) && asked > 0 ? asked : undefined,
             await this.issueRepositories(),
+            { cloudAccounts: await this.managesPlugins() },
         );
     }
 
@@ -775,14 +785,7 @@ export class SecurityScansController {
             id,
             (await this.visibleRepositories()) ?? undefined,
             await this.issueRepositories(),
-            {
-                // Account findings: the same grant as the account check.
-                cloudAccounts: await this.authorizationService.check({
-                    user: this.request.user,
-                    action: Action.Manage,
-                    resource: ResourceType.PluginSettings,
-                }),
-            },
+            { cloudAccounts: await this.managesPlugins() },
         );
         if (
             scan.applicationReport &&

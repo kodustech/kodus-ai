@@ -97,6 +97,7 @@ export class GetSecurityScansUseCase {
         repositoryIds: string[] | undefined,
         limit = 20,
         issueRepositoryIds: string[] | null = [],
+        { cloudAccounts = false }: { cloudAccounts?: boolean } = {},
     ): Promise<SecurityScanRecord[]> {
         await this.scans.failStale(organizationId, STALE_SCAN_AFTER);
         const scope = await this.repositoryScope(organizationId, repositoryIds);
@@ -121,7 +122,7 @@ export class GetSecurityScansUseCase {
             issueRepositoryIds ?? undefined,
         );
         return records.map((record) =>
-            this.visibleReport(record, scope, issues),
+            this.visibleReport(record, scope, issues, cloudAccounts),
         );
     }
 
@@ -239,23 +240,31 @@ export class GetSecurityScansUseCase {
         const report = scan.contractReport;
         // What the scan read of a cloud account, and the review written from
         // it, are shown only to who may see the account check itself.
-        // The policy review cites the account too.
-        if (scan.applicationReport?.accounts && !cloudAccounts) {
-            const {
-                accounts: _accounts,
-                cloudPriorities: _priorities,
-                review,
-                ...application
-            } = scan.applicationReport;
-            const { cloud: _cloud, ...kept } = review ?? {};
+        // Told by fields the list keeps too (it leaves the report out): the
+        // policy review cites the account as well.
+        const readAccount =
+            !!scan.applicationReport?.accounts ||
+            (scan.analyses?.includes('cloud') &&
+                scan.contextProfile?.startsWith('c_'));
+        if (readAccount && !cloudAccounts) {
             const { instructionReview: _instructions, ...rest } = scan;
-            scan = {
-                ...rest,
-                applicationReport: {
-                    ...application,
-                    ...(review ? { review: kept } : {}),
-                },
-            };
+            scan = rest;
+            if (scan.applicationReport) {
+                const {
+                    accounts: _accounts,
+                    cloudPriorities: _priorities,
+                    review,
+                    ...application
+                } = scan.applicationReport;
+                const { cloud: _cloud, ...kept } = review ?? {};
+                scan = {
+                    ...scan,
+                    applicationReport: {
+                        ...application,
+                        ...(review ? { review: kept } : {}),
+                    },
+                };
+            }
         }
 
         // Each scope as a set of identities: one lookup per finding side.

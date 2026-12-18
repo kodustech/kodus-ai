@@ -460,4 +460,18 @@ describe('cloud account findings on a scan', () => {
         expect(scan.applicationReport?.cloudPriorities).toHaveLength(1);
         expect(scan.instructionReview).toBeDefined();
     });
+
+    it('leave the policy review out of the list for a reader who cannot see the account check', async () => {
+        const { useCase, scans } = setup();
+        const { applicationReport: _report, ...listed } = scanWithAccount();
+        scans.findRecent.mockResolvedValue([
+            { ...listed, analyses: ['cloud'] },
+        ] as never);
+        const [hidden] = await useCase.list('org', undefined, 20, null);
+        expect(hidden.instructionReview).toBeUndefined();
+        const [shown] = await useCase.list('org', undefined, 20, null, {
+            cloudAccounts: true,
+        });
+        expect(shown.instructionReview).toBeDefined();
+    });
 });
