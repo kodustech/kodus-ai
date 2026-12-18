@@ -43,16 +43,10 @@ async function contractPrompt(scanId: string, id: string) {
     return { prompt, included: [id], skipped: [] };
 }
 
-export const LinkedContractFindings = ({
-    scans,
-    selection,
-}: {
-    scans: SecurityScan[];
-    selection: string;
-}) => {
+export function linkedReports(scans: SecurityScan[], selection: string) {
     const seen = new Set<string>();
     // The most recent opt-in run of each origin owns its current report.
-    const reports = scans.flatMap((scan) => {
+    return scans.flatMap((scan) => {
         const key = repositoryKey(scan.repository);
         const report = scan.contractReport;
         if (!report || seen.has(key)) return [];
@@ -87,6 +81,16 @@ export const LinkedContractFindings = ({
             },
         ];
     });
+}
+
+export const LinkedContractFindings = ({
+    scans,
+    selection,
+}: {
+    scans: SecurityScan[];
+    selection: string;
+}) => {
+    const reports = linkedReports(scans, selection);
     if (!reports.length) return null;
     return (
         <section

@@ -40,6 +40,7 @@ export function CloudAccounts() {
         );
     return (
         <div className="space-y-4">
+            <h2 className="text-base font-semibold">Team cloud accounts</h2>
             {verified.map((c) => (
                 <section
                     key={c.id}

@@ -59,7 +59,8 @@ jest.mock("./_components/schedules-dialog", () => ({
     SchedulesButton: () => null,
 }));
 jest.mock("./_components/scan-history", () => ({
-    ScanHistoryButton: () => null,
+    LinkedScanSheet: () => null,
+    ScanHistory: () => null,
 }));
 jest.mock("./_components/scan-status-banner", () => ({
     ScanStatusBanner: () => null,
@@ -94,7 +95,7 @@ jest.mock("@components/ui/page", () => ({
 }));
 jest.mock("@components/ui/badge", () => ({ Badge: "span" }));
 
-it("selects a repository beside Findings and scopes the count and copy action", async () => {
+it("selects a repository on Overview and scopes the count and copy action", async () => {
     global.ResizeObserver = class {
         observe() {}
         unobserve() {}
@@ -102,17 +103,20 @@ it("selects a repository beside Findings and scopes the count and copy action", 
     };
     Element.prototype.scrollIntoView = jest.fn();
     render(
-        <NuqsTestingAdapter>
+        <NuqsTestingAdapter hasMemory>
             <DeepScanPage />
         </NuqsTestingAdapter>,
     );
-    const section = screen
-        .getByRole("heading", { name: "Findings" })
-        .closest("section")!;
-    fireEvent.click(
-        within(section).getByRole("combobox", { name: "All repositories" }),
-    );
+    expect(screen.getByText("Kodus Security")).toBeTruthy();
+    expect(screen.getByText("2 open code findings")).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "All repositories" }));
     fireEvent.click(await screen.findByRole("option", { name: "shop" }));
+    fireEvent.click(
+        await screen.findByRole("button", { name: /View findings/ }),
+    );
+    const section = (
+        await screen.findByRole("heading", { name: "Code findings" })
+    ).closest("section")!;
     const writeText = jest.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
         configurable: true,
@@ -124,9 +128,26 @@ it("selects a repository beside Findings and scopes the count and copy action", 
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("fix shop"));
     expect(within(section).queryByText("billing finding")).toBeNull();
     expect(within(section).getByRole("tab", { name: /Open\s*1/ })).toBeTruthy();
-    fireEvent.click(within(section).getByRole("combobox", { name: "shop" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "shop" }));
     fireEvent.click(
         await screen.findByRole("option", { name: "All repositories" }),
     );
     expect(await within(section).findByText("billing finding")).toBeTruthy();
+});
+
+it.each([
+    ["code", "Findings"],
+    ["supply", "Dependencies"],
+    ["cloud", "Infrastructure"],
+    ["infrastructure", "Infrastructure"],
+    ["unknown", "Overview"],
+])("keeps the %s link on %s", (view, label) => {
+    render(
+        <NuqsTestingAdapter searchParams={{ view }}>
+            <DeepScanPage />
+        </NuqsTestingAdapter>,
+    );
+    expect(
+        screen.getByRole("tab", { name: label, selected: true }),
+    ).toBeTruthy();
 });
