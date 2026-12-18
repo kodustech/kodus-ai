@@ -26,6 +26,7 @@ import {
     IRepositoryToIssues,
 } from '@libs/issues/domain/interfaces/kodyIssuesManagement.interface';
 import { KodyIssuesManagementService } from '@libs/issues/infrastructure/adapters/service/kodyIssuesManagement.service';
+import { isMergedPullRequest } from '@libs/platformData/application/use-cases/pullRequests/scan-fix-event';
 import { repositoryHost } from '@libs/issues/domain/scan-fingerprint';
 import { stripCurlyBracesFromUUIDs } from '@libs/platform/domain/platformIntegrations/types/webhooks/webhooks-bitbucket.type';
 import {
@@ -105,43 +106,14 @@ export class GenerateIssuesFromPrClosedUseCase implements IUseCase {
                     },
                 );
 
-            if (!pr) {
-                this.logger.warn({
-                    message: `Skipping issue generation: PR #${prData.context.pullRequest.number} not found in database for repository ${prData.context.repository.name}`,
-                    context: GenerateIssuesFromPrClosedUseCase.name,
-                    metadata: {
-                        prNumber: prData.context.pullRequest.number,
-                        repositoryId: prData.context.repository.id,
-                        repositoryName: prData.context.repository.name,
-                        organizationId:
-                            prData.context.organizationAndTeamData
-                                .organizationId,
-                    },
-                });
-                return;
-            }
-
-            const prFiles = pr.files;
-
-            if (prFiles.length === 0) {
-                this.logger.warn({
-                    message: `Skipping issue generation: PR #${prData.context.pullRequest.number} has no files in database for repository ${prData.context.repository.name}`,
-                    context: GenerateIssuesFromPrClosedUseCase.name,
-                    metadata: {
-                        prNumber: prData.context.pullRequest.number,
-                        repositoryId: prData.context.repository.id,
-                        repositoryName: prData.context.repository.name,
-                        organizationId:
-                            prData.context.organizationAndTeamData
-                                .organizationId,
-                    },
-                });
-                return;
-            }
-
+            // A merge can arrive before a review is stored, or without
+            // any review. Use the Git diff in that case.
+            const merged = isMergedPullRequest(params.payload);
+            const prFiles = pr?.files ?? [];
+            if (!merged && !prFiles.length) return;
             await this.kodyIssuesManagementService.processClosedPr({
                 organizationAndTeamData: prData.context.organizationAndTeamData,
-                pullRequest: prData.context.pullRequest,
+                pullRequest: { ...prData.context.pullRequest, merged },
                 repository: prData.context.repository,
                 prFiles: prFiles,
             });

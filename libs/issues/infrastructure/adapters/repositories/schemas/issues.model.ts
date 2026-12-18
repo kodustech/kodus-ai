@@ -198,3 +198,8 @@ IssuesSchema.index(
     RELEASE_INDEX.fixIssuesByRepo.key,
     RELEASE_INDEX.fixIssuesByRepo.options,
 );
+
+IssuesSchema.index(
+    RELEASE_INDEX.openIssuesByFile.key,
+    RELEASE_INDEX.openIssuesByFile.options,
+);

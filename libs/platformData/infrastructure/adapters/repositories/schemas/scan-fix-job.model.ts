@@ -19,6 +19,7 @@ export class ScanFixJob {
     @Prop({ type: Date }) due?: Date;
     @Prop({ type: Date }) expires: Date;
     @Prop({ type: Number }) attempts: number;
+    @Prop({ type: String }) cursor?: string;
     @Prop({ type: String }) claim?: string;
 }
 export const ScanFixJobSchema = SchemaFactory.createForClass(ScanFixJob);

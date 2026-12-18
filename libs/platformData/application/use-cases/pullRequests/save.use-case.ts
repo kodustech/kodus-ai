@@ -257,7 +257,7 @@ export class SavePullRequestUseCase {
                             { filesUnchanged: !shouldFetchFromApi },
                         );
 
-                    if (result && this.fixes) {
+                    if (this.fixes) {
                         const job = scanFixEvent(
                             sanitizedPayload,
                             platformType,
@@ -287,7 +287,10 @@ export class SavePullRequestUseCase {
                                                     },
                                                 }),
                                     },
-                                    { $set: data, $unset: { claim: 1 } },
+                                    {
+                                        $set: data,
+                                        $unset: { claim: 1, cursor: 1 },
+                                    },
                                     { upsert: true },
                                 );
                             } catch (error) {

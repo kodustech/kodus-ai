@@ -135,10 +135,16 @@ export interface IIssuesRepository {
 
     findById(uuid: string): Promise<IssuesEntity | null>;
     findOne(filter?: Partial<IIssue>): Promise<IssuesEntity | null>;
+    resolveOpenReviewIssues(
+        organizationId: string,
+        repositoryId: string,
+        ids: string[],
+    ): Promise<void>;
+
     findByFileAndStatus(
         organizationId: string,
         repositoryId: string,
-        filePath: string,
+        filePath: string | string[],
         status?: IssueStatus,
     ): Promise<IssuesEntity[] | null>;
     find(organizationId: string): Promise<IssuesEntity[]>;

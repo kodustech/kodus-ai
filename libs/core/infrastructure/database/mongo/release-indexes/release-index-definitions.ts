@@ -98,6 +98,14 @@ export const RELEASE_INDEX = {
             partialFilterExpression: { fingerprintAliases: { $exists: true } },
         },
     },
+    openIssuesByFile: {
+        collection: 'issues',
+        key: { 'organizationId': 1, 'repository.id': 1, 'filePath': 1 },
+        options: {
+            name: 'open_issues_by_file',
+            partialFilterExpression: { status: 'open' },
+        },
+    },
     fixIssuesByRepo: {
         collection: 'issues',
         key: {

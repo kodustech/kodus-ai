@@ -71,10 +71,20 @@ export class ScanFixReview {
             if (!job) return;
             const owned = { _id: job._id, claim };
             try {
-                await this.review(job);
-                await this.jobs.updateOne(owned, {
-                    $unset: { due: 1, claim: 1 },
-                });
+                const cursor = await this.review(job);
+                await this.jobs.updateOne(
+                    owned,
+                    cursor
+                        ? {
+                              $set: {
+                                  cursor,
+                                  attempts: 0,
+                                  due: new Date(Date.now() + 1000),
+                              },
+                              $unset: { claim: 1 },
+                          }
+                        : { $unset: { due: 1, claim: 1, cursor: 1 } },
+                );
             } catch {
                 await this.jobs.updateOne(
                     owned,
@@ -126,13 +136,14 @@ export class ScanFixReview {
             status: IssueStatus.OPEN,
         };
         // Remove only this PR's tentative association on close, update or retarget.
-        await this.issues.updateMany(
-            { ...filter, 'candidateFixes.number': number },
-            { $pull: { candidateFixes: { number } } },
-        );
+        if (!job.cursor)
+            await this.issues.updateMany(
+                { ...filter, 'candidateFixes.number': number },
+                { $pull: { candidateFixes: { number } } },
+            );
         if (job.state === 'closed' || (job.state === 'merged' && !sha)) return;
         const watch =
-            job.state === 'merged'
+            job.state === 'merged' && !job.cursor
                 ? await this.watches
                       .findOne({ ...scope, teamId })
                       .lean()
@@ -181,16 +192,30 @@ export class ScanFixReview {
                 owner: repository.fullName.split('/')[0],
             },
         };
-        const atHead = async () => {
+        const readHead = async () => {
             const head = await this.git.getDefaultBranchHead({
                 ...remote,
                 branch,
             });
-            return (
-                !!sha && head?.sha === sha && branchName(head.branch) === branch
-            );
+            return head && branchName(head.branch) === branch
+                ? head.sha
+                : undefined;
         };
-        if (job.state === 'merged' && !(await atHead())) return;
+        const tip = job.state === 'merged' ? await readHead() : undefined;
+        if (job.state === 'merged') {
+            if (!tip || !sha) return;
+            // A busy target branch may already contain more merges. Only trust
+            // an ancestor of its current head, and require unchanged file contents.
+            if (tip !== sha) {
+                const comparison = await this.git.compareCommits({
+                    ...remote,
+                    base: sha,
+                    head: tip,
+                });
+                if (comparison?.mergeBase !== sha) return;
+            }
+        }
+        const atHead = async () => !!tip && tip === (await readHead());
         const files = await this.git.getFilesByPullRequestId(
             { ...remote, prNumber: number },
             platform,
@@ -219,7 +244,8 @@ export class ScanFixReview {
                     {
                         $set: {
                             merge: {
-                                sha,
+                                sha: tip,
+                                ...(tip !== sha ? { advanced: true } : {}),
                                 number,
                                 url: job.url,
                                 at: job.eventAt,
@@ -235,24 +261,67 @@ export class ScanFixReview {
         const candidates = await this.issues
             .find({
                 ...eligible,
+                ...(job.cursor ? { _id: { $gt: job.cursor } } : {}),
                 filePath: { $in: paths },
                 lastSeenAt: { $lte: job.eventAt.toISOString() },
             })
-            .limit(100)
+            .sort({ _id: 1 })
+            .limit(101)
             .lean()
             .exec();
         const signal = AbortSignal.timeout(45_000);
+        // Resume by id, not offset: resolved rows can disappear between pages.
+        if (!candidates.length) return;
+        const permissions = new Map<string, boolean>();
+        const models = new Map<
+            string,
+            Awaited<ReturnType<typeof resolveScanModel>>
+        >();
+        const patches = new Map(files.map((f) => [f.filename, f.patch]));
+        const scans = await this.scans
+            .find({
+                ...scope,
+                teamId,
+                status: SecurityScanStatus.COMPLETED,
+                _id: {
+                    $in: [
+                        ...new Set(
+                            candidates
+                                .map((i) => i.lastSeenScanId)
+                                .filter(Boolean),
+                        ),
+                    ],
+                },
+            })
+            .select({
+                repository: 1,
+                requestedBy: 1,
+                contextProfile: 1,
+                modelId: 1,
+            })
+            .lean()
+            .exec();
+        const byId = new Map(scans.map((scan) => [String(scan._id), scan]));
+        const cache = new Map<string, Promise<string | null | undefined>>();
+        const links: Array<{
+            _id: (typeof candidates)[number]['_id'];
+            lastSeenScanId: string;
+            lastSeenAt: string;
+        }> = [];
+        let cursor: string | undefined;
         let checks = 0;
-        for (const issue of candidates) {
+        for (const [index, issue] of candidates.entries()) {
+            if (index > 0 && (index === 100 || checks >= 5 || signal.aborted)) {
+                cursor = String(candidates[index - 1]._id);
+                break;
+            }
             if (
                 !issue.lastSeenScanId ||
                 !issue.lastSeenCommitSha ||
                 !issue.lastSeenAt
             )
                 continue;
-            const patch = files.find(
-                (f) => f.filename === issue.filePath,
-            )?.patch;
+            const patch = patches.get(issue.filePath);
             if (typeof patch !== 'string' || !issue.startLine) continue;
             const start = issue.startLine,
                 end = issue.endLine ?? start;
@@ -267,21 +336,7 @@ export class ScanFixReview {
                 );
             });
             if (!nearby.length) continue;
-            const scan = await this.scans
-                .findOne({
-                    ...scope,
-                    teamId,
-                    _id: issue.lastSeenScanId,
-                    status: SecurityScanStatus.COMPLETED,
-                })
-                .select({
-                    repository: 1,
-                    requestedBy: 1,
-                    contextProfile: 1,
-                    modelId: 1,
-                })
-                .lean()
-                .exec();
+            const scan = byId.get(issue.lastSeenScanId);
             if (!scan || branchName(scan.repository.defaultBranch) !== branch)
                 continue;
             const guard = {
@@ -291,10 +346,7 @@ export class ScanFixReview {
                 lastSeenScanId: issue.lastSeenScanId,
             };
             if (job.state === 'open') {
-                if (await this.jobs.exists({ _id: job._id, claim: job.claim }))
-                    await this.issues.updateOne(guard, {
-                        $addToSet: { candidateFixes: { number, url: job.url } },
-                    });
+                links.push(guard);
                 continue;
             }
             // A local edit cannot establish a fix for other sites or environment assumptions.
@@ -308,31 +360,47 @@ export class ScanFixReview {
                 !scan.requestedBy?.userId
             )
                 continue;
-            if (++checks > 5 || signal.aborted) break;
-            const allowed = await this.access.scope({
-                organizationId,
-                repository,
-                requestedBy: scan.requestedBy,
-                contextProfile: scan.contextProfile,
-            });
-            if (
-                allowed &&
-                !allowed.some((r) => sameContractRepo(r, repository))
-            )
-                continue;
-            const read = (ref: string) =>
-                this.git.getFileContentAtRef({
-                    ...remote,
-                    path: issue.filePath,
-                    ref,
-                    maxBytes: 16000,
+            checks++;
+            if (!permissions.has(issue.lastSeenScanId)) {
+                const allowed = await this.access.scope({
+                    organizationId,
+                    repository,
+                    requestedBy: scan.requestedBy,
+                    contextProfile: scan.contextProfile,
                 });
+                permissions.set(
+                    issue.lastSeenScanId,
+                    !allowed ||
+                        allowed.some((r) => sameContractRepo(r, repository)),
+                );
+            }
+            if (!permissions.get(issue.lastSeenScanId)) continue;
+            const read = (ref: string) => {
+                const key = ref + ':' + issue.filePath;
+                if (!cache.has(key))
+                    cache.set(
+                        key,
+                        this.git
+                            .getFileContentAtRef({
+                                ...remote,
+                                path: issue.filePath,
+                                ref,
+                                maxBytes: 16000,
+                            })
+                            .catch(() => null),
+                    );
+                return cache.get(key)!;
+            };
             const [before, after] = await Promise.all([
                 read(issue.lastSeenCommitSha),
                 read(sha),
-            ]).catch(() => [null, null]);
-            // One missing or oversized file must not block other candidates.
-            if (!before || !after) continue;
+            ]);
+            if (
+                !before ||
+                !after ||
+                (tip && tip !== sha && (await read(tip)) !== after)
+            )
+                continue;
             // An exact revert restores the previously confirmed file. Never reopen
             // a dismissal or a later manual resolution based on an old PR.
             if (issue.status === IssueStatus.RESOLVED) {
@@ -367,12 +435,19 @@ export class ScanFixReview {
                 continue;
             }
             if (before === after) continue;
-            const { model } = await resolveScanModel({
-                organizationAndTeamData,
-                modelId: scan.modelId,
-                permissionValidationService: this.permissionValidationService,
-                pricingResolver: this.pricingResolver,
-            });
+            const key = scan.modelId ?? '';
+            if (!models.has(key))
+                models.set(
+                    key,
+                    await resolveScanModel({
+                        organizationAndTeamData,
+                        modelId: scan.modelId,
+                        permissionValidationService:
+                            this.permissionValidationService,
+                        pricingResolver: this.pricingResolver,
+                    }),
+                );
+            const { model } = models.get(key)!;
             if (!model.slot) continue;
             const maxOutputTokens = Math.min(
                 model.slot.maxOutputTokens || 1200,
@@ -432,5 +507,15 @@ export class ScanFixReview {
                 },
             );
         }
+        if (
+            links.length &&
+            (await this.jobs.exists({ _id: job._id, claim: job.claim }))
+        ) {
+            await this.issues.updateMany(
+                { ...filter, $or: links },
+                { $addToSet: { candidateFixes: { number, url: job.url } } },
+            );
+        }
+        return cursor;
     }
 }

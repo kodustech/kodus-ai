@@ -60,10 +60,22 @@ export class IssuesService implements IIssuesService {
     }
 
     //#region Find
+    async resolveOpenReviewIssues(
+        organizationId: string,
+        repositoryId: string,
+        ids: string[],
+    ): Promise<void> {
+        await this.issuesRepository.resolveOpenReviewIssues(
+            organizationId,
+            repositoryId,
+            ids,
+        );
+    }
+
     async findByFileAndStatus(
         organizationId: string,
         repositoryId: string,
-        filePath: string,
+        filePath: string | string[],
         status?: IssueStatus,
     ): Promise<IssuesEntity[] | null> {
         return this.issuesRepository.findByFileAndStatus(

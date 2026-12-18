@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { IssueStatus } from '@libs/core/infrastructure/config/types/general/issues.type';
 import { PlatformType } from '@libs/core/domain/enums';
 import { LLM } from '@libs/llm/llm';
 import { IssuesSchema } from '@libs/issues/infrastructure/adapters/repositories/schemas/issues.model';
@@ -43,6 +44,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
         ];
         const git = {
             getDefaultBranchHead: jest.fn(),
+            compareCommits: jest.fn(),
             getFilesByPullRequestId: async () => files,
             getCommitsForPullRequestForCodeReview: async () => [],
             getFileContentAtRef: jest.fn(),
@@ -178,6 +180,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 lastSeenCommitSha: old,
                 lastSeenAt: createdAt.toISOString(),
             });
+            git.compareCommits.mockReset();
             git.getDefaultBranchHead.mockResolvedValue({ branch: 'main', sha });
             git.getFileContentAtRef.mockImplementation(async ({ ref, path }) =>
                 path === 'package-lock.json'
@@ -267,6 +270,82 @@ const gate = resolveMongoTestGate('kodus_test', false);
             const status = await watches.findById('watch').lean();
             expect(status?.failed).toBe(false);
             expect(status?.fixes).toBeUndefined();
+        });
+        it('links all 101 candidates in two pages without calling AI or reading file contents', async () => {
+            const current = await issue();
+            if (!current) throw Error();
+            const { _id, ...copy } = current;
+            await issues.collection.insertMany(
+                Array.from({ length: 100 }, () => ({ ...copy })),
+            );
+            await deliver('open');
+            expect(
+                await issues.countDocuments({ 'candidateFixes.number': 7 }),
+            ).toBe(100);
+            await jobs.updateMany(
+                { due: { $exists: true } },
+                { $set: { due: new Date(0) } },
+            );
+            await service.runDue();
+            expect(
+                await issues.countDocuments({ 'candidateFixes.number': 7 }),
+            ).toBe(101);
+            expect(git.getFileContentAtRef).not.toHaveBeenCalled();
+            expect(LLM.run).not.toHaveBeenCalled();
+        });
+        it('finishes remaining candidates in bounded batches and shares reads of the same file', async () => {
+            const current = await issue();
+            if (!current) throw Error();
+            const { _id, ...copy } = current;
+            await issues.collection.insertMany(
+                Array.from({ length: 6 }, () => ({ ...copy })),
+            );
+            await deliver('merged');
+            expect(
+                await issues.countDocuments({ status: IssueStatus.RESOLVED }),
+            ).toBe(5);
+            expect(git.getFileContentAtRef).toHaveBeenCalledTimes(2);
+            expect(access.scope).toHaveBeenCalledTimes(1);
+            expect(resolveScanModel).toHaveBeenCalledTimes(1);
+            await jobs.updateMany(
+                { due: { $exists: true } },
+                { $set: { due: new Date(0) } },
+            );
+            await service.runDue();
+            expect(
+                await issues.countDocuments({ status: IssueStatus.RESOLVED }),
+            ).toBe(7);
+            expect(LLM.run).toHaveBeenCalledTimes(7);
+            expect(await jobs.countDocuments({ due: { $exists: true } })).toBe(
+                0,
+            );
+        });
+        it('handles another merge when the original change is still present', async () => {
+            const tip = 'd'.repeat(40);
+            git.getDefaultBranchHead.mockResolvedValue({
+                branch: 'main',
+                sha: tip,
+            });
+            git.compareCommits.mockResolvedValue({ mergeBase: sha });
+            await deliver('merged');
+            expect((await issue())?.status).toBe('resolved');
+            expect(git.compareCommits).toHaveBeenCalledWith(
+                expect.objectContaining({ base: sha, head: tip }),
+            );
+        });
+        it('does not credit a fix that a subsequent merge changed', async () => {
+            const tip = 'd'.repeat(40);
+            git.getDefaultBranchHead.mockResolvedValue({
+                branch: 'main',
+                sha: tip,
+            });
+            git.compareCommits.mockResolvedValue({ mergeBase: sha });
+            git.getFileContentAtRef.mockImplementation(async ({ ref }) =>
+                ref === sha ? added : 'other',
+            );
+            await deliver('merged');
+            expect((await issue())?.status).toBe('open');
+            expect(LLM.run).not.toHaveBeenCalled();
         });
         it('does not close on the wrong branch or a moving head', async () => {
             await deliver('merged', 'release');

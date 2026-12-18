@@ -4,6 +4,27 @@ import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/t
 import { repositoryHost } from '@libs/issues/domain/scan-fingerprint';
 import type { ScanFixJob } from '../../../infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 
+const pullRequestOf = (payload: any) =>
+    payload.pull_request ??
+    payload.pullrequest ??
+    payload.object_attributes ??
+    payload.resource?.pullRequest ??
+    payload.resource;
+
+export function isMergedPullRequest(payload: any): boolean {
+    if (!payload) return false;
+    const pr = pullRequestOf(payload);
+    if (!pr) return false;
+    const action = String(pr.status ?? pr.state ?? '').toLowerCase();
+    return (
+        pr.merged === true ||
+        action === 'merged' ||
+        pr.action === 'merge' ||
+        (action === 'completed' &&
+            !!payload.resource &&
+            (!pr.mergeStatus || pr.mergeStatus === 'succeeded'))
+    );
+}
 // Only lifecycle metadata crosses the webhook boundary. The verifier reads
 // paths and contents from the configured connection, never from a PR body.
 export function scanFixEvent(
@@ -14,12 +35,7 @@ export function scanFixEvent(
     number: number,
 ): ScanFixJob | undefined {
     const { organizationId, teamId } = scope;
-    const pr =
-        payload.pull_request ??
-        payload.pullrequest ??
-        payload.object_attributes ??
-        payload.resource?.pullRequest ??
-        payload.resource;
+    const pr = pullRequestOf(payload);
     if (
         !pr ||
         !organizationId ||
@@ -46,11 +62,7 @@ export function scanFixEvent(
         pr.targetRefName;
     if (typeof branch !== 'string' || !branch) return;
     const action = String(pr.status ?? pr.state ?? '').toLowerCase();
-    const merged =
-        pr.merged === true ||
-        action === 'merged' ||
-        pr.action === 'merge' ||
-        (action === 'completed' && pr.mergeStatus === 'succeeded');
+    const merged = isMergedPullRequest(payload);
     const state = merged
         ? 'merged'
         : ['closed', 'declined', 'abandoned', 'completed'].includes(action) ||
@@ -64,6 +76,7 @@ export function scanFixEvent(
     const sha =
         pr.merge_commit_sha ??
         pr.merge_commit?.hash ??
+        pr.properties?.mergeCommit?.id ??
         pr.lastMergeCommit?.commitId ??
         pr.squash_commit_sha;
     const eventAt = new Date(

@@ -57,6 +57,7 @@ const EXPECTED_RULES: Record<string, Record<string, unknown>> = {
         partialFilterExpression: { source: 'security_scan' },
     },
     scan_fix_watches_by_repo: {},
+    open_issues_by_file: { partialFilterExpression: { status: 'open' } },
     scan_fix_due: {},
     scan_fix_expiry: { expireAfterSeconds: 0 },
     next_advisory_check: {},

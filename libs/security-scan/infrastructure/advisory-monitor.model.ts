@@ -14,6 +14,7 @@ export class AdvisoryMonitorModel {
     @Prop({ type: String, required: true }) userId: string;
     @Prop({ type: Date, required: true }) nextCheck: Date;
     @Prop({ type: Object }) merge?: {
+        advanced?: boolean;
         sha: string;
         number: number;
         url: string;

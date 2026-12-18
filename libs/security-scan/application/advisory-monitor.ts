@@ -249,7 +249,7 @@ export class AdvisoryMonitor {
                     .flatMap((p) => p.ids),
             );
             const resolved =
-                applied && !watch.partial
+                applied && !merge?.advanced && !watch.partial
                     ? newAdvisoryIds(
                           snapshot.packages,
                           watch.packages ?? [],
