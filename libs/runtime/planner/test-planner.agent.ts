@@ -37,7 +37,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-09.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-18.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';

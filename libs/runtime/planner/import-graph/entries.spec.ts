@@ -356,4 +356,119 @@ describe('entries reaching a changed function', () => {
             expect(entries[target].map((e) => [e.route, e.calls])).toEqual([['POST /orders', 'unknown']]);
         });
     });
+
+    describe('a NestJS app that injects by token (the class is imported only by the module that binds it)', () => {
+        // Consumers import the token from a contract file and @Inject it; only the module imports the implementations.
+        const repo = (pick: string) =>
+            [
+                "import { Injectable } from '@nestjs/common';",
+                "import { ITeamRepository } from '../domain/team.repository.contract';",
+                '@Injectable()',
+                'export class TeamDatabaseRepository implements ITeamRepository {',
+                '    async findFirstOfOrg(orgId: string) {',
+                '        const teams = await this.all(orgId);',
+                `        return ${pick};`,
+                '    }',
+                '    async all(orgId: string) {',
+                '        return [{ orgId, status: "active" }];',
+                '    }',
+                '}',
+            ].join('\n');
+        const target = 'src/teams/infrastructure/team.repository.ts';
+        const app = (bindings: string, extra: Record<string, string> = {}, moduleImports: string[] = []) => ({
+            'src/teams/domain/team.repository.contract.ts': "export const TEAM_REPOSITORY_TOKEN = Symbol.for('TeamRepository');\nexport interface ITeamRepository { findFirstOfOrg(orgId: string): Promise<unknown>; all(orgId: string): Promise<unknown[]>; }",
+            'src/teams/domain/team.service.contract.ts': "export const TEAM_SERVICE_TOKEN = Symbol.for('TeamService');\nexport interface ITeamService { findFirstOfOrg(orgId: string): Promise<unknown>; count(orgId: string): Promise<number>; }",
+            [target]: repo("teams.find((t) => t.status === 'active')"),
+            'src/teams/infrastructure/team.service.ts': [
+                "import { Inject, Injectable } from '@nestjs/common';",
+                "import { ITeamRepository, TEAM_REPOSITORY_TOKEN } from '../domain/team.repository.contract';",
+                '@Injectable()',
+                'export class TeamService {',
+                '    constructor(@Inject(TEAM_REPOSITORY_TOKEN) private readonly teamRepository: ITeamRepository) {}',
+                '    findFirstOfOrg(orgId: string) {',
+                '        return this.teamRepository.findFirstOfOrg(orgId);',
+                '    }',
+                '    async count(orgId: string) {',
+                '        return 3;',
+                '    }',
+                '}',
+            ].join('\n'),
+            'src/teams/team.module.ts': [
+                "import { Module } from '@nestjs/common';",
+                "import { TEAM_REPOSITORY_TOKEN } from './domain/team.repository.contract';",
+                "import { TEAM_SERVICE_TOKEN } from './domain/team.service.contract';",
+                "import { TeamDatabaseRepository } from './infrastructure/team.repository';",
+                "import { TeamService } from './infrastructure/team.service';",
+                "import { TeamController } from './team.controller';",
+                ...moduleImports,
+                `@Module({ controllers: [TeamController], providers: [${bindings}] })`,
+                'export class TeamModule {}',
+            ].join('\n'),
+            'src/teams/team.controller.ts': [
+                "import { Controller, Get, Inject, Query } from '@nestjs/common';",
+                "import { ITeamService, TEAM_SERVICE_TOKEN } from './domain/team.service.contract';",
+                "@Controller('teams')",
+                'export class TeamController {',
+                '    constructor(@Inject(TEAM_SERVICE_TOKEN) private readonly teams: ITeamService) {}',
+                "    @Get('first')",
+                "    first(@Query('org') org: string) {",
+                '        return this.teams.findFirstOfOrg(org);',
+                '    }',
+                "    @Get('count')",
+                "    count(@Query('org') org: string) {",
+                '        return this.teams.count(org);',
+                '    }',
+                '}',
+            ].join('\n'),
+            // A barrel that re-exports the module, imported by an unrelated controller for a constant: the module tree is no way up.
+            'src/teams/index.ts': "export * from './team.module';\nexport const TEAMS_PAGE_SIZE = 20;",
+            'src/status/status.controller.ts': "import { Controller, Get } from '@nestjs/common';\nimport { TEAMS_PAGE_SIZE } from '../teams';\n@Controller('status')\nexport class StatusController {\n    @Get()\n    status() {\n        return { pageSize: TEAMS_PAGE_SIZE };\n    }\n}",
+            'src/app.module.ts': "import { Module } from '@nestjs/common';\nimport { TeamModule } from './teams';\n@Module({ imports: [TeamModule] })\nexport class AppModule {}",
+            ...extra,
+        });
+        const BY_TOKEN = '{ provide: TEAM_SERVICE_TOKEN, useClass: TeamService }, { provide: TEAM_REPOSITORY_TOKEN, useClass: TeamDatabaseRepository }';
+        const changed = repo("teams.find((t) => t.status === 'active') ?? teams[0]");
+
+        it('reaches the route whose handler runs the changed method through the injected tokens, and not through the module tree', async () => {
+            const files = app(BY_TOKEN);
+            const head = { ...files, [target]: changed };
+            const { routes, entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(changed, '?? teams[0]'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([
+                ['GET /teams/first', 'yes'],
+                ['GET /teams/count', 'no'],
+            ]);
+            expect(entries[target][0].chain).toEqual([target, 'src/teams/infrastructure/team.service.ts', 'src/teams/team.controller.ts']);
+            expect(routes[target].map((r) => r.file)).not.toContain('src/status/status.controller.ts');
+        });
+
+        it('follows a factory provider and a class injected by its type', async () => {
+            // The service is bound by a factory that is given the class; the controller asks for the abstract class by type.
+            const factory = '{ provide: TEAM_REPOSITORY_TOKEN, useClass: TeamDatabaseRepository }, { provide: TeamReader, inject: [TeamService], useFactory: (s: TeamService) => s }';
+            const files = app(factory, {
+                'src/teams/domain/team.reader.ts': 'export abstract class TeamReader {\n    abstract findFirstOfOrg(orgId: string): Promise<unknown>;\n    abstract count(orgId: string): Promise<number>;\n}',
+                'src/teams/team.controller.ts': [
+                    "import { Controller, Get, Query } from '@nestjs/common';",
+                    "import { TeamReader } from './domain/team.reader';",
+                    "@Controller('teams')",
+                    'export class TeamController {',
+                    '    constructor(private readonly teams: TeamReader) {}',
+                    "    @Get('first')",
+                    "    first(@Query('org') org: string) {",
+                    '        return this.teams.findFirstOfOrg(org);',
+                    '    }',
+                    "    @Get('count')",
+                    "    count(@Query('org') org: string) {",
+                    '        return this.teams.count(org);',
+                    '    }',
+                    '}',
+                ].join('\n'),
+            }, ["import { TeamReader } from './domain/team.reader';"]);
+            const head = { ...files, [target]: changed };
+            const { entries } = await entriesReaching({ base: treeOf(files), head: treeOf(head) }, [target], [target], () => lines(changed, '?? teams[0]'));
+            expect(entries[target].map((e) => [e.route, e.calls])).toEqual([
+                ['GET /teams/first', 'yes'],
+                ['GET /teams/count', 'no'],
+            ]);
+        });
+    });
 });
