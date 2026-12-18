@@ -17,6 +17,9 @@ on:
             - "docker-bake.hcl"
             - ".github/workflows/runtime-cell.yml"
             - ".github/workflows/runtime-cell-release.yml"
+            - ".github/workflows/runtime-cell-base*.yml"
+            - "scripts/gitops/runtime-cell-release*.sh"
+            - "docker/runtime-cell-base/**"
     push:
         branches:
             - main
@@ -28,6 +31,9 @@ on:
             - "docker-bake.hcl"
             - ".github/workflows/runtime-cell.yml"
             - ".github/workflows/runtime-cell-release.yml"
+            - ".github/workflows/runtime-cell-base*.yml"
+            - "scripts/gitops/runtime-cell-release*.sh"
+            - "docker/runtime-cell-base/**"
 
 permissions:
     contents: read
@@ -44,6 +50,10 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
+
+            - name: Test release decisions without cloud access
+              working-directory: .
+              run: scripts/gitops/runtime-cell-release.test.sh
 
             - name: Set up Node for browser runner tests
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
