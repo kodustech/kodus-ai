@@ -3199,6 +3199,7 @@ describe('independent verification of each finding', () => {
             expect.objectContaining({
                 severity: 'medium',
                 assumption: 'the orders API is exposed to tenants',
+                verified: true,
             }),
         ]);
     });
@@ -3221,9 +3222,33 @@ describe('independent verification of each finding', () => {
         } as any);
 
         expect(result.findings).toEqual([
-            expect.objectContaining({ severity: 'high' }),
+            expect.objectContaining({ severity: 'high', verified: false }),
         ]);
         expect(result.refuted).toEqual([]);
+    });
+
+    it('marks a finding the verifier ended on without a verdict as not verified', async () => {
+        const verify = jest.fn(async () => ({
+            keep: true,
+            rationale: 'the verifier ended max_steps without a verdict',
+            judged: false,
+        }));
+        const engine = new SecurityScanEngine({
+            runLens: fakeLens(authzOnly),
+            llm: fakeLlm(plan),
+            collectSurface: jest.fn(async () => SURFACE),
+            verify,
+        });
+
+        const result = await engine.run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        expect(result.findings).toEqual([
+            expect.objectContaining({ verified: false }),
+        ]);
     });
 
     it('does not verify a finding that repeats one this unit already reported', async () => {

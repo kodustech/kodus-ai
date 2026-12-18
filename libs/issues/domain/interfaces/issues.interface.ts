@@ -49,6 +49,11 @@ export interface IIssueEvidence {
      * scan's verifier could not read it in the code.
      */
     assumption?: string;
+    /**
+     * Whether the scan's independent check judged the finding: false when it
+     * could not, and the finding was kept as first reported.
+     */
+    verified?: boolean;
 }
 
 export interface IIssue {

@@ -1726,6 +1726,9 @@ export class SecurityScanEngine {
                         continue;
                     }
                     if (verdict.severity) finding.severity = verdict.severity;
+                    // Kept either way (fail-open), but a finding the check
+                    // never judged must not read as one it confirmed.
+                    finding.verified = verdict.judged;
                     if (verdict.assumption) {
                         finding.assumption = verdict.assumption;
                     }

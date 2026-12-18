@@ -204,6 +204,43 @@ export const reproductionStatus = (
     return { label: "Reproduction status not recorded", tone: "neutral" };
 };
 
+/**
+ * How far the finding was proven, from what the scan recorded: reproduced in
+ * the sandbox, confirmed by the independent check (with or without a fact it
+ * depends on), or kept without that check. Nothing for findings recorded
+ * before the check's outcome was stored: unknown is not "not verified".
+ */
+export const findingProof = (
+    evidence: IssueSecurityDetails["evidence"],
+): { label: string; tone: "danger" | "warning" | "neutral" } | undefined => {
+    if (!evidence) return undefined;
+    const { reproduction } = evidence;
+    if (reproduction?.executed === true && reproduction.reproduced === true) {
+        return {
+            label: "Proven: reproduced in an isolated sandbox",
+            tone: "danger",
+        };
+    }
+    if (evidence.verified === false) {
+        return {
+            label: "Not verified: the independent check could not finish. Read the code before acting on it.",
+            tone: "warning",
+        };
+    }
+    if (evidence.verified === true) {
+        return evidence.assumption?.trim()
+            ? {
+                  label: "Confirmed in the code by an independent check, if the fact below holds",
+                  tone: "neutral",
+              }
+            : {
+                  label: "Confirmed in the code by an independent check",
+                  tone: "neutral",
+              };
+    }
+    return undefined;
+};
+
 /** The API's "no known price" refusal: the scan can only be capped in tokens. */
 export const isNoKnownPriceMessage = (message: string | undefined) =>
     !!message && /no known price/i.test(message);

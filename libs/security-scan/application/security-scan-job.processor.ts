@@ -1448,6 +1448,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     ...(finding.assumption
                         ? { assumption: finding.assumption }
                         : {}),
+                    ...(finding.verified !== undefined
+                        ? { verified: finding.verified }
+                        : {}),
                 },
                 lastSeenScanId: scan.uuid,
                 ...(commitSha ? { lastSeenCommitSha: commitSha } : {}),

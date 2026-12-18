@@ -1,5 +1,6 @@
 import {
     cweUrl,
+    findingProof,
     formatOwner,
     formatScanCoverage,
     formatScanOutcome,
@@ -283,5 +284,46 @@ describe("deep scan v2 wording", () => {
             label: "Could not run in the sandbox: a test to run",
             tone: "neutral",
         });
+    });
+});
+
+describe("findingProof", () => {
+    const base = { attackPath: [] };
+
+    it("says nothing for findings stored before the check's outcome was", () => {
+        expect(findingProof(base)).toBeUndefined();
+        expect(findingProof(undefined)).toBeUndefined();
+    });
+
+    it("warns when the independent check could not judge the finding", () => {
+        expect(findingProof({ ...base, verified: false })?.tone).toBe(
+            "warning",
+        );
+    });
+
+    it("names the fact a confirmed finding depends on", () => {
+        expect(findingProof({ ...base, verified: true })?.label).toBe(
+            "Confirmed in the code by an independent check",
+        );
+        expect(
+            findingProof({ ...base, verified: true, assumption: "port open" })
+                ?.label,
+        ).toMatch(/if the fact below holds/);
+    });
+
+    it("puts a sandbox reproduction above the check", () => {
+        expect(
+            findingProof({
+                ...base,
+                verified: false,
+                reproduction: {
+                    path: "t.ts",
+                    content: "",
+                    command: "npx jest t.ts",
+                    executed: true,
+                    reproduced: true,
+                },
+            })?.label,
+        ).toMatch(/^Proven/);
     });
 });

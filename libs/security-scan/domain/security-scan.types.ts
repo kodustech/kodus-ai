@@ -245,6 +245,12 @@ export interface ScanFinding {
      * verifier could not read it in the code.
      */
     assumption?: string;
+    /**
+     * Whether the independent check judged it: false when its run failed or
+     * ended without a verdict and the finding was kept as the lens reported
+     * it. Unset on findings from before it was recorded.
+     */
+    verified?: boolean;
     reproduction?: {
         path: string;
         content: string;

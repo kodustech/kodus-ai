@@ -181,6 +181,12 @@ function section(issue: FixPromptIssue, n: number): string {
             : '',
     ];
 
+    if (issue.evidence?.verified === false) {
+        out.push(
+            'Not verified: the independent check could not finish on this finding. Confirm in the code that it is reachable before changing anything; if it is not, say so and change nothing.',
+        );
+    }
+
     if (issue.evidence?.assumption?.trim()) {
         out.push(
             `What the finding depends on (not visible in the code; check it):\n${data(issue.evidence.assumption.trim())}`,

@@ -57,6 +57,8 @@ export type IssueSecurityDetails = {
         };
         /** The deployment or configuration fact the finding depends on. */
         assumption?: string;
+        /** False when the independent check could not judge it. */
+        verified?: boolean;
     };
     /** Other places of the same root cause, folded into this issue. */
     occurrences?: {

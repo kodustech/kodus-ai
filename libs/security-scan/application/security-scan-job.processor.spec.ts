@@ -1891,6 +1891,23 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         expect(lastUpdate(scans).outcome.created).toBe(0);
     });
 
+    it('stores whether the independent check judged the finding', async () => {
+        const { processor, issuesService } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, verified: false }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+
+        await processor.process('job-1');
+
+        const [stored] = issuesService.upsertScanFinding.mock.calls[0] as any;
+        expect(stored.evidence.verified).toBe(false);
+    });
+
     it('stores the finding as its own issue when the issue it was folded into is gone', async () => {
         const { processor, issuesService } = setup({
             unitEvents: [
