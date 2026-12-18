@@ -619,6 +619,29 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 ignored: [{ key, reason: 'public website', by: 'a@x.io' }],
             });
             expect((again as { ignored: unknown[] }).ignored).toHaveLength(1);
+            // A review date within the year is kept; past it, the mark is due.
+            await expect(
+                store.ignore(
+                    scope,
+                    id,
+                    { key, reason: 'site', until: '2020-01-01' },
+                    'a@x.io',
+                ),
+            ).rejects.toThrow(/review date/);
+            const day = new Date(Date.now() + 30 * 86_400_000)
+                .toISOString()
+                .slice(0, 10);
+            await store.ignore(
+                scope,
+                id,
+                { key, reason: 'site', until: day },
+                'a@x.io',
+            );
+            expect(await store.report(scope, id)).toMatchObject({
+                ignored: [
+                    { key, until: day + 'T23:59:59.999Z', expired: false },
+                ],
+            });
             await store.ignore(scope, id, { key, undo: true }, 'a@x.io');
             expect(await store.report(scope, id)).toMatchObject({
                 ignored: [],

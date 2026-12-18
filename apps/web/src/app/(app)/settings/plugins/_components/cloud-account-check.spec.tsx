@@ -203,6 +203,10 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
         config: {
             key: "exposure:Bucket is public",
             reason: "serves the website",
+            // Accepted for 90 days by default: then the team decides again.
+            until: new Date(Date.now() + 90 * 86_400_000)
+                .toISOString()
+                .slice(0, 10),
         },
     });
     // Nothing urgent left: Fix first falls back to the critical CVEs.
@@ -375,4 +379,28 @@ it("shows Google Cloud governance, exposure included, and names Google Cloud whe
             /Google Cloud refused the Account governance read/,
         ),
     ).toBeTruthy();
+});
+
+it("brings an accepted risk back once its review date passed", async () => {
+    report = {
+        ...report,
+        ignored: [
+            {
+                key: "exposure:Bucket is public",
+                reason: "serves the website",
+                at: new Date().toISOString(),
+                until: "2026-01-31T23:59:59.999Z",
+                expired: true,
+            },
+        ],
+    };
+    renderPanel();
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    expect(within(exposed).getByText("Bucket is public")).toBeTruthy();
+    expect(
+        screen.getByText(/1 accepted risk passed its review date/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Not acted on/)).toBeNull();
 });

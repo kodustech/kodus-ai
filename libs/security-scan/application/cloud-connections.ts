@@ -27,6 +27,7 @@ import {
 import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 import { assertion, issuerFor } from './cloud-identity';
 import { guidedConfig, onboarding } from './cloud-onboarding';
+import { expired as reviewDue, reviewBy } from '../domain/accepted-risk';
 import { checkModules, type ModuleState } from './cloud-modules';
 import { readAccount, type AccountReport } from './cloud-account';
 import { TerraformCode } from './terraform-code';
@@ -65,7 +66,14 @@ type ReportEntry = Binding & {
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
 };
-type Ignored = { key: string; reason: string; by?: string; at: Date };
+/** `until`: when the team decides again; past it, the issue is back in the list. */
+type Ignored = {
+    key: string;
+    reason: string;
+    by?: string;
+    at: Date;
+    until?: Date;
+};
 const MAX_IGNORED = 500;
 /** Where a connection points, so the screen can name the account it reads. */
 function target(config: CloudConfig) {
@@ -220,12 +228,20 @@ export class CloudConnections {
                 ? { finishedAt: found.finishedAt.toISOString() }
                 : {}),
             ...(found.report ? { report: found.report } : {}),
-            ignored: (found.ignored ?? []).map(({ key, reason, by, at }) => ({
-                key,
-                reason,
-                ...(by ? { by } : {}),
-                at: at.toISOString(),
-            })),
+            ignored: (found.ignored ?? []).map(
+                ({ key, reason, by, at, until }) => ({
+                    key,
+                    reason,
+                    ...(by ? { by } : {}),
+                    at: at.toISOString(),
+                    ...(until
+                        ? {
+                              until: until.toISOString(),
+                              expired: reviewDue(until),
+                          }
+                        : {}),
+                }),
+            ),
         };
     }
     /**
@@ -245,6 +261,7 @@ export class CloudConnections {
             .object({
                 key: z.string().trim().min(1).max(400),
                 reason: z.string().trim().max(300).optional(),
+                until: z.string().max(10).optional(),
                 undo: z.literal(true).optional(),
             })
             .strict()
@@ -255,6 +272,14 @@ export class CloudConnections {
         if (!undo && !reason)
             throw new BadRequestException(
                 'Say why this issue is not acted on.',
+            );
+        const until =
+            parsed.data.until === undefined
+                ? undefined
+                : reviewBy(parsed.data.until);
+        if (parsed.data.until !== undefined && !until)
+            throw new BadRequestException(
+                'Choose a review date within the next year.',
             );
         const filter = { ...binding, connectionId: id };
         await this.reports.updateOne(filter, { $pull: { ignored: { key } } });
@@ -276,6 +301,7 @@ export class CloudConnections {
                             reason: reason!,
                             ...(by ? { by: by.slice(0, 200) } : {}),
                             at: new Date(),
+                            ...(until ? { until } : {}),
                         },
                     },
                 },

@@ -55,6 +55,9 @@ function ago(iso: string, now: number) {
     const hours = Math.round(minutes / 60);
     return hours < 24 ? hours + " h ago" : Math.round(hours / 24) + " d ago";
 }
+/** The day, n days from today, when an accepted risk is decided again. */
+const reviewDate = (days: number) =>
+    new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const plural = (n: number, one: string, many = one + "s") =>
     n + " " + (n === 1 ? one : many);
 /** Provider links are kept only on AWS or NVD by the API; checked again here. */
@@ -102,10 +105,12 @@ export function AccountCheckPanel({
     const running = check?.status === "running";
     const report = check && "report" in check ? check.report : undefined;
     // Cost issues ignored before the cost module was removed are not shown.
-    const ignored = (
-        (check && "ignored" in check && check.ignored) ||
-        []
-    ).filter((i) => !i.key.startsWith("cost:"));
+    const marks = ((check && "ignored" in check && check.ignored) || []).filter(
+        (i) => !i.key.startsWith("cost:"),
+    );
+    // Past its review date, an issue is back in the list until decided again.
+    const ignored = marks.filter((i) => !i.expired);
+    const due = marks.filter((i) => i.expired);
     const all = report ? groupIssues(report.findings) : [];
     const skipped = new Set(ignored.map((i) => i.key));
     const issues = all.filter((i) => !skipped.has(i.key));
@@ -148,13 +153,15 @@ export function AccountCheckPanel({
                   " not read."
             : undefined;
     };
-    async function ignore(key: string, reason?: string) {
+    async function ignore(key: string, reason?: string, until?: string) {
         setError("");
         try {
             await cloudRequest(teamId, {
                 operation: "ignore",
                 id: connection.id,
-                config: reason ? { key, reason } : { key, undo: true },
+                config: reason
+                    ? { key, reason, ...(until ? { until } : {}) }
+                    : { key, undo: true },
             });
             await query.refetch();
             return true;
@@ -309,6 +316,14 @@ export function AccountCheckPanel({
                                 onPick={pick}
                             />
                         ))}
+                    {due.length > 0 && (
+                        <p className="text-text-secondary text-xs">
+                            {plural(due.length, "accepted risk")} passed{" "}
+                            {due.length === 1 ? "its" : "their"} review date and{" "}
+                            {due.length === 1 ? "is" : "are"} back in the list:
+                            decide again.
+                        </p>
+                    )}
                     {ignored.length > 0 && (
                         <details className="group/ignored rounded-lg border">
                             <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
@@ -330,6 +345,10 @@ export function AccountCheckPanel({
                                             <span className="text-text-secondary block">
                                                 {i.reason}
                                                 {i.by ? " · " + i.by : ""}
+                                                {i.until
+                                                    ? " · review by " +
+                                                      i.until.slice(0, 10)
+                                                    : ""}
                                             </span>
                                         </span>
                                         <Button
@@ -433,7 +452,11 @@ function KindSection({
     issues: Issue[];
     open: string[];
     onToggle: (key: string, open: boolean) => void;
-    onIgnore: (key: string, reason?: string) => Promise<boolean>;
+    onIgnore: (
+        key: string,
+        reason?: string,
+        until?: string,
+    ) => Promise<boolean>;
     picked?: string[];
     onPick?: (key: string, selected: boolean) => void;
     children?: React.ReactNode;
@@ -494,12 +517,17 @@ export function IssueRow({
     open: boolean;
     onToggle: (open: boolean) => void;
     /** Absent where nothing is recorded to ignore by, as for base images. */
-    onIgnore?: (key: string, reason?: string) => Promise<boolean>;
+    onIgnore?: (
+        key: string,
+        reason?: string,
+        until?: string,
+    ) => Promise<boolean>;
     /** With onSelect, a checkbox to pick the issue for one shared prompt. */
     selected?: boolean;
     onSelect?: (selected: boolean) => void;
 }) {
     const [reason, setReason] = useState<string | null>(null);
+    const [days, setDays] = useState("90");
     const [copied, setCopied] = useState("");
     const [all, setAll] = useState(false);
     const cves = issue.kind === "vulnerability" ? cvesOf(issue) : [];
@@ -678,7 +706,13 @@ export function IssueRow({
                             className="flex items-center gap-2"
                             onSubmit={async (e) => {
                                 e.preventDefault();
-                                if (await onIgnore(issue.key, reason.trim()))
+                                if (
+                                    await onIgnore(
+                                        issue.key,
+                                        reason.trim(),
+                                        reviewDate(Number(days)),
+                                    )
+                                )
                                     setReason(null);
                             }}>
                             <Input
@@ -689,6 +723,17 @@ export function IssueRow({
                                 value={reason}
                                 onChange={(e) => setReason(e.target.value)}
                             />
+                            <select
+                                aria-label="Review again in"
+                                value={days}
+                                onChange={(e) => setDays(e.target.value)}
+                                className="border-card-lv3 bg-card-lv2 text-text-primary h-8 shrink-0 rounded-lg border px-2 text-xs">
+                                {["30", "90", "180", "365"].map((d) => (
+                                    <option key={d} value={d}>
+                                        Review in {d} days
+                                    </option>
+                                ))}
+                            </select>
                             <Button
                                 size="xs"
                                 variant="primary"

@@ -98,5 +98,13 @@ export type AccountCheck =
           startedAt: string;
           finishedAt?: string;
           report?: AccountReport;
-          ignored?: { key: string; reason: string; by?: string; at: string }[];
+          /** `until`: when the team decides again; `expired` once it passed. */
+          ignored?: {
+              key: string;
+              reason: string;
+              by?: string;
+              at: string;
+              until?: string;
+              expired?: boolean;
+          }[];
       };
