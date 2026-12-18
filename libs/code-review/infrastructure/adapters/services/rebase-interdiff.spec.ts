@@ -1,6 +1,6 @@
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 
-import { rebaseInterdiff } from './rebase-interdiff';
+import { completePatch, rebaseInterdiff } from './rebase-interdiff';
 
 const file = (
     filename: string,
@@ -261,6 +261,26 @@ describe('rebaseInterdiff', () => {
         // The lines are the same; what the host says of the file is not.
         expect(result.unchangedFiles).toEqual(['src/a.ts']);
         expect(result.statusChangedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names a file whose patch was cut, now or in the reviewed diff', () => {
+        const whole = hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B', ' c');
+        const cut = hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B');
+
+        expect(
+            rebaseInterdiff([file('src/a.ts', cut)], [file('src/a.ts', whole)])
+                .incompleteFiles,
+        ).toEqual(['src/a.ts']);
+        expect(
+            rebaseInterdiff([file('src/a.ts', whole)], [file('src/a.ts', cut)])
+                .incompleteFiles,
+        ).toEqual(['src/a.ts']);
+        expect(
+            rebaseInterdiff(
+                [file('src/a.ts', whole)],
+                [file('src/a.ts', whole)],
+            ).incompleteFiles,
+        ).toEqual([]);
     });
 
     it('names no status change when the host lists the file as before', () => {
@@ -768,5 +788,59 @@ describe('rebaseInterdiff', () => {
         expect(result.revertedFiles).toEqual(['src/a.ts']);
         expect(result.files).toEqual([file('src/a.ts', after)]);
         expect(result.uncomparedFiles).toEqual([]);
+    });
+});
+
+describe('completePatch', () => {
+    it('takes a patch whose hunks carry the lines their headers count', () => {
+        expect(
+            completePatch(
+                `${hunk('@@ -1,3 +1,4 @@ fn', ' a', '-b', '+B', '+C', ' c')}\n${hunk('@@ -10 +11 @@', '-x', '+y')}\n`,
+            ),
+        ).toBe(true);
+    });
+
+    it('takes the headers the diff library writes before the first hunk', () => {
+        expect(
+            completePatch(
+                [
+                    'Index: a.ts',
+                    '===================================================================',
+                    '--- a.ts',
+                    '+++ a.ts',
+                    '@@ -1,2 +1,2 @@',
+                    '-a',
+                    '+b',
+                    ' c',
+                    '\\ No newline at end of file',
+                ].join('\n'),
+            ),
+        ).toBe(true);
+    });
+
+    it('takes context lines a host sent without their leading space', () => {
+        expect(completePatch(hunk('@@ -1,3 +1,3 @@', '', '-b', '+B', ''))).toBe(
+            true,
+        );
+    });
+
+    it('refuses a hunk cut short or longer than its header counts', () => {
+        expect(completePatch(hunk('@@ -1,3 +1,3 @@', ' a', '-b', '+B'))).toBe(
+            false,
+        );
+        expect(
+            completePatch(
+                hunk('@@ -1,2 +1,2 @@', ' a', '-b', '+B', ' c', ' d'),
+            ),
+        ).toBe(false);
+        expect(
+            completePatch(
+                `${hunk('@@ -1,2 +1,2 @@', '-b', '+B')}\n${hunk('@@ -9,2 +9,2 @@', ' x', '-y', '+Y', ' z')}`,
+            ),
+        ).toBe(false);
+    });
+
+    it('has nothing to check without a patch', () => {
+        expect(completePatch(undefined)).toBe(true);
     });
 });

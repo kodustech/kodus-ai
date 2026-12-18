@@ -10,6 +10,10 @@ import type { ApprovalRiskAssessment } from './approval-decision';
 export const APPROVAL_RESTORED_REASON =
     'Approved again: the Git provider removed the approval when the branch moved, and the PR still holds the code Kody reviewed.';
 
+/** A list the interdiff reported, and empty: a missing one is no evidence. */
+const none = (list: readonly unknown[] | undefined) =>
+    Array.isArray(list) && list.length === 0;
+
 /**
  * The PR diff now and the one Kody reviewed carry the same changes, as the
  * rebase interdiff reads them: nothing new to review, and nothing reviewed
@@ -23,6 +27,7 @@ export function holdsReviewedCode(
               droppedFiles: readonly unknown[];
               renamedFiles?: readonly unknown[];
               statusChangedFiles?: readonly unknown[];
+              incompleteFiles?: readonly unknown[];
           }
         | null
         | undefined,
@@ -32,8 +37,9 @@ export function holdsReviewedCode(
         interdiff.files.length === 0 &&
         interdiff.revertedFiles.length === 0 &&
         interdiff.droppedFiles.length === 0 &&
-        (interdiff.renamedFiles?.length ?? 0) === 0 &&
-        (interdiff.statusChangedFiles?.length ?? 0) === 0
+        none(interdiff.renamedFiles) &&
+        none(interdiff.statusChangedFiles) &&
+        none(interdiff.incompleteFiles)
     );
 }
 

@@ -62,6 +62,8 @@ const sameCode = {
     revertedFiles: [],
     droppedFiles: [],
     renamedFiles: [],
+    statusChangedFiles: [],
+    incompleteFiles: [],
     hunksKept: 0,
     hunksDropped: 1,
     currentFiles: [{ filename: 'a.ts', patch: '@@ -1 +1 @@\n-a\n+b' }],

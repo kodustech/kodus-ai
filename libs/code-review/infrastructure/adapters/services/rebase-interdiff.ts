@@ -48,6 +48,9 @@ export interface RebaseInterdiffResult {
      *  (a file added then and modified now, a mode change): the same lines
      *  do not show the file is the same. */
     statusChangedFiles: string[];
+    /** Files whose patch, now or in the reviewed diff, has a hunk with fewer
+     *  or more lines than its header counts: a cut patch can hide a change. */
+    incompleteFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -83,6 +86,50 @@ function splitHunks(patch: string): Hunk[] {
         while (hunk.lines.length && !hunk.lines.at(-1)) hunk.lines.pop();
     }
     return hunks;
+}
+
+const HUNK_COUNTS = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/**
+ * Every hunk of the patch carries the lines its header counts. Blank lines
+ * count as context (some hosts strip the leading space), and the blank lines
+ * a hunk ends with may be the patch's final newline. A file with no patch has
+ * no hunk to check.
+ */
+export function completePatch(patch: string | undefined): boolean {
+    if (!patch) return true;
+    let open: { old: number; new: number; blank: number } | null = null;
+    const closes = () =>
+        !open ||
+        (open.old === open.new && open.old >= 0 && open.old <= open.blank);
+    for (const raw of patch.split('\n')) {
+        const line = raw.replace(/\r$/, '');
+        const header = HUNK_COUNTS.exec(line);
+        if (header) {
+            if (!closes()) return false;
+            open = {
+                old: Number(header[1] ?? 1),
+                new: Number(header[2] ?? 1),
+                blank: 0,
+            };
+            continue;
+        }
+        if (!open || line.startsWith('\\')) continue;
+        if (!line) {
+            open.blank++;
+            continue;
+        }
+        open.old -= open.blank;
+        open.new -= open.blank;
+        open.blank = 0;
+        if (line.startsWith('-')) open.old--;
+        else if (line.startsWith('+')) open.new--;
+        else {
+            open.old--;
+            open.new--;
+        }
+    }
+    return closes();
 }
 
 interface Scope {
@@ -267,6 +314,7 @@ export function rebaseInterdiff(
         droppedFiles: [],
         renamedFiles: [],
         statusChangedFiles: [],
+        incompleteFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
@@ -284,6 +332,8 @@ export function rebaseInterdiff(
             result.renamedFiles.push(file.filename);
         if (before?.status && file.status && before.status !== file.status)
             result.statusChangedFiles.push(file.filename);
+        if (!completePatch(file.patch) || !completePatch(before?.patch))
+            result.incompleteFiles.push(file.filename);
         const hunks = file.patch ? splitHunks(file.patch) : [];
         const previousHunks = before?.patch ? splitHunks(before.patch) : [];
         // #2319: a reviewed change line the current diff no longer carries is

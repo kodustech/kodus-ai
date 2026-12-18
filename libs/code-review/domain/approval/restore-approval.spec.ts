@@ -7,6 +7,7 @@ describe('holdsReviewedCode', () => {
         droppedFiles: [],
         renamedFiles: [],
         statusChangedFiles: [],
+        incompleteFiles: [],
     };
 
     it('holds when the interdiff found nothing new, gone or moved', () => {
@@ -25,6 +26,12 @@ describe('holdsReviewedCode', () => {
             'a file the host lists with another status',
             { ...same, statusChangedFiles: ['a.ts'] },
         ],
+        ['a cut patch', { ...same, incompleteFiles: ['a.ts'] }],
+        [
+            'no word on status changes',
+            { ...same, statusChangedFiles: undefined },
+        ],
+        ['no word on cut patches', { ...same, incompleteFiles: undefined }],
     ])('does not hold with %s', (_label, interdiff) => {
         expect(holdsReviewedCode(interdiff)).toBe(false);
     });
