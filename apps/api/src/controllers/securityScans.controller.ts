@@ -1,5 +1,6 @@
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
+import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
 import {
     ANALYSES,
     type Analysis,
@@ -290,6 +291,13 @@ export class CloudPluginDto {
     @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
 }
+export class AcceptedRiskDto {
+    @IsString() teamId: string;
+    @IsString() repositoryId: string;
+    @IsIn(['list', 'accept', 'undo'])
+    operation: 'list' | 'accept' | 'undo';
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
 export class MonitorAdvisoriesDto {
     @ApiProperty()
     @IsBoolean()
@@ -353,6 +361,7 @@ export class SecurityScansController {
         private readonly schedules: SecurityScanSchedulesUseCase,
         private readonly cloudConnections?: CloudConnections,
         private readonly advisoryMonitor?: AdvisoryMonitor,
+        private readonly acceptedRisk?: AcceptedRisks,
     ) {}
 
     /** The caller's organization, once the deep scan is enabled for it. */
@@ -467,6 +476,39 @@ export class SecurityScansController {
                 this.request.user?.email,
             );
         throw new BadRequestException();
+    }
+
+    @Post('accepted-risks')
+    @ApiOperation({
+        summary: 'Accepted repository checks',
+        description:
+            "Repository checks the team decided not to act on, with why and a review date within the year. Listing needs read access to the repository's scans; accepting or undoing, the right to scan it.",
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async acceptedRisks(@Body() body: AcceptedRiskDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (!this.acceptedRisk) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const repository = await this.startSecurityScan.repositoryKeyOf(
+            { organizationId, teamId: body.teamId },
+            body.repositoryId,
+        );
+        if (body.operation === 'list')
+            return this.acceptedRisk.list(organizationId, repository);
+        return this.acceptedRisk.decide(
+            organizationId,
+            repository,
+            body.operation === 'undo'
+                ? { ...(body.config ?? {}), undo: true }
+                : (body.config ?? {}),
+            this.request.user?.email,
+        );
     }
 
     @Post('estimate')

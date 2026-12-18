@@ -1,8 +1,20 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { imageIssues } from "@services/security-scans/image-issues";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { anchor } from "src/app/(app)/settings/plugins/_components/cloud-account-check";
 
-import { ContainerChecks, ImageChecks, SecretChecks } from "./image-checks";
+import {
+    AcceptedChecksProvider,
+    ContainerChecks,
+    ImageChecks,
+    SecretChecks,
+} from "./image-checks";
 
+const mockDecide = jest.fn(async () => true);
+let mockMarks: object[] = [];
+jest.mock("@services/security-scans/accepted-risks", () => ({
+    useAcceptedRisks: () => ({ marks: mockMarks, decide: mockDecide }),
+}));
 const mockCopy = jest.fn();
 jest.mock("src/core/utils/clipboard", () => ({
     ClipboardHelpers: { copyTextToClipboard: (t: string) => mockCopy(t) },
@@ -159,4 +171,59 @@ it("says when the repository has more credential places than the list, and keeps
         "Credential written in the repository",
     );
     expect(fixFirst.textContent).not.toContain("test or example file");
+});
+
+it("keeps accepted checks apart until their review date, and accepts one with a date", async () => {
+    const images = [
+        source([
+            { kind: "image", name: "nginx", path: "web/Dockerfile", line: 2 },
+            { kind: "image", name: "redis", path: "Dockerfile", line: 1 },
+            { kind: "image", name: "mongo", path: "db/Dockerfile", line: 1 },
+        ]),
+    ];
+    const [nginx, redis, mongo] = ["nginx", "redis", "mongo"].map((name) =>
+        imageIssues(images).find((i) => i.title.includes(name))!,
+    );
+    mockMarks = [
+        {
+            key: nginx.key,
+            reason: "vendor image",
+            at: "",
+            until: "2027-03-01T23:59:59.999Z",
+        },
+        {
+            key: redis.key,
+            reason: "old",
+            at: "",
+            until: "2026-01-01T23:59:59.999Z",
+            expired: true,
+        },
+    ];
+    render(
+        <AcceptedChecksProvider teamId="t" repositoryId="1">
+            <ImageChecks sources={images} />
+        </AcceptedChecksProvider>,
+    );
+    expect(screen.getByText("Not acted on (1)")).toBeTruthy();
+    expect(
+        screen.getByText(/vendor image · review by 2027-03-01/),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(/1 accepted check passed its review date/),
+    ).toBeTruthy();
+    expect(document.getElementById(anchor(nginx.key))).toBeNull();
+    expect(document.getElementById(anchor(redis.key))).toBeTruthy();
+
+    const row = within(document.getElementById(anchor(mongo.key))!);
+    fireEvent.click(row.getByText(mongo.title));
+    fireEvent.click(row.getByRole("button", { name: "Don’t act on this" }));
+    fireEvent.change(row.getByLabelText("Why not act on it"), {
+        target: { value: "internal only" },
+    });
+    fireEvent.click(row.getByRole("button", { name: "Save" }));
+    expect(mockDecide).toHaveBeenCalledWith(
+        mongo.key,
+        "internal only",
+        new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10),
+    );
 });

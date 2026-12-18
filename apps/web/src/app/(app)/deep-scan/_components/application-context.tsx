@@ -29,6 +29,7 @@ import {
 import { AttackChains } from "./attack-chains";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
+    AcceptedChecksProvider,
     AgentChecks,
     ContainerChecks,
     ImageChecks,
@@ -581,13 +582,15 @@ export function ScanReport({
                         />
                     )}
                     {infrastructure && (
-                        <>
+                        <AcceptedChecksProvider
+                            teamId={scan.teamId}
+                            repositoryId={scan.repository?.id}>
                             <SecretChecks sources={report.sources} />
                             <AgentChecks sources={report.sources} />
                             <ContainerChecks sources={report.sources} />
                             <TerraformChecks sources={report.sources} />
                             <ImageChecks sources={report.sources} />
-                        </>
+                        </AcceptedChecksProvider>
                     )}
                     {view !== "cloud" &&
                         report.sources.map((s) => (

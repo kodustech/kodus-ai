@@ -15,6 +15,7 @@ import {
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { ScanNotifications } from './application/scan-notifications';
 import { CloudConnections } from './application/cloud-connections';
+import { AcceptedRisks } from './application/accepted-risks';
 import { TerraformCode } from './application/terraform-code';
 import {
     CLOUD_SIGNER_TOKEN,
@@ -107,6 +108,7 @@ import {
         AdvisoryMonitor,
         ScanNotifications,
         CloudConnections,
+        AcceptedRisks,
         TerraformCode,
         // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
         { provide: CLOUD_SIGNER_TOKEN, useFactory: () => createCloudSigner() },
@@ -142,6 +144,7 @@ import {
         ScanFixReview,
         AdvisoryMonitor,
         CloudConnections,
+        AcceptedRisks,
         SECURITY_SCAN_REPOSITORY_TOKEN,
         SecurityScanJobProcessor,
         StartSecurityScanUseCase,

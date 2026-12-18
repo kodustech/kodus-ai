@@ -3080,6 +3080,17 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#acceptedRisks",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/accepted-risks",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "securityScans.controller.ts#advisories",
     "httpMethod": "POST",
     "urlPath": "/security-scans/:id/advisories",

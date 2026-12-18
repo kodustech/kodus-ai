@@ -51,6 +51,9 @@ it("selects and removes connected environments in a single scan", () => {
         [1, 2].map((i) => "c_" + String(i).repeat(32)).join(","),
     );
 });
+jest.mock("@services/security-scans/accepted-risks", () => ({
+    useAcceptedRisks: () => ({ marks: [] }),
+}));
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
 }));

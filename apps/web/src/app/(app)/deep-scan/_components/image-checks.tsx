@@ -1,7 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { Button } from "@components/ui/button";
+import {
+    useAcceptedRisks,
+    type AcceptedRisk,
+} from "@services/security-scans/accepted-risks";
 import { agentIssues } from "@services/security-scans/agent-issues";
 import { fixPrompt } from "@services/security-scans/agent-prompt";
 import type { Issue } from "@services/security-scans/cloud-issues";
@@ -12,7 +16,7 @@ import {
 } from "@services/security-scans/container-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
-import { Copy } from "lucide-react";
+import { ChevronRight, Copy } from "lucide-react";
 import {
     anchor,
     FixFirst,
@@ -22,13 +26,32 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
+const Accepted = createContext<{
+    marks: AcceptedRisk[];
+    decide?: (key: string, reason?: string, until?: string) => Promise<boolean>;
+}>({ marks: [] });
+
+/** The repository's accepted checks, for every checks section below it. */
+export function AcceptedChecksProvider({
+    teamId,
+    repositoryId,
+    children,
+}: {
+    teamId?: string;
+    repositoryId?: string;
+    children: ReactNode;
+}) {
+    const value = useAcceptedRisks(teamId, repositoryId);
+    return <Accepted.Provider value={value}>{children}</Accepted.Provider>;
+}
+
 /** A list of issues with what to fix first, as the cloud check shows them. */
 function ChecksSection({
     title,
     why,
     count,
     clean,
-    issues,
+    issues: found,
 }: {
     title: string;
     why: string;
@@ -36,6 +59,13 @@ function ChecksSection({
     clean: string;
     issues: Issue[];
 }) {
+    const { marks, decide } = useContext(Accepted);
+    // Past its review date, a check is back in the list until decided again.
+    const keys = new Set(found.map((i) => i.key));
+    const accepted = marks.filter((m) => !m.expired && keys.has(m.key));
+    const due = marks.filter((m) => m.expired && keys.has(m.key));
+    const skipped = new Set(accepted.map((m) => m.key));
+    const issues = found.filter((i) => !skipped.has(i.key));
     const [open, setOpen] = useState<string[]>([]);
     const [picked, setPicked] = useState<string[]>([]);
     const [copied, setCopied] = useState(false);
@@ -123,9 +153,56 @@ function ChecksSection({
                                         : all.filter((k) => k !== issue.key),
                                 )
                             }
+                            onIgnore={decide}
                         />
                     ))}
                 </ul>
+            )}
+            {due.length > 0 && (
+                <p className="text-text-secondary text-xs">
+                    {due.length === 1
+                        ? "1 accepted check passed its review date and is"
+                        : `${due.length} accepted checks passed their review date and are`}{" "}
+                    back in the list: decide again.
+                </p>
+            )}
+            {accepted.length > 0 && (
+                <details className="group/accepted rounded-lg border">
+                    <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
+                        <ChevronRight className="size-3.5 transition-transform group-open/accepted:rotate-90" />
+                        Not acted on ({accepted.length})
+                    </summary>
+                    <ul className="divide-y border-t text-xs">
+                        {accepted.map((m) => (
+                            <li
+                                key={m.key}
+                                className="flex items-start justify-between gap-3 px-3 py-2">
+                                <span>
+                                    <span className="font-medium">
+                                        {found.find((i) => i.key === m.key)
+                                            ?.title ?? m.key}
+                                    </span>
+                                    <span className="text-text-secondary block">
+                                        {m.reason}
+                                        {m.by ? " · " + m.by : ""}
+                                        {m.until
+                                            ? " · review by " +
+                                              m.until.slice(0, 10)
+                                            : ""}
+                                    </span>
+                                </span>
+                                {decide && (
+                                    <Button
+                                        size="xs"
+                                        variant="cancel"
+                                        onClick={() => decide(m.key)}>
+                                        Undo
+                                    </Button>
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
             )}
         </section>
     );

@@ -1,10 +1,16 @@
+import { AcceptedRisks } from './accepted-risks';
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
 import { repositoryHost } from '@libs/issues/domain/scan-fingerprint';
 import {
     INTEGRATION_CONFIG_SERVICE_TOKEN,
     IIntegrationConfigService,
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+    Inject,
+    Injectable,
+    NotFoundException,
+    Optional,
+} from '@nestjs/common';
 import { isValidObjectId } from 'mongoose';
 
 import {
@@ -41,6 +47,8 @@ export type RepositoryChecks = {
     /** The scan could not read every file it knows: fewer checks ran. */
     partial: boolean;
     issues: CheckIssue[];
+    /** Checks the team accepted until a review date, left out of issues. */
+    accepted?: number;
     /** Empty when there is nothing to fix. */
     prompt: string;
 };
@@ -52,6 +60,7 @@ export class GetSecurityScansUseCase {
         private readonly scans: ISecurityScanRepository,
         @Inject(INTEGRATION_CONFIG_SERVICE_TOKEN)
         private readonly configs: IIntegrationConfigService,
+        @Optional() private readonly accepted?: AcceptedRisks,
     ) {}
 
     /**
@@ -212,9 +221,14 @@ export class GetSecurityScansUseCase {
             );
             const sources = full.applicationReport?.sources;
             if (!sources?.length) continue;
-            const issues = repositoryChecks(sources).filter(
+            // Accepted until a review date: left out, and said so.
+            const accepted = await this.accepted
+                ?.activeKeys(organizationId, scan.repository)
+                .catch(() => new Set<string>());
+            const all = repositoryChecks(sources).filter(
                 (i) => !keys || keys.has(i.key),
             );
+            const issues = all.filter((i) => !accepted?.has(i.key));
             out.push({
                 repository: {
                     id: scan.repository.id,
@@ -225,6 +239,9 @@ export class GetSecurityScansUseCase {
                 finishedAt: scan.finishedAt,
                 partial: !!full.applicationReport?.partial,
                 issues,
+                ...(all.length > issues.length
+                    ? { accepted: all.length - issues.length }
+                    : {}),
                 prompt: issues.length ? fixPrompt(issues) : '',
             });
         }
