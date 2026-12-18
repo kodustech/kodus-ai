@@ -12,6 +12,22 @@ name: "Runtime: cell base build"
 # after an hour asleep if the task dies).
 
 on:
+    workflow_call:
+        secrets:
+            RUNTIME_CELL_BASE_ROLE_ARN:
+                required: false
+            AWS_REGION:
+                required: false
+        inputs:
+            environment:
+                type: string
+                required: true
+            name:
+                type: string
+                required: true
+            verify_package:
+                type: boolean
+                required: true
     workflow_dispatch:
         inputs:
             environment:
@@ -63,11 +79,15 @@ jobs:
 
             - name: Start the task
               id: task
+              env:
+                  VERIFY_PACKAGE: ${{ inputs.verify_package }}
               run: |
                   set -euo pipefail
                   cfg=$(aws ssm get-parameter --name "/$STACK_ENV/kodus-$STACK_ENV-runtime/cell-base/run" --query Parameter.Value --output text)
                   net=$(jq -c '{awsvpcConfiguration: {subnets: .subnets, securityGroups: .securityGroups, assignPublicIp: "DISABLED"}}' <<<"$cfg")
-                  overrides=$(jq -nc --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" '{containerOverrides: [{name: $c, command: [$n]}]}')
+                  # An older entrypoint accepts one argument only. A newer one
+                  # checks the release identity before it creates a VM.
+                  overrides=$(jq -nc --arg verify "$VERIFY_PACKAGE" --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" '{containerOverrides: [{name: $c, command: (if $verify == "true" then [$n, "--verify-package"] else [$n] end)}]}')
                   out=$(aws ecs run-task \
                     --cluster "$(jq -r .cluster <<<"$cfg")" \
                     --task-definition "$(jq -r .taskDefinition <<<"$cfg")" \

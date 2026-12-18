@@ -9,7 +9,19 @@
 # (a proxy, a CA bundle, another key file) reaches it.
 set -euo pipefail
 
-[ "$#" -eq 1 ] || { echo "usage: entrypoint.sh <template name>" >&2; exit 2; }
+if [[ $# == 2 && $2 == --verify-package ]]; then
+  # The ECS family can move between the infra merge and production approval.
+  [[ $1 =~ ^kodus-cell-([a-f0-9]{12})-i([a-f0-9]{9})$ ]] || exit 2
+  version="a37-${BASH_REMATCH[1]}"
+  installer=${BASH_REMATCH[2]}
+  if ! grep -Fxq "VERSION=$version" /opt/cell-base/pkg/pkg.env ||
+     ! grep -Fxq "INSTALLER_SHA=$installer" /opt/cell-base/pkg/pkg.env; then
+    echo "release does not match the installed cell package" >&2
+    exit 1
+  fi
+  set -- "$1"
+fi
+[ "$#" -eq 1 ] || { echo "usage: entrypoint.sh <template name> [--verify-package]" >&2; exit 2; }
 name=$1
 # kodus-cell-<release>: the name an agent37 pool's hostClass.agent37.base takes (libs/runtime/fleet/pool.ts).
 [[ $name =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] || { echo "template name: kodus-cell- and 1 to 52 lowercase letters, digits and hyphens" >&2; exit 2; }

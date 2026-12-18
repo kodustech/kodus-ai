@@ -80,6 +80,16 @@ Drop `--dry-run` to run it. Flags: `--name` (a name used before gets its next re
 
 For Kodus Cloud (QA and production) the base is not built on a laptop or a CI runner, so the agent37 key never leaves AWS. "Runtime: cell base image" (`.github/workflows/runtime-cell-base-image.yml`) packs the cell of a commit with `--pack-only` (inputs `environment` and `installer_commit`, a full commit SHA that must be on the installer's `main` or `kody-runtime/self-hosted`; its default is pinned in the workflow and moves only by a reviewed change, since `scripts/runtime/cell-host.sh` is not on the installer's main yet), builds `docker/runtime-cell-base` around the package and opens the kodus-infra PR that pins `cell_base_image`. After its apply, "Runtime: cell base build" (`.github/workflows/runtime-cell-base.yml`, inputs `environment` and a new `kodus-cell-<release>` name) starts the stack's one-off task, which runs this script with `--from-package --new-only` and the fleet's key from Secrets Manager. Both run in the GitHub environment `qa` or `production` (production needs a reviewer's approval). Never `--dev` there. kodus-infra `stacks/aws/runtime-control-plane/README.md`, step 9, has the whole sequence.
 
+### Production releases
+
+Publishing a stable backend release (`x.y.z`) also starts the cell image workflow. It compares the release with the last successful stable release of that workflow. The first release builds unconditionally. A change to the cell, its protocol, packaging scripts, Docker context or image workflow requests production approval. Manual image runs still stop after opening the infrastructure PR.
+
+1. Review the image PR and apply the runtime control plane project through Atlantis. The release waits up to 45 minutes for merge and checks the exact digest on the infrastructure base branch. If it times out, rerun the failed job after merge. The immutable tag reuses the image.
+2. Approve the template build. The task checks the cell version and installer revision before provisioning. If another release has replaced the package, let that release proceed instead. For a lost runner, check the task in AWS before retrying. A saved template name cannot be reused.
+3. An MFA operator promotes the template separately. Record the previous base. Verify the new template on an isolated pool with a setup that needs the changed capability. Check `cell.hello` (both `features` and `features2`) and successful acquisition before changing the shared pool. Follow the infrastructure runbook steps 8 and 9, including dry-run. To roll back, restore the previous base and reapply. Changing the base rebuilds environment templates.
+
+The release workflow has no access to pool credentials. A successful template build alone does not mean that a production host advertises the new capability.
+
 Steps it takes:
 
 1. Builds `cell`, `egress`, `injector`, `observer`, `reaper` and `hostinit` for linux/amd64 from HEAD (release flags, version `dev-a37-<sha>`; `-dirty` when `apps/runtime-cell` or `scripts/runtime/dev-agent37` has changes).
