@@ -842,9 +842,10 @@ it('aborts a waiting step while its leader is still selecting a route', async ()
         }
         expect((await leader).status).toBe(200);
         expect(calls()).toHaveLength(1);
-        expect(attempt).toMatchObject({
+        expect(attempt).toStrictEqual({
             enteredGateway: true,
             dispatched: false,
+            localThrottle: false,
         });
     });
 });

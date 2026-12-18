@@ -109,13 +109,48 @@ describe('ByokErrorCounter', () => {
 
         expect(cache.addToCache).toHaveBeenCalledWith(
             `byok:errors:${ORG}`,
-            // First entry — list of {ts, provider, error}
-            expect.arrayContaining([
-                expect.objectContaining({ ts: NOW, provider: PROVIDER }),
-            ]),
+            [{ ts: NOW }],
             BYOK_ERROR_WINDOW_MS,
         );
         expect(notifications.emit).not.toHaveBeenCalled();
+    });
+
+    it('keeps provider text and legacy samples out of cache and notifications', async () => {
+        const canary = 'sk-canary-not-for-delivery';
+        const prior = { ts: NOW - 1, provider: PROVIDER, error: canary };
+        cache.getFromCache
+            .mockResolvedValueOnce([prior])
+            .mockResolvedValueOnce(Array(BYOK_ERROR_THRESHOLD - 1).fill(prior));
+        const input = {
+            organizationId: ORG,
+            provider: PROVIDER,
+            errorMessage: 'Denied: ' + canary,
+            category: 'AUTH_INVALID',
+            httpStatus: 401,
+        };
+        await counter.record(input);
+        await counter.record(input);
+        expect(cache.addToCache.mock.calls[0][1]).toStrictEqual([
+            { ts: NOW - 1 },
+            { ts: NOW },
+        ]);
+        expect(notifications.emit).toHaveBeenCalledTimes(1);
+        expect(notifications.emit.mock.calls[0][0].payload).toStrictEqual({
+            provider: PROVIDER,
+            errorCount: BYOK_ERROR_THRESHOLD,
+            windowStart: new Date(NOW - 1).toISOString(),
+            windowEnd: new Date(NOW).toISOString(),
+            sampleError: 'Authentication failed',
+            category: 'AUTH_INVALID',
+            httpStatus: 401,
+            routingRefusal: undefined,
+        });
+        expect(
+            JSON.stringify([
+                cache.addToCache.mock.calls,
+                notifications.emit.mock.calls,
+            ]),
+        ).not.toContain(canary);
     });
 
     it('drops entries older than the window when appending', async () => {
@@ -187,7 +222,7 @@ describe('ByokErrorCounter', () => {
             expect.objectContaining({
                 provider: PROVIDER,
                 errorCount: BYOK_ERROR_THRESHOLD,
-                sampleError: ERROR,
+                sampleError: 'Model request failed',
                 windowStart: expect.any(String),
                 windowEnd: expect.any(String),
             }),
@@ -218,7 +253,7 @@ describe('ByokErrorCounter', () => {
 
         expect(notifications.emit.mock.calls[0]![0].payload).toEqual(
             expect.objectContaining({
-                sampleError: ERROR,
+                sampleError: 'No allowed route for this model',
                 category: 'MODEL_NOT_FOUND',
                 httpStatus: 404,
                 routingRefusal: true,

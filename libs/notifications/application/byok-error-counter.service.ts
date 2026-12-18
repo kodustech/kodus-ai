@@ -2,6 +2,8 @@ import { createLogger } from '@libs/core/log/logger';
 import { Injectable } from '@nestjs/common';
 
 import { CacheService } from '@libs/core/cache/cache.service';
+import type { LlmErrorCategory } from '@libs/llm/error-classifier';
+import { BYOKProvider } from '@libs/llm/model-providers';
 import { NotificationEvent } from '../domain/catalog/events';
 import { NotificationRateLimiter } from './notification-rate-limiter.service';
 import { NotificationService } from './notification.service';
@@ -18,9 +20,23 @@ export const BYOK_ERROR_COOLDOWN_SECONDS = 60 * 60;
 
 interface ByokErrorEntry {
     ts: number;
-    provider: string;
-    error: string;
 }
+
+// Provider text can echo a prompt or credentials. Owners get the classified
+// reason and HTTP status, even when the caller supplied an unfiltered body.
+const summaries: Record<LlmErrorCategory, string> = {
+    AUTH_INVALID: 'Authentication failed',
+    QUOTA_EXCEEDED: 'Quota exceeded',
+    RATE_LIMIT: 'Rate limit exceeded',
+    MODEL_NOT_FOUND: 'Model not found',
+    MODEL_ACCESS_DENIED: 'Model access denied',
+    CONTEXT_OVERFLOW: 'Context window exceeded',
+    TRANSIENT: 'Temporary provider failure',
+    REQUEST_REJECTED: 'Model request rejected',
+    CONFIG_INVALID: 'Invalid model configuration',
+    GATEWAY_UNAVAILABLE: 'Gateway unavailable',
+    UNKNOWN: 'Model request failed',
+};
 
 @Injectable()
 export class ByokErrorCounter {
@@ -53,28 +69,29 @@ export class ByokErrorCounter {
         /** The classifier found a routing refusal, not a missing model. */
         routingRefusal?: boolean;
     }): Promise<void> {
-        const {
-            organizationId,
-            provider,
-            errorMessage,
-            category,
-            httpStatus,
-            routingRefusal,
-        } = input;
+        const { organizationId } = input;
         // Internal-fallback errors (no org context) are operator concern,
         // not customer concern.
         if (!organizationId) return;
+        const provider =
+            Object.values(BYOKProvider).find((p) => p === input.provider) ??
+            'unknown';
 
         try {
             const now = Date.now();
-            const pruned = await this.updateWindow(organizationId, {
-                ts: now,
-                provider,
-                error: errorMessage,
-            });
+            const pruned = await this.updateWindow(organizationId, now);
             if (!pruned) return;
             const windowStart = new Date(pruned[0]!.ts).toISOString();
             const windowEnd = new Date(now).toISOString();
+            const category =
+                typeof input.category === 'string' &&
+                Object.hasOwn(summaries, input.category)
+                    ? (input.category as LlmErrorCategory)
+                    : undefined;
+            const routingRefusal =
+                typeof input.routingRefusal === 'boolean'
+                    ? input.routingRefusal
+                    : undefined;
 
             await this.notifications.emit({
                 event: NotificationEvent.BYOK_LLM_ERRORS_THRESHOLD,
@@ -84,40 +101,43 @@ export class ByokErrorCounter {
                     errorCount: pruned.length,
                     windowStart,
                     windowEnd,
-                    sampleError: errorMessage,
-                    // Of the error that tripped the threshold, like the sample:
-                    // the banner words itself from it rather than guessing.
+                    sampleError:
+                        routingRefusal && category === 'MODEL_NOT_FOUND'
+                            ? 'No allowed route for this model'
+                            : summaries[category ?? 'UNKNOWN'],
                     category,
-                    httpStatus,
+                    httpStatus: Number.isInteger(input.httpStatus)
+                        ? input.httpStatus
+                        : undefined,
                     routingRefusal,
                 },
             });
-        } catch (error) {
+        } catch {
             this.logger.error({
                 message:
                     'BYOK error counter failed — swallowing so LLM call site is unaffected',
-                error:
-                    error instanceof Error ? error : new Error(String(error)),
                 context: ByokErrorCounter.name,
                 metadata: { organizationId, provider },
             });
         }
     }
 
-    private async updateWindow(organizationId: string, entry: ByokErrorEntry) {
+    private async updateWindow(organizationId: string, now: number) {
         const previous = this.updates.get(organizationId);
         const { promise, resolve } = Promise.withResolvers<void>();
         this.updates.set(organizationId, promise);
         try {
             if (previous) await previous;
             const key = `byok:errors:${organizationId}`;
-            const { ts: now } = entry;
             const cutoff = now - BYOK_ERROR_WINDOW_MS;
 
             const existing =
                 (await this.cache.getFromCache<ByokErrorEntry[]>(key)) ?? [];
-            const pruned = existing.filter((e) => e.ts > cutoff);
-            pruned.push(entry);
+            // Strip free-form fields from entries written by older workers.
+            const pruned = existing
+                .filter(({ ts }) => Number.isFinite(ts) && ts > cutoff)
+                .map(({ ts }) => ({ ts }));
+            pruned.push({ ts: now });
 
             if (pruned.length < BYOK_ERROR_THRESHOLD) {
                 await this.cache.addToCache(key, pruned, BYOK_ERROR_WINDOW_MS);

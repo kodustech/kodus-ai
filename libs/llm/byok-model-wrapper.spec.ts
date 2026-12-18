@@ -319,6 +319,58 @@ function cooldownSlot(apiKey: string, cooldownMs?: number): NormalizedModel {
 describe('wrapByokModel — cooldown armed on classified RATE_LIMIT only', () => {
     beforeEach(() => estimateMock.mockReset());
 
+    it.each(['wrapped', 'independent'])(
+        'attributes a 429 racing cancellation to the right request (%s)',
+        async (kind) => {
+            const slot = cooldownSlot('cancel-' + kind, 60_000);
+            const stop = new AbortController();
+            const sibling = Object.assign(new Error('rate limit exceeded'), {
+                statusCode: 429,
+                usage: { inputTokens: 500, outputTokens: 5 },
+            });
+            const error =
+                kind === 'wrapped'
+                    ? new Error('cancelled', { cause: sibling })
+                    : Object.assign(new Error('rate limit exceeded'), {
+                          statusCode: 429,
+                      });
+            const reporter = jest.fn();
+            const settle = jest.fn();
+            const model = makeFailingModel(error);
+            model.doGenerate.mockImplementationOnce(async () => {
+                stop.abort(sibling);
+                throw error;
+            });
+            const wrapped = wrapByokModel(model, {
+                organizationId: 'org-1',
+                byokConfig: slot,
+                provider: 'openai',
+                reporter,
+            });
+            await expect(
+                runWithUsageMeter(
+                    { record: jest.fn(), admit: () => ({ settle }) },
+                    async () =>
+                        wrapped.doGenerate({
+                            prompt: PROMPT,
+                            abortSignal: stop.signal,
+                        }),
+                ),
+            ).rejects.toBe(error);
+            const independent = kind === 'independent';
+            expect(reporter).toHaveBeenCalledTimes(independent ? 1 : 0);
+            expect(
+                getLimiterForSlot({
+                    slot,
+                    organizationId: 'org-1',
+                })!.isInCooldown(),
+            ).toBe(independent);
+            expect(settle.mock.calls).toStrictEqual([
+                [independent ? undefined : {}],
+            ]);
+        },
+    );
+
     it('arms the slot cooldown on a 429 RATE_LIMIT (rate, not quota)', async () => {
         const slot = cooldownSlot('cipher-arm-rate', 60_000);
         const err: any = new Error('rate limit exceeded, too many requests');

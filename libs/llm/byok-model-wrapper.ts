@@ -103,6 +103,18 @@ function promptTokensUpperBound(prompt: unknown): number {
     return Buffer.byteLength(text ?? '', 'utf8') + PROVIDER_FRAMING_TOKENS;
 }
 
+function cancelledByCaller(error: unknown, signal?: AbortSignal): boolean {
+    if (!signal?.aborted) return false;
+    return (
+        error === signal.reason ||
+        error instanceof BYOKQueueAborted ||
+        (typeof error === 'object' &&
+            error !== null &&
+            'cause' in error &&
+            error.cause === signal.reason)
+    );
+}
+
 /**
  * The provider turned the request away before running it, so nothing was
  * billed: a client error (bad request, auth, not found, rate limit), or
@@ -217,6 +229,8 @@ export function wrapByokModel(
                         try {
                             return await call(attempt);
                         } catch (err) {
+                            if (cancelledByCaller(err, params?.abortSignal))
+                                throw err;
                             const refusal = rejectedReasoning(err);
                             const retry =
                                 refusal && retries < MAX_REFUSAL_RETRIES
@@ -273,10 +287,8 @@ export function wrapByokModel(
                         // error racing an abort must still reach the counter.
                         const signal = params?.abortSignal;
                         if (
-                            signal?.aborted &&
-                            signal.reason?.name !== 'TimeoutError' &&
-                            (err === signal.reason ||
-                                err instanceof BYOKQueueAborted)
+                            cancelledByCaller(err, signal) &&
+                            signal?.reason?.name !== 'TimeoutError'
                         ) {
                             throw err;
                         }
@@ -442,7 +454,7 @@ export function wrapByokModel(
                     // A parent can cancel a sibling with the first call's
                     // error. Its status and token counts belong to that call.
                     const signal = params?.abortSignal;
-                    const cancelled = signal?.aborted && err === signal.reason;
+                    const cancelled = cancelledByCaller(err, signal);
                     const billed = readAiSdkUsageFromError(err, signal)?.usage;
                     // Parallel repairs share a signal. Only this request's
                     // own admission and dispatch can release its reservation.

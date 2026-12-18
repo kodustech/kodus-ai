@@ -217,12 +217,13 @@ describe('ObservabilityService.runAiSdkLLMInSpan', () => {
                     }),
                 ).rejects.toBe(error);
                 expect(usageAttrs()).toHaveLength(1);
-                expect(usageAttrs()[0]).toMatchObject({
-                    'gen_ai.usage.total_tokens':
-                        kind === 'independent' ? 3269 : 990,
-                    'kodusAmountUsd':
-                        kind === 'independent' ? 0.003233 : 0.000378,
-                });
+                const attrs = usageAttrs()[0];
+                expect(attrs['gen_ai.usage.total_tokens']).toBe(
+                    kind === 'independent' ? 3269 : 990,
+                );
+                expect(attrs.kodusAmountUsd).toBe(
+                    kind === 'independent' ? 0.003233 : 0.000378,
+                );
             },
         );
 
