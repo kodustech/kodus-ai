@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { sweepSecrets, SWEEP_PLACES } from './secret-sweep';
+import { sweepSecrets, SWEEP_PLACES, withSecrets } from './secret-sweep';
 import { repositoryChecks } from '../domain/repository-checks';
 import type { KeyCheck } from '../domain/application-report';
 
@@ -190,4 +190,61 @@ it('says what the connected account said about each key, an active one first and
         'AWS access key · AKIA…M4PL · not from Prod',
         'AWS access key · AKIA…M4PL',
     ]);
+});
+
+it('lists a credential in a test or example file apart and low, unless the account says it works', () => {
+    const risk = (path: string, key?: KeyCheck) => ({
+        rule: 'repository-secret',
+        severity: 'medium' as const,
+        path,
+        line: 1,
+        facts: ['GitHub token'],
+        ...(key ? { key } : {}),
+    });
+    const issues = repositoryChecks([
+        {
+            repository: { fullName: 'o/r' },
+            resources: [],
+            secretRisks: [
+                risk('internal/build/progress_test.go'),
+                risk('apps/runtime/src/e2e/trigger.ts'),
+                risk('pkg/testdata/token.txt'),
+                risk('tests/test_client.py'),
+                {
+                    ...risk('internal/live_test.go', {
+                        connectionId: 'c_x',
+                        environment: 'Prod',
+                        state: 'active',
+                    }),
+                    facts: ['AWS access key'],
+                },
+                { ...risk('src/config.ts'), severity: 'high' as const },
+            ],
+        },
+    ]).filter((i) => i.key.startsWith('secret:'));
+    expect(
+        issues.map((i) => [i.title, i.severity, i.resources.length]),
+    ).toEqual([
+        ['Active AWS key written in the repository', 'critical', 1],
+        ['Credential written in the repository', 'high', 1],
+        ['Credential-shaped value in a test or example file', 'low', 4],
+    ]);
+});
+
+it('keeps real places before test files when there are more than it lists, and says so', async () => {
+    const rows = [
+        ...Array.from(
+            { length: SWEEP_PLACES },
+            (_, i) => `/repo/internal/p${i}_test.go:1:${GH}`,
+        ),
+        `/repo/src/config.ts:4:${GH}`,
+    ].join('\n');
+    const risks = await sweepSecrets(sandboxWith(rows) as any);
+    expect(risks).toHaveLength(SWEEP_PLACES);
+    expect(risks[0]).toMatchObject({ path: 'src/config.ts', severity: 'high' });
+    expect(risks.more).toBe(true);
+    expect(withSecrets({}, risks)).toMatchObject({ secretsMore: true });
+    const few = await sweepSecrets(sandboxWith(`/repo/a.ts:1:${GH}`) as any);
+    expect(few.more).toBeUndefined();
+    expect(withSecrets({}, few)).not.toHaveProperty('secretsMore');
 });

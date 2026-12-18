@@ -182,11 +182,21 @@ export function SecretChecks({ sources }: { sources: Sources }) {
     const issues = secretIssues(sources);
     if (!issues.length) return null;
     const places = issues.reduce((n, i) => n + i.resources.length, 0);
+    const more = sources.some((s) => s.secretsMore);
     return (
         <ChecksSection
             title="Leaked credentials"
-            why="Keys, tokens and passwords written in the repository's files, in every clone and fork. Kodus looks at every file by the shapes providers publish, and keeps only the kind and the line, never the value. For an AWS key it keeps the first and last four characters of its ID and, when a connected account has Leaked keys on, whether the key still works."
-            count={places + (places === 1 ? " place" : " places")}
+            why={
+                "Keys, tokens and passwords written in the repository's files, in every clone and fork. Kodus looks at every file by the shapes providers publish, and keeps only the kind and the line, never the value. For an AWS key it keeps the first and last four characters of its ID and, when a connected account has Leaked keys on, whether the key still works." +
+                (more
+                    ? ` The repository has more than the ${places} places listed: places outside tests and examples come first. Search it for the rest.`
+                    : "")
+            }
+            count={
+                places +
+                (more ? "+" : "") +
+                (places === 1 && !more ? " place" : " places")
+            }
             clean=""
             issues={issues}
         />

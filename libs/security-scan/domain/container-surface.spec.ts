@@ -112,6 +112,23 @@ describe('containerRisks', () => {
             ]);
         });
 
+        it('leaves out images Compose builds here: nothing is pulled to pin', () => {
+            const built = [
+                'services:',
+                '  api:',
+                '    build: .',
+                '    image: acme-api:local',
+                '  sim:',
+                '    image: acme-sim:local',
+                '    pull_policy: never',
+                '  db:',
+                '    image: postgres:16',
+            ].join('\n');
+            expect(containerRisks('compose.yaml', built).images).toEqual([
+                { name: 'postgres:16', line: 9 },
+            ]);
+        });
+
         it('reads services only from Compose file names', () => {
             expect(containerRisks('config/app.yml', body).risks).toEqual([]);
         });

@@ -12,7 +12,7 @@ import { notExaminedAreas } from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
 import type { AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
-import { sweepSecrets, withSecrets, type SecretRisk } from './secret-sweep';
+import { sweepSecrets, withSecrets, type Sweep } from './secret-sweep';
 import { cloudFactsByFile } from '../domain/cloud-facts';
 import { maskCredentials } from '../domain/credential-shapes';
 import { reviewInstructions, sampleForReport } from './instruction-review';
@@ -673,7 +673,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         }
         // Every file of the checkout, once per job: the inventory shows what
         // it found and the secrets lens judges each place.
-        let swept: Promise<SecretRisk[]> | undefined;
+        let swept: Promise<Sweep> | undefined;
         const sweep = () => (swept ??= sweepSecrets(sandbox, signal));
         const applicationReport =
             scan.contextProfile && !scan.applicationReport

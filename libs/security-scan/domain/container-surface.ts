@@ -231,7 +231,13 @@ function compose(path: string, doc: any, text: string, at: At, out: Out) {
                 name,
                 facts,
             });
-        if (typeof svc.image === 'string' && named(svc.image))
+        // With build (or pull_policy never/build), image: only names what
+        // Compose builds here: nothing pulled, so nothing to pin.
+        const builtHere =
+            svc.build !== undefined ||
+            svc.pull_policy === 'never' ||
+            svc.pull_policy === 'build';
+        if (typeof svc.image === 'string' && named(svc.image) && !builtHere)
             out.images.push({ name: svc.image, line: line('image') });
         if (svc.privileged === true)
             push('container-privileged', 'high', 'privileged');

@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen } from "@testing-library/react";
 
-import { ContainerChecks, ImageChecks } from "./image-checks";
+import { ContainerChecks, ImageChecks, SecretChecks } from "./image-checks";
 
 const mockCopy = jest.fn();
 jest.mock("src/core/utils/clipboard", () => ({
@@ -128,4 +128,35 @@ it("copies one prompt for the issues picked, and only those", () => {
     expect(prompt).toContain("compose.yml:4");
     expect(prompt).toContain("Dockerfile:3");
     expect(prompt).not.toContain("k8s/api.yaml");
+});
+
+it("says when the repository has more credential places than the list, and keeps test files out of Fix first", () => {
+    const risk = (path: string, severity: "high" | "medium") => ({
+        rule: "repository-secret",
+        severity,
+        path,
+        line: 1,
+        facts: ["GitHub token"],
+    });
+    render(
+        <SecretChecks
+            sources={[
+                {
+                    ...(source([]) as object),
+                    secretRisks: [
+                        risk("src/config.ts", "high"),
+                        risk("internal/a_test.go", "medium"),
+                    ],
+                    secretsMore: true,
+                } as never,
+            ]}
+        />,
+    );
+    expect(screen.getByText("2+ places")).toBeTruthy();
+    expect(screen.getByText(/more than the 2 places listed/)).toBeTruthy();
+    const fixFirst = screen.getByRole("region", { name: "Fix first" });
+    expect(fixFirst.textContent).toContain(
+        "Credential written in the repository",
+    );
+    expect(fixFirst.textContent).not.toContain("test or example file");
 });

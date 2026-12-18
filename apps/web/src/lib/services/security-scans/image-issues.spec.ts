@@ -99,3 +99,30 @@ it("puts images only Compose runs one step lower, and a manifest one back up", (
         ["redis:7", "low"],
     ]);
 });
+
+it("keeps a bare name that is no stage and no official image out of Fix first", () => {
+    const issues = imageIssues([
+        {
+            repository: { fullName: "acme/api" },
+            resources: [
+                {
+                    kind: "image",
+                    name: "sandbox",
+                    path: "kit/Dockerfile",
+                    line: 97,
+                },
+                {
+                    kind: "image",
+                    name: "nginx",
+                    path: "web/Dockerfile",
+                    line: 1,
+                },
+            ],
+        },
+    ]);
+    expect(issues.map((i) => [i.title, i.severity])).toEqual([
+        ["nginx", "high"],
+        ["sandbox", "medium"],
+    ]);
+    expect(issues[1].source).toContain("build context");
+});

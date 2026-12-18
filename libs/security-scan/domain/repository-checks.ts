@@ -40,12 +40,21 @@ export type CheckSource = {
     agentRisks?: Risk[];
     containerRisks?: Risk[];
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
+    secretsMore?: true;
 };
 
 export type RuleCopy = Record<
     string,
     { title: string; source: string; fix: string }
 >;
+
+/**
+ * Tests, fixtures, examples and docs, in the usual layouts of each language:
+ * where a credential-shaped value is most often made up on purpose. One
+ * list for the sweep, which keeps real places first, and for the report.
+ */
+export const SAMPLE_PATH =
+    /(^|\/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)\/|\.(spec|test|e2e|integration)\.|_test\.\w+$|(^|\/)test_[^/]+\.py$|\.example$|\.sample$/i;
 
 const rank: Record<Severity, number> = {
     critical: 0,
@@ -220,6 +229,11 @@ export const SECRET_RULES: RuleCopy = {
         source: 'Everyone who can read the repository has it, in every clone and fork',
         fix: 'Revoke or rotate it at the provider first, then read it from the environment or a secret manager. Removing it from the file does not remove it from Git history.',
     },
+    'repository-secret-sample': {
+        title: 'Credential-shaped value in a test or example file',
+        source: 'Usually made up for the test. If it is real, everyone who can read the repository has it',
+        fix: 'Check that the value is made up. If it works anywhere, revoke it at the provider and replace it with an obviously fake one (ghp_xxxx…, AKIA…EXAMPLE). Removing it from the file does not remove it from Git history.',
+    },
     'repository-secret-live': {
         title: 'Active AWS key written in the repository',
         source: 'Your connected AWS account confirms this key works today: anyone who can read the repository can act as its user',
@@ -274,10 +288,21 @@ function withKey<R extends Risk & { hint?: string; key?: KeyCheck }>(
     return { ...risk, facts };
 }
 
+/**
+ * A credential in a test or example file, unless the account says it works:
+ * its own issue, low, so made-up values never lead the list. Not hidden: a
+ * test file can hold a real key.
+ */
+function asSample<R extends Risk>(risk: R): R {
+    return risk.rule === 'repository-secret' && SAMPLE_PATH.test(risk.path)
+        ? { ...risk, rule: 'repository-secret-sample', severity: 'low' }
+        : risk;
+}
+
 export const secretIssues = (sources: CheckSource[]) =>
     ruleIssues(
         sources,
-        (s) => s.secretRisks?.map(withKey),
+        (s) => s.secretRisks?.map((r) => asSample(withKey(r))),
         SECRET_RULES,
         'secret',
     );
@@ -308,6 +333,30 @@ export const digestCommand = (ref: string) =>
     ref.replace(/'/g, '') +
     "' --format '{{json .Manifest.Digest}}'";
 
+// Docker Hub official images a Dockerfile names bare (FROM nginx).
+const OFFICIAL = new Set(
+    (
+        'alpine amazoncorretto amazonlinux bash buildpack-deps busybox caddy ' +
+        'cassandra centos clojure couchdb debian docker eclipse-temurin ' +
+        'elasticsearch elixir erlang fedora gcc golang gradle haproxy haskell ' +
+        'httpd influxdb jetty jruby julia kibana mariadb maven memcached ' +
+        'mongo mysql neo4j nginx node openjdk oraclelinux perl php postgres ' +
+        'pypy python rabbitmq redis registry rockylinux ruby rust sonarqube ' +
+        'swift telegraf tomcat traefik ubuntu vault wordpress zookeeper'
+    ).split(' '),
+);
+
+/**
+ * A bare name in a Dockerfile FROM that is neither one of its stages nor a
+ * Docker Hub official image: most often a named build context (docker
+ * buildx --build-context name=…) the build passes in, with nothing to
+ * pin. It could still be an image, so it stays listed, out of Fix first.
+ */
+const bareStage = (ref: string, path: string) =>
+    /(^|\/)Dockerfile(\.|$)/.test(path) &&
+    /^[a-z0-9][a-z0-9_.-]*$/.test(ref) &&
+    !OFFICIAL.has(ref);
+
 // Compose files mostly run on developer machines: one step less urgent.
 const COMPOSE = /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/;
 const imageSeverity = (risk: 'moving' | 'tag', path: string): Severity =>
@@ -333,17 +382,21 @@ export function imageIssues(
             if (r.kind !== 'image') continue;
             const risk = imageRisk(r.name);
             if (!risk) continue;
+            const unresolved = bareStage(r.name, r.path);
             let issue = byRef.get(r.name);
             if (!issue) {
                 issue = {
                     key: 'image:' + r.name,
                     kind: 'hygiene',
                     title: r.name,
-                    severity: imageSeverity(risk, r.path),
-                    source:
-                        risk === 'moving'
-                            ? 'No version: a different image on most pushes'
-                            : 'Version tag: the publisher can push it again',
+                    severity: unresolved
+                        ? 'medium'
+                        : imageSeverity(risk, r.path),
+                    source: unresolved
+                        ? 'Not a stage of this Dockerfile: a build context passed in by the build, or an image from Docker Hub. Pin it only if it comes from a registry'
+                        : risk === 'moving'
+                          ? 'No version: a different image on most pushes'
+                          : 'Version tag: the publisher can push it again',
                     fix: {
                         text:
                             'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
@@ -356,7 +409,7 @@ export function imageIssues(
                 };
                 byRef.set(r.name, issue);
             }
-            const here = imageSeverity(risk, r.path);
+            const here = unresolved ? 'medium' : imageSeverity(risk, r.path);
             if (rank[here] < rank[issue.severity]) issue.severity = here;
             const id =
                 place(sources as CheckSource[], source as CheckSource, r.path) +

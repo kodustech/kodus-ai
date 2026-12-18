@@ -47,6 +47,8 @@ export type Source = {
         /** What a connected account said about that key; see leaked-keys.ts. */
         key?: KeyCheck;
     }[];
+    /** The checkout had more credential places than the sweep keeps. */
+    secretsMore?: true;
 };
 /**
  * What the connected account says about a key found in a repository:
