@@ -91,9 +91,9 @@ describe('decideStatedIntent on kr-shop (docs/runtime/intent-oracle.md)', () => 
             const ok = check('intent-1', 'The quote answers 200 with the charge.', { kind: 'status', status: 200 });
             const { decision, steps } = replay(p, base, { status: 401, body: { error: 'Unauthorized', statusCode: 401 } }, { added: true, intent: [ok, said] });
             expect(decision).toMatchObject({ verdict: 'inconclusive' });
-            const out = decideStatedIntent(decision, steps, [ok, said], { mismatch: true, pinnedImageId: IMAGE, requestBody: p.spec.kind === 'http' ? p.spec.body : undefined });
-            expect(out.decision.verdict).toBe('inconclusive');
-            expect(out.statedIntents).toEqual([]);
+            const out = decideStatedIntent(decision, steps, [ok, said], { entryPoint: 'POST /quote', mismatch: true, pinnedImageId: IMAGE, addedByDiff: true, requestBody: p.spec.kind === 'http' ? p.spec.body : undefined });
+            expect(out.decision).toMatchObject({ verdict: 'inconclusive', reason: INTENT_AUTH_REFUSED });
+            expect(out.statedIntents.every((r) => r.failures.length === 0)).toBe(true);
         });
 
         it('the bug (#7) charges the subtotal: an intent mismatch, never a finding', () => {
@@ -433,8 +433,8 @@ describe('a 401/403 the check does not state is the app asking for a credential,
         const p = events();
         const said = check('intent-1', quote, { kind: 'status', status: 400 });
         const { decision, steps } = replay(p, { status: 404, body: { error: 'not found' } }, { status: 401, body: { message: 'Missing signature' } }, { added: true, intent: [said] });
-        // decideNewEndpoint already reads a route the diff adds as new behavior, its 401 included.
-        expect(decision.verdict).toBe('new_endpoint');
+        // A route the diff adds that refuses every round with 401 is a login wall, not new behavior (decideNewEndpoint).
+        expect(decision.verdict).toBe('inconclusive');
         const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'POST /mapped', mismatch: true, pinnedImageId: IMAGE, addedByDiff: true });
         // Neither a mismatch nor a regression: the request tested nothing of what the text describes.
         expect(out.decision).toMatchObject({ verdict: 'inconclusive', reason: INTENT_AUTH_REFUSED });

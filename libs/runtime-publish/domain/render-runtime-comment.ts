@@ -353,8 +353,8 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
         ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? u.refusedRole
-            ? `this PR refused the \`${u.refusedRole}\` test account with 401 or 403; check that account under Test Accounts & Auth on the environment page`
-            : 'the probe could not authenticate (this PR refused it with 401 or 403); add a Header / Token test account under Test Accounts & Auth on the environment page, or a role in the setup file'
+            ? `the app refused the \`${u.refusedRole}\` test account with 401 or 403. Check that account under Test Accounts & Auth on the environment page`
+            : 'the probe could not authenticate (the app refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth on the environment page, or a role in the setup file'
           : u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal
             ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
@@ -1205,8 +1205,8 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
     return [...by].map(([role, entryPoints]) => {
         const many = entryPoints.length > 1;
         return role
-            ? `Kody sent the \`${role}\` test account to ${listOf(entryPoints)} and this PR refused it with 401 or 403, so the changed code never ran. Check that account under Test Accounts & Auth on the environment page (its token may have expired or not reach ${many ? 'these routes' : 'this route'}), then run again.`
-            : `The probe${many ? 's' : ''} for ${listOf(entryPoints)} could not authenticate: this PR refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a Header / Token test account under Test Accounts & Auth on the environment page (the header the route reads, such as \`Authorization\` with scheme \`Bearer\`, and the service that checks it), or a role in the setup file, then run again. An email and password account signs in Flows, not probes.`;
+            ? `Kody sent the \`${role}\` test account to ${listOf(entryPoints)} and the app refused it with 401 or 403, so the changed code never ran. Check that account under Test Accounts & Auth on the environment page (its token may have expired or not reach ${many ? 'these routes' : 'this route'}), then run again.`
+            : `The probe${many ? 's' : ''} for ${listOf(entryPoints)} could not authenticate: the app refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a Header / Token test account under Test Accounts & Auth on the environment page (the header the route reads, such as \`Authorization\` with scheme \`Bearer\`, and the service that checks it), or a role in the setup file, then run again. An email and password account signs in Flows, not probes.`;
     });
 }
 
