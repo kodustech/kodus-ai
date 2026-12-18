@@ -4,8 +4,10 @@ import {
     buildLensUserPrompt,
     buildVerifyUserPrompt,
     buildReproUserPrompt,
+    DEFAULT_CWE,
     fenced,
     FINALIZE_SYSTEM_PROMPT,
+    mappableCweId,
     MAP_SYSTEM_PROMPT,
     REPRO_SYSTEM_PROMPT,
 } from './scan-prompts';
@@ -113,5 +115,16 @@ describe('cloud facts', () => {
             hits: [],
         });
         expect(lens).not.toContain('cloud account');
+    });
+});
+
+describe('CWE mapping', () => {
+    it('never gives a finding a CWE category MITRE prohibits for mapping', () => {
+        expect(mappableCweId(16)).toBeNull();
+        expect(mappableCweId(264)).toBeNull();
+        expect(mappableCweId(null)).toBeNull();
+        expect(mappableCweId(89)).toBe(89);
+        expect(Object.values(DEFAULT_CWE)).not.toContain('CWE-16');
+        expect(DEFAULT_CWE.misconfiguration).toBeUndefined();
     });
 });

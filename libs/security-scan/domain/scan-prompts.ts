@@ -15,15 +15,33 @@ export const VULN_CLASSES: VulnClass[] = [
     'resource_exhaustion',
 ];
 
-export const DEFAULT_CWE: Record<VulnClass, string> = {
+/**
+ * The CWE a finding gets when the model named none. Misconfiguration has no
+ * weakness specific enough to stand for the whole class: its findings carry
+ * the model's CWE or none, never a guess.
+ */
+export const DEFAULT_CWE: Partial<Record<VulnClass, string>> = {
     authz: 'CWE-639',
     injection: 'CWE-74',
     ssrf: 'CWE-918',
     data_exposure: 'CWE-200',
     secret_identity: 'CWE-798',
-    misconfiguration: 'CWE-16',
     resource_exhaustion: 'CWE-400',
 };
+
+/**
+ * CWE entries MITRE marks as categories, which it prohibits for mapping a
+ * vulnerability (CWE-16 Configuration, CWE-264 Permissions, ...). A model
+ * naming one is read as naming none.
+ */
+const CATEGORY_CWE = new Set([
+    16, 17, 18, 19, 21, 189, 254, 255, 264, 310, 320, 399,
+]);
+
+/** The id, unless it is a category MITRE prohibits for mapping. */
+export function mappableCweId(id: number | null): number | null {
+    return id !== null && !CATEGORY_CWE.has(id) ? id : null;
+}
 
 /** What each lens hunts, in the words the model reads. */
 const CLASS_BRIEF: Record<

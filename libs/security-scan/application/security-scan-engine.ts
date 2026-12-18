@@ -46,6 +46,7 @@ import type { ScanBudgetMeter } from '../domain/budget-meter';
 import { enclosingSymbol } from '../domain/enclosing-symbol';
 import {
     DEFAULT_CWE,
+    mappableCweId,
     FINALIZE_SYSTEM_PROMPT,
     MAP_SYSTEM_PROMPT,
     REPRO_SYSTEM_PROMPT,
@@ -2593,7 +2594,7 @@ export function couldNotExercise(exitCode: number, output: string): boolean {
 
 /** "OWASP A03:2021 / CWE-89" is CWE-89: the number after "CWE", not the first. */
 function normalizeCwe(value?: string): string | undefined {
-    const id = cweId(value);
+    const id = mappableCweId(cweId(value));
     return id ? `CWE-${id}` : undefined;
 }
 
