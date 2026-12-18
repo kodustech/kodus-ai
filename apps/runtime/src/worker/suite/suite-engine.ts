@@ -1235,7 +1235,8 @@ export class SuiteEngine {
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await settledCleanup(this.recordWorkload(ctx, shard.shard, shard.claimId!), 'suite_workload_states', { claimId: shard.claimId! });
             await this.markShard(ctx, shard.shard, 'finished');
-            if (shard.releaseWhenIdle) {
+            // Baselines retry missing work on a fresh host, never on this claim.
+            if (shard.releaseWhenIdle || req.mode === 'baseline') {
                 this.freeShardHost(ctx, shard.shard);
                 delete shard.claimId;
                 if (this.d.demand.endShard) await settledCleanup(this.d.demand.endShard(shard.shard), 'suite_cleanup');
@@ -1418,6 +1419,13 @@ export class SuiteEngine {
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
                 if (c.queued === 0) for (const resolve of ctx.drained.values()) resolve();
                 if (c.queued === 0 && c.claimed === 0) return;
+                // Keep one idle baseline runner for work returned by a lost sibling.
+                if (c.queued === 0 && req.mode === 'baseline') {
+                    // A runner that started later has more of its shard timeout left.
+                    const reserve = ctx.reserve === undefined ? undefined : ctx.shards.get(ctx.reserve);
+                    if (!reserve || (reserve.startedAt ?? 0) < (shard.startedAt ?? 0)) ctx.reserve = shard.shard;
+                    if (ctx.reserve !== shard.shard) return;
+                }
                 // One runner stays available for abandoned work. A mixed host can retry its own
                 // single failure after saving artifacts, but must never take another host's failure.
                 if (c.queued === 0 && req.mode === 'ci' && !shard.missing.size) {
@@ -1443,6 +1451,7 @@ export class SuiteEngine {
                 await this.keepDemand(ctx);
                 continue;
             }
+            if (req.mode === 'baseline' && ctx.reserve === shard.shard) delete ctx.reserve;
             shard.planned.push(...batch);
             const n = batchNo++;
             // A later pull's start is the runner's alone (the app is up): measured, so a costly one stops the shares from being split.

@@ -177,6 +177,33 @@ describe("a shard's share of the queue", () => {
 });
 
 describe('the dynamic spec queue in the first pass', () => {
+    it.each([false, true])('retires idle baseline hosts but keeps a reserve for abandoned work (omit=%s)', async (omit) => {
+        const specs = Object.fromEntries(six.map((path, i) => [path, {
+            ...sixWorld.specs[path],
+            covers: [`src/${path}`],
+            ...(i === 0 && omit ? { main: ['omit', 'pass'] as FakeAttempt[] } : {}),
+        }]));
+        const w = world({ specs, acquireDelayMs: (r) => r.shard === 2 ? MIN : 0 }, { queue: true, cfg: { maxShards: 3 } });
+        await wrongStats(w, six);
+        const endShard = jest.fn(async (_shard: number) => undefined);
+        Object.assign(w.demand, { endShard });
+        const out = await w.engine.run(request({ mode: 'baseline', prNumber: undefined, prSha: undefined, mergeBase: undefined }), w.inputs(six, { coverage: true }));
+        const releases = [...w.cell.claims.values()].map(c => c.releasedAt!).sort((a, b) => a - b);
+        expect(releases).toHaveLength(3);
+        expect(releases[0] + MIN).toBeLessThan(releases[2]);
+        if (!omit) expect(releases[1] + MIN).toBeGreaterThan(releases[2]);
+        expect(endShard).toHaveBeenCalledTimes(3);
+        expect(out.firstPass.map(s => s.spec).sort()).toEqual([...six].sort());
+        expect(out.firstPass.every(s => s.status === 'passed')).toBe(true);
+        expect(Object.keys((await w.maps.newest(ORG, ENV))!.specs).sort()).toEqual([...six].sort());
+        const attempts = w.cell.starts.filter((s) => s.specs.includes(six[0]));
+        expect(attempts).toHaveLength(omit ? 2 : 1);
+        if (omit) {
+            expect(attempts[1].claimId).not.toBe(attempts[0].claimId);
+            expect(w.cell.claims.get(attempts[1].claimId)?.shard).toBe(2);
+        }
+    });
+
     // A spec whose stored time is wrong (it takes 10 minutes, the stats say 4) makes its shard the tail with a fixed plan; with the queue the other shard takes the rest meanwhile.
     it('does not let a slow shard become the tail: the other shard drains the queue while it runs the slow spec', async () => {
         const fixed = world(sixWorld, { queue: false });
