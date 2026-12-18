@@ -52,3 +52,22 @@ it('hands the auditor of one class only that class’s lines, as our notes, not 
     expect(prompt).toContain('Server actions and route handlers are public');
     expect(stackSkillLines(['nextjs'], 'resource_exhaustion')).toEqual([]);
 });
+
+it('adds a cloud provider by its deploy files, and never lets its lines crowd out the framework ones', () => {
+    const stacks = detectStacks([
+        'package.json',
+        'next.config.js',
+        'cdk.json',
+        'firebase.json',
+    ]);
+    expect(stacks).toEqual(['nextjs', 'aws', 'gcp']);
+    const ssrf = stackSkillLines(stacks, 'ssrf');
+    // The metadata lead is shared by every provider: once, not twice.
+    expect(ssrf.filter((l) => l.includes('169.254.169.254'))).toHaveLength(1);
+    const many = stackSkillLines(
+        ['nextjs', 'nestjs', 'express', 'aws', 'gcp', 'azure'],
+        'authz',
+    );
+    expect(many.length).toBeLessThanOrEqual(9);
+    expect(many.some((l) => l.includes('S3'))).toBe(true);
+});

@@ -1,5 +1,6 @@
 import type { AgentRisk } from './agent-surface';
 import type { ContainerRisk } from './container-surface';
+import type { TerraformRisk } from './terraform-surface';
 import type { KeyCheck } from './application-report';
 
 /**
@@ -32,7 +33,7 @@ export type CheckIssue = {
 };
 
 type Risk = Pick<
-    AgentRisk | ContainerRisk,
+    AgentRisk | ContainerRisk | TerraformRisk,
     'severity' | 'path' | 'line' | 'name' | 'facts'
 > & { rule: string };
 
@@ -41,6 +42,7 @@ export type CheckSource = {
     resources: { kind: string; name: string; path: string; line?: number }[];
     agentRisks?: Risk[];
     containerRisks?: Risk[];
+    terraformRisks?: Risk[];
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
     secretsMore?: true;
 };
@@ -233,6 +235,15 @@ export const STANDARDS: Record<string, string[]> = {
     'repository-secret-sample': ['CWE-798'],
     'repository-secret-live': ['CWE-798'],
     'image': ['CWE-829'],
+    'tf-admin-port-open': ['CWE-1327', 'CIS AWS 5.2'],
+    'tf-all-ports-open': ['CWE-1327'],
+    'tf-storage-public': ['CWE-732', 'CIS AWS 2.1.4'],
+    'tf-database-public': ['CWE-732', 'CIS AWS 2.3.3'],
+    'tf-database-unencrypted': ['CWE-312', 'CIS AWS 2.3.1'],
+    'tf-disk-unencrypted': ['CWE-312', 'CIS AWS 2.2.1'],
+    'tf-admin-policy': ['CWE-250'],
+    'tf-trail-single-region': ['CWE-778', 'CIS AWS 3.1'],
+    'tf-http-listener': ['CWE-319'],
 };
 
 /** Where a standard ID is described, on its publisher's site. */
@@ -242,6 +253,9 @@ export function standardUrl(id: string): string | undefined {
         return 'https://cwe.mitre.org/data/definitions/' + cwe[1] + '.html';
     if (/^LLM(0[1-9]|10):2025$/.test(id))
         return 'https://genai.owasp.org/llm-top-10/';
+    // CIS AWS Foundations Benchmark v3.0.0, by number only: its text is licensed.
+    if (/^CIS AWS \d+(\.\d+){1,2}$/.test(id))
+        return 'https://www.cisecurity.org/benchmark/amazon_web_services';
     return undefined;
 }
 
@@ -390,6 +404,58 @@ export const secretIssues = (sources: CheckSource[]) =>
 export const containerIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.containerRisks, CONTAINER_RULES, 'container');
 
+/** Our words for what the Terraform declares; never text from the file. */
+export const TERRAFORM_RULES: RuleCopy = {
+    'tf-admin-port-open': {
+        title: 'SSH or RDP open to the internet',
+        source: 'Anyone can try to log in to these machines: a leaked key or a weak password is enough',
+        fix: 'Allow the admin port only from your VPN or office ranges, or remove it and reach the machines through SSM Session Manager, IAP or Bastion.',
+    },
+    'tf-all-ports-open': {
+        title: 'Every port open to the internet',
+        source: 'Any service on these machines, including ones not meant to be public, can be reached from anywhere',
+        fix: 'Open only the ports the service needs, and only to the ranges that need them.',
+    },
+    'tf-storage-public': {
+        title: 'Storage readable by anyone',
+        source: 'Anyone with the bucket or container name can list or download what is in it',
+        fix: 'Remove the public grant and keep public access blocked. Serve public files through a CDN with its own access identity instead.',
+    },
+    'tf-database-public': {
+        title: 'Database reachable from the internet',
+        source: 'The database answers connections from anywhere: a leaked password or an unpatched engine is enough',
+        fix: 'Turn public access off and reach the database from inside the network (private subnet, VPN or a proxy).',
+    },
+    'tf-database-unencrypted': {
+        title: 'Database stored without encryption',
+        source: 'A snapshot or disk copy can be read without any key',
+        fix: 'Set storage_encrypted = true. An existing instance needs an encrypted snapshot restored into a new one.',
+    },
+    'tf-disk-unencrypted': {
+        title: 'Disk stored without encryption',
+        source: 'A snapshot or disk copy can be read without any key',
+        fix: 'Set encrypted = true on the volume and turn on default EBS encryption for the account.',
+    },
+    'tf-admin-policy': {
+        title: 'Policy that allows everything',
+        source: 'Whoever holds this role or key can do anything in the account, so one leak is a full takeover',
+        fix: 'List the actions and resources the workload uses. IAM Access Analyzer can generate the policy from what the role really did.',
+    },
+    'tf-trail-single-region': {
+        title: 'Audit trail covers one region only',
+        source: 'Activity in other regions, where an attacker would go first, leaves no record',
+        fix: 'Set is_multi_region_trail = true.',
+    },
+    'tf-http-listener': {
+        title: 'Load balancer serves plain HTTP',
+        source: 'Traffic, cookies and tokens travel without encryption',
+        fix: 'Redirect HTTP to HTTPS in the default action, and serve the app only over HTTPS.',
+    },
+};
+
+export const terraformIssues = (sources: CheckSource[]) =>
+    ruleIssues(sources, (s) => s.terraformRisks, TERRAFORM_RULES, 'terraform');
+
 /**
  * An image reference and how much it can change under the build:
  * - moving: no tag or `latest`, a different image on most pushes.
@@ -516,6 +582,7 @@ export function repositoryChecks(sources: CheckSource[]): CheckIssue[] {
         ...secretIssues(sources),
         ...agentIssues(sources),
         ...containerIssues(sources),
+        ...terraformIssues(sources),
         ...imageIssues(sources),
     ].sort((a, b) => rank[a.severity] - rank[b.severity]);
 }

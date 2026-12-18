@@ -221,6 +221,15 @@ export type SecurityScan = {
                 name?: string;
                 facts?: string[];
             }[];
+            /** How the repository's Terraform sets up its cloud. */
+            terraformRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
             /** Credentials written in the repository, by kind only. */
             secretRisks?: {
                 rule: string;

@@ -1,5 +1,6 @@
 import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
+import { terraformRisks, type TerraformRisk } from './terraform-surface';
 import type { ContractRepository } from './rabbit-contract';
 import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 import {
@@ -46,6 +47,8 @@ export type Source = {
     agentRisks?: AgentRisk[];
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
+    /** How the repository's Terraform sets up its cloud. */
+    terraformRisks?: TerraformRisk[];
     /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
     secretRisks?: {
         rule: string;
@@ -405,6 +408,13 @@ export function inventory(
             } else if (path.endsWith('.tf')) {
                 const [doc, error] = parseToObject(body);
                 if (error || !doc) throw Error();
+                const tfRisks = terraformRisks(path, body, doc);
+                if (tfRisks.length) {
+                    source.terraformRisks ??= [];
+                    source.terraformRisks.push(
+                        ...tfRisks.slice(0, 200 - source.terraformRisks.length),
+                    );
+                }
                 for (const [kind, blocks] of Object.entries<any>(
                     doc.resource ?? {},
                 )) {

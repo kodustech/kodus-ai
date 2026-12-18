@@ -8,6 +8,7 @@ import type { Issue } from "@services/security-scans/cloud-issues";
 import {
     containerIssues,
     secretIssues,
+    terraformIssues,
 } from "@services/security-scans/container-issues";
 import { imageIssues } from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
@@ -215,6 +216,20 @@ export function ContainerChecks({ sources }: { sources: Sources }) {
         <ChecksSection
             title="Containers"
             why="How your Dockerfiles, Compose files and Kubernetes manifests run containers. A container with too much access turns one bug in the app into control of the host. Kodus reads these files and never builds or applies them."
+            count={issues.length + (issues.length === 1 ? " issue" : " issues")}
+            clean=""
+            issues={issues}
+        />
+    );
+}
+
+export function TerraformChecks({ sources }: { sources: Sources }) {
+    const issues = terraformIssues(sources);
+    if (!issues.length) return null;
+    return (
+        <ChecksSection
+            title="Terraform"
+            why="How your Terraform sets up the cloud: open admin ports, public storage and databases, missing encryption, policies that allow everything. Kodus reads the files and never plans or applies them."
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}

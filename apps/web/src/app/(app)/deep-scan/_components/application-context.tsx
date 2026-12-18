@@ -33,6 +33,7 @@ import {
     ContainerChecks,
     ImageChecks,
     SecretChecks,
+    TerraformChecks,
 } from "./image-checks";
 import { repositoryKey } from "./repository-filter";
 
@@ -584,6 +585,7 @@ export function ScanReport({
                             <SecretChecks sources={report.sources} />
                             <AgentChecks sources={report.sources} />
                             <ContainerChecks sources={report.sources} />
+                            <TerraformChecks sources={report.sources} />
                             <ImageChecks sources={report.sources} />
                         </>
                     )}
