@@ -69,7 +69,7 @@ export const PipelineReasons = {
             message: 'Git Provider Rejected the Credential',
             description:
                 "The Git provider refused Kodus's credential; the review was not run",
-            action: 'Reconnect the integration in Settings → Git',
+            action: 'Update the credential in Settings → Git',
         } as PipelineReason,
     },
     PREREQUISITES: {

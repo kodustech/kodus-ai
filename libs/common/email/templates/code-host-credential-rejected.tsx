@@ -37,7 +37,7 @@ function CodeHostCredentialRejectedEmail({
             <Text style={baseText}>{body}</Text>
             <Section style={{ margin: '24px 0' }}>
                 <Button href={settingsUrl} style={baseButton}>
-                    Reconnect
+                    Open Git settings
                 </Button>
             </Section>
             {prUrl ? (
@@ -47,7 +47,9 @@ function CodeHostCredentialRejectedEmail({
                 </Text>
             ) : null}
             <Text style={mutedText}>
-                You will get this email at most once a day while this lasts.
+                While this lasts you get at most one email a day for the
+                connection, and one a day for each repository it is refused
+                access to.
             </Text>
         </BrandLayout>
     );
@@ -55,8 +57,8 @@ function CodeHostCredentialRejectedEmail({
 
 CodeHostCredentialRejectedEmail.PreviewProps = {
     title: 'Reviews stopped: Bitbucket rejected the credential',
-    body: 'Bitbucket answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential. Bitbucket API tokens expire after at most a year: create a new one and reconnect.',
-    settingsUrl: 'https://app.kodus.io/settings/git',
+    body: 'Bitbucket answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
+    settingsUrl: 'https://app.kodus.io/settings/git?updateCredential=conn-1',
     prUrl: 'https://bitbucket.org/acme/api/pull-requests/1',
 } satisfies CodeHostCredentialRejectedEmailProps;
 

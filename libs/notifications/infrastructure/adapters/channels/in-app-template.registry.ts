@@ -1,6 +1,7 @@
 import {
     APP_LINKS,
     autoPauseHistoryLink,
+    gitCredentialLink,
     rulesPageLink,
 } from '../../../domain/catalog/app-links';
 import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
@@ -207,7 +208,7 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
 
     [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (m) => ({
         ...describeCodeHostRefusal(m),
-        ctaUrl: APP_LINKS.gitSettings,
+        ctaUrl: gitCredentialLink(m.integrationId),
     }),
 
     [NotificationEvent.BUSINESS_LOGIC_SOURCE_UNAVAILABLE]: (m) => ({

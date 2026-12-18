@@ -145,12 +145,16 @@ export class CodeHostCredentialAlertService {
             }
 
             if (notified) {
+                const platform = await this.platformLabelOf(
+                    input,
+                    integrationId,
+                );
                 try {
                     await this.notificationService.emit({
                         event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
                         organizationId,
                         payload: {
-                            platform: codeHostLabel(platformType),
+                            platform,
                             httpStatus: status,
                             repoName: repository?.fullName ?? repository?.name,
                             prUrl,
@@ -211,6 +215,44 @@ export class CodeHostCredentialAlertService {
                 },
             });
             return undefined;
+        }
+    }
+
+    /**
+     * The host as the notice names it: a Bitbucket connection with a server
+     * of its own is Data Center, whose owners Cloud's token advice misleads.
+     * Cloud when its record can't be read.
+     */
+    private async platformLabelOf(
+        input: CodeHostCredentialRefusalReport,
+        integrationId: string | undefined,
+    ): Promise<string> {
+        if (input.platformType !== PlatformType.BITBUCKET) {
+            return codeHostLabel(input.platformType);
+        }
+        try {
+            const authDetails =
+                await this.integrationService.getPlatformAuthDetails<{
+                    host?: string;
+                }>(
+                    { ...input.organizationAndTeamData, integrationId },
+                    PlatformType.BITBUCKET,
+                );
+            return authDetails?.host?.trim()
+                ? 'Bitbucket Data Center'
+                : codeHostLabel(input.platformType);
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read whether a rejected Bitbucket credential is Data Center',
+                context: CodeHostCredentialAlertService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData: input.organizationAndTeamData,
+                    integrationId,
+                },
+            });
+            return codeHostLabel(input.platformType);
         }
     }
 

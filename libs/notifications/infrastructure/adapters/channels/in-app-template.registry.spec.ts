@@ -162,7 +162,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
                 }),
             ).toEqual({
                 title: 'Reviews stopped: GitLab rejected the credential',
-                body: 'GitLab answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                body: 'GitLab answered HTTP 401 when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git.',
                 ctaUrl: '/settings/git',
             });
         });
@@ -176,7 +176,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
                 }),
             ).toEqual({
                 title: 'Reviews skipped: GitHub refused access to acme/api',
-                body: 'GitHub answered HTTP 403 when Kody read a pull request in acme/api. Reviews of acme/api are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request in acme/api. Reviews of acme/api are skipped until the integration can read it again: check the repository access of its token or app, or update its credential in Settings → Git.',
                 ctaUrl: '/settings/git',
             });
         });
@@ -184,7 +184,7 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
         it('words a 403 without a repository name', () => {
             expect(build({ platform: 'GitHub', httpStatus: 403 })).toEqual({
                 title: 'Reviews skipped: GitHub refused access to a repository',
-                body: 'GitHub answered HTTP 403 when Kody read a pull request. Reviews of that repository are skipped until the integration can read it again: check the repository access of its token or app, or reconnect the integration.',
+                body: 'GitHub answered HTTP 403 when Kody read a pull request. Reviews of that repository are skipped until the integration can read it again: check the repository access of its token or app, or update its credential in Settings → Git.',
                 ctaUrl: '/settings/git',
             });
         });
@@ -193,16 +193,36 @@ describe('IN_APP_TEMPLATE_REGISTRY', () => {
             expect(build({ platform: 'GitLab', repoName: 'acme/api' })).toEqual(
                 {
                     title: 'Reviews stopped: GitLab rejected the credential',
-                    body: 'GitLab refused the credential when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential.',
+                    body: 'GitLab refused the credential when Kody read a pull request in acme/api. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git.',
                     ctaUrl: '/settings/git',
                 },
             );
         });
 
+        it('links to the credential update of the connection it names', () => {
+            expect(
+                build({
+                    platform: 'GitLab',
+                    httpStatus: 401,
+                    integrationId: 'conn 1',
+                }).ctaUrl,
+            ).toBe('/settings/git?updateCredential=conn%201');
+        });
+
+        it('does not tell Bitbucket Data Center owners about Cloud API tokens', () => {
+            expect(
+                build({ platform: 'Bitbucket Data Center', httpStatus: 401 }),
+            ).toEqual({
+                title: 'Reviews stopped: Bitbucket Data Center rejected the credential',
+                body: 'Bitbucket Data Center answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git.',
+                ctaUrl: '/settings/git',
+            });
+        });
+
         it('tells Bitbucket owners that API tokens expire', () => {
             expect(build({ platform: 'Bitbucket', httpStatus: 401 })).toEqual({
                 title: 'Reviews stopped: Bitbucket rejected the credential',
-                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until you reconnect the integration with a valid credential. Bitbucket API tokens expire after at most a year: create a new one and reconnect.',
+                body: 'Bitbucket answered HTTP 401 when Kody read a pull request. Automatic reviews on this connection are skipped until its credential is updated in Settings → Git. Bitbucket Cloud API tokens expire after at most a year: create a new one and update the credential with it.',
                 ctaUrl: '/settings/git',
             });
         });

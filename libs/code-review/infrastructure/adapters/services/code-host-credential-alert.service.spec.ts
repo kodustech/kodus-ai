@@ -12,6 +12,8 @@ const organizationAndTeamData = { organizationId: 'org-1', teamId: 'team-1' };
 const makeService = (opts: {
     integrationId?: string;
     authMode?: AuthMode;
+    /** A Bitbucket Data Center connection stores its server. */
+    host?: string;
     /** The connection's auth record cannot be read. */
     authDetails?: 'missing' | 'throws';
     resolveFails?: boolean;
@@ -34,15 +36,16 @@ const makeService = (opts: {
         getPlatformAuthDetails:
             opts.authDetails === 'throws'
                 ? jest.fn().mockRejectedValue(new Error('db down'))
-                : jest
-                      .fn()
-                      .mockResolvedValue(
-                          opts.authDetails === 'missing'
-                              ? undefined
-                              : opts.authMode
-                                ? { authMode: opts.authMode }
-                                : {},
-                      ),
+                : jest.fn().mockResolvedValue(
+                      opts.authDetails === 'missing'
+                          ? undefined
+                          : {
+                                ...(opts.authMode
+                                    ? { authMode: opts.authMode }
+                                    : {}),
+                                ...(opts.host ? { host: opts.host } : {}),
+                            },
+                  ),
     };
     const notificationService = {
         emit: opts.emitFails
@@ -288,6 +291,40 @@ describe('CodeHostCredentialAlertService', () => {
         });
 
         expect(notificationService.emit).toHaveBeenCalled();
+    });
+
+    it('names a Bitbucket Data Center connection as such', async () => {
+        const { service, notificationService } = makeService({
+            integrationId: 'int-1',
+            host: 'https://bitbucket.example.test',
+        });
+
+        await report(service);
+
+        expect(notificationService.emit).toHaveBeenCalledWith(
+            expect.objectContaining({
+                payload: expect.objectContaining({
+                    platform: 'Bitbucket Data Center',
+                }),
+            }),
+        );
+    });
+
+    it('names Bitbucket Cloud when the auth record has no server or cannot be read', async () => {
+        for (const authDetails of [undefined, 'throws'] as const) {
+            const { service, notificationService } = makeService({
+                integrationId: 'int-1',
+                authDetails,
+            });
+
+            await report(service);
+
+            expect(notificationService.emit).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    payload: expect.objectContaining({ platform: 'Bitbucket' }),
+                }),
+            );
+        }
     });
 
     it('tells the customer when GitLab refuses an OAuth connection: the grant is theirs', async () => {

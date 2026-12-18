@@ -72,8 +72,8 @@ import ReviewSkippedNoLicenseEmail, {
 } from '@libs/common/email/templates/review-skipped-no-license';
 
 import {
-    APP_LINKS,
     autoPauseHistoryLink,
+    gitCredentialLink,
     rulesPageLink,
 } from '../../../domain/catalog/app-links';
 import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
@@ -317,7 +317,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
             react: CodeHostCredentialRejectedEmail({
                 title,
                 body,
-                settingsUrl: `${webUrl}${APP_LINKS.gitSettings}`,
+                settingsUrl: `${webUrl}${gitCredentialLink(metadata.integrationId)}`,
                 prUrl: (metadata.prUrl as string) || undefined,
             }),
         };
