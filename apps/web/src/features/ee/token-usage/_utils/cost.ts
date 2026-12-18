@@ -47,6 +47,21 @@ export function rowCost(
         reasoning: 0,
         total: 0,
     };
+    if (row.kodusCost) {
+        const c = row.kodusCost;
+        const reasoning =
+            row.output > 0
+                ? c.output * Math.min(1, row.outputReasoning / row.output)
+                : 0;
+        return {
+            uncachedInput: c.input,
+            cacheRead: c.cacheRead,
+            cacheWrite: c.cacheWrite,
+            output: c.output - reasoning,
+            reasoning,
+            total: c.total,
+        };
+    }
     if (!pricing) return zero;
 
     const bucketCost = (bucket: TierUsage, bracket: number) => {
@@ -119,6 +134,10 @@ export function cacheSavings(
 ): number {
     let saved = 0;
     for (const row of byModel) {
+        if (row.kodusCacheSavings != null || row.kodusCost) {
+            saved += row.kodusCacheSavings ?? 0;
+            continue;
+        }
         const p = pricing[row.model]?.pricing;
         if (!p) continue;
         const diff = (p.input?.default ?? 0) - (p.cacheRead?.default ?? 0);

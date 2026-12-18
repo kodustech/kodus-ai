@@ -173,6 +173,28 @@ export function sourceLinkCommit(url: string): string | undefined {
     return /\/legacy\.tar\.gz\/([0-9a-f]{40})(?:\?|$)/.exec(url)?.[1];
 }
 
+/** Most git submodules one claim fetches (recipe `submodules`, RECIPE_MAX_SUBMODULES). */
+export const MAX_CLAIM_SUBMODULES = 16;
+
+/**
+ * One git submodule of the claim's repository (claim.acquire submodules, feature submodules): the repository its
+ * .gitmodules URL names, at the commit the claim's commit pins, fetched with a download token for that repository only
+ * into `path` (relative to the repository's root, empty or absent in its checkout).
+ */
+export const ClaimSubmoduleSchema = z.strictObject({
+    // Segments with no slash, backslash or NUL; never `.` or `..` (the cell checks the path against the checkout again).
+    path: z
+        .string()
+        .min(1)
+        .max(512)
+        .regex(/^[^/\\\x00]+(\/[^/\\\x00]+)*$/)
+        .refine((p) => !p.split('/').some((s) => s === '.' || s === '..'), { message: 'a submodule path stays inside the repository' }),
+    repo: RepoRefSchema,
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    repoToken: z.string().min(1).max(8_192),
+});
+export type ClaimSubmodule = z.infer<typeof ClaimSubmoduleSchema>;
+
 /**
  * One other repository of a multi-repository claim (claim.acquire repos):
  * fetched like `repo`, at its own commit, with a download token for that
@@ -542,6 +564,11 @@ export const CELL_FEATURES = [
     // failed bake. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the field. At the
     // end, like the features before it.
     'bakeFailureDetail',
+    // claim.acquire submodules (recipe `submodules`): the git submodules the recipe lists, each at the commit the claim's
+    // commit pins, with a download token for its own repository; the cell fetches each into its path after the
+    // repository. The hub sends the field only to a cell that names this and refuses the claim otherwise, so it never
+    // boots with an empty submodule directory. At the end, like the features before it.
+    'submodules',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -1202,6 +1229,9 @@ export const MessageBodySchemas = {
         // workspace), the claim's own repository being `repo`. Absent for an
         // environment of one repository.
         repos: z.array(ClaimRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
+        // The git submodules of the claim's own repository the recipe lists (feature submodules), fetched into their
+        // paths after it. Absent: none.
+        submodules: z.array(ClaimSubmoduleSchema).min(1).max(MAX_CLAIM_SUBMODULES).optional(),
         // The org's secrets by reference (feature secrets): the cell gives
         // each a placeholder in the machines' env, the injector swaps it for
         // the value on the secret's hosts. Never the PR side of a fork.

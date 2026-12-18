@@ -62,6 +62,7 @@ const (
 	FeatureHubSource             = "hubSource"
 	FeatureLinkSource            = "linkSource"
 	FeatureBakeFailureDetail     = "bakeFailureDetail"
+	FeatureSubmodules            = "submodules"
 )
 
 // CellFeatures is CELL_FEATURES (libs/runtime/protocol/messages.ts), in order.
@@ -123,6 +124,7 @@ var CellFeatures = []string{
 	FeatureHubSource,
 	FeatureLinkSource,
 	FeatureBakeFailureDetail,
+	FeatureSubmodules,
 }
 
 // HubAcceptedFeatures is HUB_ACCEPTED_FEATURES (libs/runtime/protocol/messages.ts):

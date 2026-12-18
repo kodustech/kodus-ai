@@ -275,6 +275,25 @@ product with the org's BYOK key, which never reaches the worker.
   policy, the recipe's setup/migrate/seed, the observer's read-only database account
   (`apps/runtime-cell/internal/agent/prepare.go:26-46`). The code step fetches the tarball, extracts it with no
   network, revokes the token, and lays Kody's files and the recipe over it (`prepare.go:194-270`).
+- **Git submodules:** GitHub's tarball leaves a submodule's directory empty. A recipe lists the ones the build needs in
+  `submodules: [legacy/app/packages/commons]` (opt-in; `update = none` in `.gitmodules` does not stop it). Wherever
+  the product mints the repository's download token (setup, Run, suite, env_up, preview), it reads `.gitmodules` and
+  the gitlink at each commit the token fetches, mints a token for each submodule's repository through the org's GitHub
+  App installation (by owner/name: the repository does not need to be selected in Kodus), and seals them with the
+  repository's (`libs/runtime/api/application/submodule-tokens.ts`, `libs/runtime/contracts/repo-token-bundle.ts`).
+  An installation that does not reach the repository, a URL that is not github.com, or a path that is no submodule
+  fails the setup naming the path; nothing boots with the directory empty. The worker sends the submodules of the
+  claim's commit as `claim.acquire submodules`, only to a cell that names the `submodules` feature (the hub refuses
+  any other, `submodules_unsupported`). The cell fetches each after the repository, with the same extractor and
+  revocation, into a fresh directory it then moves into the path (`internal/agent/submodules.go`); a path that
+  leaves the repository, crosses a link or already has files is refused (`submodule_fetch`). The pins enter the
+  template key (`build-inputs.reader.ts`) and the extracted content enters the build fingerprint.
+  A PR side whose submodule did not come (`submodule_fetch`, `submodule_unavailable`, `submodules_unsupported`) is
+  never a regression: `CELL_FAULT_SIGNATURES` (`report.ts`) holds them, so the Run is partly tested and names the path.
+  Dev 2026-12-17: a setup fetched the pin and its build read the submodule's file; a Run on a pin bump fetched each
+  side's own pin (`submodule.fetched`, two SHAs); a PR pointing the submodule at a missing repository ended `partly_tested`
+  with `download status 404`. Not proven live: the GitHub App installation token per submodule (the dev stack used a PAT
+  org) and `suite.pr_selection.areas.root` (spec only).
 - Compose `Up` runs sandbox, build, render, data, up, record (`internal/drivers/dockergvisor/up.go:25-46`).
 - Image pulls: compose never pulls (every service runs with `pull_policy: never`); the cell pulls each image-only service itself, except one whose `image:` is the `image:` of a service the same project builds. That one runs the build's image, so a recipe can build an image once and share it (`app: {build, image: x}`, `cypress: {image: x}`) without a registry round trip (`internal/compose/sandbox/image.go`, `sharedBuilt`).
 - **gVisor:** containers run under the `runsc` runtime, the default and a requirement

@@ -65,6 +65,9 @@ func claimTokens(acq protocol.ClaimAcquireBody) []string {
 			out = append(out, *r.RepoToken)
 		}
 	}
+	for _, s := range acq.Submodules {
+		out = append(out, s.RepoToken)
+	}
 	return out
 }
 
@@ -176,7 +179,7 @@ func (p *preparation) markFetched(token string) {
 // not lay workspaces out and fetches its own repository alone. A claim of one
 // repository is left as it always was.
 func (p *preparation) revokeUnfetched() {
-	if len(p.acq.Repos) == 0 {
+	if len(p.acq.Repos) == 0 && len(p.acq.Submodules) == 0 {
 		return
 	}
 	for _, token := range claimTokens(p.acq) {

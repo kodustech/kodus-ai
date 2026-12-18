@@ -72,7 +72,8 @@
         "uploadForm",
         "hubSource",
         "linkSource",
-        "bakeFailureDetail"
+        "bakeFailureDetail",
+        "submodules"
       ],
       "maxClaimSize": {
         "memoryMb": 16384,

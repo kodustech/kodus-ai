@@ -1,20 +1,127 @@
+import { ModelCostCalculator } from './model-cost-calculator';
 import { MonthlySpendUseCase } from './monthly-spend.use-case';
 
 describe('MonthlySpendUseCase', () => {
     let useCase: MonthlySpendUseCase;
     let tokenUsageService: {
         getDailyUsage: jest.Mock;
-        getModelCredentialPairs: jest.Mock;
     };
     let modelCostCalculator: { spendByModel: jest.Mock };
 
     // Mid-month, mid-day UTC — keeps the "month-to-date" window unambiguous.
     const NOW = new Date(Date.UTC(2026, 5, 15, 12, 30, 0)); // 2026-06-15
 
+    it.each([
+        ['openai_compatible', 'own', undefined],
+        ['kodus', 'gateway', 14],
+        ['kodus', 'own', undefined],
+        ['kodus', null, 14],
+    ] as const)(
+        'uses %s config and recorded credential %s for legacy Fireworks',
+        async (provider, stamp, expected) => {
+            const model = 'fireworks/accounts/fireworks/models/glm-5p3';
+            const config = {
+                version: 2,
+                credentials: [
+                    { id: 'gateway', provider: 'kodus' },
+                    { id: 'own', provider: 'openai_compatible' },
+                ],
+                models: [
+                    {
+                        model,
+                        credentialId: provider === 'kodus' ? 'gateway' : 'own',
+                    },
+                ],
+            };
+            tokenUsageService.getDailyUsage.mockResolvedValue([
+                {
+                    model,
+                    credentialId: stamp ?? undefined,
+                    input: 10000000,
+                    output: 0,
+                    total: 10000000,
+                    outputReasoning: 0,
+                },
+            ]);
+            const calculator = new ModelCostCalculator({
+                resolve: jest.fn().mockResolvedValue({
+                    rates: {
+                        input: { default: 1.4e-6 },
+                        output: { default: 0 },
+                        cacheRead: { default: 0 },
+                        cacheWrite: { default: 0 },
+                    },
+                }),
+            } as any);
+            const result = await new MonthlySpendUseCase(
+                tokenUsageService as any,
+                calculator,
+            ).getMonthToDateSpend('org-1', NOW, undefined, config as any);
+            expect(result.byModel[0].spentUsd).toBe(14);
+            expect(result.byModel[0].kodusSpentUsd).toBe(expected);
+        },
+    );
+
+    it('recognizes a retired Kodus credential from its own receipt after reconnection', async () => {
+        const model = 'fireworks/accounts/fireworks/models/glm-5p3-flash';
+        const old = {
+            credentialId: 'deleted',
+            model,
+            input: 60000000,
+            output: 0,
+            total: 60000000,
+            outputReasoning: 0,
+        };
+        const charged = {
+            ...old,
+            input: 10000000,
+            total: 10000000,
+            kodusCost: {
+                input: 1.5,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 1.5,
+            },
+        };
+        tokenUsageService.getDailyUsage.mockResolvedValue([
+            old,
+            charged,
+            { ...charged, credentialId: 'new' },
+        ]);
+        const zero = { default: 0 };
+        const calc = new ModelCostCalculator({
+            resolve: jest
+                .fn()
+                .mockResolvedValue({
+                    rates: {
+                        input: { default: 0.15 / 1e6 },
+                        output: zero,
+                        cacheRead: zero,
+                        cacheWrite: zero,
+                    },
+                }),
+        } as any);
+        const result = await new MonthlySpendUseCase(
+            tokenUsageService as any,
+            calc,
+        ).getMonthToDateSpend('org-1', NOW, undefined, {
+            version: 2,
+            credentials: [{ id: 'new', provider: 'kodus' }],
+            models: [{ credentialId: 'new', model }],
+        } as any);
+        expect(result.byModel).toEqual([
+            { model, spentUsd: 12, kodusSpentUsd: 12 },
+        ]);
+        expect(result.byCredential).toEqual([
+            { credentialId: 'deleted', spentUsd: 10.5 },
+            { credentialId: 'new', spentUsd: 1.5 },
+        ]);
+    });
+
     beforeEach(() => {
         tokenUsageService = {
             getDailyUsage: jest.fn().mockResolvedValue([]),
-            getModelCredentialPairs: jest.fn().mockResolvedValue([]),
         };
         modelCostCalculator = { spendByModel: jest.fn().mockResolvedValue([]) };
         useCase = new MonthlySpendUseCase(
@@ -95,6 +202,7 @@ describe('MonthlySpendUseCase', () => {
             expect(modelCostCalculator.spendByModel).toHaveBeenCalledWith(
                 rows,
                 undefined,
+                new Set(),
             );
             expect(result.spentUsd).toBe(3.75);
             expect(result.byModel).toEqual([
@@ -134,7 +242,12 @@ describe('MonthlySpendUseCase', () => {
                 { input: 1, output: 1, outputReasoning: 0, model: 'custom' },
             ];
             const overrides = {
-                custom: { input: 1e-6, output: 1e-6, cacheRead: 0, cacheWrite: 0 },
+                custom: {
+                    input: 1e-6,
+                    output: 1e-6,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                },
             };
             tokenUsageService.getDailyUsage.mockResolvedValue(rows);
 
@@ -143,6 +256,7 @@ describe('MonthlySpendUseCase', () => {
             expect(modelCostCalculator.spendByModel).toHaveBeenCalledWith(
                 rows,
                 overrides,
+                new Set(),
             );
         });
 
@@ -168,7 +282,62 @@ describe('MonthlySpendUseCase', () => {
             ],
         };
 
-        it('rolls per-model spend up to credentials via the config map', async () => {
+        it.each([true, false])(
+            'splits shared IDs by funding source (gateway first %s)',
+            async (first) => {
+                const model = 'glm-5.3-flash';
+                const pairs = [
+                    { model, credentialId: 'gw' },
+                    { model, credentialId: 'own' },
+                ];
+                const rows = [
+                    {
+                        model,
+                        credentialId: 'retired',
+                        kodusCost: { total: 0.5 },
+                        input: 1,
+                        output: 0,
+                    },
+                    { model, credentialId: 'own', input: 10, output: 0 },
+                ];
+                tokenUsageService.getDailyUsage.mockResolvedValue(
+                    first ? rows : [...rows].reverse(),
+                );
+                modelCostCalculator.spendByModel.mockImplementation(([row]) =>
+                    row.kodusCost
+                        ? [{ model, spentUsd: 0.5, kodusSpentUsd: 0.5 }]
+                        : [{ model, spentUsd: 10 }],
+                );
+                const config = {
+                    version: 2,
+                    credentials: [
+                        { id: 'gw', provider: 'kodus' },
+                        { id: 'own', provider: 'openai_compatible' },
+                    ],
+                    models: pairs,
+                };
+                const result = await useCase.getMonthToDateSpend(
+                    'org-1',
+                    NOW,
+                    undefined,
+                    config as any,
+                );
+                expect(
+                    [...result.byCredential].sort((a, b) =>
+                        a.credentialId.localeCompare(b.credentialId),
+                    ),
+                ).toEqual([
+                    { credentialId: 'own', spentUsd: 10 },
+                    { credentialId: 'retired', spentUsd: 0.5 },
+                ]);
+                expect(result.byModel).toEqual([
+                    { model, spentUsd: 10.5, kodusSpentUsd: 0.5 },
+                ]);
+                expect(result.spentUsd).toBe(10.5);
+            },
+        );
+
+        it('keeps unstamped spend unattributed after adding matching credentials', async () => {
             tokenUsageService.getDailyUsage.mockResolvedValue([
                 { input: 1, output: 1, outputReasoning: 0, model: 'gpt-4o' },
             ]);
@@ -185,8 +354,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 },
-                { credentialId: 'cred-b', spentUsd: 6 },
+                { credentialId: 'unattributed', spentUsd: 10 },
             ]);
             // Total scope is unchanged by the rollup.
             expect(result.spentUsd).toBe(10);
@@ -206,8 +374,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 },
-                { credentialId: 'unattributed', spentUsd: 2.5 },
+                { credentialId: 'unattributed', spentUsd: 6.5 },
             ]);
         });
 
@@ -215,12 +382,12 @@ describe('MonthlySpendUseCase', () => {
             // Usage recorded the response name `claude-3.5` under cred-b, but the
             // config lists the model as `claude` — the config name-map would MISS
             // and dump it to `unattributed`. The usage-derived map attributes it.
-            modelCostCalculator.spendByModel.mockResolvedValue([
-                { model: 'gpt-4o', spentUsd: 4 },
-                { model: 'claude-3.5', spentUsd: 6 },
-            ]);
-            tokenUsageService.getModelCredentialPairs.mockResolvedValue([
+            tokenUsageService.getDailyUsage.mockResolvedValue([
+                { model: 'gpt-4o' },
                 { model: 'claude-3.5', credentialId: 'cred-b' },
+            ]);
+            modelCostCalculator.spendByModel.mockImplementation(([row]) => [
+                { model: row.model, spentUsd: row.credentialId ? 6 : 4 },
             ]);
 
             const result = await useCase.getMonthToDateSpend(
@@ -231,15 +398,12 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 4 }, // gpt-4o via config map
+                { credentialId: 'unattributed', spentUsd: 4 },
                 { credentialId: 'cred-b', spentUsd: 6 }, // claude-3.5 via usage map
             ]);
         });
 
-        it('attributes a colliding model-name to one credential without throwing (A2 approximation)', async () => {
-            // Two credentials configure the SAME model-name — the config schema
-            // gate (validateByokConfigRefs) does not forbid this, so the rollup
-            // is approximate: all spend for the name lands on the first match.
+        it('keeps unstamped spend unattributed when multiple credentials match', async () => {
             const collidingConfig = {
                 version: 2 as const,
                 credentials: [
@@ -263,7 +427,7 @@ describe('MonthlySpendUseCase', () => {
             );
 
             expect(result.byCredential).toEqual([
-                { credentialId: 'cred-a', spentUsd: 9 },
+                { credentialId: 'unattributed', spentUsd: 9 },
             ]);
         });
     });
@@ -325,9 +489,15 @@ describe('MonthlySpendUseCase', () => {
             expect(status.runRate.projectedMonthlyUsd).toBeGreaterThan(0);
         });
 
-        it('threads the config through to the per-credential readout', async () => {
+        it('keeps the recorded credential in the status readout', async () => {
             tokenUsageService.getDailyUsage.mockResolvedValue([
-                { input: 1, output: 1, outputReasoning: 0, model: 'gpt-4o' },
+                {
+                    input: 1,
+                    output: 1,
+                    outputReasoning: 0,
+                    model: 'gpt-4o',
+                    credentialId: 'cred-a',
+                },
             ]);
             modelCostCalculator.spendByModel.mockResolvedValue([
                 { model: 'gpt-4o', spentUsd: 75 },

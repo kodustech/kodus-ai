@@ -1197,6 +1197,7 @@ export class CodeManagementService implements ICodeManagementService {
             includeLabels?: boolean;
             // Azure agent routing only. Approval snapshots must stay label-independent.
             includeAgentLabels?: boolean;
+            stateOnly?: boolean;
         },
         type?: PlatformType,
     ): Promise<PullRequest | null> {
@@ -1639,15 +1640,21 @@ export class CodeManagementService implements ICodeManagementService {
         );
     }
 
-    async hasCurrentApproval(params: {
-        organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name: string; fullName?: string };
-        prNumber: number;
-        reviewNodeId: string;
-        headSha: string;
-    }, type?: PlatformType): Promise<boolean | null> {
+    async hasCurrentApproval(
+        params: {
+            organizationAndTeamData: OrganizationAndTeamData;
+            repository: { id: string; name: string; fullName?: string };
+            prNumber: number;
+            reviewNodeId: string;
+            headSha: string;
+        },
+        type?: PlatformType,
+    ): Promise<boolean | null> {
         const routed = await this.route(params, type);
-        const provider = this.platformIntegrationFactory.getCodeManagementService(routed.type);
+        const provider =
+            this.platformIntegrationFactory.getCodeManagementService(
+                routed.type,
+            );
         return (await provider.hasCurrentApproval?.(routed.params)) ?? null;
     }
 
@@ -1801,6 +1808,27 @@ export class CodeManagementService implements ICodeManagementService {
         return service.compareCommits(params);
     }
 
+    /** The commit a submodule's gitlink pins at an exact commit; `undefined` when the platform cannot read it here. */
+    async getSubmoduleAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string; fullName?: string };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null | undefined> {
+        const routed = await this.route(params);
+        const type = routed.type;
+        params = routed.params;
+        if (!type || !params.organizationAndTeamData.integrationId) {
+            return undefined;
+        }
+        const service =
+            this.platformIntegrationFactory.getCodeManagementService(type);
+        if (!service.getSubmoduleAtRef) {
+            return undefined;
+        }
+        return service.getSubmoduleAtRef(params);
+    }
+
     /** A file at an exact commit; `undefined` when the platform cannot read it here. */
     async getFileContentAtRef(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -1866,9 +1894,14 @@ export class CodeManagementService implements ICodeManagementService {
     ): Promise<RepositoryArchiveAnswer> {
         const routed = await this.route(params);
         const service = routed.type
-            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
             : undefined;
-        if (!service?.streamRepositoryArchive || !routed.params.organizationAndTeamData.integrationId) {
+        if (
+            !service?.streamRepositoryArchive ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
                 `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
@@ -1888,10 +1921,18 @@ export class CodeManagementService implements ICodeManagementService {
     ): Promise<RepositoryArchiveLinkAnswer> {
         const routed = await this.route(params);
         const service = routed.type
-            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
             : undefined;
-        if (!service?.repositoryArchiveLink || !routed.params.organizationAndTeamData.integrationId) {
-            return { kind: 'none', reason: 'platform_has_no_signed_archive_url' };
+        if (
+            !service?.repositoryArchiveLink ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
+            return {
+                kind: 'none',
+                reason: 'platform_has_no_signed_archive_url',
+            };
         }
         return service.repositoryArchiveLink(routed.params);
     }
@@ -1902,15 +1943,22 @@ export class CodeManagementService implements ICodeManagementService {
     ): Promise<string> {
         const routed = await this.route({ organizationAndTeamData });
         const service = routed.type
-            ? this.platformIntegrationFactory.getCodeManagementService(routed.type)
+            ? this.platformIntegrationFactory.getCodeManagementService(
+                  routed.type,
+              )
             : undefined;
-        if (!service?.repositorySourceApiHost || !routed.params.organizationAndTeamData.integrationId) {
+        if (
+            !service?.repositorySourceApiHost ||
+            !routed.params.organizationAndTeamData.integrationId
+        ) {
             throw new RepositoryDownloadTokenError(
                 'unsupported_auth',
                 `The repository archive is not available for ${routed.type ?? 'an organization without a Git integration'}`,
             );
         }
-        return service.repositorySourceApiHost(routed.params.organizationAndTeamData);
+        return service.repositorySourceApiHost(
+            routed.params.organizationAndTeamData,
+        );
     }
 
     async diagnoseRepositoryAccess(params: {

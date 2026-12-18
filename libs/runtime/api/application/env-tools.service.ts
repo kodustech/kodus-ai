@@ -75,6 +75,7 @@ import { recipeAuthoringGuide } from './recipe-author/recipe-authoring-guide';
 import { withoutSuiteBlock } from './recipe-author/recipe-author.agent';
 import { directoryExistsCheck, fileExists, READ_LIMITS, RepoPathError } from './recipe-author/repo-reader';
 import { sealForRuntime } from './secret-sealer';
+import { SubmoduleUnavailableError } from './submodule-tokens';
 import { ApplyBlockerFixUseCase, KODY_FIX_ORIGIN, KODY_FIX_PREFIX } from './use-cases/apply-blocker-fix.use-case';
 import { blockerGroups, EnvironmentViewBuilder, memoryFor, type RuntimeBlockerGroupView } from './use-cases/environments.use-cases';
 
@@ -333,10 +334,12 @@ export class RuntimeEnvToolsService {
             if (head.status !== 'ok') throw new ServiceUnavailableException(`Kodus cannot read the default branch of ${which}.`);
             return head.sha;
         };
-        const tokenOf = async (repo: { repositoryId: string; repositoryName: string }, which: string) => {
+        const tokenOf = async (repo: { repositoryId: string; repositoryName: string }, which: string, sha?: string) => {
             try {
-                return await this.repoTokens.issue({ ...orgTeam, ...repo });
-            } catch {
+                // The primary's commit: its token carries the submodules the environment's recipe lists (submodule-tokens.ts).
+                return await this.repoTokens.issue({ ...orgTeam, ...repo, ...(sha ? { checkout: { commits: [sha], environmentId: env.environmentId } } : {}) });
+            } catch (e) {
+                if (e instanceof SubmoduleUnavailableError) throw e;
                 throw new ServiceUnavailableException(`Kodus could not issue the download token for ${which}.`);
             }
         };
@@ -344,7 +347,7 @@ export class RuntimeEnvToolsService {
         const sha = named.commits.get(primaryAlias) ?? (await headOf(repo, 'this repository'));
         const sessionId = randomUUID();
         const binding = envSessionTokenBinding(sessionId);
-        const sealedRepoToken = sealForRuntime(this.config, await tokenOf(repo, 'this repository'), binding);
+        const sealedRepoToken = sealForRuntime(this.config, await tokenOf(repo, 'this repository', sha), binding);
         const workspace: EnvSessionWorkspaceRepository[] = [];
         if (multi) {
             for (const m of all) {

@@ -109,6 +109,177 @@ describe('UpdateCommentsAndGenerateSummaryStage - lineComments forwarding', () =
         );
     });
 
+    // The start comment was refused, so there are no ids to edit. Reading them
+    // anyway threw, and the PR never got the result of the review.
+    it.each([
+        ['a custom end message', {}],
+        [
+            'the default end message',
+            {
+                pullRequestMessagesConfig: {
+                    startReviewMessage: {
+                        status: PullRequestMessageStatus.ACTIVE,
+                        content: 'Review started',
+                    },
+                },
+            },
+        ],
+    ])('publishes %s when the start comment is missing', async (_, over) => {
+        const { stage, commentManagerService } = makeStage();
+
+        await (stage as any).executeStage(
+            baseContext({ initialCommentData: undefined, ...over }),
+        );
+
+        expect(
+            commentManagerService.updateOverallComment,
+        ).toHaveBeenCalledTimes(1);
+        const [, , , commentId, noteId] =
+            commentManagerService.updateOverallComment.mock.calls[0];
+        expect([commentId, noteId]).toEqual([undefined, undefined]);
+    });
+
+    const startCommentError = {
+        stage: 'InitialCommentStage',
+        severity: 'partial',
+        error: new Error('Could not create initial review status for PR#7'),
+    };
+    const endMessage = {
+        status: PullRequestMessageStatus.ACTIVE,
+        content: 'Done!',
+    };
+
+    it.each([
+        ['no messages configured', null],
+        ['only an end message configured', { endReviewMessage: endMessage }],
+    ])(
+        'publishes the result when the start comment failed with %s',
+        async (_, pullRequestMessagesConfig) => {
+            const { stage, commentManagerService } = makeStage();
+
+            const result = await (stage as any).executeStage(
+                baseContext({
+                    initialCommentData: undefined,
+                    errors: [startCommentError],
+                    pullRequestMessagesConfig,
+                }),
+            );
+
+            expect(
+                commentManagerService.updateOverallComment,
+            ).toHaveBeenCalledTimes(1);
+            expect(commentManagerService.createComment).not.toHaveBeenCalled();
+            // reviewFailed and reviewHasPartialErrors: the comment is the
+            // proof that nothing is missing.
+            const args =
+                commentManagerService.updateOverallComment.mock.calls[0];
+            expect([args[10], args[12]]).toEqual([false, false]);
+            expect(result.errors).toEqual([]);
+        },
+    );
+
+    it('keeps where the new result comment is, for the next run to reuse', async () => {
+        const { stage, commentManagerService } = makeStage();
+        const ids = { commentId: 9, noteId: 9, threadId: null };
+        commentManagerService.updateOverallComment.mockResolvedValue(ids);
+
+        const result = await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                errors: [startCommentError],
+                pullRequestMessagesConfig: {
+                    endReviewMessage: endMessage,
+                    globalSettings: { hideComments: true },
+                },
+            }),
+        );
+
+        expect(result.initialCommentData).toEqual(ids);
+        const args = commentManagerService.updateOverallComment.mock.calls[0];
+        expect(args[args.length - 1]).toBe(true);
+    });
+
+    // The team asked for no result comment, so none is missing: the findings
+    // are on the PR and the next push must stay incremental.
+    it.each([PullRequestMessageStatus.OFF, PullRequestMessageStatus.INACTIVE])(
+        'drops the start comment error when the end message is %s',
+        async (status) => {
+            const { stage, commentManagerService } = makeStage();
+
+            const result = await (stage as any).executeStage(
+                baseContext({
+                    initialCommentData: undefined,
+                    errors: [startCommentError],
+                    pullRequestMessagesConfig: {
+                        endReviewMessage: { ...endMessage, status },
+                    },
+                }),
+            );
+
+            expect(
+                commentManagerService.updateOverallComment,
+            ).not.toHaveBeenCalled();
+            expect(result.errors).toEqual([]);
+        },
+    );
+
+    it('keeps every other error when it drops the one of the start comment', async () => {
+        const { stage } = makeStage();
+        const other = {
+            stage: 'CreatePrLevelCommentsStage',
+            severity: 'partial',
+            error: new Error('refused'),
+        };
+
+        const result = await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                errors: [startCommentError, other],
+            }),
+        );
+
+        expect(result.errors).toEqual([other]);
+    });
+
+    it('still posts nothing when no start comment was attempted', async () => {
+        const { stage, commentManagerService } = makeStage();
+
+        await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                pullRequestMessagesConfig: null,
+            }),
+        );
+
+        expect(
+            commentManagerService.updateOverallComment,
+        ).not.toHaveBeenCalled();
+    });
+
+    it('says that risk did not run in the result comment that replaces the start comment', async () => {
+        const { stage, commentManagerService } = makeStage();
+
+        const result = await (stage as any).executeStage(
+            baseContext({
+                initialCommentData: undefined,
+                errors: [startCommentError],
+                pullRequestMessagesConfig: null,
+                riskAssessment: {
+                    status: 'unavailable',
+                    reason: 'Risk assessment is unavailable for this organization.',
+                    expected: true,
+                },
+            }),
+        );
+
+        const args = commentManagerService.updateOverallComment.mock.calls[0];
+        expect(args[3]).toBeUndefined();
+        expect(args[18]).toBe(
+            '> Risk assessment did not run: it is not available for this organization.',
+        );
+        expect(result.errors).toEqual([]);
+    });
+
     it.each([
         [
             'no access',

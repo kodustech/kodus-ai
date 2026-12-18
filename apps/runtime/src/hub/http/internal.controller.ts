@@ -8,7 +8,7 @@ import { ProbeSchema } from '@libs/runtime/probe';
 import { CANARY_SLOTS, ClaimCanarySchema, ClaimRecipeSchema, ClaimRunIdentitySchema, claimReposError, EvidenceRequestSchema, ExercisedRequestSchema, MachineSizeSchema, MessageBodySchemas, RepoRefSchema, MAX_TOOL_LAYERS, SandboxOpCheckedSchema, sandboxSnapshotError, SNAPSHOT_PURPOSES, SnapshotIdSchema, SnapshotKeySchema, ToolLayerPlanSchema } from '@libs/runtime/protocol';
 import { CLAIM_CONSUMERS } from '@libs/runtime/contracts/enums';
 import { IsolationMinimumSchema } from '@libs/runtime/contracts/isolation';
-import { EXEC_SERVICE_PATTERN } from '@libs/runtime/protocol/messages';
+import { ClaimSubmoduleSchema, EXEC_SERVICE_PATTERN, MAX_CLAIM_SUBMODULES } from '@libs/runtime/protocol/messages';
 import { MAX_HEALTH_TIMEOUT_SECONDS } from '@libs/runtime/protocol/recipe';
 import { PreviewIdSchema } from '@libs/runtime/contracts/preview';
 import { MAX_WORKSPACE_REPOSITORIES, REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
@@ -91,6 +91,8 @@ const AcquireBody = z.strictObject({
     previewSecrets: z.boolean().optional(),
     // The other repositories of a multi-repository environment (claim.acquire repos).
     repos: z.array(AcquireRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
+    // The claim's repository's git submodules the recipe lists (claim.acquire submodules).
+    submodules: z.array(ClaimSubmoduleSchema).min(1).max(MAX_CLAIM_SUBMODULES).optional(),
 })
     .refine((b) => claimReposError(b.repos) === undefined, { message: 'each repository of a claim has its own alias', path: ['repos'] })
     .refine((b) => (b.repoToken === undefined) !== (b.repoSource === undefined), { message: 'a claim has a download token or a source object, exactly one', path: ['repoToken'] });

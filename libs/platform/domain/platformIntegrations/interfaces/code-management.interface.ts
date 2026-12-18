@@ -168,6 +168,9 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         includeLabels?: boolean;
         // Azure agent routing only. Approval snapshots must stay label-independent.
         includeAgentLabels?: boolean;
+        // Only the state is read: skips extra lookups (Bitbucket Cloud full
+        // commit hashes) that would cost provider calls per PR.
+        stateOnly?: boolean;
     }): Promise<PullRequest | null>;
     getRepositories(params: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -498,6 +501,17 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
         base: string;
         head: string;
     }): Promise<{ mergeBase: string; behindBy: number } | null>;
+
+    /**
+     * The commit a submodule's gitlink pins at `path` in an exact commit, or
+     * null when that path is not a submodule there.
+     */
+    getSubmoduleAtRef?(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string; fullName?: string };
+        path: string;
+        ref: string;
+    }): Promise<{ sha: string } | null>;
 
     /**
      * One file's text at an exact commit (no branch fallback), or null when the
