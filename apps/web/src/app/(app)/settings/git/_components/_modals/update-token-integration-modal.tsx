@@ -98,8 +98,9 @@ export const UpdateTokenIntegrationModal = ({
     const { invalidateQueries, generateQueryKey } =
         useReactQueryInvalidateQueries();
 
-    // Fields stay editable while a link is pending; a refusal that lands
-    // after an edit or a mode switch answers a submission no longer shown.
+    // Fields stay editable while a link is pending; a refusal or a "not
+    // applied" that lands after an edit or a mode switch answers a submission
+    // no longer shown. A success still closes: the credential was stored.
     const editsRef = useRef(0);
 
     useEffect(() => {
@@ -147,6 +148,7 @@ export const UpdateTokenIntegrationModal = ({
 
             if (status && status !== "SUCCESS") {
                 magicModal.unlock();
+                if (editsRef.current !== submittedAt) return;
 
                 // Name only the cause the server reported: an unexpected
                 // status must not blame the account on its own.

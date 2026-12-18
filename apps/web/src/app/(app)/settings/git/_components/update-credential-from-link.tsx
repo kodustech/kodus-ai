@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { magicModal } from "@components/ui/magic-modal";
+import { toast } from "@components/ui/toaster/use-toast";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import type { getConnections } from "@services/setup/fetch";
@@ -18,8 +19,9 @@ import {
 
 /**
  * Opens the credential update of the connection a notice links to
- * (`?updateCredential=<connection>`), when that connection has one; the
- * parameter is dropped either way, so a reload does not open it again.
+ * (`?updateCredential=<connection>`), when that connection has one, and says
+ * so when the connection is another team's; the parameter is dropped either
+ * way, so a reload does not open it again.
  */
 export const UpdateCredentialFromLink = ({
     connections,
@@ -47,8 +49,18 @@ export const UpdateCredentialFromLink = ({
         const connection = connections.find(
             (candidate) => candidate.connectionId === requested,
         );
-        const update = connection ? credentialUpdateOf(connection) : null;
-        if (!connection || !update || !canDelete) return;
+        if (!connection) {
+            // The page lists the selected team's connections only.
+            toast({
+                variant: "warning",
+                title: "Connection not in this team",
+                description:
+                    "The notice names a Git connection of another team. Switch to that team to update its credential.",
+            });
+            return;
+        }
+        const update = credentialUpdateOf(connection);
+        if (!update || !canDelete) return;
 
         magicModal.show(() => (
             <UpdateTokenIntegrationModal
