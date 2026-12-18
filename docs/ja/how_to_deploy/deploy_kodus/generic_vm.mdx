@@ -57,6 +57,8 @@ API_LLM_API_KEY="your-api-key"
 | `google_gemini` | キー。`API_LLM_API_KEY` または `API_GOOGLE_AI_API_KEY`。 |
 | `google_vertex` | base64 エンコードしたサービスアカウント JSON としての `API_LLM_API_KEY`。空のままにすると、`GOOGLE_CLOUD_PROJECT` とともに Application Default Credentials を使用します。`API_VERTEX_AI_LOCATION` でロケーションを設定します。 |
 
+Kubernetes の projected ServiceAccount トークンのようにディスク上で更新されるキーには、`openai` と `openai_compatible` で `API_LLM_API_KEY_FILE`（キーを含むファイルのパス）も使用できます。Kodus はその内容を Bearer トークンとして送信し、ファイルが変わると読み直します。`API_LLM_API_KEY` はファイルより優先されるため、空のままにしてください。ファイルは `API_OPEN_AI_API_KEY` より優先されるため、このキーは埋め込み用に残しておけます。
+
 `API_LLM_PROVIDER` が空の場合、Kodus はモデル名と設定されているキーからプロバイダーを推測します。**AI providers** ページには、環境で設定されているモデルと、その問題点が表示されます。
 
 すぐに使える値を載せたプロバイダーガイド：[Chutes](/ja/cookbook/chutes)、[Fireworks](/ja/cookbook/fireworks)、[Groq](/ja/cookbook/groq)、[Moonshot](/ja/cookbook/moonshot)、[Novita](/ja/cookbook/novita)、[Synthetic](/ja/cookbook/synthetic)、[Together](/ja/cookbook/together)、[Z.AI](/ja/cookbook/z-ai)。

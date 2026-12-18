@@ -15,6 +15,7 @@ import { canonicalUpstreamModelId } from '@libs/llm/providers/kodus/model-id';
 // Provider registry (Phase 1): every BYOK provider resolves through REGISTRY.
 // Importing the barrel registers all provider modules via side effect.
 import { REGISTRY } from '@libs/llm/providers';
+import { keyFileFetch } from '@libs/llm/api-key-file';
 import { gatewayGuardedFetch } from '@libs/llm/gateway-address-guard';
 import { resolveManagedSlot, type ByokModelOptions } from './managed-slot';
 import { DEFAULT_MODEL } from './byok-defaults';
@@ -77,9 +78,16 @@ export function buildModelFromSlot(
         // A MANAGED slot (plaintext env apiKey) routes through the same registry
         // build() as BYOK; an 'inline' resolution is a documented exception the
         // provider modules can't reproduce (see resolveManagedSlot).
-        return resolved.kind === 'slot'
-            ? REGISTRY.get(resolved.slot.provider).build(resolved.slot, options)
-            : resolved.model;
+        if (resolved.kind === 'inline') return resolved.model;
+        return REGISTRY.get(resolved.slot.provider).build(
+            resolved.slot,
+            resolved.apiKeyFile
+                ? {
+                      ...options,
+                      fetch: keyFileFetch(resolved.apiKeyFile, options.fetch),
+                  }
+                : options,
+        );
     }
 
     // BYOK slot: `slot` carries the ENCRYPTED key; the module contract expects a

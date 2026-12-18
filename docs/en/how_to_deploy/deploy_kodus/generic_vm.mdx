@@ -59,6 +59,8 @@ API_LLM_API_KEY="your-api-key"
 | `google_gemini` | A key. `API_LLM_API_KEY` or `API_GOOGLE_AI_API_KEY`. |
 | `google_vertex` | `API_LLM_API_KEY` as the base64 service account JSON, or leave it empty to use Application Default Credentials with `GOOGLE_CLOUD_PROJECT`. `API_VERTEX_AI_LOCATION` sets the location. |
 
+For a key that is rotated on disk, such as a projected Kubernetes ServiceAccount token, `openai` and `openai_compatible` also accept `API_LLM_API_KEY_FILE`: the path of a file that holds the key. Kodus sends its content as the bearer token and reads it again when it changes. `API_LLM_API_KEY` wins over the file, so leave it empty. The file wins over `API_OPEN_AI_API_KEY`, which you can keep for embeddings.
+
 If `API_LLM_PROVIDER` is empty, Kodus guesses the provider from the model name and the keys that are set. The **AI providers** page shows which model the environment configures and any problem with it.
 
 Provider guides with ready-made values: [Chutes](/en/cookbook/chutes), [Fireworks](/en/cookbook/fireworks), [Groq](/en/cookbook/groq), [Moonshot](/en/cookbook/moonshot), [Novita](/en/cookbook/novita), [Synthetic](/en/cookbook/synthetic), [Together](/en/cookbook/together) and [Z.AI](/en/cookbook/z-ai).
