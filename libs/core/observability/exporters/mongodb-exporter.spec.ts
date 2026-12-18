@@ -184,6 +184,65 @@ describe('MongoDBExporter (log flush resilience)', () => {
         });
     });
 
+    it('warns once about an oversized message without making the warning oversized too', () => {
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        (exporter as any).maxLogDocumentBytes = 1024;
+        // Same wiring as the real logger: the warning comes back through the
+        // exporter, with its metadata as the log context.
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'x'.repeat(4 * 1024), {
+            component: 'test-component',
+        });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+        const metadata = warn.mock.calls[0][0].metadata;
+        expect(metadata.messageLength).toBe(4 * 1024);
+        expect(metadata.messagePreview.length).toBeLessThan(1024);
+        expect(metadata).not.toHaveProperty('message');
+        expect((exporter as any).logBuffer).toHaveLength(0);
+    });
+
+    it('does not recurse when its own oversized warning also measures as oversized', () => {
+        // Serialization failures count as oversized. Near the stack limit
+        // JSON.stringify throws for any item, the warning included.
+        const exporter = new MongoDBExporter({
+            batchSize: 99_999,
+            flushIntervalMs: 60_000,
+        });
+        jest.spyOn(exporter as any, 'isLogItemOversized').mockReturnValue(true);
+        let warnCalls = 0;
+        const warn = jest.fn((entry: any) => {
+            warnCalls++;
+            if (warnCalls > 50) {
+                throw new Error('oversized warning re-entered the exporter');
+            }
+            exporter.process('warn', entry.message, {
+                component: 'mongodb-exporter',
+                ...entry.metadata,
+            });
+        });
+        (exporter as any).logger.warn = warn;
+
+        exporter.process('info', 'any message', { component: 'test' });
+
+        expect(warn).toHaveBeenCalledTimes(1);
+    });
+
     it('drops a single log entry that exceeds the per-document byte safety limit', async () => {
         const exporter = new MongoDBExporter({
             batchSize: 9999,

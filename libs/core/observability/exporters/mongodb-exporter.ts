@@ -104,6 +104,9 @@ const LOG_LEVEL_RANK: Record<string, number> = {
     error: 3,
 };
 
+/** How much of a dropped oversized message the drop warning keeps. */
+const OVERSIZED_MESSAGE_PREVIEW_CHARS = 500;
+
 export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
     public readonly name = 'MongoDBExporter';
     private config: MongoDBExporterConfig;
@@ -1153,16 +1156,30 @@ export class MongoDBExporter implements LogProcessor, ObservabilityExporter {
 
         const logItem = deepSanitize(rawLogItem) as MongoDBLogItem;
         if (this.isLogItemOversized(logItem)) {
-            this.logger.warn({
-                message:
-                    'Dropping oversized log entry before buffering (exceeds BSON safety threshold)',
-                context: this.constructor.name,
-                metadata: {
-                    maxLogDocumentBytes: this.maxLogDocumentBytes,
-                    message,
-                    component,
-                },
-            });
+            // The warning goes back through this exporter. Carrying the whole
+            // message would make the warning oversized too when the message
+            // itself is the large part, and the warning would recurse until
+            // the stack overflows.
+            const messageText = String(message ?? '');
+            this.writingOwnDropWarning = true;
+            try {
+                this.logger.warn({
+                    message:
+                        'Dropping oversized log entry before buffering (exceeds BSON safety threshold)',
+                    context: this.constructor.name,
+                    metadata: {
+                        maxLogDocumentBytes: this.maxLogDocumentBytes,
+                        messagePreview: messageText.slice(
+                            0,
+                            OVERSIZED_MESSAGE_PREVIEW_CHARS,
+                        ),
+                        messageLength: messageText.length,
+                        component,
+                    },
+                });
+            } finally {
+                this.writingOwnDropWarning = false;
+            }
             return;
         }
 
