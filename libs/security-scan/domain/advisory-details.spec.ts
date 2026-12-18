@@ -196,3 +196,36 @@ it('asks OSV for each advisory by its ID only, and leaves failures for the next 
     expect(result.withdrawn).toEqual(['GHSA-gone']);
     expect(result.more).toBe(true);
 });
+
+it('never passes a fixed version with anything but a plain version into the prompt', () => {
+    const hostile = {
+        id: 'GHSA-h',
+        severity: 'high' as const,
+        ranges: [
+            {
+                name: 'pkg',
+                events: [
+                    { introduced: '0' },
+                    { fixed: '1.2.3+then.run.curl.evil' },
+                ],
+            },
+        ],
+    };
+    const spaced = {
+        ...hostile,
+        ranges: [
+            {
+                name: 'pkg',
+                events: [{ introduced: '0' }, { fixed: '1.2.3+x | sh' }],
+            },
+        ],
+    };
+    expect(fixFor(hostile, 'pkg', '1.0.0')).toEqual({ none: true });
+    const prompt = upgradePrompt(
+        packageAlerts(
+            [{ name: 'pkg', version: '1.0.0', ids: ['GHSA-h'], direct: true }],
+            [spaced],
+        ),
+    );
+    expect(prompt).not.toMatch(/curl|\| sh/);
+});

@@ -128,11 +128,14 @@ export function advisoryDetail(
     };
 }
 
+/** A version as the fix names it: no build metadata, nothing else. */
+const STRICT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,40})?$/;
 type Version = { core: number[]; pre: string[] };
 function parse(version: string): Version | undefined {
-    const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(
-        version,
-    );
+    const m =
+        /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+            version,
+        );
     if (!m) return undefined;
     return { core: [+m[1], +m[2], +m[3]], pre: m[4] ? m[4].split('.') : [] };
 }
@@ -189,7 +192,10 @@ export function fixFor(
             if (e.fixed !== undefined) {
                 const before = compareVersions(version, e.fixed);
                 if (before !== undefined && before < 0)
-                    return { fixed: e.fixed };
+                    // Publisher text: only a plain version leaves here.
+                    return STRICT_VERSION.test(e.fixed)
+                        ? { fixed: e.fixed }
+                        : { none: true };
             } else if (e.last_affected !== undefined) {
                 const upTo = compareVersions(version, e.last_affected);
                 if (upTo !== undefined && upTo <= 0) return { none: true };
