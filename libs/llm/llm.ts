@@ -30,7 +30,6 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
-import { RateLimitPausedClock } from '@libs/llm/rate-limit-window';
 import { timeoutSignal } from '@libs/llm/llm-call';
 import { enabledOffering } from '@libs/llm/providers/kodus/routes';
 import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
@@ -251,15 +250,14 @@ export class LLM {
         )
             return execute();
 
-        // Both attempts draw from one active budget and one wall deadline.
-        const clock = new RateLimitPausedClock();
+        // Each executor owns its active timeout. A slow provider failure must
+        // leave the fallback its own attempt, bounded by the original wall.
         const shared = AbortSignal.any([
-            clock.timeoutSignal(req.timeoutMs),
             timeoutSignal(req.timeoutMs + RATE_LIMIT_WINDOW_BUDGET_MS),
             ...(req.signal ? [req.signal] : []),
         ]);
         baseParams.signal = shared;
-        return clock.run(execute).catch((error) => {
+        return execute().catch((error) => {
             // Retry delays reject with AbortError even for a timed-out
             // signal. Preserve the caller's cancellation if it won the race.
             if (shared.aborted && error?.name === 'AbortError')

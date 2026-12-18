@@ -1233,7 +1233,7 @@ describe('explicit gateway deadlines', () => {
         }).catch((error) => error.message);
     }
 
-    function holdSilk(status: number | 'missing price') {
+    function holdSilk(status: number | 'missing price' | 'busy') {
         mockProvider(200);
         const transport = global.fetch;
         const sent: string[] = [];
@@ -1246,6 +1246,10 @@ describe('explicit gateway deadlines', () => {
                     : transport(url, init);
             sent.push(silk ? 'S' : 'R');
             if (!silk) {
+                if (status === 'busy') {
+                    await release.promise;
+                    return success();
+                }
                 if (status === 'missing price')
                     throw new Error('Unexpected unpriced dispatch');
                 return status === 200
@@ -1394,41 +1398,59 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
-    it('keeps the organization fallback available when the alternate refuses', async () => {
-        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
-        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
-        process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
-        const { sent, release } = holdSilk(402);
-        const gateway = global.fetch;
-        global.fetch = async (url, init) => {
-            if (!String(url).startsWith('https://fireworks.invalid/'))
-                return gateway(url, init);
-            sent.push('F');
-            return success();
-        };
-        const first = generate();
-        await jest.advanceTimersByTimeAsync(1);
-        const second = LLM.run({
-            byokConfig: {
-                provider: BYOKProvider.KODUS,
-                model: offer.id,
-                apiKey: '',
-                fallback: {
+    it.each(['refuses', 'queues'])(
+        'keeps the organization fallback available when the alternate %s',
+        async (mode) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+            process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+            const { sent, release } = holdSilk(
+                mode === 'queues' ? 'busy' : 402,
+            );
+            const gateway = global.fetch;
+            global.fetch = async (url, init) => {
+                if (!String(url).startsWith('https://fireworks.invalid/'))
+                    return gateway(url, init);
+                sent.push('F');
+                return success();
+            };
+            const first = generate();
+            await jest.advanceTimersByTimeAsync(1);
+            const alternate = mode === 'queues' ? generate() : undefined;
+            if (alternate) {
+                await jest.advanceTimersByTimeAsync(20001);
+                expect(sent).toEqual(['S', 'R']);
+            }
+            const second = LLM.run({
+                byokConfig: {
                     provider: BYOKProvider.KODUS,
-                    model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                    model: offer.id,
                     apiKey: '',
+                    fallback: {
+                        provider: BYOKProvider.KODUS,
+                        model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        apiKey: '',
+                    },
                 },
-            },
-            user: 'ping',
-            runName: 'queued-fallback',
-            timeoutMs: 90000,
-        }).catch((error) => error.name);
-        await jest.advanceTimersByTimeAsync(90001);
-        release.resolve();
-        expect(await first).toBe('OK');
-        expect(await second).toBe('OK');
-        expect(sent).toEqual(['S', 'R', 'F']);
-    });
+                user: 'ping',
+                runName: 'queued-fallback',
+                timeoutMs: 90000,
+            }).catch((error) => error.name);
+            const wait = alternate ? 40000 : 20000;
+            await jest.advanceTimersByTimeAsync(wait - 1);
+            expect(sent).toEqual(alternate ? ['S', 'R'] : ['S']);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(sent).toEqual(['S', 'R', 'F']);
+            await jest.advanceTimersByTimeAsync(1);
+            release.resolve();
+            expect(await first).toBe('OK');
+            if (alternate) expect(await alternate).toBe('OK');
+            expect(await second).toBe('OK');
+            expect(sent).toEqual(['S', 'R', 'F']);
+            expect(await generate()).toBe('OK');
+            expect(sent).toEqual(['S', 'R', 'F', 'S']);
+        },
+    );
 
     it('does not requeue after an explicit queue deadline and a refusal', async () => {
         process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
@@ -1534,9 +1556,18 @@ describe('explicit gateway deadlines', () => {
         },
     );
 
-    it.each(['generation', 'window', 'slow refusal'])(
-        'shares active and wall deadlines during fallback after %s',
-        async (phase) => {
+    it.each([
+        ['generation', 429, 0, 60001, 240000, 'TimeoutError'],
+        ['window', 429, 0, 60000, 240000, 'TimeoutError'],
+        ['primary timeout', 504, 60001, 1, 60000, 'TimeoutError'],
+        ['slow refusal', 402, 50000, 60000, 110000, 'TimeoutError'],
+        ['slow proxy', 504, 60000, 35000, 95000, 'OK'],
+        ['caller abort', 504, 50000, 35000, 70000, 'AbortError'],
+        ['just before', 503, 50000, 59999, 109999, 'OK'],
+        ['just after', 503, 50000, 60001, 110000, 'TimeoutError'],
+    ] as const)(
+        'bounds fallback by its own timeout and the shared wall after %s',
+        async (phase, status, delay, duration, limit, expected) => {
             delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
             process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
             process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
@@ -1547,12 +1578,9 @@ describe('explicit gateway deadlines', () => {
             global.fetch = async (url, init) => {
                 if (String(url).endsWith('/models')) return provider(url, init);
                 hosts.push(new URL(String(url)).hostname);
-                if (
-                    phase === 'slow refusal' &&
-                    String(url).includes('silkcompute')
-                ) {
-                    await new Promise((resolve) => setTimeout(resolve, 50000));
-                    return new Response(null, { status: 402 });
+                if (delay && String(url).includes('silkcompute')) {
+                    await new Promise((resolve) => setTimeout(resolve, delay));
+                    return new Response(null, { status });
                 }
                 if (String(url).includes('silkcompute') || phase === 'window')
                     return new Response(null, {
@@ -1560,7 +1588,7 @@ describe('explicit gateway deadlines', () => {
                         headers: { 'retry-after': '60' },
                     });
                 await new Promise<void>((resolve, reject) => {
-                    const timer = setTimeout(resolve, 60000);
+                    const timer = setTimeout(resolve, duration);
                     init?.signal?.addEventListener('abort', () => {
                         clearTimeout(timer);
                         reject(init.signal?.reason);
@@ -1568,7 +1596,9 @@ describe('explicit gateway deadlines', () => {
                 });
                 return success();
             };
+            const caller = new AbortController();
             const result = LLM.run({
+                signal: caller.signal,
                 byokConfig: {
                     provider: BYOKProvider.KODUS,
                     model: offer.id,
@@ -1581,18 +1611,28 @@ describe('explicit gateway deadlines', () => {
                 },
                 user: 'ping',
                 runName: 'gateway-fallback-wall',
-                timeoutMs: 60000,
+                timeoutMs: phase === 'slow proxy' ? 90000 : 60000,
             }).catch((error) => error.name);
-            const limit = phase === 'slow refusal' ? 60000 : 240000;
             await jest.advanceTimersByTimeAsync(limit - 1);
-            expect(hosts.at(-1)).toBe('fireworks.invalid');
+            const expired = phase === 'primary timeout';
+            expect(hosts.at(-1)).toBe(
+                expired ? 'api.silkcompute.com' : 'fireworks.invalid',
+            );
             expect(
                 await Promise.race([result, Promise.resolve('pending')]),
             ).toBe('pending');
+            if (phase === 'caller abort') caller.abort();
             await jest.advanceTimersByTimeAsync(1);
             expect(
                 await Promise.race([result, Promise.resolve('pending')]),
-            ).toBe('TimeoutError');
+            ).toBe(expected);
+            await jest.advanceTimersByTimeAsync(1);
+            if (expired) expect(hosts).toEqual(['api.silkcompute.com']);
+            else if (delay)
+                expect(hosts).toEqual([
+                    'api.silkcompute.com',
+                    'fireworks.invalid',
+                ]);
         },
     );
 

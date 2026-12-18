@@ -350,10 +350,12 @@ export function gatewayFetch(
                 keyFor(next.upstream) &&
                 !probes.has(next) &&
                 (circuits.get(next)?.retryAt ?? 0) <= queuedAt;
-            // Without an explicit deadline, avoid parking new work behind
-            // saturated permits when another supplier can take the call.
+            // Bound each implicit queue while another supplier or the org's
+            // fallback can still take the call. Pinned steps cannot switch.
+            const canFailOver = !pinned && hasFallback;
             const maxQueueWait =
-                queueBudget || (canSwitch ? PROBE_RECHECK_MS : undefined);
+                queueBudget ||
+                (canSwitch || canFailOver ? PROBE_RECHECK_MS : undefined);
             let activity:
                 | { count: number; blocked: number; lastActivity: number }
                 | undefined;
@@ -693,7 +695,7 @@ export function gatewayFetch(
                     // A saturated route never dispatched. Let an idle alternate
                     // start immediately without spending a second queue budget.
                     if (queueBudget) queueBudget = 1;
-                    // Only the first, implicit wait can expire speculatively.
+                    // Without a fallback only the first wait is speculative.
                     // Rejoin once if the alternate declines or cannot start.
                     // Ambiguous completions throw before reaching this entry.
                     // Preserve the remaining deadline for a configured fallback.
