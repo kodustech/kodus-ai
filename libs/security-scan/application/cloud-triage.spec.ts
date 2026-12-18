@@ -73,3 +73,29 @@ it('keeps only priorities about findings the read found, grouped, without code l
     expect(priorities[0].findings[0]).toMatchObject({ account: 'Prod' });
     expect(JSON.stringify(priorities)).not.toContain('upload.ts');
 });
+
+it('gives the review the fixed version and the recommendation as text', () => {
+    const { input } = triageInput([
+        {
+            ...account(1),
+            findings: [
+                {
+                    severity: 'high',
+                    kind: 'vulnerability',
+                    title: 'CVE-2026-1',
+                    resource: 'api',
+                    source: 'Security Hub',
+                    detail: 'Inspector',
+                    package: 'openssl',
+                    fixedIn: '3.0.9',
+                    fixText: 'Upgrade openssl.\u0007',
+                },
+            ],
+        },
+    ]);
+    expect(input.findings[0]).toMatchObject({
+        detail: 'Inspector',
+        package: 'openssl fixed in 3.0.9',
+        recommendation: 'Upgrade openssl. ',
+    });
+});

@@ -18,7 +18,7 @@ import {
     storageName,
 } from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
-import type { AccountReport } from './cloud-account';
+import { untrusted, type AccountReport } from './cloud-account';
 import type { AccountSummary } from '../domain/application-report';
 import type { CloudConnection } from '../domain/cloud-connection';
 
@@ -389,8 +389,8 @@ export async function buildReport(
 /** Findings kept per connection on the scan: the rest stay in the account check. */
 export const ACCOUNT_FINDINGS_LIMIT = 50;
 /**
- * What the scan keeps of one account read: worst first and capped, without
- * fix text, links or commands. A read that failed, or that the cloud refused
+ * What the scan keeps of one account read: worst first and capped, with the
+ * provider's recommendation as plain text but never its links or commands. A read that failed, or that the cloud refused
  * in part, says so and is never clean.
  */
 function accountSummary(
@@ -412,18 +412,26 @@ function accountSummary(
                 ({
                     severity,
                     kind,
+                    module,
                     title,
                     resource,
                     source,
+                    detail,
+                    fix,
                     package: pkg,
+                    fixedIn,
                     code,
                 }) => ({
                     severity,
                     ...(kind ? { kind } : {}),
+                    module,
                     title,
                     resource,
                     source,
+                    ...(detail ? { detail: untrusted(detail) } : {}),
+                    ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),
                     ...(pkg ? { package: pkg } : {}),
+                    ...(fixedIn ? { fixedIn: untrusted(fixedIn) } : {}),
                     ...(code ? { code } : {}),
                 }),
             ),

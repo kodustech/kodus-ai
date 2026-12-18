@@ -47,10 +47,18 @@ export type AccountSummary = {
     findings: {
         severity: 'critical' | 'high' | 'medium' | 'low';
         kind?: string;
+        /** The module that read it: posture, threats. */
+        module?: string;
         title: string;
         resource: string;
         source: string;
+        /** Provider text, untrusted: what kind of finding it is. */
+        detail?: string;
+        /** Provider text, untrusted: its recommendation, no link or command. */
+        fixText?: string;
         package?: string;
+        /** The version of `package` that fixes it. */
+        fixedIn?: string;
         code?: {
             repository: string;
             file: string;
