@@ -9,9 +9,13 @@ name: "Runtime: cell base image"
 # that pins cell_base_image by digest. Nothing here holds the agent37 key: the
 # template is saved later by the stack's cell base task
 # (runtime-cell-base.yml), which reads the fleet's key inside AWS.
-# Run by hand; production needs the production environment's approval.
+# Manual runs stop at the infra PR. Stable backend releases also wait for the pin and build the template.
+
+run-name: ${{ github.event_name == 'release' && !github.event.release.prerelease && format('Cell base release {0}', github.event.release.tag_name) || format('Cell base image ({0})', inputs.environment) }}
 
 on:
+    release:
+        types: [ published ]
     workflow_dispatch:
         inputs:
             environment:
@@ -28,27 +32,55 @@ on:
                 # on the installer's main yet).
                 default: f64ea78ca25e99b78eb4a8a7f1a55ece68efaf2b
 
-concurrency:
-    group: runtime-cell-base-image-${{ inputs.environment }}
-    cancel-in-progress: false
-
 permissions:
     contents: read
 
 jobs:
+    plan:
+        if: github.event_name == 'release' && !github.event.release.prerelease && !startsWith(github.event.release.tag_name, 'web-') && !startsWith(github.event.release.tag_name, 'mcp-manager-')
+        runs-on: ubuntu-latest
+        permissions:
+            actions: read
+            contents: read
+        outputs:
+            build: ${{ steps.plan.outputs.build }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+            - name: Test release decisions
+              run: scripts/gitops/runtime-cell-release.test.sh
+            - id: plan
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ github.event.release.tag_name }}
+              run: |
+                  set -euo pipefail
+                  base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/runtime-cell-base-image.yml/runs?event=release&status=success&per_page=100" \
+                    --jq '[.workflow_runs[] | select(.display_title | test("^Cell base release [0-9]+[.][0-9]+[.][0-9]+$"))][0].head_sha // empty')
+                  scripts/gitops/runtime-cell-release.sh plan "$TAG" "$base" >> "$GITHUB_OUTPUT"
+
     build_push_and_open_pr:
+        needs: plan
+        concurrency:
+            group: runtime-cell-base-image-${{ github.event_name == 'release' && 'prod' || inputs.environment }}
+            cancel-in-progress: false
+        if: "!cancelled() && (github.event_name == 'workflow_dispatch' || (needs.plan.result == 'success' && needs.plan.outputs.build == 'true'))"
+        outputs:
+            template: ${{ steps.pin.outputs.template }}
         name: Pack the cell, build/push the image and open the infra PR
         runs-on: ubuntu-latest
-        timeout-minutes: 60
-        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        timeout-minutes: 110
+        environment: ${{ (github.event_name == 'release' || inputs.environment == 'prod') && 'production' || 'qa' }}
         permissions:
             contents: read
             id-token: write
             # Trivy findings to the repo's Security tab.
             security-events: write
         env:
-            STACK_ENV: ${{ inputs.environment }}
-            INSTALLER_COMMIT: ${{ inputs.installer_commit }}
+            STACK_ENV: ${{ github.event_name == 'release' && 'prod' || inputs.environment }}
+            INSTALLER_COMMIT: ${{ inputs.installer_commit || 'f64ea78ca25e99b78eb4a8a7f1a55ece68efaf2b' }}
             # Branches the commit must be on.
             INSTALLER_BRANCHES: main kody-runtime/self-hosted
             INFRA_REPO: ${{ vars.INFRA_REPO }}
@@ -88,7 +120,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   repository: ${{ github.repository_owner }}/kodus-installer
-                  ref: ${{ inputs.installer_commit }}
+                  ref: ${{ env.INSTALLER_COMMIT }}
                   path: .installer
                   persist-credentials: false
 
@@ -120,6 +152,10 @@ jobs:
               with:
                   go-version-file: apps/runtime-cell/go.mod
                   cache: false
+
+            - name: Verify cell hello and submodule checkout
+              working-directory: apps/runtime-cell
+              run: go test -mod=readonly -count=1 ./internal/agent -run 'Test(HelloAdvertisesFeaturesAndTheDriversMaxClaimSize|ASubmoduleIsFetchedIntoItsPathAtItsCommit)$'
 
             - name: Configure AWS Credentials (OIDC)
               uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
@@ -231,6 +267,7 @@ jobs:
                   echo "changed=true" >> "$GITHUB_OUTPUT"
 
             - name: Create PR (cell base image)
+              id: pr
               if: steps.tfvars.outputs.changed == 'true'
               uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
               with:
@@ -252,10 +289,37 @@ jobs:
                       atlantis apply -p ${{ env.ATLANTIS_PROJECT }}
                       ```
 
-                      After the apply: kodus-ai Actions, "Runtime: cell base build" with a new `kodus-cell-<release>` name, then the pool's `agent37.base` (stacks/aws/runtime-control-plane/README.md, step 9).
+                      After apply and merge, release runs request a template build automatically. For a manual dispatch, run "Runtime: cell base build". Promote the verified template separately (runtime-control-plane README, step 9).
 
                       ## Rollback
                       Revert this PR and apply via Atlantis. Templates already saved stay on agent37.
 
                       ---
                       *Triggered by: @${{ github.actor }}*
+
+            - name: Wait for Atlantis merge and verify the production pin
+              id: pin
+              if: github.event_name == 'release'
+              env:
+                  GH_TOKEN: ${{ steps.infra_token.outputs.token }}
+                  PR: ${{ steps.pr.outputs.pull-request-number }}
+                  EXPECTED_IMAGE: ${{ steps.image.outputs.image }}
+              run: |
+                  set -euo pipefail
+                  scripts/gitops/runtime-cell-release.sh wait "$INFRA_REPO_OWNER/$INFRA_REPO_NAME" "$PR" "$INFRA_BASE_BRANCH" "$EXPECTED_IMAGE"
+                  echo "template=kodus-cell-$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+    template:
+        needs: build_push_and_open_pr
+        if: github.event_name == 'release' && needs.build_push_and_open_pr.outputs.template != ''
+        permissions:
+            contents: read
+            id-token: write
+        uses: ./.github/workflows/runtime-cell-base.yml
+        with:
+            environment: prod
+            name: ${{ needs.build_push_and_open_pr.outputs.template }}
+            verify_package: true
+        secrets:
+            RUNTIME_CELL_BASE_ROLE_ARN: ${{ secrets.RUNTIME_CELL_BASE_ROLE_ARN }}
+            AWS_REGION: ${{ secrets.AWS_REGION }}
