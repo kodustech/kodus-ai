@@ -22,6 +22,7 @@ export function holdsReviewedCode(
               revertedFiles: readonly unknown[];
               droppedFiles: readonly unknown[];
               renamedFiles?: readonly unknown[];
+              statusChangedFiles?: readonly unknown[];
           }
         | null
         | undefined,
@@ -31,7 +32,8 @@ export function holdsReviewedCode(
         interdiff.files.length === 0 &&
         interdiff.revertedFiles.length === 0 &&
         interdiff.droppedFiles.length === 0 &&
-        (interdiff.renamedFiles?.length ?? 0) === 0
+        (interdiff.renamedFiles?.length ?? 0) === 0 &&
+        (interdiff.statusChangedFiles?.length ?? 0) === 0
     );
 }
 

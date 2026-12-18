@@ -6,6 +6,7 @@ describe('holdsReviewedCode', () => {
         revertedFiles: [],
         droppedFiles: [],
         renamedFiles: [],
+        statusChangedFiles: [],
     };
 
     it('holds when the interdiff found nothing new, gone or moved', () => {
@@ -19,6 +20,10 @@ describe('holdsReviewedCode', () => {
         [
             'a rename the review did not see',
             { ...same, renamedFiles: ['b.ts'] },
+        ],
+        [
+            'a file the host lists with another status',
+            { ...same, statusChangedFiles: ['a.ts'] },
         ],
     ])('does not hold with %s', (_label, interdiff) => {
         expect(holdsReviewedCode(interdiff)).toBe(false);

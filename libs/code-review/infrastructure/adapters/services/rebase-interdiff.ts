@@ -44,6 +44,10 @@ export interface RebaseInterdiffResult {
     /** Files the current diff names under another path than the reviewed
      *  diff did: a rename the review did not see, whatever its lines. */
     renamedFiles: string[];
+    /** Files the host lists with another status than in the reviewed diff
+     *  (a file added then and modified now, a mode change): the same lines
+     *  do not show the file is the same. */
+    statusChangedFiles: string[];
     hunksKept: number;
     hunksDropped: number;
 }
@@ -262,6 +266,7 @@ export function rebaseInterdiff(
         revertedFiles: [],
         droppedFiles: [],
         renamedFiles: [],
+        statusChangedFiles: [],
         hunksKept: 0,
         hunksDropped: 0,
     };
@@ -277,6 +282,8 @@ export function rebaseInterdiff(
         if (before) compared.add(before.filename);
         if (before && before.filename !== file.filename)
             result.renamedFiles.push(file.filename);
+        if (before?.status && file.status && before.status !== file.status)
+            result.statusChangedFiles.push(file.filename);
         const hunks = file.patch ? splitHunks(file.patch) : [];
         const previousHunks = before?.patch ? splitHunks(before.patch) : [];
         // #2319: a reviewed change line the current diff no longer carries is

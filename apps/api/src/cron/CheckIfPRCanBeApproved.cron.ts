@@ -2083,6 +2083,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         revertedFiles: interdiff?.revertedFiles.length,
                         droppedFiles: interdiff?.droppedFiles.length,
                         renamedFiles: interdiff?.renamedFiles?.length,
+                        statusChangedFiles:
+                            interdiff?.statusChangedFiles?.length,
                     },
                 );
             }

@@ -252,6 +252,26 @@ describe('rebaseInterdiff', () => {
         expect(result.renamedFiles).toEqual([]);
     });
 
+    it('names a file the host lists with another status than the reviewed diff', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA, { status: 'added' })],
+            [file('src/a.ts', hunkA)],
+        );
+
+        // The lines are the same; what the host says of the file is not.
+        expect(result.unchangedFiles).toEqual(['src/a.ts']);
+        expect(result.statusChangedFiles).toEqual(['src/a.ts']);
+    });
+
+    it('names no status change when the host lists the file as before', () => {
+        const result = rebaseInterdiff(
+            [file('src/a.ts', hunkA)],
+            [file('src/a.ts', hunkA)],
+        );
+
+        expect(result.statusChangedFiles).toEqual([]);
+    });
+
     it('treats two hunks that merged into one as unchanged when each change was there before', () => {
         const previous = [
             file(
