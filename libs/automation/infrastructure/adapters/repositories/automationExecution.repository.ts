@@ -1304,7 +1304,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     'mayAllowNoComments',
                 )
                 .addSelect(
-                    `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve')`,
+                    `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
                     'kodyApproved',
                 )
                 .where('success.createdAt BETWEEN :startDate AND :endDate')

@@ -228,7 +228,7 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
         );
         // #3101: any run in the window whose approval was Kody's own.
         expect(queryBuilder.addSelect).toHaveBeenCalledWith(
-            `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve')`,
+            `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
             'kodyApproved',
         );
         expect(queryBuilder.setParameters).toHaveBeenCalledWith(

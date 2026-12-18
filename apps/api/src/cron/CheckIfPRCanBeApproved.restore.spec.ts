@@ -337,26 +337,178 @@ describe('Restoring an approval the host removed when the branch moved', () => {
     });
 
     it('holds while only the lower stacked branch moved, and approves once the PR is restacked', async () => {
-        const lowerOnly = { head: { sha: REVIEWED.head, ref: 'feat' } };
-        const { provider, codeManagement, pullRequestManager } = build({
-            live: [livePr(lowerOnly), livePr(), livePr()],
+        const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        try {
+            const lowerOnly = { head: { sha: REVIEWED.head, ref: 'feat' } };
+            const { provider, codeManagement, pullRequestManager } = build({
+                live: [livePr(lowerOnly), livePr(), livePr()],
+            });
+            // The base moved under the reviewed head: the PR now also carries
+            // the lower branch's rewritten commit.
+            pullRequestManager.getRebaseInterdiff.mockResolvedValueOnce({
+                ...sameCode,
+                files: [{ filename: 'version.ts' }],
+            });
+
+            await expect(restore(provider)).resolves.toBe(false);
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+
+            // Restacked, read on a pass after the cooldown: a new head, the
+            // reviewed code again.
+            now.mockReturnValue(1_000_000 + 13 * 60 * 1000);
+            await expect(restore(provider)).resolves.toBe(true);
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
+                approvalRequest(LIVE.head),
+                PlatformType.GITHUB,
+            );
+        } finally {
+            now.mockRestore();
+        }
+    });
+
+    it('reads the PR on the host once per run and cooldown, but again after an unreadable diff', async () => {
+        const unread = build({ state: null });
+        await restore(unread.provider);
+        await restore(unread.provider);
+        expect(unread.codeManagement.getPullRequest).toHaveBeenCalledTimes(1);
+
+        const nothingMoved = build({
+            live: [
+                livePr({
+                    head: { sha: REVIEWED.head, ref: 'feat' },
+                    base: { sha: REVIEWED.base, ref: 'main' },
+                }),
+            ],
         });
-        // The base moved under the reviewed head: the PR now also carries
-        // the lower branch's rewritten commit.
-        pullRequestManager.getRebaseInterdiff.mockResolvedValueOnce({
-            ...sameCode,
-            files: [{ filename: 'version.ts' }],
+        await restore(nothingMoved.provider);
+        await restore(nothingMoved.provider);
+        expect(
+            nothingMoved.codeManagement.getPullRequest,
+        ).toHaveBeenCalledTimes(1);
+
+        const unreadDiff = build({ interdiff: null });
+        await restore(unreadDiff.provider);
+        await restore(unreadDiff.provider);
+        expect(unreadDiff.codeManagement.getPullRequest).toHaveBeenCalledTimes(
+            2,
+        );
+    });
+
+    it.each([
+        [
+            'the review approved',
+            {
+                kodyApproved: undefined,
+                approvalDecision: { kind: 'approve', reason: 'Clean.' },
+                lastApproved: undefined,
+            },
+        ],
+        [
+            'the approval check approved after the review held',
+            {
+                kodyApproved: undefined,
+                approvalDecision: { kind: 'hold', reason: 'Open findings.' },
+                lastApproved: {
+                    reviewedHeadSha: REVIEWED.head,
+                    reviewedBaseSha: REVIEWED.base,
+                },
+            },
+        ],
+    ])(
+        'approves again when %s, even after a hold written once the PR moved',
+        async (_label, { lastApproved, ...data }) => {
+            const { provider } = build({
+                runs: {
+                    reviewed: reviewedRun({
+                        ...data,
+                        approvalRecheck: {
+                            kind: 'hold',
+                            reason: 'The PR changed after it was reviewed.',
+                            ...(lastApproved ? { lastApproved } : {}),
+                        },
+                    }),
+                },
+            });
+
+            await expect(restore(provider)).resolves.toBe(true);
+        },
+    );
+
+    it('does not restore an approval withdrawn at the code it approved', async () => {
+        // Approved again at the rebased head, then withdrawn there: the
+        // history still shows the earlier approval a push reset.
+        const { provider, codeManagement } = build({
+            runs: {
+                reviewed: reviewedRun({
+                    approvalRecheck: {
+                        kind: 'approve',
+                        reason: APPROVAL_RESTORED_REASON,
+                        reviewedHeadSha: LIVE.head,
+                        reviewedBaseSha: LIVE.base,
+                    },
+                }),
+            },
         });
 
         await expect(restore(provider)).resolves.toBe(false);
-        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
 
-        // Restacked: a new head, the reviewed code again.
-        await expect(restore(provider)).resolves.toBe(true);
-        expect(codeManagement.approvePullRequest).toHaveBeenCalledWith(
-            approvalRequest(LIVE.head),
-            PlatformType.GITHUB,
+        expect(codeManagement.getOwnApprovalState).not.toHaveBeenCalled();
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it('does not approve when a rerun replaced the review while it was checked', async () => {
+        const { provider, codeManagement, executions } = build();
+        const reviewed = reviewedRun();
+        let newestReads = 0;
+        executions.findLatestExecutionByFilters.mockImplementation(
+            async (filter: any) =>
+                filter.status?.includes(AutomationStatus.ERROR)
+                    ? ++newestReads === 1
+                        ? reviewed
+                        : { uuid: 'run-2', status: AutomationStatus.ERROR }
+                    : reviewed,
         );
+
+        await expect(restore(provider)).resolves.toBe(false);
+
+        expect(newestReads).toBe(2);
+        expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+    });
+
+    it('keeps where Kody approved when a hold replaces the approval', async () => {
+        const { provider, executions } = build();
+        const run = {
+            uuid: 'run-1',
+            dataExecution: {
+                approvalRecheck: {
+                    kind: 'approve',
+                    reason: APPROVAL_RESTORED_REASON,
+                    reviewedHeadSha: LIVE.head,
+                    reviewedBaseSha: LIVE.base,
+                },
+            },
+        };
+        const kept = {
+            reviewedHeadSha: LIVE.head,
+            reviewedBaseSha: LIVE.base,
+        };
+
+        await (provider as any).recordRecheck(run, {
+            kind: 'hold',
+            reason: 'The PR changed after it was reviewed.',
+        });
+        expect(run.dataExecution.approvalRecheck).toEqual(
+            expect.objectContaining({ kind: 'hold', lastApproved: kept }),
+        );
+
+        await (provider as any).recordRecheck(run, {
+            kind: 'hold',
+            reason: 'The latest review did not complete.',
+        });
+        expect(run.dataExecution.approvalRecheck).toEqual(
+            expect.objectContaining({ kind: 'hold', lastApproved: kept }),
+        );
+        expect(executions.update).toHaveBeenCalledTimes(2);
     });
 
     it('approves again after an amend that kept the reviewed code on the same base', async () => {

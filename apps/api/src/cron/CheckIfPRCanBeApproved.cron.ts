@@ -1967,6 +1967,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
             });
             return false;
         };
+        // Set once the run is known; an error or an unread diff clears it, so
+        // the next pass reads the PR again.
+        let pauseRun: (() => void) | undefined;
         try {
             const reviewed =
                 await this.automationExecutionService.findLatestExecutionByFilters(
@@ -1982,20 +1985,28 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 );
             if (!reviewed || !reviewExecutionAllowsApproval(reviewed))
                 return false;
+            // One read of the PR on the host per run and cooldown: a PR whose
+            // answer cannot change yet costs no provider call on every pass.
+            const runKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewed.uuid}`;
+            if (this.restoreCoolingDown(runKey)) return false;
+            pauseRun = () =>
+                this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
             // Any newer run that failed, or is still going, speaks for the PR,
             // even with skipped ones (the rebase changed nothing) after it.
-            const newestNotSkipped =
-                await this.automationExecutionService.findLatestExecutionByFilters(
-                    {
-                        status: Object.values(AutomationStatus).filter(
-                            (status) => status !== AutomationStatus.SKIPPED,
-                        ),
-                        teamAutomation: { uuid: teamAutomationId },
-                        pullRequestNumber: pr.number,
-                        repositoryId: repository.id,
-                    },
-                );
-            if (newestNotSkipped?.uuid !== reviewed.uuid) return false;
+            const reviewedIsNewest = async () =>
+                (
+                    await this.automationExecutionService.findLatestExecutionByFilters(
+                        {
+                            status: Object.values(AutomationStatus).filter(
+                                (status) => status !== AutomationStatus.SKIPPED,
+                            ),
+                            teamAutomation: { uuid: teamAutomationId },
+                            pullRequestNumber: pr.number,
+                            repositoryId: repository.id,
+                        },
+                    )
+                )?.uuid === reviewed.uuid;
+            if (!(await reviewedIsNewest())) return false;
             const data = reviewed.dataExecution ?? {};
             const reviewedHead = this.getLastAnalyzedCommitSha(
                 data.lastAnalyzedCommit,
@@ -2003,12 +2014,20 @@ export class CheckIfPRCanBeApprovedCronProvider {
             const reviewedBase: string | undefined =
                 data.reviewedBaseSha || undefined;
             if (!reviewedHead || !reviewedBase) return false;
-            // Kody approved the code this review read: the review's decision,
-            // the approval check's own, or the review's plain approval.
+            // Kody approved on this run: the review's own decision, the
+            // approval check's, or an approval a later hold replaced. A hold
+            // written after the push ("the PR changed") does not erase it.
             const decided = currentApprovalDecision(data);
+            const recheck = data.approvalRecheck;
+            const lastApproval =
+                recheck?.kind === 'approve' ? recheck : recheck?.lastApproved;
             const approvedHere =
-                decided?.kind === 'approve' ||
-                (!decided && data.kodyApproved?.headSha === reviewedHead);
+                currentApprovalDecision({
+                    approvalDecision: data.approvalDecision,
+                })?.kind === 'approve' ||
+                !!lastApproval ||
+                (!data.approvalDecision &&
+                    data.kodyApproved?.headSha === reviewedHead);
             if (!approvedHere) return false;
 
             const live = await runWithBoundedTimeout(
@@ -2025,21 +2044,16 @@ export class CheckIfPRCanBeApprovedCronProvider {
             // Nothing moved: the checks below this pass own the PR.
             if (headSha === reviewedHead && baseSha === reviewedBase)
                 return false;
+            // Kody's last approval was at this very code: no push took it
+            // away, Kody's account withdrew it.
+            if (
+                lastApproval?.reviewedHeadSha === headSha &&
+                lastApproval?.reviewedBaseSha === baseSha
+            )
+                return skip('the approval was withdrawn at the approved code');
             const checkKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewedHead}:${reviewedBase}:${headSha}:${baseSha}`;
-            if ((this.restoreChecks.get(checkKey) ?? 0) > Date.now())
-                return false;
-            const waitFor = (ms: number) => {
-                if (this.restoreChecks.size >= 5000) {
-                    const now = Date.now();
-                    for (const [key, until] of this.restoreChecks)
-                        if (until <= now) this.restoreChecks.delete(key);
-                    if (this.restoreChecks.size >= 5000)
-                        this.restoreChecks.delete(
-                            this.restoreChecks.keys().next().value,
-                        );
-                }
-                this.restoreChecks.set(checkKey, Date.now() + ms);
-            };
+            if (this.restoreCoolingDown(checkKey)) return false;
+            const waitFor = (ms: number) => this.pauseRestore(checkKey, ms);
 
             const state = await runWithBoundedTimeout(
                 this.codeManagementService.getOwnApprovalState(
@@ -2050,7 +2064,8 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 'approval restore history',
             );
             if (state !== 'removed-on-push') {
-                // Unread: the next pass reads it again.
+                // Unread (Bitbucket Data Center never reads it) waits as long
+                // as a run does.
                 if (state)
                     waitFor(
                         state === 'approved'
@@ -2070,6 +2085,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
             if (!holdsReviewedCode(interdiff)) {
                 // An unreadable diff is read again on the next pass.
                 if (interdiff) waitFor(RESTORE_RECHECK_SETTLED_MS);
+                else pauseRun = undefined;
                 return skip(
                     interdiff
                         ? 'the PR changed since the review'
@@ -2248,13 +2264,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
             }
 
             // The checks above take provider round trips: the PR must still be
-            // the one they judged.
+            // the one they judged, and no newer run (a rerun on this head that
+            // failed or found something) may have replaced this review.
             if (
-                await this.hasInProgressReviewExecution({
+                (await this.hasInProgressReviewExecution({
                     teamAutomationId,
                     pullRequestNumber: pr.number,
                     repositoryId: repository.id,
-                })
+                })) ||
+                !(await reviewedIsNewest())
             )
                 return false;
             const finalPr = await runWithBoundedTimeout(
@@ -2330,8 +2348,31 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 error,
                 metadata,
             });
+            pauseRun = undefined;
             return false;
+        } finally {
+            pauseRun?.();
         }
+    }
+
+    private restoreCoolingDown(key: string): boolean {
+        return (this.restoreChecks.get(key) ?? 0) > Date.now();
+    }
+
+    private pauseRestore(key: string, ms: number): void {
+        if (this.restoreChecks.size >= 5000) {
+            const now = Date.now();
+            for (const [stored, until] of this.restoreChecks)
+                if (until <= now) this.restoreChecks.delete(stored);
+            if (this.restoreChecks.size >= 5000)
+                this.restoreChecks.delete(
+                    this.restoreChecks.keys().next().value,
+                );
+        }
+        const until = Date.now() + ms;
+        // A longer pause set earlier on this key stays.
+        if ((this.restoreChecks.get(key) ?? 0) < until)
+            this.restoreChecks.set(key, until);
     }
 
     private async shouldApprovePR({
@@ -3247,9 +3288,22 @@ export class CheckIfPRCanBeApprovedCronProvider {
         if (!execution?.uuid) return;
         // A skipped run may have stored no data at all.
         const data = (execution.dataExecution ??= {});
+        const previous = data.approvalRecheck;
+        // A hold that replaces an approval keeps where Kody approved: the
+        // approval restore reads it after a push (#3101).
+        const lastApproved =
+            decision.kind === 'approve'
+                ? undefined
+                : previous?.kind === 'approve'
+                  ? {
+                        reviewedHeadSha: previous.reviewedHeadSha,
+                        reviewedBaseSha: previous.reviewedBaseSha,
+                    }
+                  : previous?.lastApproved;
         // Through JSON, so what is compared is what the database stores.
         const next = JSON.parse(
             JSON.stringify({
+                lastApproved,
                 kind: decision.kind,
                 reason: decision.reason,
                 matchedPolicy: decision.matchedPolicy,

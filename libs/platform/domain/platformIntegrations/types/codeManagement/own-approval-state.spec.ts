@@ -303,6 +303,45 @@ describe('Bitbucket Cloud', () => {
         ).toBe('none');
     });
 
+    const at = (minute: number) =>
+        `2026-12-17T14:${String(minute).padStart(2, '0')}:00+00:00`;
+    const kodyApproval = (minute: number) => ({
+        approval: { date: at(minute), user: { uuid: '{kody}' } },
+    });
+    const update = (minute: number, hash: string) => ({
+        update: { date: at(minute), source: { commit: { hash } } },
+    });
+    const read = (activities: any[]) =>
+        bitbucketCloudOwnApprovalState({
+            kodyUuid: '{kody}',
+            participants: [],
+            activities,
+        });
+
+    it('reads an approval with no push after it as removed by someone', () => {
+        // Newest first, as the API lists it: pushed to b, Kody approved at b.
+        expect(
+            read([
+                kodyApproval(5),
+                update(4, 'b'),
+                kodyApproval(2),
+                update(1, 'a'),
+            ]),
+        ).toBe('removed');
+    });
+
+    it('reads an edit on the approved commit as no push', () => {
+        expect(read([update(6, 'a'), kodyApproval(5), update(1, 'a')])).toBe(
+            'removed',
+        );
+    });
+
+    it('reads a push to another commit after the newest approval as removed on push', () => {
+        expect(read([update(6, 'b'), kodyApproval(5), update(1, 'a')])).toBe(
+            'removed-on-push',
+        );
+    });
+
     it('reads an approved participant as approved', () => {
         expect(
             bitbucketCloudOwnApprovalState({

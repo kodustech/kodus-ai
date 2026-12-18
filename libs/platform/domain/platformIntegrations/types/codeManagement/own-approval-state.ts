@@ -210,7 +210,9 @@ export function azureOwnApprovalState(input: {
 /**
  * Bitbucket Cloud ("Reset approvals when the source branch is modified"): a
  * reset leaves the approval in the PR's activity while the participant is no
- * longer approved; withdrawing an approval deletes it from the activity.
+ * longer approved; withdrawing an approval deletes it from the activity. Only
+ * Kody's newest approval counts, and only a push after it (an update to
+ * another source commit) explains why it is gone.
  */
 export function bitbucketCloudOwnApprovalState(input: {
     kodyUuid: string;
@@ -219,18 +221,52 @@ export function bitbucketCloudOwnApprovalState(input: {
         approved?: boolean;
         state?: string | null;
     }>;
-    activities: ReadonlyArray<{ approval?: { user?: { uuid?: string } } }>;
+    activities: ReadonlyArray<{
+        approval?: { date?: string; user?: { uuid?: string } };
+        update?: { date?: string; source?: { commit?: { hash?: string } } };
+    }>;
 }): OwnApprovalState {
     const me = input.participants.find(
         (participant) => participant.user?.uuid === input.kodyUuid,
     );
     if (me?.approved) return 'approved';
     if (me?.state === 'changes_requested') return 'none';
-    return input.activities.some(
+    const time = (date?: string) => {
+        const at = Date.parse(date ?? '');
+        return Number.isNaN(at) ? undefined : at;
+    };
+    const approvals = input.activities.filter(
         (activity) => activity.approval?.user?.uuid === input.kodyUuid,
+    );
+    if (!approvals.length) return 'none';
+    const approvedAt = approvals.map((activity) =>
+        time(activity.approval?.date),
+    );
+    // An approval with no date cannot be ordered against the pushes.
+    if (approvedAt.some((at) => at === undefined)) return 'removed';
+    const newest = Math.max(...(approvedAt as number[]));
+    const updates = input.activities
+        .filter((activity) => activity.update)
+        .map((activity) => ({
+            at: time(activity.update?.date),
+            hash: activity.update?.source?.commit?.hash,
+        }));
+    const headWhenApproved = updates
+        .filter((update) => update.at !== undefined && update.at <= newest)
+        .sort((a, b) => (a.at as number) - (b.at as number))
+        .at(-1)?.hash;
+    // An update on the commit Kody approved is an edit (title, reviewers),
+    // not a push.
+    return updates.some(
+        (update) =>
+            update.at !== undefined &&
+            update.at > newest &&
+            (!update.hash ||
+                !headWhenApproved ||
+                update.hash !== headWhenApproved),
     )
         ? 'removed-on-push'
-        : 'none';
+        : 'removed';
 }
 
 /**

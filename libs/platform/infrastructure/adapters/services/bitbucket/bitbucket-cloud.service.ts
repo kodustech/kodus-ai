@@ -4685,7 +4685,11 @@ export class BitbucketCloudService implements Omit<
             const kodyUuid = me?.data?.uuid;
             if (!kodyUuid) return null;
             const activities = await this.getPaginatedResults<{
-                approval?: { user?: { uuid?: string } };
+                approval?: { date?: string; user?: { uuid?: string } };
+                update?: {
+                    date?: string;
+                    source?: { commit?: { hash?: string } };
+                };
             }>(bitbucketAPI, activitiesRes);
             return bitbucketCloudOwnApprovalState({
                 kodyUuid,
