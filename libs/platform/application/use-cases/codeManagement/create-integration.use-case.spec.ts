@@ -378,7 +378,7 @@ describe('CreateIntegrationUseCase — connections', () => {
             );
         });
 
-        it('never copies a stored secret or fills a field of another platform', async () => {
+        it('never copies a stored secret', async () => {
             const { useCase, codeManagementService } = build({
                 existingConnection: connection('BITBUCKET', {
                     username: 'build-bot',
@@ -388,18 +388,130 @@ describe('CreateIntegrationUseCase — connections', () => {
             });
 
             await useCase.execute({
-                integrationType: 'AZURE_REPOS',
+                integrationType: 'BITBUCKET',
                 authMode: 'token',
                 token: 'new-pat',
-                orgName: '',
                 connectionId: 'conn-2',
                 organizationAndTeamData: { teamId: TEAM },
             });
 
-            const sent = sentToProvider(codeManagementService);
-            expect(sent.orgName).toBe('');
-            expect(sent.username).toBeUndefined();
-            expect(JSON.stringify(sent)).not.toContain('stored-secret');
+            expect(sentToProvider(codeManagementService)).toEqual(
+                updateOfConn2({
+                    integrationType: 'BITBUCKET',
+                    authMode: 'token',
+                    token: 'new-pat',
+                    username: 'build-bot',
+                }),
+            );
+        });
+
+        it.each([
+            [
+                'a GitHub App connection',
+                connection('GITHUB', {
+                    installationId: '123',
+                    authMode: 'oauth',
+                }),
+                'GITHUB',
+            ],
+            [
+                'a GitHub connection with no recorded mode (the App)',
+                connection('GITHUB', { installationId: '123' }),
+                'GITHUB',
+            ],
+            [
+                'a GitLab OAuth connection',
+                connection('GITLAB', { authMode: 'oauth' }),
+                'GITLAB',
+            ],
+        ])(
+            'refuses a token over %s, which would drop how it signs in',
+            async (_, existingConnection, integrationType) => {
+                const { useCase, codeManagementService } = build({
+                    existingConnection,
+                });
+                mockLogger.warn.mockClear();
+
+                await expect(
+                    useCase.execute({
+                        integrationType,
+                        authMode: 'token',
+                        token: 'new-pat',
+                        connectionId: 'conn-2',
+                        organizationAndTeamData: { teamId: TEAM },
+                    }),
+                ).rejects.toThrow(
+                    new BadRequestException(
+                        'This Git connection signs in with an app or OAuth: reconnect it instead of updating a token.',
+                    ),
+                );
+                expect(
+                    codeManagementService.createAuthIntegration,
+                ).not.toHaveBeenCalled();
+                expect(mockLogger.warn).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message:
+                            'Refused a credential update that does not match the stored connection',
+                        metadata: expect.objectContaining({
+                            connectionId: 'conn-2',
+                            storedAuthMode: 'oauth',
+                            requestedAuthMode: 'token',
+                        }),
+                    }),
+                );
+                expect(
+                    JSON.stringify(mockLogger.warn.mock.calls),
+                ).not.toContain('new-pat');
+            },
+        );
+
+        it('refuses a credential of another platform over a connection', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('GITHUB', {
+                    authMode: 'token',
+                }),
+            });
+
+            await expect(
+                useCase.execute({
+                    integrationType: 'GITLAB',
+                    authMode: 'token',
+                    token: 'new-pat',
+                    connectionId: 'conn-2',
+                    organizationAndTeamData: { teamId: TEAM },
+                }),
+            ).rejects.toThrow(
+                new BadRequestException(
+                    'This Git connection is on another Git provider.',
+                ),
+            );
+            expect(
+                codeManagementService.createAuthIntegration,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('updates the token of a GitHub token connection', async () => {
+            const { useCase, codeManagementService } = build({
+                existingConnection: connection('GITHUB', {
+                    authMode: 'token',
+                }),
+            });
+
+            await useCase.execute({
+                integrationType: 'GITHUB',
+                authMode: 'token',
+                token: 'new-pat',
+                connectionId: 'conn-2',
+                organizationAndTeamData: { teamId: TEAM },
+            });
+
+            expect(sentToProvider(codeManagementService)).toEqual(
+                updateOfConn2({
+                    integrationType: 'GITHUB',
+                    authMode: 'token',
+                    token: 'new-pat',
+                }),
+            );
         });
 
         it('leaves an OAuth link and a new connection as they are', async () => {

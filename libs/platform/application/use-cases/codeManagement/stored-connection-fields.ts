@@ -22,6 +22,51 @@ const isBlank = (value: unknown): boolean =>
     value === null ||
     (typeof value === 'string' && !value.trim());
 
+type StoredConnection =
+    | {
+          platform?: string;
+          authIntegration?: { authDetails?: Record<string, unknown> };
+      }
+    | undefined;
+
+/**
+ * How a stored connection signs in. A GitHub connection with no recorded mode
+ * is the GitHub App, as everywhere else that reads it.
+ */
+const storedAuthModeOf = (connection: StoredConnection): string | undefined => {
+    const mode = connection?.authIntegration?.authDetails?.authMode;
+    if (typeof mode === 'string' && mode) return mode;
+    return parsePlatformType(connection?.platform) === PlatformType.GITHUB
+        ? AuthMode.OAUTH
+        : undefined;
+};
+
+/**
+ * Why a request naming an existing connection can't be applied to it, or
+ * undefined when it can: a credential of another provider, or a token over a
+ * connection that signs in with an app or OAuth (which would drop the GitHub
+ * App installation or the OAuth grant).
+ */
+export function credentialUpdateMismatch(
+    binding: Pick<CredentialBinding, 'integrationType' | 'authMode'>,
+    connection: StoredConnection,
+): { reason: string; storedAuthMode?: string } | undefined {
+    const requested = parsePlatformType(binding?.integrationType);
+    const stored = parsePlatformType(connection?.platform);
+    if (requested && stored && requested !== stored) {
+        return { reason: 'This Git connection is on another Git provider.' };
+    }
+    const requestedMode = binding?.authMode ?? AuthMode.OAUTH;
+    const storedAuthMode = storedAuthModeOf(connection);
+    if (storedAuthMode === AuthMode.OAUTH && requestedMode !== AuthMode.OAUTH) {
+        return {
+            reason: 'This Git connection signs in with an app or OAuth: reconnect it instead of updating a token.',
+            storedAuthMode,
+        };
+    }
+    return undefined;
+}
+
 /** The non-secret part of a credential request: what it is bound to. */
 export type CredentialBinding = {
     integrationType?: string;
@@ -40,12 +85,7 @@ export type CredentialBinding = {
  */
 export function storedConnectionFields(
     binding: CredentialBinding,
-    connection:
-        | {
-              platform?: string;
-              authIntegration?: { authDetails?: Record<string, unknown> };
-          }
-        | undefined,
+    connection: StoredConnection,
 ): Record<string, string> {
     if (!binding?.authMode || binding.authMode === AuthMode.OAUTH) {
         return {};
