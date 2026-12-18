@@ -343,21 +343,6 @@ export type SaveScanSchedulePayload = {
 export const isSecurityScanActive = (scan: Pick<SecurityScan, "status">) =>
     scan.status === "queued" || scan.status === "running";
 
-export type ScanUsage = { tokens: number; usd?: number };
-type UsageEstimate = ScanUsage & { low?: ScanUsage; high?: ScanUsage };
-export type ScanEstimate = {
-    inventory: UsageEstimate;
-    /** Ranking the cloud account findings; absent from older APIs. */
-    cloudTriage?: UsageEstimate;
-    instructions?: UsageEstimate;
-    policyReviews?: UsageEstimate[];
-} & Partial<
-    Record<
-        SecurityScanMode,
-        UsageEstimate & { files: number; unknownSizes: number }
-    >
->;
-
 export type AdvisoryMonitoring = {
     fixes?: { number: number; url: string; sha: string; ids: string[] }[];
     enabled: boolean;

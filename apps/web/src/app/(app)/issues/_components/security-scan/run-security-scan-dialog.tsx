@@ -26,15 +26,11 @@ import { useGetSelectedRepositories } from "@services/codeManagement/hooks";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
-    estimateSecurityScan,
     securityScansPath,
     startSecurityScan,
 } from "@services/security-scans/fetch";
-import type {
-    SecurityScan,
-    SecurityScanMode,
-} from "@services/security-scans/types";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { SecurityScanMode } from "@services/security-scans/types";
+import { useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { ShieldIcon, XCircleIcon } from "lucide-react";
 import { useAuth } from "src/core/providers/auth.provider";
@@ -54,7 +50,6 @@ import {
 } from "../../../deep-scan/_components/custom-instructions";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
-import { ScanCost } from "../../../deep-scan/_components/scan-cost";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import { isNoKnownPriceMessage, parseScanLimit } from "./format";
 
@@ -68,11 +63,7 @@ const ROUTING_MODEL = "__routing";
  * permission, granted per repository, so the button hides without it and the
  * picker lists only the repositories it covers.
  */
-export const RunSecurityScanButton = ({
-    history,
-}: {
-    history: SecurityScan[];
-}) => {
+export const RunSecurityScanButton = () => {
     const canStartScan = usePermission(
         Action.Create,
         ResourceType.SecurityScan,
@@ -91,23 +82,12 @@ export const RunSecurityScanButton = ({
                 Run deep scan
             </Button>
 
-            {open && (
-                <RunSecurityScanDialog
-                    history={history}
-                    onClose={() => setOpen(false)}
-                />
-            )}
+            {open && <RunSecurityScanDialog onClose={() => setOpen(false)} />}
         </>
     );
 };
 
-const RunSecurityScanDialog = ({
-    onClose,
-    history,
-}: {
-    onClose: () => void;
-    history: SecurityScan[];
-}) => {
+const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
     const queryClient = useQueryClient();
     const { teamId } = useSelectedTeamId();
     const { organizationId } = useAuth();
@@ -153,34 +133,6 @@ const RunSecurityScanDialog = ({
         limit,
         limitBy,
     );
-
-    const selectedModel = modelId === ROUTING_MODEL ? undefined : modelId;
-    const quote = useQuery({
-        queryKey: [
-            "deep-scan-estimate",
-            organizationId,
-            teamId,
-            repositoryId,
-            selectedModel,
-            choice.code,
-            choice.analyses.length,
-        ],
-        enabled:
-            !!organizationId &&
-            !!teamId &&
-            !!repositoryId &&
-            choice.analyses.length > 0,
-        queryFn: () =>
-            estimateSecurityScan({
-                teamId,
-                repositoryId,
-                modelId: selectedModel,
-                analyses: choice.analyses,
-            }),
-        staleTime: 60_000,
-        retry: false,
-        refetchOnWindowFocus: false,
-    });
 
     const canSubmit =
         !policyError(businessPolicies) &&
@@ -467,35 +419,6 @@ const RunSecurityScanDialog = ({
                     )}
                 </form>
 
-                <ScanCost
-                    quote={quote.data}
-                    loading={quote.isLoading}
-                    history={history}
-                    scope={
-                        repositoryId && teamId && choice.valid
-                            ? {
-                                  businessPolicies,
-                                  repositoryId,
-                                  teamId,
-                                  mode: choice.code ? mode : "incremental",
-                                  analyses: choice.analyses,
-                                  modelId:
-                                      modelId === ROUTING_MODEL
-                                          ? undefined
-                                          : modelId,
-                                  contextProfile: choice.contextProfile,
-                                  linked:
-                                      choice.linked &&
-                                      includeLinkedRepositories,
-                              }
-                            : undefined
-                    }
-                    cap={
-                        limitValue === undefined
-                            ? undefined
-                            : { unit: limitBy, value: limitValue }
-                    }
-                />
                 <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center px-6 py-3">
                     <Button size="md" variant="cancel" onClick={onClose}>
                         Cancel

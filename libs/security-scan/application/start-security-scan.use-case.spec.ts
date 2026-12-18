@@ -676,16 +676,3 @@ describe('StartSecurityScanUseCase — a unit the limit stopped halfway', () => 
         expect(created.coverage.unitsDone).toBe(1);
     });
 });
-
-it('estimates from metadata without enqueueing or writing and skips Git for inventory only', async () => {
-    const { useCase, scans, jobQueue, codeManagement } = useCaseWith(null);
-    const org = { organizationId: 'org-1', teamId: 't' };
-    expect((await useCase.estimate(org, 'repo-1')).full?.files).toBe(1);
-    expect(
-        (await useCase.estimate(org, 'repo-1', undefined, false)).inventory
-            .tokens,
-    ).toBeGreaterThan(0);
-    expect(codeManagement.getRepositoryTree).toHaveBeenCalledTimes(1);
-    expect(scans.create).not.toHaveBeenCalled();
-    expect(jobQueue.enqueue).not.toHaveBeenCalled();
-});

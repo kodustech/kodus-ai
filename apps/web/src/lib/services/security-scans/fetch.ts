@@ -4,7 +4,6 @@ import { pathToApiUrl } from "src/core/utils/helpers";
 import type {
     AdvisoryMonitoring,
     SaveScanSchedulePayload,
-    ScanEstimate,
     SecurityScan,
     SecurityScanSchedule,
     StartSecurityScanPayload,
@@ -82,19 +81,6 @@ export const removeSecurityScanSchedule = async (
         { params: { teamId } },
     );
 };
-
-export async function estimateSecurityScan(
-    payload: Pick<
-        StartSecurityScanPayload,
-        "repositoryId" | "teamId" | "modelId" | "analyses"
-    >,
-) {
-    const response = await axiosAuthorized.post<{ data: ScanEstimate }>(
-        securityScansPath() + "/estimate",
-        payload,
-    );
-    return response.data;
-}
 
 export async function configureAdvisories(id: string, enabled: boolean) {
     const response = await axiosAuthorized.post<{ data: AdvisoryMonitoring }>(

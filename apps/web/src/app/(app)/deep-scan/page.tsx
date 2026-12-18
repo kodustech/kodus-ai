@@ -198,7 +198,7 @@ export default function DeepScanPage() {
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full">
                     {repositoryPicker}
-                    <RunSecurityScanButton history={allScans} />
+                    <RunSecurityScanButton />
                 </div>
             </Page.Header>
             <Page.Content>
