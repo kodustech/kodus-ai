@@ -102,11 +102,25 @@ export const untestedReason = (
     if (!uncovered) return { detail: [UNCOVERED_REASON.no_probe] };
     const blocker = uncovered.blocker;
     if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "not_authenticated")
-        return {
-            detail: [
-                "Not tested: the probe could not authenticate (the app refused it with 401 or 403). Add a role for these routes in the setup file.",
-            ],
-        };
+        return uncovered.refusedRole
+            ? {
+                  detail: [
+                      `Not tested: Kody sent the ${uncovered.refusedRole} test account and this PR refused it with 401 or 403. Its token may have expired or not reach this route.`,
+                  ],
+                  action: {
+                      href: environmentHref(environmentId),
+                      label: "Check the test account",
+                  },
+              }
+            : {
+                  detail: [
+                      "Not tested: the probe could not authenticate (this PR refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth (email and password accounts sign in Flows, not probes), or a role in the setup file.",
+                  ],
+                  action: {
+                      href: environmentHref(environmentId),
+                      label: "Add a test account",
+                  },
+              };
     if (
         uncovered.reason === "inconclusive" &&
         uncovered.inconclusiveCause === "browser_not_played" &&

@@ -57,6 +57,40 @@ describe("coverageRows", () => {
         });
     });
 
+    it("a probe that could not sign in links to where a test account is added", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Add a Header / Token test account under Test Accounts & Auth");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Add a test account",
+        });
+    });
+
+    it("a probe whose test account was sent and refused points at that account, not at adding one", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+                refusedRole: "admin",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Kody sent the admin test account");
+        expect(plainText(detail)).not.toContain("Add a Header / Token");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Check the test account",
+        });
+    });
+
     it("names the missing variable and links to where it is added", () => {
         const payments = rowsOf(regressionRun()).at(-1)!;
         expect(plainText(payments.detail)).toBe(

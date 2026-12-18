@@ -14,7 +14,7 @@ import { requestMatchesEntryPoint, routeShapeOf } from '@libs/runtime/entry-poin
 import type { Probe, ProbeResult } from '@libs/runtime/probe/probe.schema';
 
 import type { FindingKind, GateStep, Verdict } from './gate';
-import { LATEST_IMAGE } from './gate';
+import { handlerNotReachedStatus, LATEST_IMAGE } from './gate';
 import { isPathUnder, type LeafChange, type LeafDescribedBy, type LeafChangeSet, leafChanges, LEAF_MENTIONS_MAX, leafPathOf } from '@libs/runtime/run/leaf-changes';
 
 // The intent oracle's verdict (docs/runtime/intent-oracle.md §7, §8): what the
@@ -453,6 +453,11 @@ export function decideStatedIntent<D extends VerdictLike>(
 ): { decision: D; statedIntents: StatedIntentResult[]; leaves?: LeafChangeSet } {
     const rounds = prRounds(steps, opts.pinnedImageId);
     if (!rounds.length || !checks.length) return { decision, statedIntents: [] };
+    // A login wall (401 or 403 before the handler): the PR's code never answered, so its text is not checked against
+    // the refusal, neither as a mismatch nor as the change it describes; the Run asks for a credential instead. A route
+    // not served (404 or 405 on both sides) is still checked: a PR whose text says the route answers is contradicted.
+    const wall = decision.verdict === 'inconclusive' ? handlerNotReachedStatus(decision.reason) : undefined;
+    if (wall === '401' || wall === '403') return { decision, statedIntents: [] };
     const answers = rounds.map((s) => intentAnswerOfFields(s.fields, opts.requestBody));
     // Main reached the handler: it answered past its authentication (any status but 401/403), and a 404/405 is the
     // handler's own only on a route main has (one the diff adds has none). A PR 401/403 is then an auth change, never "not tested".

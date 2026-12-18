@@ -352,7 +352,9 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
         : u.reason === 'no_probe' && u.noProbeCause
         ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
-          ? 'the probe could not authenticate (the app refused it with 401 or 403). Add a role for these routes in the setup file'
+          ? u.refusedRole
+            ? `this PR refused the \`${u.refusedRole}\` test account with 401 or 403; check that account under Test Accounts & Auth on the environment page`
+            : 'the probe could not authenticate (this PR refused it with 401 or 403); add a Header / Token test account under Test Accounts & Auth on the environment page, or a role in the setup file'
           : u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal
             ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
@@ -1115,8 +1117,8 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `No request Kody sent reached ${list} in the running app, so ${many ? 'their' : 'its'} behavior on this pull request is unknown. ${many ? 'They' : 'It'} may need data, a login or a flag the environment does not have.`,
     inconclusive: (list) =>
         `Kody could not establish a reliable comparison for ${list}. Check the Run details before trying again.`,
-    not_authenticated: (list, many) =>
-        `The probe${many ? 's' : ''} for ${list} could not authenticate: the app refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a role for ${many ? 'these routes' : 'this route'} in the setup file (the header the route reads and the variable that holds its value), or describe the credential in the repository's runtime notes, then run again.`,
+    // Worded per account by notAuthenticatedReasons: whether Kody sent a credential changes the fix.
+    not_authenticated: (list) => `The probes for ${list} could not authenticate.`,
     // Worded per category by browserNotPlayedReasons: the entry points alone do not say why the browser could not play.
     browser_not_played: (list, many) => `The browser probe${many ? 's' : ''} for ${list} could not play. Check the Run details before trying again.`,
     // Worded per cause by probeNotSentReasons: the entry points alone do not say what the worker could not prepare.
@@ -1189,6 +1191,25 @@ function probeNotSentReasons(report: RuntimeRunReport): string[] {
     });
 }
 
+/**
+ * One sentence per account for probes that reached a login wall: none sent (add a Header / Token account; an email and
+ * password account signs in Flows, not probes), or the named account sent and refused (check it). Role names only.
+ */
+function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
+    const by = new Map<string, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'not_authenticated') continue;
+        const key = u.refusedRole ?? '';
+        by.set(key, [...(by.get(key) ?? []), u.entryPoint]);
+    }
+    return [...by].map(([role, entryPoints]) => {
+        const many = entryPoints.length > 1;
+        return role
+            ? `Kody sent the \`${role}\` test account to ${listOf(entryPoints)} and this PR refused it with 401 or 403, so the changed code never ran. Check that account under Test Accounts & Auth on the environment page (its token may have expired or not reach ${many ? 'these routes' : 'this route'}), then run again.`
+            : `The probe${many ? 's' : ''} for ${listOf(entryPoints)} could not authenticate: this PR refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a Header / Token test account under Test Accounts & Auth on the environment page (the header the route reads, such as \`Authorization\` with scheme \`Bearer\`, and the service that checks it), or a role in the setup file, then run again. An email and password account signs in Flows, not probes.`;
+    });
+}
+
 /** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
 function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
     const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
@@ -1212,6 +1233,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         if (g === 'target_not_exposed') return exposeReasons(report, links);
         if (g === 'browser_not_played') return browserNotPlayedReasons(report);
         if (g === 'probe_not_sent') return probeNotSentReasons(report);
+        if (g === 'not_authenticated') return notAuthenticatedReasons(report);
         const entryPoints = groups.get(g)!;
         const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
         // The planner's own cause (a closed set) when every entry point of the group has the same one.
