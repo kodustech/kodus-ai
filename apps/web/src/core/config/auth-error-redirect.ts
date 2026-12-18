@@ -53,17 +53,19 @@ async function returnPathSent(request: Request): Promise<string | null> {
         const value = form?.get("callbackUrl");
         if (typeof value === "string") return value;
     }
-    const cookies = request.headers.get("Cookie") ?? "";
+    const cookies = new Map(
+        (request.headers.get("Cookie") ?? "").split(";").map((pair) => {
+            const at = pair.indexOf("=");
+            return [pair.slice(0, at).trim(), pair.slice(at + 1).trim()];
+        }),
+    );
     for (const name of CALLBACK_COOKIES) {
-        const match = cookies.match(
-            new RegExp(`(?:^|;\\s*)${name.replace(/\./g, "\\.")}=([^;]*)`),
-        );
-        if (match) {
-            try {
-                return decodeURIComponent(match[1]);
-            } catch {
-                return null;
-            }
+        const value = cookies.get(name);
+        if (value === undefined) continue;
+        try {
+            return decodeURIComponent(value);
+        } catch {
+            return null;
         }
     }
     return null;
