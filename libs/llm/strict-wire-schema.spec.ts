@@ -3,6 +3,7 @@ import { join } from 'path';
 import { z } from 'zod';
 import {policyReviewSchema} from '@libs/security-scan/application/policy-evidence';
 import { instructionReviewSchema } from '@libs/security-scan/application/instruction-review';
+import { scanFixVerdictSchema } from '@libs/security-scan/application/scan-fix-verdict';
 import { inventoryReviewSchema } from '@libs/security-scan/application/inventory-review';
 import { zodToStrictWireSchema } from '@libs/llm/strict-wire-schema';
 import { kodyRulesIDEGeneratorSchema } from '@libs/common/utils/prompts/kodyRules';
@@ -102,6 +103,7 @@ describe('zodToStrictWireSchema', () => {
     const realSchemas: Array<[string, z.ZodType]> = [
         ['business policies',policyReviewSchema],
         ['instruction summary', instructionReviewSchema],
+        ['scan fix verdict', scanFixVerdictSchema],
         ['inventory supply', inventoryReviewSchema(['supply'])],
         ['inventory infrastructure', inventoryReviewSchema(['infrastructure'])],
         ['inventory cloud', inventoryReviewSchema(['cloud'])],
@@ -376,6 +378,7 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
     // below fails if a call site appears in a file that isn't listed here.
     const REGISTERED_CALL_SITE_FILES = new Set<string>([
         'libs/security-scan/application/instruction-review.ts', // instructionReviewSchema
+        'libs/security-scan/application/scan-fix-review.ts', // scanFixVerdictSchema
         'libs/security-scan/application/inventory-review.ts', // inventoryReviewSchema
         'libs/code-review/domain/risk/assess-change-risk.ts', // approvalRiskOutputSchema (shared evaluator)
         'libs/code-review/domain/approval/assess-policy-eligibility.ts', // policyEligibilityOutputSchema
