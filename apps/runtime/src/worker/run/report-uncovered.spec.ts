@@ -96,7 +96,7 @@ describe('uncoveredOf', () => {
         const report = { ...built, uncovered: out };
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
         const comment = renderReportComment(report, {});
-        expect(comment).toContain('Kody sent the `admin` test account to `POST /billing` and this PR refused it');
+        expect(comment).toContain('Kody sent the `admin` test account to `POST /billing` and the app refused it');
         expect(comment).toContain('The probe for `GET /me` could not authenticate');
         expect(RuntimeRunReportSchema.safeParse({ ...report, uncovered: [{ ...out[0], refusedRole: 'Bad Role' }] }).success).toBe(false);
     });

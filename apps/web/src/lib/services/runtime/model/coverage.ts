@@ -105,7 +105,7 @@ export const untestedReason = (
         return uncovered.refusedRole
             ? {
                   detail: [
-                      `Not tested: Kody sent the ${uncovered.refusedRole} test account and this PR refused it with 401 or 403. Its token may have expired or not reach this route.`,
+                      `Not tested: Kody sent the ${uncovered.refusedRole} test account and the app refused it with 401 or 403. Its token may have expired or not reach this route.`,
                   ],
                   action: {
                       href: environmentHref(environmentId),
@@ -114,7 +114,7 @@ export const untestedReason = (
               }
             : {
                   detail: [
-                      "Not tested: the probe could not authenticate (this PR refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth (email and password accounts sign in Flows, not probes), or a role in the setup file.",
+                      "Not tested: the probe could not authenticate (the app refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth (email and password accounts sign in Flows, not probes), or a role in the setup file.",
                   ],
                   action: {
                       href: environmentHref(environmentId),
