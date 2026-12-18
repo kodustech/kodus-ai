@@ -26,6 +26,46 @@ export interface GraphWriteResult {
     mergedDuringBuild?: string | null;
 }
 
+/** Rows one write removed and added, as the driver reported them. */
+export interface GraphRowDelta {
+    /** The write removed every row of the repository first. */
+    replacedAll: boolean;
+    deletedNodes: number;
+    deletedEdges: number;
+    insertedNodes: number;
+    insertedEdges: number;
+}
+
+/**
+ * The repository's row counts after a write. Writers hold the repository row
+ * lock, so the stored counts are those of the rows the write started from.
+ */
+export function graphCounts(
+    stored: { astGraphNodeCount?: number; astGraphEdgeCount?: number },
+    delta: GraphRowDelta,
+): { nodeCount: number; edgeCount: number } {
+    if (delta.replacedAll) {
+        return {
+            nodeCount: delta.insertedNodes,
+            edgeCount: delta.insertedEdges,
+        };
+    }
+    return {
+        nodeCount: Math.max(
+            0,
+            (stored.astGraphNodeCount ?? 0) -
+                delta.deletedNodes +
+                delta.insertedNodes,
+        ),
+        edgeCount: Math.max(
+            0,
+            (stored.astGraphEdgeCount ?? 0) -
+                delta.deletedEdges +
+                delta.insertedEdges,
+        ),
+    };
+}
+
 interface GraphRevision {
     job?: GraphJobAttempt;
     sha?: string;
@@ -201,19 +241,28 @@ export class AstGraphRepository {
         return this.dataSource.transaction(async (manager) => {
             signal?.throwIfAborted();
             // Serialize writers before they replace rows or count a revision.
-            await this.lockRepository(manager, repoId, revision);
+            const locked = await this.lockRepository(manager, repoId, revision);
+            const delta: GraphRowDelta = {
+                replacedAll: !filePaths,
+                deletedNodes: 0,
+                deletedEdges: 0,
+                insertedNodes: 0,
+                insertedEdges: 0,
+            };
             if (!filePaths || filePaths.length) {
                 const where = filePaths
                     ? 'repo_id = $1 AND file_path = ANY($2::text[])'
                     : 'repo_id = $1';
                 const params = filePaths ? [repoId, filePaths] : [repoId];
                 signal?.throwIfAborted();
-                await manager.query(
+                delta.deletedEdges = await this.affectedRows(
+                    manager,
                     `DELETE FROM ast_edges WHERE ${where}`,
                     params,
                 );
                 signal?.throwIfAborted();
-                await manager.query(
+                delta.deletedNodes = await this.affectedRows(
+                    manager,
                     `DELETE FROM ast_nodes WHERE ${where}`,
                     params,
                 );
@@ -226,7 +275,11 @@ export class AstGraphRepository {
                     nodes.slice(i, i + NODE_CHUNK_SIZE),
                     true,
                 );
-                await manager.query(sql, params);
+                delta.insertedNodes += await this.affectedRows(
+                    manager,
+                    sql,
+                    params,
+                );
             }
             for (let i = 0; i < edges.length; i += EDGE_CHUNK_SIZE) {
                 signal?.throwIfAborted();
@@ -235,12 +288,50 @@ export class AstGraphRepository {
                     edges.slice(i, i + EDGE_CHUNK_SIZE),
                     true,
                 );
-                await manager.query(sql, params);
+                delta.insertedEdges += await this.affectedRows(
+                    manager,
+                    sql,
+                    params,
+                );
             }
 
             signal?.throwIfAborted();
-            return this.finishGraphWrite(manager, repoId, revision, fullBuild);
+            return this.finishGraphWrite(
+                manager,
+                repoId,
+                revision,
+                fullBuild,
+                graphCounts(locked, delta),
+            );
         });
+    }
+
+    /** Rows a write changed, from the driver, so no statement has to count the repository. */
+    private async affectedRows(
+        manager: EntityManager,
+        sql: string,
+        params: unknown[],
+    ): Promise<number> {
+        const result = await manager.queryRunner!.query(sql, params, true);
+        return result.affected ?? 0;
+    }
+
+    /**
+     * The stored hash of every file that has nodes. A file whose nodes disagree
+     * on the hash, or carry none, is listed with each value so it reads as changed.
+     */
+    async storedFileHashes(
+        repoId: string,
+    ): Promise<{ filePath: string; fileHash: string | null }[]> {
+        const rows: { file_path: string; file_hash: string | null }[] =
+            await this.dataSource.query(
+                `SELECT DISTINCT file_path, file_hash FROM ast_nodes WHERE repo_id = $1`,
+                [repoId],
+            );
+        return rows.map((row) => ({
+            filePath: row.file_path,
+            fileHash: row.file_hash,
+        }));
     }
 
     private async lockRepository(
@@ -254,6 +345,8 @@ export class AstGraphRepository {
                 astGraphSha: true,
                 astGraphStatus: true,
                 astGraphMergedDuringBuild: true,
+                astGraphNodeCount: true,
+                astGraphEdgeCount: true,
             },
             where: { uuid: repoId },
             lock: { mode: 'for_no_key_update' },
@@ -336,13 +429,8 @@ export class AstGraphRepository {
         repoId: string,
         revision: GraphRevision | undefined,
         fullBuild: boolean,
+        counts: { nodeCount: number; edgeCount: number },
     ): Promise<GraphWriteResult> {
-        // Count the stored rows: ON CONFLICT can skip duplicate parser output.
-        const [counts] = await manager.query(
-            `SELECT (SELECT count(*)::int FROM ast_nodes WHERE repo_id = $1) AS "nodeCount",
-                    (SELECT count(*)::int FROM ast_edges WHERE repo_id = $1) AS "edgeCount"`,
-            [repoId],
-        );
         if (!revision) return counts;
         revision.signal?.throwIfAborted();
         await this.lockJob(manager, revision.job);

@@ -20,6 +20,10 @@ import { JobProcessorRouterService } from '@libs/core/workflow/infrastructure/jo
 import { WorkflowJobConsumer } from '@libs/core/workflow/infrastructure/workflow-job-consumer.service';
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
 import { RabbitMQErrorHandler } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
+import {
+    snapshotChangedFiles,
+    snapshotRowsFor,
+} from '../services/graph/graph-snapshot-diff';
 import { GraphIndexerService } from '../services/graph/graph-indexer.service';
 
 import { EntitySchema } from 'typeorm';
@@ -264,6 +268,91 @@ const run =
                 astGraphNodeCount: 2,
                 astGraphEdgeCount: 1,
             });
+        });
+
+        it('replaces only the edited file of a narrowed snapshot and keeps the counts exact', async () => {
+            const fileNode = (file: string, name: string, hash: string) => ({
+                ...node(name),
+                qualified_name: `${file}::${name}`,
+                file_path: file,
+                file_hash: hash,
+            });
+            const fileEdge = (file: string, from: string, to: string) => ({
+                kind: 'CALLS',
+                source_qualified: `${file}::${from}`,
+                target_qualified: to,
+                file_path: file,
+                line: 1,
+            });
+            await graph.fullRebuild(
+                repoId,
+                [
+                    fileNode('src/kept.ts', 'kept', 'h-kept'),
+                    fileNode('src/edited.ts', 'before', 'h-old'),
+                    fileNode('src/edited.ts', 'gone', 'h-old'),
+                ],
+                [
+                    fileEdge('src/kept.ts', 'kept', 'src/edited.ts::before'),
+                    fileEdge('src/edited.ts', 'before', 'x'),
+                ],
+            );
+            await db
+                .getRepository(RepositoryModel)
+                .update(repoId, { astGraphNodeCount: 3, astGraphEdgeCount: 2 });
+            const keptBefore = await db.query(
+                `SELECT id FROM ast_nodes WHERE repo_id = $1 AND file_path = 'src/kept.ts'`,
+                [repoId],
+            );
+
+            const snapshot = {
+                nodes: [
+                    fileNode('src/kept.ts', 'kept', 'h-kept'),
+                    fileNode('src/edited.ts', 'after', 'h-new'),
+                ],
+                edges: [
+                    fileEdge('src/kept.ts', 'kept', 'src/edited.ts::before'),
+                ],
+            };
+            const changed = snapshotChangedFiles(
+                await graph.storedFileHashes(repoId),
+                snapshot,
+            );
+            expect(changed).toEqual(['src/edited.ts']);
+            const rows = snapshotRowsFor(snapshot, changed!);
+            await graph.incrementalUpdate(
+                repoId,
+                changed!,
+                rows.nodes,
+                rows.edges,
+                { sha: 'narrowed', expectedSha: 'old', job },
+            );
+
+            const stored = await graph.exportAsGraphJson(repoId);
+            expect(stored.nodes.map((n) => n.qualified_name).sort()).toEqual([
+                'src/edited.ts::after',
+                'src/kept.ts::kept',
+            ]);
+            expect(stored.edges.map((e) => e.file_path)).toEqual([
+                'src/kept.ts',
+            ]);
+            // The unchanged file's rows were not rewritten.
+            expect(
+                await db.query(
+                    `SELECT id FROM ast_nodes WHERE repo_id = $1 AND file_path = 'src/kept.ts'`,
+                    [repoId],
+                ),
+            ).toEqual(keptBefore);
+            const [actual] = await db.query(
+                `SELECT (SELECT count(*)::int FROM ast_nodes WHERE repo_id = $1) AS nodes,
+                        (SELECT count(*)::int FROM ast_edges WHERE repo_id = $1) AS edges`,
+                [repoId],
+            );
+            expect(await readPublishedRevision(repoId)).toMatchObject({
+                astGraphSha: 'narrowed',
+                astGraphNodeCount: actual.nodes,
+                astGraphEdgeCount: actual.edges,
+            });
+            expect(actual).toEqual({ nodes: 2, edges: 1 });
         });
 
         it('removes persisted submodule descendants and edges after a gitlink deletion', async () => {
@@ -1304,11 +1393,7 @@ const run =
                     exchange,
                     routingKey,
                     options.headers['x-retry-count'],
-                ]).toEqual([
-                    'kodus.retry',
-                    envelope.fields.routingKey,
-                    1,
-                ]);
+                ]).toEqual(['kodus.retry', envelope.fields.routingKey, 1]);
                 const retry = JSON.parse(body.toString());
                 await consumer.handleAstGraphIncrementalJob(retry, {
                     ...envelope,

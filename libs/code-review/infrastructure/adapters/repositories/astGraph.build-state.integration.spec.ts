@@ -291,6 +291,7 @@ function node(name: string): GraphNodeJson {
                         { filename: 'src/a.ts' },
                     ],
                 } as never,
+                { findMany: async () => ({ data: [] }) } as never,
             );
             const unused = {} as never;
             processor = new AstGraphBuildJobProcessor(

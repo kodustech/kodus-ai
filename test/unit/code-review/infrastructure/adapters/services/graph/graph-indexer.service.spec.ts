@@ -103,6 +103,7 @@ describe('GraphIndexerService', () => {
             incrementalUpdate: jest
                 .fn()
                 .mockResolvedValue({ nodeCount: 1, edgeCount: 1 }),
+            storedFileHashes: jest.fn().mockResolvedValue([]),
         } as any;
 
         mockSandbox = createMockSandbox();
@@ -466,6 +467,89 @@ describe('GraphIndexerService', () => {
                 },
             );
             expect(mockAstGraphRepo.updateBuildStatus).not.toHaveBeenCalled();
+        });
+
+        it('narrows a complete snapshot to the files whose content changed', async () => {
+            const node = (file: string, hash: string) => ({
+                kind: 'function',
+                name: 'f',
+                qualified_name: `${file}::f`,
+                file_path: file,
+                line_start: 1,
+                line_end: 2,
+                language: 'typescript',
+                is_test: false,
+                file_hash: hash,
+            });
+            const edge = (file: string) => ({
+                kind: 'IMPORTS',
+                source_qualified: file,
+                target_qualified: 'src/same.ts',
+                file_path: file,
+                line: 1,
+            });
+            mockSandbox.readFile.mockResolvedValue(
+                JSON.stringify({
+                    metadata: {
+                        file_hashes: {
+                            'src/same.ts': 'h-same',
+                            'src/edited.ts': 'h-new',
+                            'src/index.ts': 'h-index',
+                        },
+                    },
+                    nodes: [
+                        node('src/same.ts', 'h-same'),
+                        node('src/edited.ts', 'h-new'),
+                    ],
+                    edges: [edge('src/same.ts'), edge('src/index.ts')],
+                }),
+            );
+            mockAstGraphRepo.storedFileHashes.mockResolvedValue([
+                { filePath: 'src/same.ts', fileHash: 'h-same' },
+                { filePath: 'src/edited.ts', fileHash: 'h-old' },
+                { filePath: 'src/removed.ts', fileHash: 'h-gone' },
+            ]);
+
+            await service.incrementalUpdate({
+                repositoryId: REPO_ID,
+                sandbox: mockSandbox,
+                expectedSha: 'prior',
+                newSha,
+                changedFiles: null,
+            });
+
+            // The edited file, the edge-only file (no stored hash) and the
+            // removed file are replaced; the unchanged file is left alone.
+            expect(mockAstGraphRepo.incrementalUpdate).toHaveBeenCalledWith(
+                REPO_ID,
+                ['src/edited.ts', 'src/index.ts', 'src/removed.ts'],
+                [node('src/edited.ts', 'h-new')],
+                [edge('src/index.ts')],
+                expect.objectContaining({ sha: newSha }),
+            );
+        });
+
+        it('keeps the stored graph, without a retryable error, when the stored hashes cannot be read', async () => {
+            mockAstGraphRepo.storedFileHashes.mockRejectedValue(
+                Object.assign(
+                    new Error('canceling statement due to statement timeout'),
+                    { code: '57014' },
+                ),
+            );
+            const failure = await service
+                .incrementalUpdate({
+                    repositoryId: REPO_ID,
+                    sandbox: mockSandbox,
+                    expectedSha: 'prior',
+                    newSha,
+                    changedFiles: null,
+                })
+                .catch((error) => error);
+            expect(failure).toBeInstanceOf(Error);
+            expect(classifyGraphJobError(failure)).toBe(
+                ErrorClassification.PERMANENT,
+            );
+            expect(mockAstGraphRepo.incrementalUpdate).not.toHaveBeenCalled();
         });
 
         it('publishes an empty diff without invoking the parser', async () => {

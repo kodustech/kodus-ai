@@ -8,9 +8,16 @@ import { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider
 import { posix } from 'node:path';
 import {
     AstGraphRepository,
+    GraphEdgeJson,
+    GraphNodeJson,
     GraphWriteResult,
 } from '../../repositories/astGraph.repository';
 import { AstGraphStatus } from '../../repositories/schemas/repository.model';
+import {
+    GraphSnapshot,
+    snapshotChangedFiles,
+    snapshotRowsFor,
+} from './graph-snapshot-diff';
 import { KodusGraphCli } from './kodus-graph-cli';
 
 const GRAPH_DIR = '.kodus-graph';
@@ -281,20 +288,25 @@ export class GraphIndexerService {
             });
 
             signal?.throwIfAborted();
-            const { nodes, edges } = await this.readGraphFromSandbox(
-                sandbox,
-                repositoryId,
-            );
+            const { nodes, edges, fileHashes } =
+                await this.readGraphFromSandbox(sandbox, repositoryId);
 
+            const write = changedFiles
+                ? { filePaths: changedFiles, nodes, edges }
+                : await this.snapshotWrite(repositoryId, {
+                      nodes,
+                      edges,
+                      fileHashes,
+                  });
             signal?.throwIfAborted();
             const persistStart = Date.now();
             // A full snapshot still publishes as an incremental: it must not
             // finish a full build that is running.
             const counts = await this.astGraphRepo.incrementalUpdate(
                 repositoryId,
-                changedFiles ?? undefined,
-                nodes,
-                edges,
+                write.filePaths,
+                write.nodes,
+                write.edges,
                 revision,
             );
 
@@ -343,7 +355,11 @@ export class GraphIndexerService {
     private async readGraphFromSandbox(
         sandbox: SandboxInstance,
         repositoryId: string,
-    ): Promise<{ nodes: any[]; edges: any[] }> {
+    ): Promise<{
+        nodes: any[];
+        edges: any[];
+        fileHashes?: Record<string, string>;
+    }> {
         const readStart = Date.now();
         const filePath = `${sandbox.repoDir}/${GRAPH_PATH}`;
 
@@ -392,6 +408,60 @@ export class GraphIndexerService {
             });
         }
 
-        return { nodes, edges };
+        return {
+            nodes,
+            edges,
+            fileHashes: graphData.metadata?.file_hashes,
+        };
+    }
+
+    /**
+     * Narrows a complete snapshot to the files it changes, so the write does
+     * not delete and reinsert every row of a large repository. Only a
+     * repository with no stored graph gets the whole snapshot written.
+     */
+    private async snapshotWrite(
+        repositoryId: string,
+        snapshot: GraphSnapshot,
+    ): Promise<{
+        filePaths: string[] | undefined;
+        nodes: GraphNodeJson[];
+        edges: GraphEdgeJson[];
+    }> {
+        const readStart = Date.now();
+        let stored: Awaited<ReturnType<AstGraphRepository['storedFileHashes']>>;
+        try {
+            stored = await this.astGraphRepo.storedFileHashes(repositoryId);
+        } catch (error) {
+            // Writing every row instead is the statement that times out on
+            // large repositories. Keep the stored graph, and do not retry the
+            // same read: the next merge queues another update. No `cause`, so
+            // the failure is not classified by the driver error's code.
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(
+                `Could not compare the graph snapshot with the stored graph: ${reason}`,
+            );
+        }
+        const changed = snapshotChangedFiles(stored, snapshot);
+        this.logger.log({
+            message: changed
+                ? `[AST-GRAPH] Snapshot narrowed to ${changed.length} changed files for repo ${repositoryId}`
+                : `[AST-GRAPH] No stored graph for repo ${repositoryId}; writing the whole snapshot`,
+            context: GraphIndexerService.name,
+            metadata: {
+                repositoryId,
+                storedFiles: stored.length,
+                changedFilesCount: changed?.length,
+                readMs: Date.now() - readStart,
+            },
+        });
+        if (!changed) {
+            return {
+                filePaths: undefined,
+                nodes: snapshot.nodes,
+                edges: snapshot.edges,
+            };
+        }
+        return { filePaths: changed, ...snapshotRowsFor(snapshot, changed) };
     }
 }
