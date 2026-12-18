@@ -57,7 +57,13 @@ export function RefutedFindings({ scan }: { scan: SecurityScan }) {
                             </li>
                         ))}
                     </ul>
-                ) : (
+                ) : null}
+                {records?.length && count > records.length ? (
+                    <p className="text-text-tertiary text-xs">
+                        And {count - records.length} more not listed.
+                    </p>
+                ) : null}
+                {records?.length ? null : (
                     <p>
                         {detail.isFetching
                             ? "Loading…"

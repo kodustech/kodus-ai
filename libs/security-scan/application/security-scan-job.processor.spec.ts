@@ -1952,6 +1952,37 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         ]);
     });
 
+    it('adds the refuted findings of a slice to those an earlier slice kept', async () => {
+        const earlier = {
+            title: 'Earlier',
+            filePath: 'src/a.ts',
+            startLine: 3,
+            vulnerabilityClass: 'ssrf',
+            rationale: 'fixed host',
+        };
+        const { processor, scans } = setup(
+            {
+                unitEvents: [],
+                result: finishedResult({
+                    findings: [],
+                    refuted: [{ finding, rationale: 'admin only' }],
+                }),
+            },
+            scanRecord({ refutedFindings: [earlier] }) as any,
+        );
+
+        await processor.process('job-1');
+
+        const final = scans.update.mock.calls
+            .map((c: unknown[]) => c[1] as any)
+            .filter((c: any) => c?.refutedFindings)
+            .at(-1);
+        expect(final?.refutedFindings).toEqual([
+            earlier,
+            expect.objectContaining({ rationale: 'admin only' }),
+        ]);
+    });
+
     it('stores whether the independent check judged the finding', async () => {
         const { processor, issuesService } = setup({
             unitEvents: [
