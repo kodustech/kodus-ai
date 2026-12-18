@@ -209,6 +209,9 @@ export class LLM {
                 attemptSlot: NormalizedModel | undefined,
                 control: FailoverAttemptControl,
             ) => {
+                // A sibling's failure may be the abort reason, including a
+                // status that would otherwise trigger another model attempt.
+                req.signal?.throwIfAborted();
                 let report = reporter;
                 let fallback: AgentLoopParams['fallback'];
                 if (
@@ -256,7 +259,10 @@ export class LLM {
                     reporter: report,
                     fallback,
                     queueTimeoutMs: req.queueTimeoutMs,
-                    provider: req.provider,
+                    provider:
+                        attemptSlot === slot
+                            ? req.provider
+                            : attemptSlot?.provider,
                     providerOptions: req.providerOptions,
                     telemetryMetadata: req.telemetryMetadata,
                     signal: req.signal,

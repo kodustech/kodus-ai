@@ -743,6 +743,7 @@ async function runReviewCallOnce<T>(
                   traced: true,
                   attrs: { ...spanAttrs, ...(extraAttrs ?? {}), ...cacheAttrs },
                   exec,
+                  signal,
                   // The one request was out when the deadline aborted it: its
                   // input is the known gap, never billed (#2389).
                   attrsOnError: () =>
@@ -765,7 +766,7 @@ async function runReviewCallOnce<T>(
             },
             (error: unknown) => {
                 // A failed parse was still answered and billed.
-                reportUsageFromError(error, { modelName, runName });
+                reportUsageFromError(error, { modelName, runName }, signal);
                 throw error;
             },
         );

@@ -2,10 +2,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 // A local 429 must keep its SDK retry semantics. Only the gateway knows
 // whether it sent any completion during this budgeted model attempt.
-export const kodusAttempt = new AsyncLocalStorage<{
+export interface KodusAttempt {
+    enteredGateway?: boolean;
+    stoppedBeforeDispatch?: boolean;
     dispatched: boolean;
     localThrottle: boolean;
-}>();
+}
+export const kodusAttempt = new AsyncLocalStorage<KodusAttempt>();
 
 /** The slot may be replaced, but repeating the same completion is unsafe. */
 export class KodusRouteUnavailable extends Error {

@@ -1,3 +1,4 @@
+import { encrypt } from '@libs/common/utils/crypto';
 import { BYOKProvider } from '../../model-providers';
 import {
     runWithBYOKLimiter,
@@ -6,6 +7,7 @@ import {
 import { kodusAttempt, KodusRouteSaturated } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
+import { runWithUsageMeter } from '../../usage-meter';
 import { createAgentRunContext } from '../../agent-run-context';
 import {
     getLlmObservability,
@@ -828,7 +830,10 @@ it('aborts a waiting step while its leader is still selecting a route', async ()
     const controller = new AbortController();
     await kodusCall.run({ requests: 0, durationMs: 0 }, async () => {
         const leader = request('', payload);
-        const waiter = request('', { ...payload, signal: controller.signal });
+        const attempt = { dispatched: false, localThrottle: false };
+        const waiter = kodusAttempt.run(attempt, () =>
+            request('', { ...payload, signal: controller.signal }),
+        );
         controller.abort();
         try {
             await expect(waiter).rejects.toBe(controller.signal.reason);
@@ -837,6 +842,10 @@ it('aborts a waiting step while its leader is still selecting a route', async ()
         }
         expect((await leader).status).toBe(200);
         expect(calls()).toHaveLength(1);
+        expect(attempt).toMatchObject({
+            enteredGateway: true,
+            dispatched: false,
+        });
     });
 });
 
@@ -1492,6 +1501,299 @@ describe('explicit gateway deadlines', () => {
             expect(sent).toEqual(['S']);
         },
     );
+
+    it.each([
+        ['queue', true],
+        ['directory', true],
+        ['headers', true],
+        ['body', true],
+        ['fallback', true],
+        ['queue', false],
+        ['directory', false],
+        ['headers', false],
+    ] as const)(
+        'does not blame the provider for agent cancellation during %s (agent lease %s)',
+        async (phase, lease) => {
+            process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+            process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+            mockProvider(200);
+            const transport = global.fetch;
+            const release = Promise.withResolvers<void>();
+            const sent: string[] = [];
+            const blocked =
+                phase === 'queue' || phase === 'fallback'
+                    ? runWithKodusPlatformLimiter(
+                          { upstream: 'silk' },
+                          () => release.promise,
+                          'busy',
+                      )
+                    : undefined;
+            global.fetch = async (url, init) => {
+                const directory = String(url).endsWith('/models');
+                if (directory && phase !== 'directory')
+                    return transport(url, init);
+                sent.push(
+                    directory ? 'directory' : new URL(String(url)).hostname,
+                );
+                if (phase === 'body')
+                    return new Response(
+                        new ReadableStream({
+                            start(controller) {
+                                controller.enqueue(
+                                    new TextEncoder().encode('{'),
+                                );
+                            },
+                        }),
+                    );
+                if (phase === 'fallback') {
+                    return new Promise<Response>((_, reject) => {
+                        init?.signal?.addEventListener(
+                            'abort',
+                            () => reject(init.signal?.reason),
+                            { once: true },
+                        );
+                    });
+                }
+                await release.promise;
+                return directory ? transport(url, init) : success();
+            };
+            const reporter = jest.fn();
+            const caller = new AbortController();
+            const outcomes: string[] = [];
+            const settle = jest.fn();
+            const result = runWithUsageMeter(
+                { record: jest.fn(), admit: () => ({ settle }) },
+                () =>
+                    LLM.run({
+                        byokConfig: {
+                            provider: BYOKProvider.KODUS,
+                            model: offer.id,
+                            apiKey: '',
+                            fallback: {
+                                provider: BYOKProvider.KODUS,
+                                model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                                apiKey: '',
+                            },
+                        },
+                        runName: 'cancel-after-admission',
+                        organizationId: 'org-busy',
+                        reporter,
+                        signal: caller.signal,
+                        messages: [{ role: 'user', content: 'ping' }],
+                        loop: {
+                            tools: {},
+                            maxSteps: 1,
+                            modelCallBudget: lease
+                                ? {
+                                      before: async () => ({
+                                          maxOutputTokens: 10,
+                                          finish: ({ outcome }) => {
+                                              outcomes.push(outcome);
+                                          },
+                                      }),
+                                  }
+                                : undefined,
+                        },
+                    }),
+            ).catch((error) => error);
+            await jest.advanceTimersByTimeAsync(
+                phase === 'fallback' ? 20_001 : 20,
+            );
+            // A sibling can cancel this run with its own upstream error.
+            // Its HTTP status must not trigger fallback setup here.
+            const reason = new Error('Review superseded');
+            if (!lease && phase !== 'directory') {
+                Object.assign(reason, {
+                    statusCode: 401,
+                    usage: { totalTokens: 300 },
+                });
+                delete process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY;
+            }
+            caller.abort(reason);
+            await jest.advanceTimersByTimeAsync(1);
+            const beforeRelease = [...sent];
+            release.resolve();
+            await blocked;
+            expect(beforeRelease).toEqual(
+                phase === 'queue'
+                    ? []
+                    : [
+                          phase === 'directory'
+                              ? 'directory'
+                              : phase === 'fallback'
+                                ? 'fireworks.invalid'
+                                : 'api.silkcompute.com',
+                      ],
+            );
+            expect(await result).toBe(reason);
+            expect(sent).toEqual(beforeRelease);
+            const beforeDispatch = phase === 'directory' || phase === 'queue';
+            expect(outcomes).toEqual(
+                !lease
+                    ? []
+                    : phase === 'fallback'
+                      ? ['not_started', 'failed']
+                      : [beforeDispatch ? 'not_started' : 'failed'],
+            );
+            expect(settle.mock.calls).toStrictEqual(
+                phase === 'fallback'
+                    ? [[undefined], [{}]]
+                    : [[beforeDispatch ? undefined : {}]],
+            );
+            expect(reporter).not.toHaveBeenCalled();
+        },
+    );
+
+    it('keeps the lease of the dispatched repair when its queued sibling shares the abort', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+        process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+        let sent = 0;
+        global.fetch = async (_, init) => {
+            if (++sent === 1) {
+                const answer = await (await lookupResponse()).json();
+                const tools = answer.choices[0].message.tool_calls;
+                tools.push({ ...tools[0], id: 't2' });
+                return Response.json(answer);
+            }
+            return new Promise<Response>((_, reject) => {
+                init?.signal?.addEventListener(
+                    'abort',
+                    () => reject(init.signal?.reason),
+                    { once: true },
+                );
+            });
+        };
+        const caller = new AbortController();
+        const outcomes: string[] = [];
+        const result = LLM.run({
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                apiKey: '',
+            },
+            signal: caller.signal,
+            runName: 'parallel-repairs',
+            messages: [{ role: 'user', content: 'ping' }],
+            loop: {
+                tools: {
+                    lookup: {
+                        inputSchema: z.object({ id: z.string() }),
+                        execute: async () => 'found',
+                    },
+                },
+                maxSteps: 2,
+                modelCallBudget: {
+                    before: async () => {
+                        const index = outcomes.push('pending') - 1;
+                        return {
+                            maxOutputTokens: 100,
+                            finish: ({ outcome }) => {
+                                outcomes[index] = outcome;
+                            },
+                        };
+                    },
+                },
+            },
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(100);
+        caller.abort(new Error('cancel repairs'));
+        await jest.advanceTimersByTimeAsync(1);
+        await result;
+        expect(sent).toBe(2);
+        expect(outcomes).toEqual(['completed', 'failed', 'not_started']);
+    });
+
+    it.each(['recovers', 'refused', 'aborted'] as const)(
+        'bounds a sole route reconnect after proven non-delivery (%s)',
+        async (mode) => {
+            delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+            mockProvider(200);
+            const transport = global.fetch;
+            let attempts = 0;
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models'))
+                    return transport(url, init);
+                attempts++;
+                if (mode === 'recovers' && attempts === 2) return success();
+                throw new TypeError('fetch failed', {
+                    cause: { code: 'ECONNREFUSED' },
+                });
+            };
+            const controller = new AbortController();
+            const answer = generate(controller.signal);
+            await jest.advanceTimersByTimeAsync(100);
+            if (mode === 'aborted')
+                controller.abort(new Error('stop reconnect'));
+            await jest.advanceTimersByTimeAsync(1000);
+            const result = await answer;
+            expect(attempts).toBe(mode === 'aborted' ? 1 : 2);
+            expect(result).toBe(
+                mode === 'recovers'
+                    ? 'OK'
+                    : mode === 'aborted'
+                      ? 'stop reconnect'
+                      : 'Kodus provider connection refused for ' + offer.id,
+            );
+        },
+    );
+
+    it('attributes a rejected fallback credential to its own provider', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+        const release = Promise.withResolvers<void>();
+        const blocked = runWithKodusPlatformLimiter(
+            { upstream: 'silk' },
+            () => release.promise,
+            'busy',
+        );
+        const reporter = jest.fn();
+        const sent: string[] = [];
+        global.fetch = async (url) => {
+            sent.push(new URL(String(url)).hostname);
+            return Response.json(
+                { error: { message: 'fallback key rejected' } },
+                { status: 401 },
+            );
+        };
+        const result = LLM.run({
+            byokConfig: {
+                provider: BYOKProvider.KODUS,
+                model: offer.id,
+                apiKey: '',
+                fallback: {
+                    provider: BYOKProvider.OPENAI,
+                    model: 'gpt-4o',
+                    apiKey: encrypt('fake'),
+                },
+            },
+            provider: BYOKProvider.KODUS,
+            runName: 'cross-provider',
+            organizationId: 'org-busy',
+            reporter,
+            messages: [{ role: 'user', content: 'ping' }],
+            loop: { tools: {}, maxSteps: 1 },
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(20_001);
+        release.resolve();
+        await blocked;
+        expect((await result).statusCode).toBe(401);
+        expect(sent).toEqual(['api.openai.com']);
+        expect(reporter.mock.calls).toStrictEqual([
+            [
+                {
+                    organizationId: 'org-busy',
+                    provider: 'openai',
+                    httpStatus: 401,
+                    errorMessage: 'fallback key rejected',
+                    category: LlmErrorCategory.AUTH_INVALID,
+                    routingRefusal: undefined,
+                },
+            ],
+        ]);
+    });
 
     it('reports terminal capacity failure without a fallback', async () => {
         process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';

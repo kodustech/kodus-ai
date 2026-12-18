@@ -467,6 +467,7 @@ export class ObservabilityService
          *  finished steps), recorded when it covers more than the error's own:
          *  an abort carries none, and an output error only the last step's. */
         usageOnError?: () => AiSdkUsageInput;
+        signal?: AbortSignal;
         /** On a throw, attributes to stamp on the span besides usage (an
          *  in-flight abort and its estimated input). Not part of `tu`, so
          *  never billed. */
@@ -580,6 +581,7 @@ export class ObservabilityService
                     const failed = failedCallUsage(
                         err,
                         params.usageOnError?.(),
+                        params.signal,
                     );
                     if (failed) {
                         span?.setAttributes?.(

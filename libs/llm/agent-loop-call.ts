@@ -1,6 +1,6 @@
 import { kodusCall } from './providers/kodus/receipt';
 import { BYOKQueueTimeout, wasAbortedBeforeSlot } from './byok-limiter';
-import { kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
+import { type KodusAttempt, kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -420,14 +420,15 @@ export async function runAgentLoopCall(
                     throw params.abortSignal.reason;
                 }
                 let result;
-                const attempt = { dispatched: false, localThrottle: false };
+                const attempt: KodusAttempt = { dispatched: false, localThrottle: false };
                 try { result = await kodusAttempt.run(attempt, () => doGenerate()); }
                 catch (e) {
                     // Cooling is rejected before dispatch. Ambiguous failures
                     // still retain the reservation for possible provider work.
                     await lease.finish({
                         outcome: !attempt.dispatched &&
-                            (e instanceof KodusRouteNotStarted || attempt.localThrottle)
+                            (e instanceof KodusRouteNotStarted || attempt.localThrottle ||
+                                attempt.stoppedBeforeDispatch)
                             ? 'not_started' : 'failed',
                     });
                     throw e;
@@ -515,6 +516,7 @@ export async function runAgentLoopCall(
                   traced,
                   attrs: spanAttrs,
                   exec,
+                  signal,
                   usageOnError,
                   attrsOnError,
               })
@@ -595,6 +597,7 @@ export async function runAgentLoopCall(
                                     repair,
                                     inv.modelName,
                                     `${runName}-tool-repair`,
+                                    signal,
                                 ),
                             false,
                         ),

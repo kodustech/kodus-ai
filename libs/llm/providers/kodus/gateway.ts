@@ -1,3 +1,4 @@
+import { jitteredBackoffMs, sleep } from '../../retry-policy';
 import { LLM_CALL_TIMEOUT_MS } from '../../llm-call';
 import {
     kodusAttempt,
@@ -299,6 +300,8 @@ export function gatewayFetch(
         let queueBudget = kodusQueueTimeout.getStore();
         let queueTimedOut = false;
         let admitted = false;
+        let refusedConnection = false;
+        let retriedConnection = false;
         let throttled: Response | undefined;
         let retryAt = Infinity;
         let resumeAt = Infinity;
@@ -376,6 +379,7 @@ export function gatewayFetch(
                     // A preceding job can open the circuit while this one queues.
                     if (cooling()) return null;
                     admitted = true;
+                    refusedConnection = false;
                     let verifiedAt: string;
                     try {
                         verifiedAt = await waitForShared(
@@ -479,6 +483,10 @@ export function gatewayFetch(
                     activity.count++;
                     inflight.set(route, activity);
                     let reply: Response;
+                    // A cancellation while waiting for headers cannot prove
+                    // non-delivery. Only undo this dispatch on connection refusal.
+                    const previouslySent = attempt?.dispatched ?? false;
+                    if (attempt) attempt.dispatched = true;
                     try {
                         const pending = fetch(
                             endpoints[upstream] + '/chat/completions',
@@ -498,15 +506,16 @@ export function gatewayFetch(
                         if (current())
                             recordTransportFailure(route, signal, started);
                         else signal?.throwIfAborted();
-                        if (connectionRefused(err)) return null;
+                        if (connectionRefused(err)) {
+                            refusedConnection = true;
+                            if (attempt) attempt.dispatched = previouslySent;
+                            return null;
+                        }
                         // Do not leak raw provider errors into SDK retry classification.
                         throw new KodusCompletionUnconfirmed(
                             'Unconfirmed Kodus completion',
                         );
                     }
-                    // A connection refusal can fall through to a cooling
-                    // alternate without ever reaching a provider.
-                    if (attempt) attempt.dispatched = true;
                     heartbeat();
                     let lastActivity = Date.now();
                     // Ordinary JSON keeps the original wall-clock deadline through EOF.
@@ -720,6 +729,32 @@ export function gatewayFetch(
                 void throttled?.body?.cancel().catch(() => undefined);
                 return response;
             }
+            // Give a sole (or pinned) supplier one reconnect after proven
+            // non-delivery. Release the permit before sleeping, then recheck
+            // admission, the circuit and the price like any other request.
+            if (
+                refusedConnection &&
+                !retriedConnection &&
+                !canFailOver &&
+                !probe &&
+                !queueTimedOut &&
+                !cooling() &&
+                (pinned ||
+                    !candidates.some(
+                        (other) =>
+                            other !== route &&
+                            keyFor(other.upstream) &&
+                            withinCap(offering.routes[0], other),
+                    ))
+            ) {
+                retriedConnection = true;
+                const caller = init.signal ?? undefined;
+                await sleep(jitteredBackoffMs(1), caller).catch((error) => {
+                    caller?.throwIfAborted();
+                    throw error;
+                });
+                candidates.push(route);
+            }
         }
         if (throttled) return throttled;
         if (Number.isFinite(retryAt)) {
@@ -746,6 +781,10 @@ export function gatewayFetch(
             );
         if (Number.isFinite(resumeAt))
             throw new KodusRouteCooling(Math.max(1, resumeAt - Date.now()));
+        if (refusedConnection)
+            throw new KodusRouteNotStarted(
+                'Kodus provider connection refused for ' + offering.id,
+            );
         // A genuine pricing failure or provider refusal still needs reporting.
         if (queueTimedOut && !admitted)
             throw new KodusRouteSaturated(
@@ -758,6 +797,9 @@ export function gatewayFetch(
         );
     };
     return async (url, init) => {
+        // Waiting on another step's tariff selection is also pre-dispatch.
+        const attempt = kodusAttempt.getStore();
+        if (attempt) attempt.enteredGateway = true;
         const scope = kodusCall.getStore();
         if (!scope) return dispatch(url, init);
         // Only the first dispatch selects a tariff. Waiters recheck the pin

@@ -26,6 +26,10 @@ interface ByokErrorEntry {
 export class ByokErrorCounter {
     private readonly logger = createLogger(ByokErrorCounter.name);
 
+    // The cache is process-local. Serialize its read-modify-write and
+    // cooldown decision per org, without holding up notification delivery.
+    private readonly updates = new Map<string, Promise<void>>();
+
     constructor(
         private readonly cache: CacheService,
         private readonly notifications: NotificationService,
@@ -62,32 +66,13 @@ export class ByokErrorCounter {
         if (!organizationId) return;
 
         try {
-            const key = `byok:errors:${organizationId}`;
             const now = Date.now();
-            const cutoff = now - BYOK_ERROR_WINDOW_MS;
-
-            const existing =
-                (await this.cache.getFromCache<ByokErrorEntry[]>(key)) ?? [];
-            const pruned = existing.filter((e) => e.ts > cutoff);
-            pruned.push({ ts: now, provider, error: errorMessage });
-
-            if (pruned.length < BYOK_ERROR_THRESHOLD) {
-                await this.cache.addToCache(key, pruned, BYOK_ERROR_WINDOW_MS);
-                return;
-            }
-
-            // Clear the bucket regardless of whether we end up emitting,
-            // so we don't re-trip on every subsequent error during the
-            // cooldown.
-            await this.cache.removeFromCache(key);
-
-            const cooldownKey = `byok:errors:cooldown:${organizationId}`;
-            const allowed = await this.rateLimiter.shouldEmit(
-                cooldownKey,
-                BYOK_ERROR_COOLDOWN_SECONDS,
-            );
-            if (!allowed) return;
-
+            const pruned = await this.updateWindow(organizationId, {
+                ts: now,
+                provider,
+                error: errorMessage,
+            });
+            if (!pruned) return;
             const windowStart = new Date(pruned[0]!.ts).toISOString();
             const windowEnd = new Date(now).toISOString();
 
@@ -116,6 +101,44 @@ export class ByokErrorCounter {
                 context: ByokErrorCounter.name,
                 metadata: { organizationId, provider },
             });
+        }
+    }
+
+    private async updateWindow(organizationId: string, entry: ByokErrorEntry) {
+        const previous = this.updates.get(organizationId);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        this.updates.set(organizationId, promise);
+        try {
+            if (previous) await previous;
+            const key = `byok:errors:${organizationId}`;
+            const { ts: now } = entry;
+            const cutoff = now - BYOK_ERROR_WINDOW_MS;
+
+            const existing =
+                (await this.cache.getFromCache<ByokErrorEntry[]>(key)) ?? [];
+            const pruned = existing.filter((e) => e.ts > cutoff);
+            pruned.push(entry);
+
+            if (pruned.length < BYOK_ERROR_THRESHOLD) {
+                await this.cache.addToCache(key, pruned, BYOK_ERROR_WINDOW_MS);
+                return;
+            }
+
+            // Clear the bucket regardless of whether we end up emitting,
+            // so we don't re-trip on every subsequent error during the
+            // cooldown.
+            await this.cache.removeFromCache(key);
+
+            const cooldownKey = `byok:errors:cooldown:${organizationId}`;
+            const allowed = await this.rateLimiter.shouldEmit(
+                cooldownKey,
+                BYOK_ERROR_COOLDOWN_SECONDS,
+            );
+            return allowed ? pruned : undefined;
+        } finally {
+            if (this.updates.get(organizationId) === promise)
+                this.updates.delete(organizationId);
+            resolve();
         }
     }
 }

@@ -17,6 +17,8 @@ type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import {
+    type KodusAttempt,
+    kodusAttempt,
     KodusRouteCooling,
     KodusRouteNotStarted,
     KodusRouteSaturated,
@@ -25,7 +27,7 @@ import {
     runWithBYOKLimiter,
     getLimiterForSlot,
 } from '@libs/llm/byok-to-vercel';
-import { wasAbortedBeforeSlot } from './byok-limiter';
+import { BYOKQueueAborted } from './byok-limiter';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     readAiSdkUsageFromError,
@@ -267,14 +269,14 @@ export function wrapByokModel(
                         noteAnswered(rateLimitKey(slot, opts.organizationId));
                         return answer;
                     } catch (err) {
-                        // The gateway queues inside fetch. An explicit cancel
-                        // before admission is not a provider failure. Keep
-                        // reporting real queue deadlines.
+                        // Only ignore the caller's cancellation. A provider
+                        // error racing an abort must still reach the counter.
                         const signal = params?.abortSignal;
                         if (
                             signal?.aborted &&
                             signal.reason?.name !== 'TimeoutError' &&
-                            wasAbortedBeforeSlot(signal)
+                            (err === signal.reason ||
+                                err instanceof BYOKQueueAborted)
                         ) {
                             throw err;
                         }
@@ -400,6 +402,14 @@ export function wrapByokModel(
                     };
                 }
                 const settle = admission.settle;
+                // A standalone spend meter needs the same dispatch evidence
+                // as an agent lease, even when no agent budget is installed.
+                const budget = kodusAttempt.getStore();
+                const attempt: KodusAttempt | undefined =
+                    budget ??
+                    (slot?.provider === 'kodus' && meterAdmitsRequests()
+                        ? { dispatched: false, localThrottle: false }
+                        : undefined);
 
                 // Pin T to the SDK's generate-result type so inference doesn't
                 // collapse to `unknown` (the middleware return type would then
@@ -418,7 +428,9 @@ export function wrapByokModel(
                                 ? extractUsageTotal
                                 : undefined,
                         },
-                        run,
+                        attempt && !budget
+                            ? () => kodusAttempt.run(attempt, run)
+                            : run,
                         'llm-call',
                     );
                 } catch (err) {
@@ -427,10 +439,25 @@ export function wrapByokModel(
                     // the provider refused with an error status, cost
                     // nothing; a lost connection or a cut stream may have
                     // been billed, so its totals are unknown, not zero.
-                    const billed = readAiSdkUsageFromError(err)?.usage;
+                    // A parent can cancel a sibling with the first call's
+                    // error. Its status and token counts belong to that call.
+                    const signal = params?.abortSignal;
+                    const cancelled = signal?.aborted && err === signal.reason;
+                    const billed = readAiSdkUsageFromError(err, signal)?.usage;
+                    // Parallel repairs share a signal. Only this request's
+                    // own admission and dispatch can release its reservation.
+                    if (
+                        attempt &&
+                        !attempt.dispatched &&
+                        (!reachedProvider || attempt.enteredGateway)
+                    ) {
+                        attempt.stoppedBeforeDispatch = true;
+                        reachedProvider = false;
+                    }
                     settle(
                         billed ??
-                            (reachedProvider && !refusedByProvider(err)
+                            (reachedProvider &&
+                            (cancelled || !refusedByProvider(err))
                                 ? {}
                                 : undefined),
                     );

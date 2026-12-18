@@ -35,6 +35,7 @@ type QueuedTask<T> = {
 const DEFAULT_LIMITER_QUEUE_TIMEOUT_MS = 0;
 
 export class BYOKQueueTimeout extends Error {}
+export class BYOKQueueAborted extends Error {}
 
 // Logical selections have no upstream until the gateway picks a route.
 // Carry the caller's timeout through the SDK even without a runtime lease.
@@ -335,7 +336,7 @@ export class BYOKConcurrencyLimiter {
                 reject(
                     abortSignal?.reason instanceof Error
                         ? abortSignal.reason
-                        : new Error(
+                        : new BYOKQueueAborted(
                               `[BYOK-QUEUE-ABORTED] ${label} was cancelled before acquiring an LLM concurrency slot`,
                           ),
                 );

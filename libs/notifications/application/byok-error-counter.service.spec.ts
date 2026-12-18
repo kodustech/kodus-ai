@@ -1,3 +1,4 @@
+import { createCache } from 'cache-manager';
 import { CacheService } from '@libs/core/cache/cache.service';
 import {
     ByokErrorCounter,
@@ -49,6 +50,42 @@ describe('ByokErrorCounter', () => {
 
     afterEach(() => {
         jest.restoreAllMocks();
+    });
+
+    it('counts simultaneous gateway failures once per call and isolates organizations', async () => {
+        const store = createCache();
+        try {
+            const shared = new CacheService(store);
+            const errors = new ByokErrorCounter(
+                shared,
+                notifications as unknown as NotificationService,
+                new NotificationRateLimiter(shared),
+            );
+            const burst = (organizationId: string, count: number) =>
+                Promise.all(
+                    Array.from({ length: count }, () =>
+                        errors.record({
+                            organizationId,
+                            provider: 'kodus',
+                            errorMessage: 'Queue wait expired',
+                            category: 'GATEWAY_UNAVAILABLE',
+                        }),
+                    ),
+                );
+            await Promise.all([burst(ORG, 5), burst('other', 4)]);
+            expect(notifications.emit).toHaveBeenCalledTimes(1);
+            expect(notifications.emit.mock.calls[0][0].organizationId).toBe(
+                ORG,
+            );
+            await Promise.all([burst(ORG, 5), burst('other', 1)]);
+            expect(
+                notifications.emit.mock.calls.map(
+                    ([event]) => event.organizationId,
+                ),
+            ).toEqual([ORG, 'other']);
+        } finally {
+            await store.disconnect();
+        }
     });
 
     it('no-ops when organizationId is missing — internal fallback errors are our problem, not the customer-s', async () => {
