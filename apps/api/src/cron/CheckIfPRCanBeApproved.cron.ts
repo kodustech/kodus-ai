@@ -2103,6 +2103,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                             interdiff?.statusChangedFiles?.length,
                         incompleteFiles: interdiff?.incompleteFiles?.length,
                         reshapedFiles: interdiff?.reshapedFiles?.length,
+                        currentFiles: interdiff?.currentFiles?.length,
                     },
                 );
             }

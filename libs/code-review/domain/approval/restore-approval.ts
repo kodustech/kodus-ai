@@ -10,6 +10,14 @@ import type { ApprovalRiskAssessment } from './approval-decision';
 export const APPROVAL_RESTORED_REASON =
     'Approved again: the Git provider removed the approval when the branch moved, and the PR still holds the code Kody reviewed.';
 
+/**
+ * Hosts cap a diff's file list; the smallest cap is GitHub's compare, at 300.
+ * Two lists that long may be cut alike, so the files past the cut go
+ * uncompared. A shorter reviewed list never passes, because the current
+ * list's files missing from it read as new.
+ */
+export const RESTORE_MAX_FILES = 300;
+
 /** A list the interdiff reported, and empty: a missing one is no evidence. */
 const none = (list: readonly unknown[] | undefined) =>
     Array.isArray(list) && list.length === 0;
@@ -29,6 +37,7 @@ export function holdsReviewedCode(
               statusChangedFiles?: readonly unknown[];
               incompleteFiles?: readonly unknown[];
               reshapedFiles?: readonly unknown[];
+              currentFiles?: readonly unknown[];
           }
         | null
         | undefined,
@@ -41,7 +50,9 @@ export function holdsReviewedCode(
         none(interdiff.renamedFiles) &&
         none(interdiff.statusChangedFiles) &&
         none(interdiff.incompleteFiles) &&
-        none(interdiff.reshapedFiles)
+        none(interdiff.reshapedFiles) &&
+        Array.isArray(interdiff.currentFiles) &&
+        interdiff.currentFiles.length < RESTORE_MAX_FILES
     );
 }
 

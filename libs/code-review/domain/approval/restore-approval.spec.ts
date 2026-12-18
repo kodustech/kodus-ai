@@ -9,10 +9,14 @@ describe('holdsReviewedCode', () => {
         statusChangedFiles: [],
         incompleteFiles: [],
         reshapedFiles: [],
+        currentFiles: [{}],
     };
 
     it('holds when the interdiff found nothing new, gone or moved', () => {
         expect(holdsReviewedCode(same)).toBe(true);
+        expect(
+            holdsReviewedCode({ ...same, currentFiles: Array(299).fill({}) }),
+        ).toBe(true);
     });
 
     it.each([
@@ -38,6 +42,11 @@ describe('holdsReviewedCode', () => {
             { ...same, reshapedFiles: ['a.ts'] },
         ],
         ['no word on hunk shapes', { ...same, reshapedFiles: undefined }],
+        [
+            'a file list as long as a host cap',
+            { ...same, currentFiles: Array(300).fill({}) },
+        ],
+        ['no current file list', { ...same, currentFiles: undefined }],
     ])('does not hold with %s', (_label, interdiff) => {
         expect(holdsReviewedCode(interdiff)).toBe(false);
     });
