@@ -20,6 +20,8 @@ export type RuntimeAccessDraft = {
     envFix?: boolean;
     /** findings:submit — submit external findings; executable probes also need env:exec. */
     findingsSubmit?: boolean;
+    /** securityGate:read — read the deep scan release gate from a pipeline. */
+    securityGate?: boolean;
     repositoryIds: string[];
 };
 
@@ -28,9 +30,16 @@ export const usesRuntimeRepositories = (draft: RuntimeAccessDraft) =>
     draft.runsRead ||
     !!draft.envExec ||
     !!draft.envFix ||
-    !!draft.findingsSubmit;
+    !!draft.findingsSubmit ||
+    !!draft.securityGate;
 
 const ENV_SWITCHES = [
+    {
+        field: "securityGate",
+        label: "Read the deep scan release gate",
+        description:
+            "Lets a deploy pipeline ask whether a repository may ship: it fails only on open findings an independent check verified. It reads the default branch scan, so use it before a deploy or a release, not on pull requests.",
+    },
     {
         field: "findingsSubmit",
         label: "Submit findings from external agents",
@@ -243,7 +252,9 @@ export const RuntimeAccess = ({
                                 ? "With no repository picked, the key reads no Runs."
                                 : draft.findingsSubmit
                                   ? "With no repository picked, the key submits no findings."
-                                  : "With no repository picked, the key reaches no environment."}
+                                  : draft.securityGate
+                                    ? "With no repository picked, the key reads no release gate."
+                                    : "With no repository picked, the key reaches no environment."}
                         </span>
                     )}
                     {stale.length > 0 && !isLoading && !isError && (

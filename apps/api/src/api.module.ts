@@ -61,6 +61,7 @@ import { AuthController } from './controllers/auth.controller';
 import { CliConfigController } from './controllers/cli/cli-config.controller';
 import { CliCentralizedConfigController } from './controllers/cli/cli-centralized-config.controller';
 import { CliKodyRulesController } from './controllers/cli/cli-kody-rules.controller';
+import { CliSecurityGateController } from './controllers/cli/cli-security-gate.controller';
 import { CliAuthController } from './controllers/cli-auth.controller';
 import { CliReviewController } from './controllers/cli/cli-review.controller';
 import { CliReviewsController } from './controllers/cli-reviews.controller';
@@ -242,6 +243,7 @@ import { SetTeamCliKeyRepositoriesUseCase } from './use-cases/set-team-cli-key-r
         CliConfigController,
         CliCentralizedConfigController,
         CliKodyRulesController,
+        CliSecurityGateController,
         SSOConfigController,
         LicenseController,
         CockpitController,

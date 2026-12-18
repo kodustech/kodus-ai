@@ -1,0 +1,129 @@
+import { Public } from '@libs/identity/infrastructure/adapters/services/auth/public.decorator';
+import {
+    ITeamCliKeyService,
+    TEAM_CLI_KEY_SERVICE_TOKEN,
+} from '@libs/organization/domain/team-cli-key/contracts/team-cli-key.service.contract';
+import { TEAM_CLI_KEY_CAPABILITIES } from '@libs/organization/domain/team-cli-key/interfaces/team-cli-key.interface';
+import {
+    DEEP_SCAN_NOT_ENABLED_MESSAGE,
+    DeepScanGate,
+} from '@libs/security-scan/application/deep-scan.gate';
+import { ReleaseGateUseCase } from '@libs/security-scan/application/release-gate.use-case';
+import {
+    DEFAULT_FAIL_ON,
+    GATE_SEVERITIES,
+    gateSeverity,
+} from '@libs/security-scan/domain/release-gate';
+import {
+    BadRequestException,
+    Controller,
+    ForbiddenException,
+    Get,
+    Headers,
+    Inject,
+    Query,
+    UnauthorizedException,
+} from '@nestjs/common';
+import { ApiHeader, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiStandardResponses } from '../../docs/api-standard-responses.decorator';
+
+/**
+ * The deep scan release gate, for a pipeline: a team key with
+ * `securityGate:read` reads it for the repositories its list names.
+ */
+@ApiTags('CLI Security Gate')
+@ApiStandardResponses()
+@Public()
+@Controller('cli/security-gate')
+export class CliSecurityGateController {
+    constructor(
+        @Inject(TEAM_CLI_KEY_SERVICE_TOKEN)
+        private readonly teamCliKeyService: ITeamCliKeyService,
+        private readonly releaseGate: ReleaseGateUseCase,
+        private readonly deepScanGate: DeepScanGate,
+    ) {}
+
+    @Get()
+    @ApiOperation({
+        summary: 'Deep scan release gate',
+        description:
+            'Whether a repository may ship as far as its deep scan knows: `fail` when it has open issues the independent check verified at or above `failOn` (default high), `pass` when it has none and its latest scan read the whole plan, `unknown` when it was never scanned or the latest scan was partial. The deep scan reads the default branch, so this gates a deploy or a release, not a pull request. Treat `unknown` as not passing. Findings the check could not verify are counted and never block.',
+    })
+    @ApiHeader({
+        name: 'x-team-key',
+        required: false,
+        description:
+            'Team key with securityGate:read (alternative to Authorization: Bearer)',
+    })
+    @ApiHeader({
+        name: 'authorization',
+        required: false,
+        description: 'Bearer team key (alternative to x-team-key)',
+    })
+    @ApiQuery({
+        name: 'repository',
+        required: true,
+        type: String,
+        description: 'Repository id or owner/name, among the key repositories',
+    })
+    @ApiQuery({
+        name: 'failOn',
+        required: false,
+        enum: GATE_SEVERITIES,
+        description: `Lowest severity that fails the gate (default ${DEFAULT_FAIL_ON})`,
+    })
+    async gate(
+        @Headers('x-team-key') teamKey?: string,
+        @Headers('authorization') authHeader?: string,
+        @Query('repository') repository?: string,
+        @Query('failOn') failOn?: string,
+    ) {
+        const key = await this.resolveKey(teamKey, authHeader);
+        if (
+            !key.capabilities.includes(
+                TEAM_CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
+            )
+        ) {
+            throw new ForbiddenException(
+                'This team key cannot read the security gate',
+            );
+        }
+        if (!(await this.deepScanGate.isEnabledFor(key.organizationId))) {
+            throw new ForbiddenException(DEEP_SCAN_NOT_ENABLED_MESSAGE);
+        }
+        if (typeof repository !== 'string' || !repository.trim()) {
+            throw new BadRequestException('repository is required');
+        }
+        const severity =
+            failOn === undefined ? undefined : gateSeverity(failOn);
+        if (failOn !== undefined && !severity) {
+            throw new BadRequestException(
+                `failOn must be one of ${GATE_SEVERITIES.join(', ')}`,
+            );
+        }
+        return this.releaseGate.check({
+            organizationId: key.organizationId,
+            reach: key.repositoryIds,
+            repository: repository.slice(0, 200),
+            ...(severity ? { failOn: severity } : {}),
+        });
+    }
+
+    private async resolveKey(teamKey?: string, authHeader?: string) {
+        const bearer = authHeader?.replace(/^Bearer\s+/i, '');
+        const resolved = teamKey || bearer;
+        if (!resolved || !resolved.startsWith('kodus_')) {
+            throw new UnauthorizedException('Team API key required');
+        }
+        const data = await this.teamCliKeyService.validateKey(resolved);
+        if (!data?.team?.uuid || !data?.organization?.uuid) {
+            throw new UnauthorizedException('Invalid or revoked team API key');
+        }
+        return {
+            organizationId: data.organization.uuid,
+            capabilities: (data.config?.capabilities ?? []) as string[],
+            // An empty or missing list reaches no repository.
+            repositoryIds: (data.config?.repositoryIds ?? []).map(String),
+        };
+    }
+}

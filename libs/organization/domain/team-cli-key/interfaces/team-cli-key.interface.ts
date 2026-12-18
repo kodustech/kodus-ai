@@ -12,6 +12,8 @@ export const TEAM_CLI_KEY_CAPABILITIES = {
     ENV_FIX: 'env:fix',
     /** Submit external Runtime findings for the key's repositories (ADR-023/049). */
     FINDINGS_SUBMIT: 'findings:submit',
+    /** Read the deep scan release gate of the repos in `repositoryIds`. */
+    SECURITY_GATE_READ: 'securityGate:read',
 } as const;
 
 export type TeamCliKeyCapability =

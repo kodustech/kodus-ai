@@ -196,7 +196,8 @@ export const CliKeysPage = ({
                         capability !== CLI_KEY_CAPABILITIES.RUNS_READ &&
                         capability !== CLI_KEY_CAPABILITIES.ENV_EXEC &&
                         capability !== CLI_KEY_CAPABILITIES.ENV_FIX &&
-                        capability !== CLI_KEY_CAPABILITIES.FINDINGS_SUBMIT,
+                        capability !== CLI_KEY_CAPABILITIES.FINDINGS_SUBMIT &&
+                        capability !== CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
                 ) ?? [];
 
             const capabilities: CLIKeyCapability[] = [...otherCapabilities];
@@ -219,6 +220,10 @@ export const CliKeysPage = ({
 
             if (runtime.findingsSubmit) {
                 capabilities.push(CLI_KEY_CAPABILITIES.FINDINGS_SUBMIT);
+            }
+
+            if (runtime.securityGate) {
+                capabilities.push(CLI_KEY_CAPABILITIES.SECURITY_GATE_READ);
             }
 
             if (runtime.envFix) {
@@ -320,6 +325,10 @@ export const CliKeysPage = ({
             findingsSubmit: thisKeyHasCapability(
                 cliKey,
                 CLI_KEY_CAPABILITIES.FINDINGS_SUBMIT,
+            ),
+            securityGate: thisKeyHasCapability(
+                cliKey,
+                CLI_KEY_CAPABILITIES.SECURITY_GATE_READ,
             ),
             repositoryIds: cliKey.config?.repositoryIds ?? [],
         });

@@ -73,13 +73,32 @@ export class GetSecurityScansUseCase {
         ids: string[] | undefined,
     ): Promise<ScanRepositoryKey[] | undefined> {
         if (ids === undefined) return undefined;
+        return (await this.namedRepositories(organizationId, ids)).map(
+            ({ key }) => key,
+        );
+    }
+
+    /**
+     * The same repositories with the names their integration gives them, so a
+     * caller can name one before it was ever scanned.
+     */
+    async namedRepositories(
+        organizationId: string,
+        ids: string[],
+    ): Promise<{ key: ScanRepositoryKey; name: string; fullName: string }[]> {
         if (!ids.length) return [];
         const configs = await this.configs.findByOrganizationAndConfigKey(
             organizationId,
             IntegrationConfigKey.REPOSITORIES,
         );
         const allowed = new Set(ids);
-        const byId = new Map<string, Map<string, ScanRepositoryKey>>();
+        const byId = new Map<
+            string,
+            Map<
+                string,
+                { key: ScanRepositoryKey; name: string; fullName: string }
+            >
+        >();
         for (const config of configs) {
             const platform = config.integration?.platform;
             if (!platform || !Array.isArray(config.configValue)) continue;
@@ -89,12 +108,18 @@ export class GetSecurityScansUseCase {
                 const host = repositoryHost(repository.http_url);
                 const key = { id, platform, host };
                 const candidates = byId.get(id) ?? new Map();
-                candidates.set(JSON.stringify(key), key);
+                candidates.set(JSON.stringify(key), {
+                    key,
+                    name: String(repository?.name ?? ''),
+                    fullName: String(
+                        repository?.full_name ?? repository?.name ?? '',
+                    ),
+                });
                 byId.set(id, candidates);
             }
         }
         return [...byId.values()].flatMap((candidates) =>
-            candidates.size === 1 && [...candidates.values()][0].host
+            candidates.size === 1 && [...candidates.values()][0].key.host
                 ? [...candidates.values()]
                 : [],
         );

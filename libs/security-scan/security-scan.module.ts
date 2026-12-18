@@ -17,6 +17,7 @@ import { ScanNotifications } from './application/scan-notifications';
 import { CloudConnections } from './application/cloud-connections';
 import { AcceptedRisks } from './application/accepted-risks';
 import { ThreatModels } from './application/threat-models';
+import { ReleaseGateUseCase } from './application/release-gate.use-case';
 import { TerraformCode } from './application/terraform-code';
 import {
     CLOUD_SIGNER_TOKEN,
@@ -111,6 +112,7 @@ import {
         CloudConnections,
         AcceptedRisks,
         ThreatModels,
+        ReleaseGateUseCase,
         TerraformCode,
         // The key of each cloud connection lives in OpenBao (API_DEEP_SCAN_OPENBAO_*); unset: connections are refused.
         { provide: CLOUD_SIGNER_TOKEN, useFactory: () => createCloudSigner() },
@@ -148,6 +150,7 @@ import {
         CloudConnections,
         AcceptedRisks,
         ThreatModels,
+        ReleaseGateUseCase,
         SECURITY_SCAN_REPOSITORY_TOKEN,
         SecurityScanJobProcessor,
         StartSecurityScanUseCase,

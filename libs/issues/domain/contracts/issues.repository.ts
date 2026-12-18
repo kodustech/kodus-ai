@@ -4,10 +4,7 @@ import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { IssuesEntity } from '../entities/issues.entity';
-import {
-    IIssue,
-    IIssueOccurrence,
-} from '../interfaces/issues.interface';
+import { IIssue, IIssueOccurrence } from '../interfaces/issues.interface';
 import { IContributingSuggestion } from '../interfaces/kodyIssuesManagement.interface';
 
 export const ISSUES_REPOSITORY_TOKEN = Symbol.for('IssuesRepository');
@@ -22,11 +19,7 @@ export const ISSUES_REPOSITORY_TOKEN = Symbol.for('IssuesRepository');
  * injections in one function), added to the issue as another occurrence.
  */
 export type ScanFindingOutcome =
-    | 'created'
-    | 'still_open'
-    | 'reopened'
-    | 'dismissed'
-    | 'merged';
+    'created' | 'still_open' | 'reopened' | 'dismissed' | 'merged';
 
 export type ScanFindingUpsert = Omit<
     IIssue,
@@ -91,6 +84,19 @@ export interface OpenScanFinding extends OpenScanFindingArea {
     /** Last compared with the other open issues for a shared root cause. */
     consolidatedAt?: string;
     lastSeenAt?: string;
+}
+
+/** An open scan finding as the release gate reads it. */
+export interface OpenScanFindingVerdict {
+    uuid: string;
+    title: string;
+    severity: string;
+    filePath?: string;
+    startLine?: number;
+    /** The independent check judged it; false or unset: not judged. */
+    verified?: boolean;
+    /** Its reproduction test ran and reproduced the issue. */
+    reproduced?: boolean;
 }
 
 /** One more place of an issue's root cause, found by a scan. */
@@ -203,6 +209,11 @@ export interface IIssuesRepository {
     findOpenScanFindings(
         params: ScanRepositoryScope,
     ): Promise<OpenScanFinding[]>;
+
+    /** The repository's open scan findings, with whether each was verified. */
+    findOpenScanFindingVerdicts(
+        params: ScanRepositoryScope,
+    ): Promise<OpenScanFindingVerdict[]>;
 
     /**
      * Marks the repository's open scan findings with these fingerprints as
