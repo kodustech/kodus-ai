@@ -18,7 +18,7 @@ const SHA = /^[0-9a-f]{40}$/;
 export const BundledSubmoduleSchema = z.strictObject({
     /** The submodule's path from the repository root, normalized (recipe normalizeSubmodulePath). */
     path: z.string().min(1).max(512),
-    /** owner/name of the submodule's repository, from the URL .gitmodules gives that path. */
+    /** owner/name of the submodule's repository, from the URL .gitmodules gives that path at the setup commit (a pull request changes only the pins). */
     fullName: z.string().min(3).max(512),
     /** A download token for that repository only. */
     token: z.string().min(1).max(4096),
