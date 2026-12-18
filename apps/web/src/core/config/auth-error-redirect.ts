@@ -1,0 +1,86 @@
+import { sameSitePath } from "src/core/utils/same-site-path";
+
+const CALLBACK_COOKIES = [
+    "__Secure-authjs.callback-url",
+    "authjs.callback-url",
+];
+
+/**
+ * Auth.js sends a failed sign-in to `<origin it sees>/sign-in?error=…`: the
+ * origin may be an internal host, the return path is dropped and the redirect
+ * callback is not called. This answers with the path alone and, on the sign-in
+ * page, puts back the return path the request carried, so the next sign-in
+ * still lands where it was going.
+ */
+export function keepReturnPathOnError<R extends Request>(
+    handler: (request: R) => Promise<Response>,
+): (request: R) => Promise<Response> {
+    return async (request) => {
+        const sent = await returnPathSent(request);
+        const response = await handler(request);
+
+        const location = response.headers.get("Location");
+        if (location) {
+            const path = errorPath(location, sent);
+            if (!path) return response;
+            const headers = new Headers(response.headers);
+            headers.set("Location", path);
+            return new Response(null, { status: response.status, headers });
+        }
+
+        if (!request.headers.has("X-Auth-Return-Redirect")) return response;
+        const body = await response
+            .clone()
+            .json()
+            .catch(() => null);
+        const path = typeof body?.url === "string" && errorPath(body.url, sent);
+        if (!path) return response;
+        const headers = new Headers(response.headers);
+        headers.delete("Content-Length");
+        return Response.json(
+            { url: path },
+            { status: response.status, headers },
+        );
+    };
+}
+
+async function returnPathSent(request: Request): Promise<string | null> {
+    if (request.method === "POST") {
+        const form = await request
+            .clone()
+            .formData()
+            .catch(() => null);
+        const value = form?.get("callbackUrl");
+        if (typeof value === "string") return value;
+    }
+    const cookies = request.headers.get("Cookie") ?? "";
+    for (const name of CALLBACK_COOKIES) {
+        const match = cookies.match(
+            new RegExp(`(?:^|;\\s*)${name.replace(/\./g, "\\.")}=([^;]*)`),
+        );
+        if (match) {
+            try {
+                return decodeURIComponent(match[1]);
+            } catch {
+                return null;
+            }
+        }
+    }
+    return null;
+}
+
+/** The path of an Auth.js error address, with the return path on sign-in. */
+function errorPath(value: string, sent: string | null): string | null {
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        return null;
+    }
+    if (!url.searchParams.has("error")) return null;
+    if (url.pathname === "/sign-in" && !url.searchParams.has("callbackUrl")) {
+        const back = sameSitePath(sent, url.origin);
+        if (back && back !== "/") url.searchParams.set("callbackUrl", back);
+    }
+    return sameSitePath(url.href, url.origin);
+}
