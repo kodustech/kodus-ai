@@ -127,12 +127,15 @@ export function FixQueue({
                     </li>
                 ))}
             </ol>
-            {!all && shown.length < queue.length && (
+            {(all || shown.length < queue.length) && (
                 <button
                     type="button"
+                    aria-expanded={all}
                     className="text-primary-light text-xs"
-                    onClick={() => setAll(true)}>
-                    Show {queue.length - shown.length} lower priority
+                    onClick={() => setAll(!all)}>
+                    {all
+                        ? "Show only the first to fix"
+                        : `Show ${queue.length - shown.length} lower priority`}
                 </button>
             )}
         </section>
