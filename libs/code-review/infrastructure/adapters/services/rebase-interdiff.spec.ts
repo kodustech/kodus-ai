@@ -818,9 +818,9 @@ describe('completePatch', () => {
         ).toBe(true);
     });
 
-    it('refuses a hunk cut after a change pair, even with a final newline', () => {
-        // -1,3 +1,3 with its last `-c` and `+C` cut: the final newline is not
-        // a context line standing in for them.
+    it('refuses a hunk short of the lines its header counts, even with a final newline', () => {
+        // -1,3 +1,3 carrying two lines a side: the final newline is not a
+        // context line standing in for the third.
         expect(completePatch(`${hunk('@@ -1,3 +1,3 @@', ' a', ' b')}\n`)).toBe(
             false,
         );
