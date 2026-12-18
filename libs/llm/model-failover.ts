@@ -225,7 +225,7 @@ export async function runWithModelFailover<T>(
         slot: NormalizedModel | undefined,
         control: FailoverAttemptControl,
     ) => Promise<T>,
-    opts: { runName: string; organizationId?: string },
+    opts: { runName: string; organizationId?: string; signal?: AbortSignal },
 ): Promise<T> {
     const attempts = distinctAttempts(slots);
 
@@ -263,8 +263,18 @@ export async function runWithModelFailover<T>(
             });
             return result;
         } catch (err) {
+            // Parallel calls can share the failing sibling's error by reference.
+            // Leave its attribution intact. A distinct failure still belongs
+            // to this attempt, but a cancelled run cannot start another one.
+            const { signal } = opts;
+            if (signal?.aborted && err === signal.reason) throw err;
             const isLast = i >= attempts.length - 1;
-            if (isLast || unsafeToRetry || !shouldFailoverToNextModel(err)) {
+            if (
+                isLast ||
+                signal?.aborted ||
+                unsafeToRetry ||
+                !shouldFailoverToNextModel(err)
+            ) {
                 // Terminal failure: no more attempts (or this error must not
                 // cascade). Emit ONE greppable [LLM-ERROR] line here — the single
                 // chokepoint every LLM.run call funnels through — so a failed LLM

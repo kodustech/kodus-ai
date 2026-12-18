@@ -4,7 +4,11 @@ import {
     runWithBYOKLimiter,
     runWithKodusPlatformLimiter,
 } from '../../byok-limiter';
-import { kodusAttempt, KodusRouteSaturated } from './route-error';
+import {
+    kodusAttempt,
+    KodusCompletionUnconfirmed,
+    KodusRouteSaturated,
+} from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
 import { runWithUsageMeter } from '../../usage-meter';
@@ -18,6 +22,8 @@ import '../../providers';
 import { classifyLLMError, LlmErrorCategory } from '../../error-classifier';
 import type { NormalizedModel } from '../../byok-config';
 import {
+    attachAttemptedSlot,
+    readAttemptedSlot,
     runWithModelFailover,
     shouldFailoverToNextModel,
 } from '../../model-failover';
@@ -1604,7 +1610,15 @@ describe('explicit gateway deadlines', () => {
             );
             // A sibling can cancel this run with its own upstream error.
             // Its HTTP status must not trigger fallback setup here.
-            const reason = new Error('Review superseded');
+            const sibling = { model: offer.id, provider: BYOKProvider.KODUS };
+            const reason = attachAttemptedSlot(
+                lease
+                    ? new KodusCompletionUnconfirmed(
+                          'Unconfirmed Kodus completion',
+                      )
+                    : new Error('Review superseded'),
+                { ...sibling, apiKey: '' },
+            );
             if (!lease && phase !== 'directory') {
                 Object.assign(reason, {
                     statusCode: 401,
@@ -1629,6 +1643,7 @@ describe('explicit gateway deadlines', () => {
                       ],
             );
             expect(await result).toBe(reason);
+            expect(readAttemptedSlot(reason)).toStrictEqual(sibling);
             expect(sent).toEqual(beforeRelease);
             const beforeDispatch = phase === 'directory' || phase === 'queue';
             expect(outcomes).toEqual(
@@ -2316,6 +2331,39 @@ describe('explicit gateway deadlines', () => {
                 ]);
         },
     );
+
+    it('preserves the originating slot when a sibling cancels a text call', async () => {
+        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+        const { sent, release } = holdSilk(200);
+        const caller = new AbortController();
+        const sibling = { model: offer.id, provider: BYOKProvider.KODUS };
+        const reason = attachAttemptedSlot(
+            new KodusCompletionUnconfirmed('Unconfirmed Kodus completion'),
+            { ...sibling, apiKey: '' },
+        );
+        const result = LLM.run({
+            signal: caller.signal,
+            byokConfig: {
+                ...sibling,
+                apiKey: '',
+                fallback: {
+                    provider: BYOKProvider.KODUS,
+                    model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                    apiKey: '',
+                },
+            },
+            user: 'ping',
+            runName: 'cancel-text',
+            timeoutMs: 60000,
+        }).catch((error) => error);
+        await jest.advanceTimersByTimeAsync(20);
+        caller.abort(reason);
+        await jest.advanceTimersByTimeAsync(1);
+        release.resolve();
+        expect(await result).toBe(reason);
+        expect(sent).toStrictEqual(['S']);
+        expect(readAttemptedSlot(reason)).toStrictEqual(sibling);
+    });
 
     it('honors caller cancellation during a paused directory retry', async () => {
         const caller = new AbortController();

@@ -193,6 +193,7 @@ export class LLM {
         const slot = resolveSlot(req);
         const attempts = [slot, slot?.fallback];
         const failoverOpts = {
+            signal: req.signal,
             runName: req.runName,
             organizationId: req.organizationId,
         };
