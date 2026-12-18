@@ -1,8 +1,12 @@
 import { BYOKProvider } from '../../model-providers';
-import { runWithBYOKLimiter } from '../../byok-limiter';
+import {
+    runWithBYOKLimiter,
+    runWithKodusPlatformLimiter,
+} from '../../byok-limiter';
 import { kodusAttempt, KodusRouteSaturated } from './route-error';
 import { z } from 'zod';
 import { LLM } from '../../llm';
+import { createAgentRunContext } from '../../agent-run-context';
 import {
     getLlmObservability,
     setLlmObservability,
@@ -1433,6 +1437,103 @@ describe('explicit gateway deadlines', () => {
             provider: 'kodus',
             routingRefusal: undefined,
         });
+    });
+
+    it('reports each saturated primary once if the deadline expires in the fallback queue', async () => {
+        process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
+        delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
+        process.env.API_KODUS_PROVIDER_FIREWORKS_API_KEY = 'test';
+        process.env.API_FIREWORKS_BASE_URL = 'https://fireworks.invalid/v1';
+        const { sent, release } = holdSilk(200);
+        const gateway = global.fetch;
+        global.fetch = async (url, init) => {
+            if (!String(url).startsWith('https://fireworks.invalid/'))
+                return gateway(url, init);
+            sent.push('F');
+            return success();
+        };
+        const blockers = [
+            generate(),
+            runWithKodusPlatformLimiter(
+                { upstream: 'fireworks' },
+                () => release.promise,
+                'busy',
+            ),
+        ];
+        await jest.advanceTimersByTimeAsync(1);
+        const validations = Array.from({ length: 5 }, (_, i) => ({
+            ...createAgentRunContext({
+                runId: `business-rules:${i}`,
+                timeoutMs: 300_000,
+            }),
+            reporter: jest.fn(),
+        }));
+        const run = (
+            reporter: ReturnType<typeof jest.fn>,
+            signal: AbortSignal,
+        ) =>
+            LLM.run({
+                byokConfig: {
+                    provider: BYOKProvider.KODUS,
+                    model: offer.id,
+                    apiKey: '',
+                    fallback: {
+                        provider: BYOKProvider.KODUS,
+                        model: 'fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        apiKey: '',
+                    },
+                },
+                organizationId: 'org-queue',
+                runName: 'business-validation',
+                messages: [{ role: 'user', content: 'ping' }],
+                loop: { tools: {}, maxSteps: 1 },
+                reporter,
+                signal,
+            });
+        const calls = validations.map(({ ctx, reporter, cleanup }) =>
+            run(reporter, ctx.signal)
+                .catch((error) => error)
+                .finally(cleanup),
+        );
+        // A sixth call shares both queues but still has time to recover.
+        const survivor = jest.fn();
+        const recovered = run(survivor, new AbortController().signal);
+        await jest.advanceTimersByTimeAsync(299_999);
+        for (const { reporter } of validations)
+            expect(reporter).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        const results = await Promise.all(calls);
+        const beforeRelease = [...sent];
+        release.resolve();
+        await jest.advanceTimersByTimeAsync(1);
+        await Promise.all(blockers);
+        expect(beforeRelease).toEqual(['S']);
+        expect((await recovered).text).toBe('OK');
+        expect(sent).toEqual(['S', 'F']);
+        expect(survivor).not.toHaveBeenCalled();
+        for (const [index, { ctx, reporter }] of validations.entries()) {
+            expect(ctx.signal.reason.name).toBe('TimeoutError');
+            // Jest can create DOMException outside the limiter's Error realm.
+            // In that case it returns its standard queue cancellation error.
+            if (ctx.signal.reason instanceof Error) {
+                expect(results[index]).toBe(ctx.signal.reason);
+            } else {
+                expect(results[index].message).toBe(
+                    '[BYOK-QUEUE-ABORTED] llm-call:kodus-platform was cancelled before acquiring an LLM concurrency slot',
+                );
+            }
+            expect(reporter).toHaveBeenCalledTimes(1);
+            expect(reporter.mock.calls[0][0]).toStrictEqual({
+                errorMessage:
+                    'Kodus provider capacity is busy. Queue wait expired for ' +
+                    offer.id,
+                category: LlmErrorCategory.GATEWAY_UNAVAILABLE,
+                httpStatus: undefined,
+                organizationId: 'org-queue',
+                provider: 'kodus',
+                routingRefusal: undefined,
+            });
+        }
     });
 
     it.each([200, 401])(

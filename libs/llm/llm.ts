@@ -30,6 +30,7 @@ import type {
     BYOKConfig,
     LlmTask,
 } from '@libs/llm/byok-config';
+import { reportRateLimitOnlyIfFinal } from './rate-limit-window';
 import { timeoutSignal } from '@libs/llm/llm-call';
 import { enabledOffering } from '@libs/llm/providers/kodus/routes';
 import { RATE_LIMIT_WINDOW_BUDGET_MS } from '@libs/llm/retry-policy';
@@ -198,29 +199,50 @@ export class LLM {
         // loop seams. Returns the raw result for the runner to map onto RunState.
         if (req.loop) {
             const loop = req.loop;
-            return runWithModelFailover(
-                attempts,
-                (attemptSlot, control) =>
-                    runAgentLoopCall({
-                        byokConfig: attemptSlot,
-                        system: req.system,
-                        messages: req.messages ?? [],
-                        loop: loopWithFailoverGuard(loop, control),
-                        runName: req.runName,
-                        spanName: req.spanName,
-                        attrs: req.attrs,
-                        organizationId: req.organizationId,
-                        reporter: req.reporter,
-                        queueTimeoutMs: req.queueTimeoutMs,
-                        provider: req.provider,
-                        providerOptions: req.providerOptions,
-                        telemetryMetadata: req.telemetryMetadata,
-                        signal: req.signal,
-                        maxOutputTokens: req.maxOutputTokens,
-                        temperature: req.temperature,
-                    }),
-                failoverOpts,
-            );
+            const { reporter } = req;
+            let fallbackUnreported = false;
+            const attempt = (
+                attemptSlot: NormalizedModel | undefined,
+                control: FailoverAttemptControl,
+            ) => {
+                let report = reporter;
+                if (
+                    attemptSlot !== slot &&
+                    reporter &&
+                    slot?.provider === 'kodus'
+                ) {
+                    // A deadline can end the fallback in its limiter, before
+                    // the model wrapper has a chance to report anything.
+                    fallbackUnreported = true;
+                    report = (failure) => {
+                        fallbackUnreported = false;
+                        reporter(failure);
+                    };
+                }
+                return runAgentLoopCall({
+                    byokConfig: attemptSlot,
+                    system: req.system,
+                    messages: req.messages ?? [],
+                    loop: loopWithFailoverGuard(loop, control),
+                    runName: req.runName,
+                    spanName: req.spanName,
+                    attrs: req.attrs,
+                    organizationId: req.organizationId,
+                    reporter: report,
+                    queueTimeoutMs: req.queueTimeoutMs,
+                    provider: req.provider,
+                    providerOptions: req.providerOptions,
+                    telemetryMetadata: req.telemetryMetadata,
+                    signal: req.signal,
+                    maxOutputTokens: req.maxOutputTokens,
+                    temperature: req.temperature,
+                });
+            };
+            const execute = () =>
+                runWithModelFailover(attempts, attempt, failoverOpts);
+            return slot?.provider === 'kodus' && slot.fallback && reporter
+                ? reportRateLimitOnlyIfFinal(execute, () => fallbackUnreported)
+                : execute();
         }
 
         // Pull the schema out first so a text call can never carry a stray
