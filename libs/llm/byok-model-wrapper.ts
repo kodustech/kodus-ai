@@ -17,9 +17,17 @@ type ByokGenerateResult = Awaited<ReturnType<WrappedModel['doGenerate']>>;
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import {
+    type KodusAttempt,
+    kodusAttempt,
+    KodusRouteCooling,
+    KodusRouteNotStarted,
+    KodusRouteSaturated,
+} from './providers/kodus/route-error';
+import {
     runWithBYOKLimiter,
     getLimiterForSlot,
 } from '@libs/llm/byok-to-vercel';
+import { BYOKQueueAborted } from './byok-limiter';
 import { estimateTextTokens } from '@libs/llm/token-estimate';
 import {
     readAiSdkUsageFromError,
@@ -95,6 +103,18 @@ function promptTokensUpperBound(prompt: unknown): number {
     return Buffer.byteLength(text ?? '', 'utf8') + PROVIDER_FRAMING_TOKENS;
 }
 
+function cancelledByCaller(error: unknown, signal?: AbortSignal): boolean {
+    if (!signal?.aborted) return false;
+    return (
+        error === signal.reason ||
+        error instanceof BYOKQueueAborted ||
+        (typeof error === 'object' &&
+            error !== null &&
+            'cause' in error &&
+            error.cause === signal.reason)
+    );
+}
+
 /**
  * The provider turned the request away before running it, so nothing was
  * billed: a client error (bad request, auth, not found, rate limit), or
@@ -105,6 +125,8 @@ function promptTokensUpperBound(prompt: unknown): number {
  * timeout (408) or a closed request (499).
  */
 function refusedByProvider(err: unknown): boolean {
+    // The gateway rejected the request before dispatching a completion.
+    if (err instanceof KodusRouteNotStarted) return true;
     const status = extractHttpStatus(err);
     if (typeof status !== 'number') return false;
     return (
@@ -207,6 +229,8 @@ export function wrapByokModel(
                         try {
                             return await call(attempt);
                         } catch (err) {
+                            if (cancelledByCaller(err, params?.abortSignal))
+                                throw err;
                             const refusal = rejectedReasoning(err);
                             const retry =
                                 refusal && retries < MAX_REFUSAL_RETRIES
@@ -259,6 +283,15 @@ export function wrapByokModel(
                         noteAnswered(rateLimitKey(slot, opts.organizationId));
                         return answer;
                     } catch (err) {
+                        // Only ignore the caller's cancellation. A provider
+                        // error racing an abort must still reach the counter.
+                        const signal = params?.abortSignal;
+                        if (
+                            cancelledByCaller(err, signal) &&
+                            signal?.reason?.name !== 'TimeoutError'
+                        ) {
+                            throw err;
+                        }
                         // Classify (so downstream can read the canonical category)
                         // and report — never let the reporter mask the LLM error.
                         let classified: ClassifiedErrorInfo | undefined;
@@ -314,17 +347,14 @@ export function wrapByokModel(
                                 routingRefusal: classified?.routingRefusal,
                             });
                         try {
-                            // A 429 the call goes on to recover from (it
-                            // waits the window and is admitted) is not an
-                            // error of the org's model: the call holds its
-                            // report and files only the one it gives up on
-                            // (#2130 QA: "returned 5 errors … Reviews may be
-                            // impacted" after a review that succeeded).
-                            if (
-                                classified?.category !==
-                                    LlmErrorCategory.RATE_LIMIT ||
-                                !holdReport(err, report)
-                            ) {
+                            // A recovered wait must not count toward the org's
+                            // error alert. Keep only the final failed attempt.
+                            const wait =
+                                err instanceof KodusRouteCooling ||
+                                err instanceof KodusRouteSaturated ||
+                                classified?.category ===
+                                    LlmErrorCategory.RATE_LIMIT;
+                            if (!wait || !holdReport(err, report)) {
                                 report();
                             }
                         } catch {
@@ -384,6 +414,14 @@ export function wrapByokModel(
                     };
                 }
                 const settle = admission.settle;
+                // A standalone spend meter needs the same dispatch evidence
+                // as an agent lease, even when no agent budget is installed.
+                const budget = kodusAttempt.getStore();
+                const attempt: KodusAttempt | undefined =
+                    budget ??
+                    (slot?.provider === 'kodus' && meterAdmitsRequests()
+                        ? { dispatched: false, localThrottle: false }
+                        : undefined);
 
                 // Pin T to the SDK's generate-result type so inference doesn't
                 // collapse to `unknown` (the middleware return type would then
@@ -402,7 +440,9 @@ export function wrapByokModel(
                                 ? extractUsageTotal
                                 : undefined,
                         },
-                        run,
+                        attempt && !budget
+                            ? () => kodusAttempt.run(attempt, run)
+                            : run,
                         'llm-call',
                     );
                 } catch (err) {
@@ -411,19 +451,35 @@ export function wrapByokModel(
                     // the provider refused with an error status, cost
                     // nothing; a lost connection or a cut stream may have
                     // been billed, so its totals are unknown, not zero.
+                    // A parent can cancel a sibling with the first call's
+                    // error. Its status and token counts belong to that call.
+                    const signal = params?.abortSignal;
+                    const cancelled = cancelledByCaller(err, signal);
+                    const billed = readAiSdkUsageFromError(err, signal)?.usage;
+                    // Parallel repairs share a signal. Only this request's
+                    // own admission and dispatch can release its reservation.
+                    if (
+                        attempt &&
+                        !attempt.dispatched &&
+                        (!reachedProvider || attempt.enteredGateway)
+                    ) {
+                        attempt.stoppedBeforeDispatch = true;
+                        reachedProvider = false;
+                    }
                     const status = extractHttpStatus(err);
                     if (
-                        status === 429 ||
-                        (typeof status === 'number' &&
-                            status >= 500 &&
-                            status < 600)
+                        !cancelled &&
+                        (status === 429 ||
+                            (typeof status === 'number' &&
+                                status >= 500 &&
+                                status < 600))
                     ) {
                         admission.onProviderFailure?.();
                     }
-                    const billed = readAiSdkUsageFromError(err)?.usage;
                     settle(
                         billed ??
-                            (reachedProvider && !refusedByProvider(err)
+                            (reachedProvider &&
+                            (cancelled || !refusedByProvider(err))
                                 ? {}
                                 : undefined),
                     );

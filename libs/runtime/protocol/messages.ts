@@ -173,6 +173,28 @@ export function sourceLinkCommit(url: string): string | undefined {
     return /\/legacy\.tar\.gz\/([0-9a-f]{40})(?:\?|$)/.exec(url)?.[1];
 }
 
+/** Most git submodules one claim fetches (recipe `submodules`, RECIPE_MAX_SUBMODULES). */
+export const MAX_CLAIM_SUBMODULES = 16;
+
+/**
+ * One git submodule of the claim's repository (claim.acquire submodules, feature submodules): the repository its
+ * .gitmodules URL names, at the commit the claim's commit pins, fetched with a download token for that repository only
+ * into `path` (relative to the repository's root, empty or absent in its checkout).
+ */
+export const ClaimSubmoduleSchema = z.strictObject({
+    // Segments with no slash, backslash or NUL; never `.` or `..` (the cell checks the path against the checkout again).
+    path: z
+        .string()
+        .min(1)
+        .max(512)
+        .regex(/^[^/\\\x00]+(\/[^/\\\x00]+)*$/)
+        .refine((p) => !p.split('/').some((s) => s === '.' || s === '..'), { message: 'a submodule path stays inside the repository' }),
+    repo: RepoRefSchema,
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
+    repoToken: z.string().min(1).max(8_192),
+});
+export type ClaimSubmodule = z.infer<typeof ClaimSubmoduleSchema>;
+
 /**
  * One other repository of a multi-repository claim (claim.acquire repos):
  * fetched like `repo`, at its own commit, with a download token for that
@@ -537,6 +559,16 @@ export const CELL_FEATURES = [
     // so the bytes never cross the hub. The hub sends it only to a cell that names this and refuses the claim
     // otherwise (source_unavailable). At the end, like the features before it.
     'linkSource',
+    // image.bake_failed detail (cell to hub): the bake's error text, redacted with the setup claim's known values and the
+    // token patterns, then clipped (MAX_BAKE_FAILURE_DETAIL), so the cause outlives the host the fleet deletes after a
+    // failed bake. Sent only to a hub whose hello ack accepts it: an older hub's strict decoder refuses the field. At the
+    // end, like the features before it.
+    'bakeFailureDetail',
+    // claim.acquire submodules (recipe `submodules`): the git submodules the recipe lists, each at the commit the claim's
+    // commit pins, with a download token for its own repository; the cell fetches each into its path after the
+    // repository. The hub sends the field only to a cell that names this and refuses the claim otherwise, so it never
+    // boots with an empty submodule directory. At the end, like the features before it.
+    'submodules',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -552,6 +584,9 @@ export const HELLO_FEATURES_OLDER_HUB_MAX = 32;
 /** Why a bake that was accepted ended with no image (image.bake_failed): the 90 min bake ceiling, the driver's cleanup that is still pending, any other error. */
 export const BAKE_FAILURE_REASONS = ['timeout', 'cleanup_pending', 'error'] as const;
 export type BakeFailureReason = (typeof BAKE_FAILURE_REASONS)[number];
+
+/** The most characters of a failed bake's error text (image.bake_failed detail, feature bakeFailureDetail; the cell.seal nack message). */
+export const MAX_BAKE_FAILURE_DETAIL = 512;
 
 /**
  * claim.exercised (feature exercisedLines): which of the PR's changed lines
@@ -613,7 +648,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1194,6 +1229,9 @@ export const MessageBodySchemas = {
         // workspace), the claim's own repository being `repo`. Absent for an
         // environment of one repository.
         repos: z.array(ClaimRepoSchema).min(1).max(MAX_WORKSPACE_REPOSITORIES - 1).optional(),
+        // The git submodules of the claim's own repository the recipe lists (feature submodules), fetched into their
+        // paths after it. Absent: none.
+        submodules: z.array(ClaimSubmoduleSchema).min(1).max(MAX_CLAIM_SUBMODULES).optional(),
         // The org's secrets by reference (feature secrets): the cell gives
         // each a placeholder in the machines' env, the injector swaps it for
         // the value on the secret's hosts. Never the PR side of a fork.
@@ -1487,6 +1525,7 @@ export const MessageBodySchemas = {
     // Cell to hub, unsolicited (feature bakeOutcome, only to a hub that accepts it): a bake the cell accepted (image.bake
     // acked) ended without an image. The key is the image.bake's own; `reason` is a short word (BAKE_FAILURE_REASONS).
     // The hub logs it and the cell then refuses cell.seal with bake_failed_<reason>, so a template is never saved on it.
+    // `detail` (feature bakeFailureDetail) is the bake's error text, redacted and clipped by the cell.
     'image.bake_failed': z.strictObject({
         orgId: id,
         environmentId: id,
@@ -1494,6 +1533,7 @@ export const MessageBodySchemas = {
         sha: z.string().regex(/^[0-9a-f]{40}$/),
         refsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
         reason: z.enum(BAKE_FAILURE_REASONS),
+        detail: z.string().min(1).max(MAX_BAKE_FAILURE_DETAIL).optional(),
     }),
     // Cell to hub, on the claim that built the PR side (feature imageStore, only to a hub that accepts it): the images it
     // pushed to the PR's repository by fingerprint and digest, with what the push cost, or `failed` with a short code.

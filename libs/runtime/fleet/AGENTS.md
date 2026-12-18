@@ -35,7 +35,7 @@ Files (9, tests apart): `fake-provider.ts`, `host-provider.ts`, `image-store-fak
 
 Imports these Runtime modules:
 
-- none
+- [`libs/runtime/contracts`](../contracts/AGENTS.md)
 
 Imported by:
 
@@ -48,5 +48,6 @@ Imported by:
 - [`apps/runtime/src/hub/enrollment`](../../../apps/runtime/src/hub/enrollment/AGENTS.md)
 - [`apps/runtime/src/hub/http`](../../../apps/runtime/src/hub/http/AGENTS.md)
 - [`apps/runtime/src/shared/persistence`](../../../apps/runtime/src/shared/persistence/AGENTS.md)
+- [`libs/runtime/api/infrastructure`](../api/infrastructure/AGENTS.md)
 
 <!-- module-map:end -->

@@ -190,6 +190,23 @@ export class PgTemplateReader implements RuntimeTemplateReader {
         const reason = r.failure.split(':').slice(2).join(':');
         return { failures: Number(r.consecutive_failures), reason, stoppedAt: new Date(r.updated_at).toISOString() };
     }
+
+    /**
+     * The environment's newest failed template build while it has no ready template on any pool: every Run boots from the cell
+     * base until one is built. A stopped row is stoppedFor's; the fleet's `@template` mark is left out of the reason.
+     */
+    async failedFor(organizationId: string, environmentId: string): Promise<{ reason: string; failedAt: string } | null> {
+        const res = await this.db.query(
+            `SELECT failure, updated_at FROM runtime.runtime_env_templates t
+              WHERE t.org_id = $1 AND t.environment_id = $2 AND t.state = 'failed' AND COALESCE(t.failure, '') NOT LIKE 'retries_stopped:%'
+                AND NOT EXISTS (SELECT 1 FROM runtime.runtime_env_templates r WHERE r.org_id = t.org_id AND r.environment_id = t.environment_id AND r.state = 'ready')
+              ORDER BY t.updated_at DESC LIMIT 1`,
+            [organizationId, environmentId],
+        );
+        const r = res.rows[0] as { failure: string | null; updated_at: string | Date } | undefined;
+        if (!r) return null;
+        return { reason: (r.failure ?? '').replace(/@template$/, ''), failedAt: new Date(r.updated_at).toISOString() };
+    }
 }
 
 /** runtime.runtime_lessons: the org's active lessons, the most recent first. */

@@ -1,6 +1,6 @@
 import type { EnvironmentSetupRecord } from '@libs/runtime/run';
 
-import { bakeFingerprintOf, EnvironmentRecordBakeProbe, SetupRecordBakeProbe, templateSetupCommandKey } from './bake-probe';
+import { BAKE_CAUSE_MAX, bakeFingerprintOf, EnvironmentRecordBakeProbe, SetupRecordBakeProbe, templateSetupCommandKey } from './bake-probe';
 
 const FP = 'b'.repeat(64);
 const req = { hostId: 'tpl-x', organizationId: 'org-1', environmentId: 'env-1' };
@@ -38,6 +38,23 @@ describe('reading how the template host\'s setup ended (setup record)', () => {
     it('is failed when the setup is blocked, or active with no fingerprint', async () => {
         expect(await probe(rec({ state: 'blocked' })).read(req)).toEqual({ state: 'failed', reason: 'bake_failed' });
         expect(await probe(rec({ bakeRefsDigest: undefined, imageId: undefined })).read(req)).toEqual({ state: 'failed', reason: 'bake_failed' });
+    });
+    it("carries the blocked setup's blocker as the cause, so the template row says why and not only bake_failed", async () => {
+        const blocked = (signature: string, message: string) => rec({ state: 'blocked', blockers: [{ kind: signature.split(':')[1], signature, message, at: '2026-12-16T00:00:00.000Z' }] });
+        expect(await probe(blocked('setup:git_unavailable', 'The Git API did not answer the default branch head; ask for the setup again.')).read(req)).toEqual({
+            state: 'failed',
+            reason: 'bake_failed',
+            cause: 'setup:git_unavailable: The Git API did not answer the default branch head; ask for the setup again.',
+        });
+        expect(await probe(blocked('boot:compose_up', 'line one\n  line two')).read(req)).toMatchObject({ reason: 'bake_failed', cause: 'boot:compose_up: line one line two' });
+        const long = (await probe(blocked('boot:compose_up', 'x'.repeat(1000))).read(req)) as { cause: string };
+        expect(long.cause.length).toBe(BAKE_CAUSE_MAX);
+    });
+    it('says a setup the product refused before any boot (no token, no commit, no recipe) is setup_refused: no other pool or try changes it', async () => {
+        for (const sig of ['setup:token_unavailable', 'setup:no_ref', 'setup:unsupported_platform', 'setup:recipe_unreadable', 'setup:recipe_invalid']) {
+            const r = await probe(rec({ state: 'blocked', blockers: [{ kind: sig.slice(6), signature: sig, message: 'm', at: '2026-12-16T00:00:00.000Z' }] })).read(req);
+            expect(r).toEqual({ state: 'failed', reason: 'setup_refused', cause: `${sig}: m` });
+        }
     });
     it('names the fingerprint as bare hex when the setup recorded a sha256: digest, and has none for a tag like latest', () => {
         expect(bakeFingerprintOf({ bakeRefsDigest: `sha256:${FP}`, imageId: 'latest' })).toBe(FP);

@@ -672,6 +672,50 @@ describe("environmentNextStep when no connected cell gives the isolation the set
     });
 });
 
+describe("a setup whose own machine the fleet could not start", () => {
+    const withHostFailure = (message: string) =>
+        ({
+            environmentId: "env-1",
+            state: "blocked",
+            setup: {
+                state: "blocked",
+                steps: [],
+                requestedAt: "2026-11-11T12:00:00.000Z",
+                updatedAt: "2026-11-11T12:10:00.000Z",
+                recipe: { path: ".kodus/workspace.yaml", sha: "a".repeat(40), state: "found", origin: "authored", content: "version: 1" },
+                blockers: [{ kind: "capacity", signature: "host_unavailable", message, at: "2026-11-11T12:10:00.000Z" }],
+            },
+        }) as any;
+
+    // runo 17/12: the provider refused the machine (Kodus's account) and the status said "connect a machine, go to hosts".
+    it("the provider refused it: says it is on Kodus's side, offers nothing to do, never points at the hosts", () => {
+        const env = withHostFailure("the host of pool p for this setup could not be started (provider_refused); run it again");
+        const status = environmentStatus(env);
+        expect(status).toMatchObject({ label: "Kodus could not start a machine", tone: "warning" });
+        expect(status.detail).toContain("Kodus's side");
+        expect(status.detail).not.toMatch(/isolation|Connect one/);
+        const step = environmentNextStep(env);
+        expect(step).toMatchObject({ title: "Kodus could not start a machine" });
+        expect(step.action).toBeUndefined();
+    });
+
+    it("a machine that did not start in time offers a new setup", () => {
+        const step = environmentNextStep(withHostFailure("the host of pool p for this setup could not be started (registration_timeout); run it again"));
+        expect(step).toMatchObject({ title: "Machine did not start", action: { kind: "setup" } });
+    });
+
+    it("a size the account cannot hold points at the machine size", () => {
+        const step = environmentNextStep(withHostFailure("the host of pool p for this setup could not be started (account_too_small); run it again"));
+        expect(step.action).toMatchObject({ kind: "link", href: "#machine-size" });
+    });
+
+    it("no connected machine gives the isolation: still points at the hosts", () => {
+        const env = withHostFailure("x");
+        env.setup.blockers[0].signature = "isolation_unavailable";
+        expect(environmentNextStep(env).action).toMatchObject({ label: "Go to hosts" });
+    });
+});
+
 describe("a setup refused for the org's machine minutes", () => {
     const refused = {
         environmentId: "env-1",

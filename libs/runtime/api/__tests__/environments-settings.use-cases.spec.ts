@@ -21,6 +21,8 @@ import {
 } from '../application/use-cases/settings.use-cases';
 import { ClearRuntimeStopUseCase } from '../application/use-cases/stop-runtime.use-case';
 import { RuntimeSetupRequester } from '../application/runtime-setup-requester.service';
+import { RuntimeMachineCapacity } from '../application/runtime-machine-capacity.service';
+import type { RuntimeMachineGrantFacts } from '../domain/ports';
 import type {
     DefaultBranchHead,
     ProductEnvironment,
@@ -176,7 +178,9 @@ class FakeSetupGit implements Pick<RuntimeGitPort, 'getDefaultBranchHead' | 'rea
 class FakeTokens implements RuntimeRepoTokenIssuer {
     issued = 0;
     fail?: Error;
-    async issue() {
+    readonly inputs: any[] = [];
+    async issue(input?: unknown) {
+        this.inputs.push(input);
         if (this.fail) throw this.fail;
         this.issued += 1;
         return `ghs_download_${this.issued}`;
@@ -189,7 +193,7 @@ const repoAdmin = user(Role.REPO_ADMIN);
 const contributor = user(Role.CONTRIBUTOR);
 const outsider = user(Role.OWNER, { org: OTHER_ORG, uuid: 'outsider' });
 
-async function setup(cfg: RuntimeApiConfig = config()) {
+async function setup(cfg: RuntimeApiConfig = config(), capacity?: RuntimeMachineCapacity) {
     const runs = await storeWith(
         run({ environmentId: 'env-1', state: 'regression', requestedAt: '2026-10-29T10:00:00.000Z', bootMs: 90_000 }),
         run({ environmentId: 'env-1', state: 'could_not_boot', reason: 'npm ci: ENOTFOUND registry', prNumber: 8, requestedAt: '2026-10-29T09:00:00.000Z', finishedAt: '2026-10-29T09:05:00.000Z' }),
@@ -204,8 +208,8 @@ async function setup(cfg: RuntimeApiConfig = config()) {
     const authorization = realAuthorization([REPO]);
     const git = new FakeSetupGit();
     const tokens = new FakeTokens();
-    const requester = new RuntimeSetupRequester(environments, git as unknown as RuntimeGitPort, tokens, outbox as any, clock, cfg);
-    const reader = new RuntimeEnvironmentsReader(environments, runs, egress, clock, undefined, config());
+    const requester = new RuntimeSetupRequester(environments, git as unknown as RuntimeGitPort, tokens, outbox as any, clock, cfg, undefined, undefined, undefined, undefined, capacity);
+    const reader = new RuntimeEnvironmentsReader(environments, runs, egress, clock, undefined, cfg, undefined, undefined, undefined, undefined, capacity);
     const get = new GetRuntimeEnvironmentUseCase(reader, authorization);
     const create = new CreateRuntimeEnvironmentUseCase(environments, orgRepos, authorization, requester, undefined, settings);
     const readSettings = new GetRuntimeSettingsUseCase(settings, orgRepos, cfg);
@@ -220,6 +224,7 @@ async function setup(cfg: RuntimeApiConfig = config()) {
         blockers: new ListEnvironmentBlockersUseCase(get),
         create,
         setupEnv: new RequestEnvironmentSetupUseCase(environments, authorization, requester),
+        setupEnvOnce: new RequestEnvironmentSetupUseCase(environments, authorization, requester, undefined, reader, clock),
         readSettings,
         updateOrg: new UpdateRuntimeOrgSettingsUseCase(settings, readSettings),
         updateRepo: new UpdateRuntimeRepositorySettingsUseCase(settings, orgRepos, authorization, create),
@@ -408,6 +413,27 @@ describe('Runtime environments', () => {
         }
     });
 
+    it('the token is minted for the head with the submodules the recipe stored in Kodus lists', async () => {
+        const s = await setup();
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: `${RECIPE.trimEnd()}\nsubmodules: [packages/commons]\n` } });
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], submodules: ['packages/commons'] });
+    });
+
+    it('with no recipe text in Kodus, the issuer is left to read the recipe committed at the head for its submodules', async () => {
+        const s = await setup();
+        s.git.recipe = null;
+        await s.create.execute({ user: owner, repositoryId: REPO });
+        // A `submodules: []` here would skip the committed recipe, and its submodule directories would boot empty.
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD] });
+    });
+
+    it('a submodule the App cannot reach blocks the setup naming it', async () => {
+        const s = await setup();
+        s.tokens.fail = new ServiceUnavailableException('Cannot fetch the submodule packages/commons (acme/commons): add it to the App installation');
+        await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: RECIPE } });
+        expect(s.outbox.rows[0].payload.payload.blocker).toEqual({ kind: 'token_unavailable', message: 'Cannot fetch the submodule packages/commons (acme/commons): add it to the App installation' });
+    });
+
     it('a token the platform refuses is token_unavailable, with the head and recipe kept', async () => {
         const s = await setup();
         s.tokens.fail = new ServiceUnavailableException('A repository download token needs a GitHub App installation');
@@ -538,6 +564,18 @@ describe('Runtime environments', () => {
     });
 });
 
+describe('A second setup request while one is on its way', () => {
+    it('answers with the setup already requested and writes no second command', async () => {
+        const s = await setup();
+        // Creating the environment requested its first setup; the worker has not answered it.
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        expect(s.outbox.events).toHaveLength(1);
+        const out = await s.setupEnvOnce.execute({ user: owner, environmentId: env.environmentId });
+        expect(out).toMatchObject({ environmentId: env.environmentId, state: 'setup_requested' });
+        expect(s.outbox.events).toHaveLength(1);
+    });
+});
+
 describe('Diagnostic hold', () => {
     it('only the org admin turns the hold on; the next setup request carries it and the view shows it', async () => {
         const s = await setup();
@@ -612,6 +650,106 @@ describe('Machine size', () => {
         });
         expect(setupPayload()).not.toHaveProperty('machineSize');
         expect(setupPayload()).not.toHaveProperty('repoToken');
+    });
+
+    // The installation's perRun pools: a VM shape each (S and M here, plus an L pool whose account cannot hold a Run's two VMs).
+    const fleet = (over: Partial<RuntimeMachineGrantFacts> = {}) =>
+        new RuntimeMachineCapacity({ factsFor: async () => ({ pools: [{ poolId: 'a37-s', serves: 'small' }, { poolId: 'a37-m', serves: 'medium' }, { poolId: 'a37-l', serves: 'large', maxHosts: 1 }], ownCells: false, ...over }) });
+
+    // Behavior (product rule 2026-12-16): the size is a VM shape; a preset is offered when a pool serves that shape, never
+    // refused for what a cell grants (the claim gets the whole VM).
+    it('refuses a preset nothing as large runs, says it is not available here, and keeps the saved size', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, fleet());
+        await expect(update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).rejects.toThrow(new BadRequestException('L is not available here: no machine of that size or larger can run a Run.'));
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
+        // Clearing the choice is never refused for the installation.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: null } })).toMatchObject({ machineSize: null });
+    });
+
+    it('accepts a preset whose pool serves it, whatever its cells grant', async () => {
+        const capacity = fleet({ pools: [{ poolId: 'a37-s', serves: 'small' }, { poolId: 'a37-l', serves: 'large', maxHosts: 2 }] });
+        const s = await setup(config(), capacity);
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, capacity);
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large' });
+        await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
+        const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        expect(setupPayload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        // M has no pool of its own: it runs on L (placement's upsize), so it is offered and the view says where it runs.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium' });
+        expect((await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer).toMatchObject({ runsOn: { medium: 'large' } });
+    });
+
+    it('blocks a saved size no pool serves before any machine starts', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        // Saved before the pools changed: left as it is, but it starts nothing.
+        await s.environments.updateSettings(ORG, env.environmentId, { machineSize: 'large' });
+        await s.setupEnv.execute({ user: owner, environmentId: env.environmentId });
+        expect(setupPayload()).toMatchObject({ blocker: { kind: 'resources', message: expect.stringContaining('is not available on this installation') } });
+        expect(setupPayload()).not.toHaveProperty('repoToken');
+        expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({ machineSize: 'large' });
+    });
+
+    it('with no size chosen, the setup asks S and the view says S is the default and why the others are not offered', async () => {
+        const s = await setup(config(), fleet());
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setupPayload = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+        expect(setupPayload()).toMatchObject({ machineSize: { memoryMb: 8_192, cpus: 4 } });
+        expect(await s.get.execute({ user: owner, environmentId: env.environmentId })).toMatchObject({
+            machineSize: null,
+            machineSizeOffer: { defaultPreset: 'small', unavailable: { large: { reason: 'unserved', message: 'L is not available here: no machine of that size or larger can run a Run.' }, xlarge: { reason: 'plan' } } },
+        });
+        const offer = (await s.get.execute({ user: owner, environmentId: env.environmentId })).machineSizeOffer!;
+        expect(Object.keys(offer.unavailable).sort()).toEqual(['large', 'xlarge']);
+    });
+
+    // Behavior (dev 2026-12-17): saving a size answered "it applies from the next setup" and Runs kept the old size until
+    // someone found the separate setup action. Now saving is the move: the setup on the new size starts with it.
+    it('saving a new size on an environment set up before starts the setup on it, the same request the setup action makes', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const setups = () => s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested');
+        const update = new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, undefined, s.setupEnvOnce);
+        // The first setup is still on its way: not doubled, said.
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium', machineSizeSetup: 'in_flight' });
+        expect(setups()).toHaveLength(1);
+        // That setup ended: the next new size starts one at once, on the new size.
+        s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'started', state: 'setup_requested' });
+        expect(setups()).toHaveLength(2);
+        expect(setups().at(-1)!.payload.payload).toMatchObject({ machineSize: { memoryMb: 32_768, cpus: 4 } });
+        // The same size again, or another setting, starts nothing.
+        s.environments.rows.find((e) => e.environmentId === env.environmentId)!.state = 'active';
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).not.toHaveProperty('machineSizeSetup');
+        expect(await update.execute({ user: owner, environmentId: env.environmentId, body: { diagnosticHold: true } })).not.toHaveProperty('machineSizeSetup');
+        expect(setups()).toHaveLength(2);
+    });
+
+    it('an environment never set up takes the size at its first setup; a request that throws keeps the size saved and says so', async () => {
+        const s = await setup();
+        const env = await s.create.execute({ user: owner, repositoryId: REPO });
+        const fresh = { ...s.environments.rows[0], setupRequestedAt: undefined, state: 'active' as const };
+        s.environments.rows[0] = fresh;
+        const never = { startFor: jest.fn(), everSetUp: async () => false };
+        const update = (setups: unknown) => new UpdateEnvironmentSettingsUseCase(s.environments, realAuthorization([REPO]), config(), new RuntimePoolController(s.environments, config(), s.outbox, clock), undefined, undefined, undefined, undefined, setups as never);
+        expect(await update(never).execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'medium' } })).toMatchObject({ machineSize: 'medium', machineSizeSetup: 'next_setup' });
+        expect(never.startFor).not.toHaveBeenCalled();
+        const broken = { startFor: async () => { throw new Error('outbox down'); }, everSetUp: async () => true };
+        expect(await update(broken).execute({ user: owner, environmentId: env.environmentId, body: { machineSize: 'large' } })).toMatchObject({ machineSize: 'large', machineSizeSetup: 'not_started' });
+        expect((await s.environments.get(ORG, env.environmentId))?.machineSize).toBe('large');
+    });
+
+    it("an org on its own cells, or with nothing known of its pools, keeps the host's default", async () => {
+        for (const capacity of [fleet({ ownCells: true }), fleet({ pools: [] })]) {
+            const s = await setup(config(), capacity);
+            await s.create.execute({ user: owner, repositoryId: REPO });
+            const setupPayload = s.outbox.rows.filter((r: any) => r.payload.event_name === 'runtime.environment.setup_requested').at(-1)!.payload.payload;
+            expect(setupPayload).not.toHaveProperty('machineSize');
+        }
     });
     });
 

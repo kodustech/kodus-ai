@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import {
+    Body,
+    Controller,
+    Get,
+    HttpCode,
+    HttpStatus,
+    Post,
+    Query,
+    UseGuards,
+} from '@nestjs/common';
 import { EnterpriseTierGuard } from '@libs/ee/license/guards/enterprise-tier.guard';
 import {
     Action,
@@ -76,6 +85,31 @@ export class CodeReviewSettingLogController {
     @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
     public async findCodeReviewSettingsLogs(
         @Query() filters: CodeReviewSettingsLogFiltersDto,
+    ) {
+        return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
+    }
+
+    // The same read as the GET, with the filters in the body: the cloud WAF
+    // refuses a query string with text such as `docs/*` or `../src`.
+    @Post('/code-review-settings/search')
+    @HttpCode(HttpStatus.OK)
+    @ApiBearerAuth('jwt')
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(
+        checkPermissions({
+            action: Action.Read,
+            resource: ResourceType.Logs,
+        }),
+    )
+    @ApiOperation({
+        summary: 'Search code review settings logs',
+        description:
+            'Return audit logs for code review settings changes, with the filters in the request body.',
+    })
+    @ApiOkResponse({ type: CodeReviewSettingsLogResponseDto })
+    public async searchCodeReviewSettingsLogs(
+        @Body() filters: CodeReviewSettingsLogFiltersDto,
     ) {
         return await this.findCodeReviewSettingsLogsUseCase.execute(filters);
     }

@@ -68,13 +68,14 @@ function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: s
     // A map is recorded by a baseline of main, in which every spec passed: the guard of selection (a spec with no pass on main always runs) finds them.
     if (over.map && !over.baselines) void baselines.record({ organizationId: ORG, environmentId: ENV, mainSha: over.map.mainSha, suiteDigest: over.map.suiteDigest, status: 'complete', specs: Object.fromEntries(Object.keys(over.map.specs).map((p) => [p, { status: 'passed' as const, durationMs: 1 }])), finishedAt: new Date(0) });
     const demand = new FakeSuiteDemand(clock);
+    const demandScopes: unknown[] = [];
     const deps: SuiteServiceDeps = {
         setups: { get: async () => (over.setupMissing ? null : ({ environmentId: ENV, organizationId: ORG, imageId: 'img-1', expose: [], recipe: { path: '.kodus/workspace.yaml', sha: MAIN, state: over.recipe === null ? 'absent' : 'found', content: over.recipe ?? RECIPE, digest: 'rd-1', ...(over.files ? { files: over.files } : {}) }, ...(over.machineSize ? { machineSize: over.machineSize } : {}) } as never)) },
         environment: (ctx) => {
             tokens.push(...ctx.tokens);
             return env;
         },
-        demand: () => demand,
+        demand: (scope) => (demandScopes.push(scope), demand),
         runs,
         stats: new InMemorySuiteSpecStats(),
         baselines,
@@ -88,7 +89,7 @@ function world(over: { superseded?: boolean; cadenceMs?: number; lazySkipped?: s
         ...(over.maps ? { maps: over.maps } : over.map ? { maps: { newest: async () => over.map, record: async () => ({ stored: true }) } } : {}),
         ...(over.publisher ? { publisher: { started: async (c) => void published.push(`started:${c.mode}`), finished: async (_c, r, s) => void (published.push(`finished:${r.status}:${s.cwd}`), 'state' in r && finishedStates.push(r.state)), cancelled: async () => void published.push('cancelled') } } : {}),
     };
-    return { deps, service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, tokens, baselineStarted, published };
+    return { deps, service: new SuiteService(deps), finishedStates, clockNow: () => clock.now(), cell, runs, baselines, demand, demandScopes, tokens, baselineStarted, published };
 }
 
 describe('running a suite as a workflow', () => {
@@ -114,6 +115,8 @@ describe('running a suite as a workflow', () => {
             expect(a.recipe).toEqual({ path: '.kodus/workspace.yaml', content: RECIPE, digest: 'rd-1', files });
             expect(a.size).toEqual({ memoryMb: 6144, cpus: 3 });
         }
+        // The shards' host demand carries the same size, so the fleet starts hosts of the shape the claims are placed on.
+        expect(w.demandScopes).toEqual([{ organizationId: ORG, suiteRunId: 'sr-1', size: { memoryMb: 6144, cpus: 3 } }]);
     });
 
     it('runs a spec the PR adds, and leaves out one the PR removes', async () => {

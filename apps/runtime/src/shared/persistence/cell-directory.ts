@@ -4,7 +4,7 @@ import { lockKey, lockStatement, withTransaction } from '@libs/runtime/run/adapt
 import type { Pool } from 'pg';
 
 import { LIVE_CLAIM_STATES } from '@libs/runtime/contracts/enums';
-import type { MachineSize } from '@libs/runtime/contracts/machine-size';
+import { DEFAULT_MACHINE_SIZE_PRESET, MACHINE_SIZES, type MachineSize } from '@libs/runtime/contracts/machine-size';
 import { type IsolationMinimum, isolationsSatisfying } from '@libs/runtime/contracts/isolation';
 import { candidatePools, templateSetupKey, type Placement } from '@libs/runtime/placement/candidate-pools';
 import { CELL_FEATURES, type CellFeature } from '@libs/runtime/protocol/messages';
@@ -76,8 +76,11 @@ export type CellRefusal =
     | { refused: 'no_capacity'; hosts?: number; nextFreeAt?: string; pool?: string; hostStarting?: true; awaitingTemplate?: true; hostProvisioning?: true }
     /** The Run's perRun host could not be made (the fleet marked its demand failed): `reason` from a closed set. */
     | { refused: 'host_unavailable'; pool: string; reason: string }
-    /** Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any). */
-    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null }
+    /**
+     * Cells are connected for the org, but none grants the size asked; `largest` is the most one of them grants (null: none grants any).
+     * `unserved`: no host pool of that size or larger serves the org at all (placement `sizeUnserved`), so no cell will ever be asked.
+     */
+    | { refused: 'size_unavailable'; size: MachineSize; largest: MachineSize | null; unserved?: true }
     /** Cells are connected for the org, but none runs claims under the isolation asked or above. */
     | { refused: 'isolation_unavailable'; isolation: IsolationMinimum }
     /** The claim's other side runs on a backend (driver, isolation) no connected cell of the org runs any more. */
@@ -359,7 +362,6 @@ export async function reserveCellFor(
     opts: CellWant & { sharedClaimCap?: number | null } = {},
 ): Promise<CellReservation> {
     const mine = [orgId, [...LIVE_CLAIM_STATES], opts.claimId ?? null];
-    const size = [opts.size?.memoryMb ?? null, opts.size?.cpus ?? null];
     // 'any' (or none asked) filters nothing; a minimum names the isolations that satisfy it.
     const isolations = opts.isolation && opts.isolation !== 'any' ? [...isolationsSatisfying(opts.isolation)] : null;
     const cap = sharedCapFor(opts.consumer, opts.sharedClaimCap ?? null);
@@ -378,6 +380,9 @@ export async function reserveCellFor(
         if (h?.own_cell) opts = { ...opts, prefer: h.own_cell };
     }
     const placement = templateKey ? undefined : opts.placement;
+    // No perRun pool of the claim's shape nor a larger one (the environment's size is one VM): refused, never placed on a smaller shape.
+    // A claim that names no size is the default preset's (candidatePools).
+    if (placement?.sizeUnserved) return { refused: 'size_unavailable', size: opts.size ?? { ...MACHINE_SIZES[DEFAULT_MACHINE_SIZE_PRESET] }, largest: null };
     // Base and PR never span pools: once a side is placed, its pool is the only candidate.
     let pools: string[] | null = placement ? (sibling?.pool_id ? [sibling.pool_id] : placement.pools) : null;
     let key: string | null = templateKey;
@@ -393,6 +398,10 @@ export async function reserveCellFor(
         pools = pools.filter((p) => !placement.perRun.includes(p));
     }
     const scope = [pools, key];
+    // On a host bound to the claim (its perRun host, or its template's) the host is the size: placement chose the pool of the
+    // claim's shape, and the claim asks what that cell grants (sizeOnOwnHost), so the nominal preset is never compared to it.
+    const sized = !key && !!opts.size;
+    const size = sized ? [opts.size!.memoryMb, opts.size!.cpus] : [null, null];
     const named = pools?.length === 1 ? { pool: pools[0] } : first ? { pool: first } : {};
     for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
         const reserved = await pool.query(RESERVE_CELL_SQL, [...mine, opts.prefer ?? null, cap, ...size, isolations, ...backend, ...scope, features]);
@@ -416,7 +425,7 @@ export async function reserveCellFor(
         // Read before isolation and size: a newer cell is what the claim lacks, not a bigger one.
         if (features && !c.featured) return { refused: 'feature_unavailable', features };
         if (isolations && !c.isolating) return { refused: 'isolation_unavailable', isolation: opts.isolation! };
-        if (opts.size && !c.granting) return { refused: 'size_unavailable', size: opts.size, largest: await largestGrant(pool, orgId, isolations, scope) };
+        if (sized && !c.granting) return { refused: 'size_unavailable', size: opts.size!, largest: await largestGrant(pool, orgId, isolations, scope) };
         if (cap !== null && c.shared_open >= cap && !c.free_own) {
             const nextFreeAt = isoOf((await pool.query(ORG_NEXT_FREE_SQL, mine)).rows[0]?.at);
             return { refused: 'org_capacity', cap, open: c.shared_open, ...(nextFreeAt ? { nextFreeAt } : {}) };
@@ -475,6 +484,20 @@ export interface PgCellDirectoryOptions {
     inTransaction: InTransaction;
     /** The pools placement chooses among; absent: no placement (every eligible cell, as before pools). */
     pools?: HostPoolReader;
+    /** Where a placement on a larger shape than the claim's is said (`placement.size_upsized`); absent: not said. */
+    log?: PlacementLog;
+}
+
+/** One structured log line (the process's RuntimeLogger). */
+export type PlacementLog = (msg: string, fields: Record<string, unknown>) => void;
+
+/**
+ * Says a claim placed on a larger VM shape than its own (candidatePools `upsized`: no pool of its shape yet, as in a rollout
+ * before the pools of every shape exist), so the cost of the bigger host is seen. Ids and presets only.
+ */
+export function logUpsized(log: PlacementLog | undefined, placement: { upsized?: { from: string; to: string }; pools: string[] } | null | undefined, ids: Record<string, unknown>): void {
+    if (!log || !placement?.upsized) return;
+    log('placement.size_upsized', { ...ids, asked: placement.upsized.from, runsOn: placement.upsized.to, poolId: placement.pools[0] });
 }
 
 export class PgCellDirectory implements CellDirectory {
@@ -487,8 +510,9 @@ export class PgCellDirectory implements CellDirectory {
         const placement =
             want.placement ??
             (this.opts.pools && want.consumer
-                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.side && want.size ? { sideSize: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
+                ? (candidatePools(await this.opts.pools.list(), { organizationId: orgId, consumer: want.consumer, runId: want.runId, ...(want.side ? { side: want.side } : {}), ...(want.size ? { size: { memoryMb: want.size.memoryMb, cpus: want.size.cpus } } : {}), suiteRunId: want.suiteRunId, shard: want.shard, setupKey: want.setupKey, isolation: want.isolation }) ?? undefined)
                 : undefined);
+        logUpsized(this.opts.log, placement, { organizationId: orgId, consumer: want.consumer, runId: want.runId, side: want.side, suiteRunId: want.suiteRunId, shard: want.shard, environmentId: want.environmentId });
         const r = await reserveCellCapped(this.opts.inTransaction, orgId, { ...want, placement, sharedClaimCap: this.opts.sharedClaimCap ?? DEFAULT_ORG_SHARED_CLAIM_CAP });
         if ('row' in r) {
             const row = r.row;

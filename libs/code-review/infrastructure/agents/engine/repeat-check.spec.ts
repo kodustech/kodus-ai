@@ -1,3 +1,4 @@
+import { KodusCompletionUnconfirmed } from '@libs/llm/providers/kodus/route-error';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
@@ -47,6 +48,116 @@ jest.mock('@libs/llm/managed-slot', () => ({
 const hasManagedModelKeyMock = hasManagedModelKey as jest.Mock;
 
 const slot = { provider: 'openai', model: 'm' } as unknown as NormalizedModel;
+
+it.each([502, 503, 'reset', 'outage'])(
+    'suppresses a rephrased duplicate through the real gateway after %s',
+    async (failure) => {
+        const env = process.env;
+        const original = global.fetch;
+        const model = 'deepseek-v4.1-flash-1214';
+        process.env = {
+            ...env,
+            API_KODUS_PROVIDER_MODELS: model,
+            API_KODUS_PROVIDER_SILK_API_KEY: 'fixture',
+            API_KODUS_PROVIDER_REFUSELESS_API_KEY: '',
+        };
+        const completions: string[] = [];
+        const outage = failure === 'outage';
+        if (outage)
+            jest.useFakeTimers({
+                doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+            });
+        try {
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models'))
+                    return Response.json({
+                        data: [
+                            {
+                                id: model,
+                                pricing: {
+                                    prompt: '0.00000008',
+                                    completion: '0.00000024',
+                                    input_cache_read: '0.000000006',
+                                },
+                            },
+                        ],
+                    });
+                completions.push(String(url));
+                if (outage && completions.length <= 5)
+                    return new Response(null, { status: 503 });
+                if (completions.length === 1) {
+                    if (failure === 'reset')
+                        throw Object.assign(new Error('reset'), {
+                            code: 'ECONNRESET',
+                        });
+                    return new Response(null, { status: Number(failure) });
+                }
+                if (outage)
+                    await new Promise((resolve) => setTimeout(resolve, 20000));
+                const messages = JSON.parse(String(init?.body)).messages;
+                const prompt = messages.at(-1).content as string;
+                const verdicts = Array.from(
+                    prompt.matchAll(/<Finding n="(\d+)">/g),
+                    ([, n]) => ({
+                        finding: Number(n),
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    }),
+                );
+                return Response.json({
+                    id: 'retry',
+                    object: 'chat.completion',
+                    created: 1,
+                    model,
+                    choices: [
+                        {
+                            index: 0,
+                            message: {
+                                role: 'assistant',
+                                content: JSON.stringify({ verdicts }),
+                            },
+                            finish_reason: 'stop',
+                        },
+                    ],
+                    usage: {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                    },
+                });
+            };
+            const finding = {
+                label: 'bug',
+                relevantFile: 'src/retry.ts',
+                suggestionContent: 'Retries never execute.',
+            };
+            const findings = Array.from(
+                { length: outage ? 25 : 1 },
+                (_, n) => ({
+                    ...finding,
+                    suggestionContent: finding.suggestionContent + ' Case ' + n,
+                }),
+            );
+            const pending = checkRepeats(findings, [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: { provider: 'kodus', model } as NormalizedModel,
+            });
+            if (outage) await jest.advanceTimersByTimeAsync(210000);
+            const result = await pending;
+            expect(completions).toEqual(
+                Array(outage ? 14 : 2).fill(
+                    'https://api.silkcompute.com/chat/completions',
+                ),
+            );
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual(findings);
+        } finally {
+            if (outage) jest.useRealTimers();
+            global.fetch = original;
+            process.env = env;
+        }
+    },
+);
 
 describe('repeatCandidates', () => {
     it('offers earlier comments on the same file, of the same rule anywhere, and with the same code anywhere', () => {
@@ -1735,6 +1846,32 @@ describe('checkRepeats', () => {
         expect(result.kept).toEqual([bug]);
         expect(result.repeats).toEqual([]);
     });
+
+    it.each([
+        new KodusCompletionUnconfirmed('Unconfirmed Kodus completion HTTP 503'),
+        Object.assign(new Error('503'), { name: 'KodusRouteUnavailable' }),
+    ])(
+        'rechecks a failed duplicate verdict once before posting (%s)',
+        async (error) => {
+            const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+            runSpy.mockRejectedValueOnce(error).mockResolvedValueOnce({
+                verdicts: [
+                    {
+                        finding: 0,
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    },
+                ],
+            });
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(2);
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+        },
+    );
 
     it('does not retry an invalid API key', async () => {
         runSpy.mockRejectedValue(

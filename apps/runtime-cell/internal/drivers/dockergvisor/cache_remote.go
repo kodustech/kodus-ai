@@ -83,6 +83,10 @@ func (d *Driver) cacheSources(machine, org, env, service string) []cacheSource {
 	}
 	if creds, repo, ok := d.cellGrantOf(machine); ok {
 		out = append(out, cacheSource{"grant", func(ctx context.Context, dir string) (remotecache.Stats, error) {
+			// A store the host cannot reach is not waited on (store_reach.go): the build runs cold at once.
+			if base, err := grantCacheBase(creds.Current()); err == nil && !d.storeReachable(ctx, base.Host, base.Scheme == "http") {
+				return remotecache.Stats{}, errStoreUnreachable
+			}
 			return pullGrantCache(ctx, creds, repo, service, dir)
 		}})
 	}

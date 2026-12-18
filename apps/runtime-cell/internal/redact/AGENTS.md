@@ -7,6 +7,7 @@ The cell's last pass over everything that leaves it (S-51): exact values the cel
 - Spellings of a known value: `variants.go` `Variants` (base64 and base64url with their embedded cores, percent encoding, hex, JSON escapes; a port of the TS `secretVariants`), `EncodeURIComponent`.
 - Masking streams: `mask.go` `Mask`, `Contains`, `MaskingWriter` (across chunk boundaries).
 - Frames: `protocol.go` `Redactor.StepResult` and `StepStream` (every text field, kept under the protocol's caps), `Clip`, `ClipMiddle`.
+- Cutting a log for a blocker: `exception.go` `FirstException`, `TailKeepingException`, `ClipMiddleKeepingException`: the app's first exception line (`Error:`, `TypeError:`, `Uncaught`, `panic:`, a Python traceback's last line) stays beside the bounded tail. Its patterns match `libs/runtime/blockers/exception-line.ts`.
 - The rule data: `rules/gitleaks-rules.json` (a curated subset of gitleaks' default rules, MIT).
 
 ## Does not own
@@ -31,7 +32,7 @@ The cell's last pass over everything that leaves it (S-51): exact values the cel
 
 ## Module map
 
-Files (4, tests apart): `mask.go`, `protocol.go`, `redact.go`, `variants.go`
+Files (5, tests apart): `exception.go`, `mask.go`, `protocol.go`, `redact.go`, `variants.go`
 
 Imports these Runtime modules:
 

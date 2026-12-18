@@ -1639,6 +1639,21 @@ describe('CellHub', () => {
             expect(await p).toEqual({ status: 'accepted' });
         });
 
+        // Behavior (dev 2026-12-16): the setup host of a large environment is a 32 GB VM whose cell grants 29729 MB; pool.target
+        // asked the preset's 32768 MB and was refused. On a bound host the machines are made at the grant.
+        it("makes the pool machines of a bound host at the cell's grant, never above it", async () => {
+            const ctx = setup();
+            const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, maxClaimSize: { memoryMb: 29_729, cpus: 4 } });
+            const session = await ctx.store.session('cell-a');
+            await ctx.store.upsertSession({ ...session!, boundKey: 'setup:org-a/abc' });
+            const p = ctx.hub.poolTarget('cell-a', { organizationId: 'org-a', environmentId: 'shop', imageId: 'latest', size: 1, machineSize: { memoryMb: 32_768, cpus: 4 } });
+            await tick();
+            const sent = c.sock.last('pool.target');
+            expect(sent.body.machineSize).toEqual({ memoryMb: 29_729, cpus: 4 });
+            await c.onMessage(frame('cell-a', 'ack', {}, { re: sent.id }));
+            expect(await p).toEqual({ status: 'accepted' });
+        });
+
         it('drains the pool of a sized environment on a cell that makes pools only at its default size, and says so', async () => {
             const ctx = setup();
             const c = await ctx.connect('cell-a', 'kodus', { ...CURRENT_CELL, features: ['seedsCache', 'claimSize', 'egressAllow'] });

@@ -36,7 +36,10 @@ Files (7, tests apart): `build.ts`, `cell.ts`, `declared.ts`, `egress.ts`, `log.
 Imports these Runtime modules:
 
 - [`libs/runtime/blockers`](../AGENTS.md)
+- [`libs/runtime/contracts`](../../contracts/AGENTS.md)
 - [`libs/runtime/protocol`](../../protocol/AGENTS.md)
+- [`libs/runtime/redaction`](../../redaction/AGENTS.md)
+- [`libs/runtime/run`](../../run/AGENTS.md)
 
 Imported by:
 

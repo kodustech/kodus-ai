@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Inject, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 
 import { Action, ResourceType } from '@libs/identity/domain/permissions/enums/permissions.enum';
 import type { IUser } from '@libs/identity/domain/user/interfaces/user.interface';
@@ -6,7 +6,8 @@ import { AuthorizationService } from '@libs/identity/infrastructure/adapters/ser
 import { FULL_ACCESS_FIX_PREFIX, isRecipePrAction, KODY_FIX_PREFIX, type RecipeChange, type RecipePrAction } from '@libs/runtime/blockers/catalog';
 import { applyRecipeChange } from '@libs/runtime/blockers/recipe-edit';
 
-import { type ProductEnvironmentStore, RUNTIME_GIT_PORT, RUNTIME_PRODUCT_ENVIRONMENT_STORE, type RuntimeGitPort } from '../../domain/ports';
+import { type Clock, type ProductEnvironmentStore, RUNTIME_CLOCK, RUNTIME_GIT_PORT, RUNTIME_PRODUCT_ENVIRONMENT_STORE, type RuntimeGitPort } from '../../domain/ports';
+import { isSetupInFlight } from '../../domain/setup-in-flight';
 import { environmentRepositoryIds, RuntimeEnvironmentMembers } from '../environment-members.service';
 import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimeSetupRequester } from '../runtime-setup-requester.service';
@@ -74,6 +75,8 @@ export class ApplyBlockerFixUseCase {
         // Required by Nest; made without it (the older tests), only the environment's own repository is checked.
         @Inject(RuntimeEnvironmentMembers)
         private readonly members?: RuntimeEnvironmentMembers,
+        @Optional() @Inject(RUNTIME_CLOCK)
+        private readonly now: Clock = () => new Date(),
     ) {}
 
     async execute(input: { user: Partial<IUser>; environmentId: string; signature: string; fixId: string; mode?: EgressApprovalMode }): Promise<AppliedFix> {
@@ -118,7 +121,8 @@ export class ApplyBlockerFixUseCase {
             };
         }
         if (fix.action === 'retry_setup') {
-            await this.setups.request(product, input.user);
+            // A setup already on its way answers this click: a second one would start another machine for the same code.
+            if (!isSetupInFlight(product, setup, this.now())) await this.setups.request(product, input.user);
             return { action: 'retry_setup', setupRequested: true };
         }
         const change = group.recipeChanges.get(fix.id);

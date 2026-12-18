@@ -1,5 +1,5 @@
 import type { RuntimeEnvironmentSetupRequested } from '@libs/runtime/api/domain/runtime-commands';
-import type { BuildCacheReport, Claim, EnvironmentRuntime } from '@libs/runtime/environment';
+import { CACHE_STORE_SKIPPED_DETAIL, type BuildCacheReport, type Claim, type EnvironmentRuntime } from '@libs/runtime/environment';
 
 import { testSetupService } from '../../testing/setup-service';
 import { setupBootMsOf } from '@libs/runtime/run';
@@ -183,6 +183,19 @@ describe('setup boots', () => {
             const failed = withCache([{ service: 'a', input: 'state_seed', imported: 'hit', exported: 'failed' }]);
             const granted = await testSetupService({ envForSetup: () => env(ready(failed, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
             expect(bootDetail(granted)).toBe('cell cell-1; the build cache was not saved');
+        });
+
+        // dev 2026-12-16: a store the host could not reach cost each build minutes of export retries. The cell now skips it
+        // after a 3 s connect; the boot step says why once, as Kodus's side.
+        it('says once that the image store could not be reached when a granted claim used no store in any build', async () => {
+            const skipped = withCache([
+                { service: 'api', input: 'state_seed', imported: 'off', exported: 'off' },
+                { service: 'web', input: 'state_seed', imported: 'off', exported: 'off' },
+            ]);
+            const rec = await testSetupService({ envForSetup: () => env(ready(skipped, { cacheGranted: true })) }, new InMemoryEnvironmentSetupStore()).run(cmd('k1'));
+            expect(rec.state).toBe('active');
+            expect(bootDetail(rec)).toBe(`cell cell-1; the build cache was not saved: ${CACHE_STORE_SKIPPED_DETAIL}`);
+            expect(bootDetail(rec).split('image store').length - 1).toBe(1);
         });
 
         it('a service that failed to export among services that landed is still not saved', async () => {

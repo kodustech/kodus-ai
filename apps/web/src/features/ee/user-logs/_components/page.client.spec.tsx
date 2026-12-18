@@ -3,6 +3,8 @@ import { runInThisContext } from "node:vm";
 import { getUserLogs } from "@services/userLogs/fetch";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { AxiosError, AxiosHeaders } from "axios";
+import { BLOCKED_BEFORE_API_MESSAGE } from "src/core/utils/blocked-before-api";
 
 import { UserLogsPageClient } from "./page.client";
 
@@ -239,5 +241,45 @@ describe("UserLogsPageClient", () => {
 
         await click("Try again");
         expect(screen.getByText("First page")).toBeTruthy();
+    });
+
+    const forbidden = (data: unknown) => {
+        const config = { headers: new AxiosHeaders() };
+        return new AxiosError("403", "ERR_BAD_REQUEST", config, null, {
+            status: 403,
+            statusText: "Forbidden",
+            headers: {},
+            config,
+            data,
+        });
+    };
+
+    it("tells a search the firewall refused from a failed request", async () => {
+        await renderPage();
+        getUserLogsMock.mockRejectedValueOnce(
+            forbidden("<html><h1>403 Forbidden</h1></html>"),
+        );
+        type("' OR 1=1 --");
+        await settle(1000);
+
+        expect(screen.getByText(BLOCKED_BEFORE_API_MESSAGE)).toBeTruthy();
+        expect(screen.queryByText("First page")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+        type("rule");
+        await settle(1000);
+        expect(screen.getByText("First page")).toBeTruthy();
+    });
+
+    it("keeps the generic error for a 403 of the API itself", async () => {
+        getUserLogsMock.mockRejectedValueOnce(
+            forbidden({ statusCode: 403, message: "Forbidden resource" }),
+        );
+        await renderPage();
+
+        expect(
+            screen.getByText("Could not load the activity logs."),
+        ).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 });

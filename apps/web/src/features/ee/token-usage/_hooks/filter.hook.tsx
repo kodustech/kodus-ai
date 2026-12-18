@@ -43,10 +43,10 @@ export const useTokenUsageFilters = (models: string[]) => {
         seedSelectedModels(searchParams.get("models"), models),
     );
 
-    // Keep selection in sync when the upstream `models` list changes —
-    // switching filter (daily/by-pr/by-developer) yields a different
-    // aggregation and can swap which models exist. Without this the dropdown
-    // claims "N selected" against models that aren't in the list anymore.
+    // Keep selection in sync when the upstream `models` list changes — a new
+    // date range, scope, repository or PR filter can swap which models exist.
+    // Without this the dropdown claims "N selected" against models that
+    // aren't in the list anymore.
     const modelsKey = models.join("|");
     const availableModels = useRef(models);
     useEffect(() => {

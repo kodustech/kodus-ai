@@ -724,4 +724,36 @@ describe('PullRequestHandlerService.getChangedFiles', () => {
         expect(onRemovedFiles).toHaveBeenCalledWith(['app/new.rb']);
         expect(files.map((file) => file.filename)).toEqual(['app/a.rb']);
     });
+
+    it('keeps compare hunks outside the PR diff for implementation tracking', async () => {
+        const { service, codeManagementService } = makeService();
+        codeManagementService.getChangedFilesSinceLastCommit.mockResolvedValue([
+            { filename: 'app/a.rb', status: 'modified', patch: '@@ a @@' },
+        ]);
+        codeManagementService.getRepositoryContentFile.mockResolvedValue({
+            data: { content: 'a', encoding: 'utf-8' },
+        });
+
+        await service.getChangedFiles(
+            orgData,
+            repository,
+            pullRequest,
+            [],
+            'reviewed-sha',
+            undefined,
+            { includeAllCompareHunks: true },
+        );
+        await service.getChangedFiles(
+            orgData,
+            repository,
+            pullRequest,
+            [],
+            'reviewed-sha',
+        );
+
+        const [[withReverts], [without]] =
+            codeManagementService.getChangedFilesSinceLastCommit.mock.calls;
+        expect(withReverts.includeAllCompareHunks).toBe(true);
+        expect(without.includeAllCompareHunks).toBeUndefined();
+    });
 });

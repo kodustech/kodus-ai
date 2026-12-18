@@ -1,3 +1,9 @@
+import {
+    LegacyRoutes,
+    legacyKodusModels,
+    withReceiptEvidence,
+    unquotedGatewayPrice,
+} from './legacy-kodus-usage';
 import { Inject, Injectable } from '@nestjs/common';
 
 import {
@@ -57,15 +63,18 @@ export class BuildUsageSummaryUseCase {
     async execute(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageSummaryReportContract> {
         const [totals, byModel] = await Promise.all([
             this.tokenUsageService.getSummary(query),
-            this.tokenUsageService.getSummaryByModel(query),
+            this.tokenUsageService.getSummaryByModel({
+                ...query,
+                splitCredentials: true,
+                gatewayIds: routes?.gatewayIds,
+            }),
         ]);
 
-        const enrichedRows = (
-            await Promise.all(byModel.map((row) => this.enrich(row, overrides)))
-        ).sort((a, b) => a.model.localeCompare(b.model));
+        const enrichedRows = await this.priceRows(byModel, overrides, routes);
 
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
@@ -84,11 +93,12 @@ export class BuildUsageSummaryUseCase {
     async executeOverview(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageOverviewReportContract> {
         // Past windows are immutable → serve repeat loads from cache instantly
         // instead of re-scanning ~1M+ index keys every time. The overrides
         // signature is in the key so manual pricing edits don't serve stale cost.
-        const cacheKey = this.overviewCacheKey(query, overrides);
+        const cacheKey = this.overviewCacheKey(query, overrides, routes);
         const cached =
             await this.cacheService.getFromCache<UsageOverviewReportContract>(
                 cacheKey,
@@ -100,7 +110,7 @@ export class BuildUsageSummaryUseCase {
         // array is still a valid, present shape.)
         if (cached && Array.isArray(cached.byTaskModelSpan)) return cached;
 
-        const report = await this.buildOverview(query, overrides);
+        const report = await this.buildOverview(query, overrides, routes);
 
         const ttl =
             query.end.getTime() < startOfTodayUtc()
@@ -113,12 +123,13 @@ export class BuildUsageSummaryUseCase {
     private overviewCacheKey(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): string {
         return [
             // Stable key — payload-shape changes are handled by the shape guard
             // in executeOverview (a cached entry missing the current facet is
             // recomputed), so this no longer needs a hand-bumped version.
-            'usage:overview',
+            'usage:overview:all-historical-facets',
             query.organizationId,
             query.byok ? 'byok' : 'sys',
             query.start.getTime(),
@@ -128,20 +139,26 @@ export class BuildUsageSummaryUseCase {
             query.prNumber ?? '',
             query.repositoryId ?? '',
             JSON.stringify(overrides ?? {}),
+            JSON.stringify(routes ?? {}),
         ].join('|');
     }
 
     private async buildOverview(
         query: TokenUsageQueryContract,
         overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
     ): Promise<UsageOverviewReportContract> {
-        const overview = await this.tokenUsageService.getUsageOverview(query);
+        const overview = await this.tokenUsageService.getUsageOverview({
+            ...query,
+            splitCredentials: true,
+            gatewayIds: routes?.gatewayIds,
+        });
 
-        const enrichedRows = (
-            await Promise.all(
-                overview.byModel.map((row) => this.enrich(row, overrides)),
-            )
-        ).sort((a, b) => a.model.localeCompare(b.model));
+        const enrichedRows = await this.priceRows(
+            overview.byModel,
+            overrides,
+            routes,
+        );
         const totalCost = enrichedRows.reduce<CostBreakdown>(
             (acc, row) => addCost(acc, row.cost),
             zeroCost(),
@@ -161,12 +178,46 @@ export class BuildUsageSummaryUseCase {
         };
     }
 
+    private async priceRows(
+        rows: BaseUsageContract[],
+        overrides?: ManualPricingOverrides,
+        routes?: LegacyRoutes,
+    ) {
+        const evidence = withReceiptEvidence(routes, rows);
+        const enriched = await Promise.all(
+            rows.map((row) => {
+                const price = unquotedGatewayPrice(row, evidence);
+                return price
+                    ? { ...row, ...price, cost: price.kodusCost }
+                    : this.enrich(row, overrides);
+            }),
+        );
+        return mergePricedRows(enriched, evidence).sort((a, b) =>
+            a.model.localeCompare(b.model),
+        );
+    }
+
     private async enrich(
         row: BaseUsageContract,
         overrides?: ManualPricingOverrides,
     ): Promise<EnrichedModelUsage> {
-        const resolved = await this.pricingResolver.resolve(row.model, overrides);
+        if (row.kodusCost)
+            return {
+                ...row,
+                cost: row.kodusCost,
+                pricingSource: row.kodusPricingMissing ? 'missing' : 'catalog',
+            };
+        const resolved = await this.pricingResolver.resolve(
+            row.model,
+            overrides,
+        );
         const pricingSource = TO_API_SOURCE[resolved.source];
+        const catalogCacheSavings =
+            (row.cacheRead ?? 0) *
+            Math.max(
+                0,
+                resolved.rates.input.default - resolved.rates.cacheRead.default,
+            );
 
         if (row.byTier) {
             // Price each bracket at its own rate (bracket i → i-th tier).
@@ -177,6 +228,7 @@ export class BuildUsageSummaryUseCase {
                 ...row,
                 cost: costByTier.reduce(addCost, zeroCost()),
                 costByTier,
+                catalogCacheSavings,
                 pricingSource,
             };
         }
@@ -192,6 +244,7 @@ export class BuildUsageSummaryUseCase {
         };
         return {
             ...row,
+            catalogCacheSavings,
             cost: ModelCostCalculator.bucketCost(flatBucket, resolved.rates, 0),
             pricingSource,
         };
@@ -201,11 +254,7 @@ export class BuildUsageSummaryUseCase {
 /** Epoch ms for 00:00 UTC today — the cutoff for "immutable past window". */
 function startOfTodayUtc(): number {
     const now = new Date();
-    return Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate(),
-    );
+    return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
 }
 
 function zeroCost(): CostBreakdown {
@@ -220,4 +269,112 @@ function addCost(a: CostBreakdown, b: CostBreakdown): CostBreakdown {
         cacheWrite: a.cacheWrite + b.cacheWrite,
         total: a.total + b.total,
     };
+}
+
+// A customer key and a gateway route can share a canonical model name.
+// Sum only after applying each source's rates so the BYOK model row has
+// exactly one match and the Costs page does not drop either charge.
+function mergePricedRows(
+    rows: EnrichedModelUsage[],
+    routes?: LegacyRoutes,
+): EnrichedModelUsage[] {
+    const merged = new Map<string, EnrichedModelUsage>();
+    const gateway = new Set(routes?.gatewayIds);
+    const legacy = routes ? legacyKodusModels(routes, []) : new Set<string>();
+    const own = new Map<string, number>();
+    const rates = new Map<
+        string,
+        Map<string, NonNullable<EnrichedModelUsage['kodusRates']>[number]>
+    >();
+    for (const { credentialId, ...row } of rows) {
+        const isLegacy =
+            row.model.startsWith('fireworks/accounts/fireworks/models/') &&
+            (credentialId ? gateway.has(credentialId) : legacy.has(row.model));
+        if (!row.kodusCost && !isLegacy)
+            own.set(row.model, (own.get(row.model) ?? 0) + row.cost.total);
+        if (row.kodusCost) {
+            const seen = rates.get(row.model) ?? new Map();
+            for (const rate of row.kodusRates ?? [])
+                seen.set(JSON.stringify(rate), rate);
+            rates.set(row.model, seen);
+        }
+        const previous = merged.get(row.model);
+        if (!previous) {
+            merged.set(row.model, row);
+            continue;
+        }
+        merged.set(row.model, {
+            model: row.model,
+            ...((previous.kodusPricingMissing || row.kodusPricingMissing) && {
+                kodusPricingMissing: true,
+                kodusUnallocatedUsd:
+                    (previous.kodusUnallocatedUsd ?? 0) +
+                    (row.kodusUnallocatedUsd ?? 0),
+            }),
+            input: previous.input + row.input,
+            output: previous.output + row.output,
+            total: previous.total + row.total,
+            outputReasoning: previous.outputReasoning + row.outputReasoning,
+            cacheRead: (previous.cacheRead ?? 0) + (row.cacheRead ?? 0),
+            cacheWrite: (previous.cacheWrite ?? 0) + (row.cacheWrite ?? 0),
+            cost: addCost(previous.cost, row.cost),
+            ...((previous.kodusCost || row.kodusCost) && {
+                kodusCost: addCost(
+                    previous.kodusCost ?? zeroCost(),
+                    row.kodusCost ?? zeroCost(),
+                ),
+            }),
+            ...(previous.byTier &&
+                row.byTier &&
+                previous.costByTier &&
+                row.costByTier && {
+                    byTier: previous.byTier.map((t, i) => {
+                        const next = row.byTier![i];
+                        return {
+                            input: t.input + next.input,
+                            output: t.output + next.output,
+                            total: t.total + next.total,
+                            outputReasoning:
+                                t.outputReasoning + next.outputReasoning,
+                            cacheRead: t.cacheRead + next.cacheRead,
+                            cacheWrite: t.cacheWrite + next.cacheWrite,
+                        };
+                    }),
+                    costByTier: previous.costByTier.map((cost, i) =>
+                        addCost(cost, row.costByTier![i]),
+                    ),
+                }),
+            ...(previous.kodusCacheSavings !== undefined ||
+            row.kodusCost ||
+            previous.kodusCost
+                ? {
+                      kodusCacheSavings:
+                          (previous.kodusCacheSavings ??
+                              previous.catalogCacheSavings ??
+                              0) +
+                          (row.kodusCacheSavings ??
+                              row.catalogCacheSavings ??
+                              0),
+                  }
+                : {
+                      catalogCacheSavings:
+                          (previous.catalogCacheSavings ?? 0) +
+                          (row.catalogCacheSavings ?? 0),
+                  }),
+            pricingSource:
+                previous.pricingSource === 'missing' ||
+                row.pricingSource === 'missing'
+                    ? 'missing'
+                    : previous.pricingSource === 'manual' ||
+                        row.pricingSource === 'manual'
+                      ? 'manual'
+                      : 'catalog',
+        });
+    }
+    for (const [model, seen] of rates) {
+        const row = merged.get(model)!;
+        row.kodusRates = [...seen.values()];
+        row.ownKeyCostUsd = own.get(model);
+    }
+    return Array.from(merged.values());
 }

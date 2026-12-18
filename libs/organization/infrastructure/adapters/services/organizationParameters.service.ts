@@ -78,6 +78,18 @@ export class OrganizationParametersService implements IOrganizationParametersSer
         );
     }
 
+    removeConfigValueConnection(
+        configKey: OrganizationParametersKey,
+        organizationId: string,
+        connectionId: string,
+    ): Promise<void> {
+        return this.organizationParametersRepository.removeConfigValueConnection(
+            configKey,
+            organizationId,
+            connectionId,
+        );
+    }
+
     seedBotIds(
         organizationId: string,
         botIds: string[],

@@ -1,3 +1,4 @@
+import { LARGER_MACHINE_SIGNATURES } from "@libs/runtime/contracts/blocker-signatures";
 import type { RunBootFailure, RuntimeRun } from "../contracts";
 import { blockerKindLabel } from "../labels";
 
@@ -37,6 +38,14 @@ export const timedOutForCapacity = (
     const f = bootFailureDetailOf(run);
     return run.state === "timed_out" && !!f && CAPACITY_SIGNATURES.has(String(f.signature ?? ""));
 };
+
+/**
+ * A side killed for its memory: the classified card's first fix is the next machine size (LARGER_MACHINE_SIGNATURES),
+ * so the Run page offers it in one click under the log. Never on a failure that is Kodus's own.
+ */
+export const wantsLargerMachine = (
+    f: Pick<BootFailureView, "signature" | "kodusSide">,
+): boolean => !f.kodusSide && LARGER_MACHINE_SIGNATURES.has(f.signature);
 
 /** How many tail lines show before "Show the last N lines". */
 export const BOOT_TAIL_PREVIEW = 6;

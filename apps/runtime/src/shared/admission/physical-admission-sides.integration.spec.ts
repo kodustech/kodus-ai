@@ -87,15 +87,15 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
     const freeSlots = async (db: PoolClient, id: string) => (await db.query('SELECT free_slots FROM runtime.runtime_cell_sessions WHERE cell_id = $1', [id])).rows[0].free_slots;
     const demand = async (db: PoolClient) => (await db.query(`SELECT bound_key FROM runtime.runtime_pool_demand ORDER BY bound_key`)).rows.map((r) => r.bound_key);
 
-    // Behavior: the pair splits exactly when two sides of the size do not fit the pool's host class less the cell's reserve.
-    it('splits an 8192 MB pair on a 15 GB host class, and keeps one host for a pair that fits or a class that is unknown', () =>
+    // Behavior (2026-12-16): the size is one VM per side, so every Run on a perRun pool splits, whatever its size or host class.
+    it('splits every Run on a perRun pool, whatever its size or the host class', () =>
         isolated(HOST, async (db, _s, org) => {
             expect(await directory(db).splitsSides(pair(org, 'r-1'))).toBe(true);
-            expect(await directory(db).splitsSides(pair(org, 'r-2', { memoryMb: 4096, cpus: 2 }))).toBe(false);
-            expect(await directory(db).splitsSides({ ...pair(org, 'r-3'), size: undefined })).toBe(false);
+            expect(await directory(db).splitsSides(pair(org, 'r-2', { memoryMb: 4096, cpus: 2 }))).toBe(true);
+            expect(await directory(db).splitsSides({ ...pair(org, 'r-3'), size: undefined })).toBe(true);
         }).then(() =>
             isolated(null, async (db, _s, org) => {
-                expect(await directory(db).splitsSides(pair(org, 'r-4'))).toBe(false);
+                expect(await directory(db).splitsSides(pair(org, 'r-4'))).toBe(true);
             }),
         ));
 
@@ -115,6 +115,16 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
             // The pair as one request would sit on one host: placement refuses to do that for a pair that does not fit.
             expect(await d.reserve(req)).toEqual({ status: 'refused', reason: 'unavailable', retryable: true });
             expect(await freeSlots(db, bystander)).toBe(4);
+        }));
+
+    // Dev stack 2026-12-17: the fleet failed a side's demand account_too_small and the durable path said only `unavailable`.
+    it("a side whose host the fleet gave up is refused for good with the fleet's reason", () =>
+        isolated(HOST, async (db, _s, org) => {
+            const req = pair(org, 'r-8');
+            const d = directory(db);
+            expect(await d.reserve(sideOf(req, 'base'))).toMatchObject({ status: 'refused', reason: 'no_capacity' });
+            await db.query(`UPDATE runtime.runtime_pool_demand SET failed_at = now(), failure = 'account_too_small' WHERE bound_key = $1`, [`run:${org}/r-8/base`]);
+            expect(await d.reserve(sideOf(req, 'base'))).toEqual({ status: 'refused', reason: 'host:account_too_small', retryable: false });
         }));
 
     // Behavior: once each host registered, a side lands on its own host, takes one slot, and both sides are in one pool.
@@ -143,15 +153,16 @@ const HOST = { memoryMb: 15_360, cpus: 8 };
             );
         }));
 
-    // Behavior: a pair that fits keeps today's one host: both members on the Run's host, one request, and never per side.
-    it('a pair that fits one host keeps one host for both sides, and a side-only request is not placed', () =>
+    // Behavior (2026-12-16): two sides never share a VM. The pair as one request is never placed on a perRun pool, even on
+    // a host bound to the whole Run; each side goes to its own host, which on its own host is granted whatever its size.
+    it('never places the pair as one request on a perRun pool, and places a side above the cell grant on its own host', () =>
         isolated(HOST, async (db, s, org) => {
-            const req = pair(org, 'r-7', { memoryMb: 4096, cpus: 2 });
-            const runHost = await host(db, s, `run:${org}/r-7`);
+            const req = pair(org, 'r-7', { memoryMb: 32_768, cpus: 4 });
+            await host(db, s, `run:${org}/r-7`);
             const d = directory(db);
-            expect(await d.reserve(sideOf(req, 'base'))).toEqual({ status: 'refused', reason: 'unavailable', retryable: true });
-            expect(await d.reserve(req)).toMatchObject({ status: 'located', cell: { cellId: runHost } });
-            expect(await freeSlots(db, runHost)).toBe(2);
-            expect(await demand(db)).toEqual([`run:${org}/r-7`]);
+            expect(await d.reserve(req)).toEqual({ status: 'refused', reason: 'unavailable', retryable: true });
+            // The host grants 12288 MB; the side asks 32768 MB (a large preset) and is still placed on its own host.
+            const baseHost = await host(db, s, `run:${org}/r-7/base`);
+            expect(await d.reserve(sideOf(req, 'base'))).toMatchObject({ status: 'located', cell: { cellId: baseHost } });
         }));
 });

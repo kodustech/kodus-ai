@@ -13,6 +13,7 @@ import {
 import {
     loginEmailPassword,
     loginOAuth,
+    logout,
     refreshAccessToken,
 } from "src/lib/auth/fetchers";
 import {
@@ -268,6 +269,23 @@ const authOptions: NextAuthConfig = {
                     return true;
                 default:
                     return false;
+            }
+        },
+    },
+    events: {
+        // Signing out only clears the session cookie. Revoke the API refresh
+        // token it held too, or it keeps minting access tokens afterwards.
+        async signOut(message) {
+            const token = "token" in message ? message.token : null;
+            if (!token?.refreshToken) return;
+
+            try {
+                await logout({
+                    accessToken: token.accessToken,
+                    refreshToken: token.refreshToken,
+                });
+            } catch {
+                console.error("Failed to revoke refresh token on sign-out");
             }
         },
     },

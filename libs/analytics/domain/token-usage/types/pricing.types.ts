@@ -42,6 +42,7 @@ export type PricingSource = 'manual' | 'catalog' | 'none';
  * unpriceable, which surfaces as a warning and blocks enabling a limit.
  */
 export interface ResolvedModelPricing {
+    kodus?: boolean;
     model: string;
     source: PricingSource;
     priced: boolean;

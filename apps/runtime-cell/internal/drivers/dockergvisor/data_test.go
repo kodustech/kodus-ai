@@ -28,12 +28,65 @@ func recipeDir(t *testing.T, reset string) string {
 // Only a recipe that keeps its data in named volumes bakes them.
 func TestDataKeysFollowTheRecipe(t *testing.T) {
 	keys, err := dataKeys([]byte(dataCompose), recipeDir(t, "snapshot"))
-	if err != nil || strings.Join(keys, ",") != "cache,pgdata" {
+	if err != nil || strings.Join(keys, ",") != "pgdata" {
 		t.Fatalf("snapshot recipe: %v %v", keys, err)
 	}
 	for _, reset := range []string{"", "recreate", "reseed"} {
 		if keys, err := dataKeys([]byte(dataCompose), recipeDir(t, reset)); err != nil || len(keys) != 0 {
 			t.Errorf("reset %q baked data %v %v", reset, keys, err)
+		}
+	}
+}
+
+// A declared volume no started service mounts is never created by compose,
+// so it is not baked: an overlay that replaced every service's volumes, or a
+// service behind a profile, left it unused, and asking the bake for it failed
+// the template ("setup source unavailable").
+func TestDataKeysOnlyTheVolumesAStartedServiceMounts(t *testing.T) {
+	file := `services:
+  db:
+    image: postgres:16
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - /tmp/anon
+  api:
+    image: api
+    volumes:
+      - type: volume
+        source: uploads
+        target: /data
+      - type: bind
+        source: ./src
+        target: /src
+  off:
+    image: busybox
+    profiles: [never]
+    volumes: [logs_data:/logs]
+volumes:
+  pgdata: {}
+  uploads: {}
+  logs_data: {}
+  unused: {}
+`
+	keys, err := dataKeys([]byte(file), recipeDir(t, "snapshot"))
+	if err != nil || strings.Join(keys, ",") != "pgdata,uploads" {
+		t.Fatalf("keys %v %v", keys, err)
+	}
+}
+
+// A source compose fills in from the environment names a volume the cell
+// cannot read off the file: every declared volume is baked, as before the
+// filter, so the database still starts from its baked data.
+func TestDataKeysAnInterpolatedSourceKeepsEveryDeclaredVolume(t *testing.T) {
+	for name, mount := range map[string]string{
+		"short": "      - ${PG_VOL:-pgdata}:/var/lib/postgresql/data",
+		"long":  "      - type: volume\n        source: $PG_VOL\n        target: /var/lib/postgresql/data",
+	} {
+		file := "services:\n  db:\n    image: postgres:16\n    volumes:\n" + mount + "\nvolumes:\n  pgdata: {}\n  cache: {}\n"
+		keys, err := dataKeys([]byte(file), recipeDir(t, "snapshot"))
+		if err != nil || strings.Join(keys, ",") != "cache,pgdata" {
+			t.Fatalf("%s: keys %v %v", name, keys, err)
 		}
 	}
 }

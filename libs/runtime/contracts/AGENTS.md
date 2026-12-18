@@ -9,6 +9,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 - Evidence: `evidence.ts` keys, signed URLs and upload grants; `evidence-s3.ts` and `sigv4.ts` for an S3-compatible store.
 - Kept checks (docs/runtime/kept-checks.md): `kept-check.ts`, the check a Run receives (`KeptCheckSchema`, `keptCheckProbe`), its outcomes and stale reasons, and the limits (`MAX_KEPT_CHECKS_PER_REPOSITORY`, `KEPT_CHECKS_BUDGET_MS`, `KEPT_CHECK_RESULTS_RETENTION_DAYS`).
 - Shared bounds and shapes: `limits.ts`, `env-int.ts`, `machine-size.ts`, `isolation.ts`, `workspace.ts`, `authored-files.ts`, `browser-exploration.ts`, `probe-assertions.ts` (also the intent oracle's closed assertion set, its `$.a[0]`, `.length` and `every`'s `[*]` paths, `includes`, and its arithmetic, parsed by hand and never evaluated as code, and `isRouteInvariant`), `recipe-validation.ts`, `egress.ts`, `trace-context.ts`.
+- The machine size's shape rule (`machine-size.ts` `runnableShapesOf`, `shapeFor`): the VM shape a size runs on, its own or the smallest larger runnable one, never smaller. Placement, the template trigger and the API's offer read only this, so they never disagree on where an environment runs. `MACHINE_SIZE_USABLE_MEMORY_MB` is what each size's cell grants (measured, XL estimated); the web mirrors it, so change both and the parity spec keeps them equal.
 - Derived ids and digests that never change once shipped: `derive-id.ts` (pinned by `apps/runtime/src/shared/derived-ids.golden.spec.ts`).
 - Cell registration tokens: `cell-token.ts`; refusal of public dev secrets in production: `production-secrets.ts` `assertProductionSecret`.
 - Response views of the product's /runtime routes: `views/` ([its AGENTS.md](views/AGENTS.md)).
@@ -38,7 +39,7 @@ The shared vocabulary and the product↔Runtime contracts, defined once and impo
 
 ## Module map
 
-Files (40, tests apart): `authored-files.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `suite-ci-events.ts`, `suite-pr-selection.ts`, `testing.ts`, `trace-context.ts`, `workspace.ts`
+Files (42, tests apart): `authored-files.ts`, `blocker-signatures.ts`, `boundary-values.ts`, `browser-exploration.ts`, `browser-intent.ts`, `cell-token.ts`, `container-credentials.ts`, `derive-id.ts`, `egress.ts`, `enums.ts`, `env-int.ts`, `env-session.ts`, `environment-bindings.ts`, `evidence-s3.ts`, `evidence.ts`, `external-findings.ts`, `fleet-token.ts`, `index.ts`, `isolation.ts`, `json-text.ts`, `kept-check.ts`, `limits.ts`, `machine-size.ts`, `model-turn.ts`, `planner-source.ts`, `preview.ts`, `probe-assertions.ts`, `probe-given.ts`, `production-secrets.ts`, `recipe-author.ts`, `recipe-validation.ts`, `repo-token-bundle.ts`, `run-plan.ts`, `runtime-commands.ts`, `sandbox.ts`, `setup-repo-tokens.ts`, `sigv4.ts`, `suite-ci-events.ts`, `suite-pr-selection.ts`, `testing.ts`, … and 2 more
 
 Imports these Runtime modules:
 
@@ -53,6 +54,7 @@ Imported by:
 - [`apps/runtime/src/e2e`](../../../apps/runtime/src/e2e/AGENTS.md)
 - [`apps/runtime/src/edge`](../../../apps/runtime/src/edge/AGENTS.md)
 - [`apps/runtime/src/fleet`](../../../apps/runtime/src/fleet/AGENTS.md)
+- [`apps/runtime/src/fleet/template`](../../../apps/runtime/src/fleet/template/AGENTS.md)
 - [`apps/runtime/src/hub`](../../../apps/runtime/src/hub/AGENTS.md)
 - [`apps/runtime/src/hub/claims`](../../../apps/runtime/src/hub/claims/AGENTS.md)
 - [`apps/runtime/src/hub/enrollment`](../../../apps/runtime/src/hub/enrollment/AGENTS.md)
@@ -88,9 +90,11 @@ Imported by:
 - [`libs/runtime/api/infrastructure`](../api/infrastructure/AGENTS.md)
 - [`libs/runtime/api/infrastructure/a2a`](../api/infrastructure/a2a/AGENTS.md)
 - [`libs/runtime/blockers`](../blockers/AGENTS.md)
+- [`libs/runtime/blockers/rules`](../blockers/rules/AGENTS.md)
 - [`libs/runtime/contracts/views`](views/AGENTS.md)
 - [`libs/runtime/entry-points`](../entry-points/AGENTS.md)
 - [`libs/runtime/environment`](../environment/AGENTS.md)
+- [`libs/runtime/fleet`](../fleet/AGENTS.md)
 - [`libs/runtime/gate`](../gate/AGENTS.md)
 - [`libs/runtime/placement`](../placement/AGENTS.md)
 - [`libs/runtime/planner`](../planner/AGENTS.md)

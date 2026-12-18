@@ -10,7 +10,7 @@ import { HARD_EXPIRY_MINUTES } from '@libs/runtime/environment';
 import { boundKeyOfSetup } from '@libs/runtime/placement/candidate-pools';
 
 import { bakeFingerprintOf } from './bake-probe';
-import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
+import { ENVIRONMENT_KEY_MARGIN_MS, environmentKeyBoundMs, RequestingSetupHost, shapedPools, TemplateBuildTrigger, TriggeringTemplateResolver } from './template-trigger';
 
 const FP = 'c'.repeat(64);
 const pool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x16' } } });
@@ -512,7 +512,8 @@ describe('the environment key of a build', () => {
     it('declares no numeric ceiling of its own: the bound reads HARD_EXPIRY_MINUTES.setup', () => {
         const src = readFileSync(join(__dirname, 'template-trigger.ts'), 'utf8').replace(/\/\/.*$/gm, '');
         expect(src).toMatch(/HARD_EXPIRY_MINUTES\.setup/);
-        expect(src).not.toMatch(/\b(75|45|60|105)\b/);
+        // Under Stryker the file on disk is the instrumented one, whose mutant ids are numbers of their own.
+        if (!('__stryker__' in globalThis)) expect(src).not.toMatch(/\b(75|45|60|105)\b/);
         expect(environmentKeyBoundMs()).toBe(HARD_EXPIRY_MINUTES.setup * 60_000 + ENVIRONMENT_KEY_MARGIN_MS);
     });
 });
@@ -532,20 +533,28 @@ describe("a Run's demand for an environment whose template build failed lately",
         await store.fail(key, failure);
         const builds: unknown[] = [];
         const logs: string[] = [];
+        const fields: Array<[string, Record<string, unknown> | undefined]> = [];
         const trigger = new TemplateBuildTrigger({
             store,
             environmentSetups: { get: async () => record() },
             poolOf: async (poolId) => ({ poolId, pool }),
             imagePoolsOf: async () => [{ poolId: 'p', pool }],
             build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
-            log: (m) => void logs.push(m),
+            log: (m, f) => void (logs.push(m), fields.push([m, f])),
         });
         const demandNow = async () => {
             await trigger.onDemand(demand);
             await jest.advanceTimersByTimeAsync(0);
         };
-        return { builds, logs, demandNow };
+        return { builds, logs, fields, demandNow };
     }
+
+    // prod, 2026-12-16: template.held said nothing, so a Run's log showed a cold boot with no reason. It names the failure now.
+    it('names the failure that holds the build on template.held', async () => {
+        const w = await failedWorld('bake_failed:error: RUN npm ci: exit status 1');
+        await w.demandNow();
+        expect(w.fields.find(([m]) => m === 'template.held')?.[1]).toMatchObject({ failure: 'bake_failed:error: RUN npm ci: exit status 1' });
+    });
 
     it('starts no build for 30 minutes after a failed one, says so, and builds again after that', async () => {
         const w = await failedWorld('bake_failed');
@@ -573,6 +582,98 @@ describe("a Run's demand for an environment whose template build failed lately",
         const w = await failedWorld('watchdog:setup_host_gone');
         await w.demandNow();
         expect(w.builds).toHaveLength(1);
+    });
+
+    // dev 2026-12-17: a bake failed on the cell, the cell base was rebuilt under its name with the fix, and every Run still booted
+    // cold (and could not boot) because the failure on the old revision held the build back until someone set the environment up again.
+    describe('a cell base rebuilt under its name since the build failed', () => {
+        const basePool = parseHostPool({ kind: 'HostPool', name: 'agent37-perrun', scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: 'c', provider: 'agent37', agent37: { size: '4x8', base: 'kodus-cell-dev' } } });
+        async function revisionWorld(failedOn: string, now: (() => Promise<string | null>) | undefined) {
+            const store = new InMemoryTemplateStore();
+            const key = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'p', fingerprint: bakeFingerprintOf(record())! };
+            await store.begin({ ...key, name: 'n', cellBase: 'kodus-cell-dev', baseRevision: failedOn });
+            await store.fail(key, 'bake_failed:error: bake volume logs_data');
+            const builds: unknown[] = [];
+            const logs: string[] = [];
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => record() },
+                poolOf: async (poolId) => ({ poolId, pool: basePool }),
+                imagePoolsOf: async () => [{ poolId: 'p', pool: basePool }],
+                build: async (req) => (builds.push(req), { ok: false, reason: 'bake_failed' }),
+                log: (m) => void logs.push(m),
+                ...(now ? { baseRevisionOf: now } : {}),
+            });
+            await trigger.onDemand(demand);
+            await jest.advanceTimersByTimeAsync(0);
+            return { builds, logs };
+        }
+
+        it("builds again at once for a Run's demand: the failure was on the old revision", async () => {
+            expect((await revisionWorld('3', async () => '4')).builds).toHaveLength(1);
+        });
+
+        it('still backs off a failure on the revision the base has now', async () => {
+            const w = await revisionWorld('4', async () => '4');
+            expect(w.builds).toHaveLength(0);
+            expect(w.logs).toContain('template.held');
+        });
+
+        it('backs off as before when the revision cannot be read, and says so', async () => {
+            const w = await revisionWorld('3', async () => {
+                throw new Error('provider down');
+            });
+            expect(w.builds).toHaveLength(0);
+            expect(w.logs).toEqual(expect.arrayContaining(['template.base_revision_unreadable', 'template.held']));
+            expect((await revisionWorld('3', undefined)).builds).toHaveLength(0);
+        });
+    });
+    // dev 2026-12-16: a repository Kodus could no longer read (no download token) paid a setup host on every pool, build after build.
+    describe('a build whose setup the product refused (no download token)', () => {
+        async function refusedWorld(setupFinishedAt: string) {
+            const store = new InMemoryTemplateStore();
+            const fingerprint = bakeFingerprintOf(record())!;
+            const other = { organizationId: 'org-1', environmentId: 'env-1', poolId: 'other-pool', fingerprint };
+            await store.begin({ ...other, name: 'n', cellBase: 'another-base' });
+            await store.fail(other, 'setup_refused:setup:token_unavailable: The repository download token could not be issued.');
+            let rec = record({ finishedAt: setupFinishedAt });
+            const builds: unknown[] = [];
+            const trigger = new TemplateBuildTrigger({
+                store,
+                environmentSetups: { get: async () => rec },
+                poolOf: async (poolId) => ({ poolId, pool }),
+                imagePoolsOf: async () => [{ poolId: 'p', pool }],
+                build: async (req) => (builds.push(req), { ok: false, reason: 'setup_refused' }),
+            });
+            const demandNow = async () => {
+                await trigger.onDemand(demand);
+                await jest.advanceTimersByTimeAsync(0);
+            };
+            return { builds, demandNow, store, setRec: (r: EnvironmentSetupRecord) => (rec = r), trigger };
+        }
+
+        it("holds every other pool and cell base, past the 30 minutes and on the environment's next setup end too", async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            jest.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+            await w.demandNow();
+            await w.trigger.onSetupFinished(record({ finishedAt: '2026-11-30T11:00:00Z' }));
+            expect(w.builds).toHaveLength(0);
+        });
+
+        it('builds again once the environment set up again after the refusal (the repository reconnected, a recipe fixed)', async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            w.setRec(record({ finishedAt: '2026-11-30T12:10:00Z' }));
+            jest.setSystemTime(new Date('2026-11-30T12:11:00Z'));
+            await w.demandNow();
+            expect(w.builds).toHaveLength(1);
+        });
+
+        it("builds again once an admin asks for the template again (the retry sets the count to 0)", async () => {
+            const w = await refusedWorld('2026-11-30T11:00:00Z');
+            for (const r of w.store.rows) r.failures = 0;
+            await w.demandNow();
+            expect(w.builds).toHaveLength(1);
+        });
     });
 });
 
@@ -844,5 +945,57 @@ describe('a setup host that ends without being adopted, and the pools of one set
     it('never throws, whatever the store does', async () => {
         const trigger = new TemplateBuildTrigger({ store: new InMemoryTemplateStore(), environmentSetups: { get: async () => Promise.reject(new Error('db down')) }, poolOf: async () => null, imagePoolsOf: async () => [], build: async () => ({ ok: true, name: 'n', reused: false }) });
         await expect(trigger.setupHostEnded(ended)).resolves.toBeUndefined();
+    });
+});
+
+// The environment's size IS the VM: a template lives on one pool, so only the pool of the environment's shape builds one.
+describe('a setup that finished, with pools of several shapes', () => {
+    const shaped = (name: string, size: '4x8' | '4x16' | '4x32' | '8x64') =>
+        ({ poolId: name, pool: parseHostPool({ kind: 'HostPool', name, scope: 'kodus', provider: 'agent37', lifecycle: 'perRun', hostClass: { kind: 'HostClass', name: `c-${size}`, provider: 'agent37', agent37: { size, base: 'kodus-cell-dev-gvisor' } } }) });
+    const pools = [shaped('a37-s', '4x8'), shaped('a37-m', '4x16'), shaped('a37-l', '4x32'), shaped('a37-xl', '8x64')];
+    const builtOn = async (rec: EnvironmentSetupRecord) => {
+        const built: string[] = [];
+        const trigger = new TemplateBuildTrigger({
+            store: new InMemoryTemplateStore(),
+            environmentSetups: { get: async () => rec },
+            poolOf: async (poolId) => pools.find((p) => p.poolId === poolId) ?? null,
+            imagePoolsOf: async () => pools,
+            build: async (req) => {
+                built.push(req.poolId);
+                req.begun?.();
+                return { ok: true, name: 'n', reused: false };
+            },
+        });
+        await trigger.onSetupFinished(rec);
+        await new Promise((r) => setImmediate(r));
+        return built;
+    };
+
+    it("builds the template only on the pool whose VM is the environment's size", async () => {
+        expect(await builtOn(record({ machineSize: { memoryMb: 32_768, cpus: 4 } }))).toEqual(['a37-l']);
+        expect(await builtOn(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }))).toEqual(['a37-s']);
+    });
+
+    // A record written before sizes existed is the default preset (S): one template, not one per shape.
+    it('a setup that names no size builds only on the S pool, and on the smallest larger one when no S pool exists', async () => {
+        expect(await builtOn(record())).toEqual(['a37-s']);
+        pools.splice(0, 1);
+        try {
+            expect(await builtOn(record())).toEqual(['a37-m']);
+        } finally {
+            pools.unshift(shaped('a37-s', '4x8'));
+        }
+    });
+
+    // Behavior (rollout): prod has only a 4x32 pool while its environments are S; placement runs them on L, so the template
+    // must be built there too, or every Run boots cold.
+    it("builds on the shape placement runs the environment on: the smallest larger one when its own has no pool", async () => {
+        const onlyL = pools.filter((p) => p.poolId === 'a37-l');
+        expect(shapedPools(record({ machineSize: { memoryMb: 8_192, cpus: 4 } }), onlyL).map((p) => p.poolId)).toEqual(['a37-l']);
+        // Never a smaller shape: an XL environment builds nowhere when only L exists.
+        expect(shapedPools(record({ machineSize: { memoryMb: 65_536, cpus: 8 } }), onlyL)).toEqual([]);
+        // An account that cannot hold a Run's two VMs of a shape runs nothing there: the next larger shape takes it.
+        const sizedPools = pools.map((p) => ({ ...p, maxHosts: p.poolId === 'a37-m' ? 1 : 4 }));
+        expect(shapedPools(record({ machineSize: { memoryMb: 16_384, cpus: 4 } }), sizedPools).map((p) => p.poolId)).toEqual(['a37-l']);
     });
 });

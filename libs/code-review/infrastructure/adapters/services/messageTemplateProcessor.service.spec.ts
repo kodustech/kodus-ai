@@ -24,7 +24,8 @@ describe('MessageTemplateProcessor', () => {
                     changedFiles: [
                         {
                             filename: 'src/foo.ts',
-                            blob_url: 'https://github.com/x/y/blob/main/src/foo.ts',
+                            blob_url:
+                                'https://github.com/x/y/blob/main/src/foo.ts',
                             status: 'modified',
                             additions: 10,
                             deletions: 2,
@@ -166,6 +167,230 @@ describe('MessageTemplateProcessor', () => {
         });
     });
 
+    describe('@changedFiles size budget', () => {
+        const GITHUB_LIMIT = 65_536;
+        const filesOf = (count: number) =>
+            Array.from({ length: count }, (_, i) => {
+                const filename = `packages/example/src/module/file-${i}.ts`;
+                return {
+                    filename,
+                    blob_url: `https://github.com/acme/example/blob/${'a'.repeat(40)}/${encodeURIComponent(filename)}`,
+                    status: 'modified',
+                    additions: 10,
+                    deletions: 2,
+                    changes: 12,
+                } as any;
+            });
+        const render = (template: string, count: number, over = {}) =>
+            processor.processTemplate(template, {
+                changedFiles: filesOf(count),
+                language: 'en-US',
+                platformType: PlatformType.GITHUB,
+                ...over,
+            });
+        /** Per table: the files it lists, and how many it says it left out. */
+        const tables = (body: string) =>
+            [...body.matchAll(/<details>.*?<\/details>/gs)]
+                .map(([table]) => ({
+                    files: [...table.matchAll(/file-(\d+)\.ts\]/g)].map(
+                        ([, i]) => Number(i),
+                    ),
+                    omitted: Number(table.match(/\| … \+(\d+) \|/)?.[1] ?? 0),
+                }))
+                .filter(({ files }) => files.length);
+        const firstFiles = (count: number) =>
+            Array.from({ length: count }, (_, i) => i);
+
+        it('keeps the start comment of a 2,000-file PR under the GitHub limit', async () => {
+            const body = await render('@changedFiles\n\n@changeSummary', 2000);
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            // Whole rows only, and the rest is counted.
+            expect(tables(body)).toEqual([
+                { files: firstFiles(249), omitted: 1751 },
+            ]);
+            // The totals still cover every file.
+            expect(body.slice(body.lastIndexOf('<details>'))).toBe(
+                [
+                    '<details>',
+                    '<summary>📊 Summary of Changes</summary>',
+                    '',
+                    '- **Total Files**: 2000',
+                    '- **Total Lines Added**: 20000',
+                    '- **Total Lines Removed**: 4000',
+                    '- **Total Changes**: 24000',
+                    '</details>',
+                ].join('\n'),
+            );
+        });
+
+        it('lists every file when the table fits', async () => {
+            const body = await render('@changedFiles', 100);
+
+            expect(tables(body)).toEqual([
+                { files: firstFiles(100), omitted: 0 },
+            ]);
+        });
+
+        it('leaves room for @agentPrompt in the same comment', async () => {
+            const body = await render('@changedFiles\n\n@agentPrompt', 2000, {
+                lineComments: Array.from({ length: 80 }, (_, i) => ({
+                    comment: {
+                        path: `src/${i}.ts`,
+                        line: i + 1,
+                        suggestion: { llmPrompt: 'x'.repeat(2_000) },
+                    },
+                })),
+            });
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            expect(tables(body)).toEqual([
+                { files: firstFiles(50), omitted: 1950 },
+            ]);
+            // Whole prompts only, the first ones.
+            expect(body.match(/x{6,}/g)).toEqual(
+                Array(23).fill('x'.repeat(2_000)),
+            );
+        });
+
+        it('splits the budget when the template repeats the table', async () => {
+            const body = await render('@changedFiles\n\n@changedFiles', 2000);
+
+            expect(body.length).toBeLessThan(GITHUB_LIMIT);
+            const half = { files: firstFiles(125), omitted: 1875 };
+            expect(tables(body)).toEqual([half, half]);
+        });
+    });
+
+    describe('@changedFiles names', () => {
+        const row = async (
+            filename: string,
+            blob_url: string | null = null,
+            platformType = PlatformType.GITHUB,
+        ) => {
+            const body = await processor.processTemplate('@changedFiles', {
+                changedFiles: [
+                    {
+                        filename,
+                        blob_url,
+                        status: 'added',
+                        additions: 1,
+                        deletions: 0,
+                        changes: 1,
+                    } as any,
+                ],
+                language: 'en-US',
+                platformType,
+            });
+            return body
+                .split('\n')
+                .find((line) => line.endsWith('| added | 1 | 0 | 1 |'))
+                ?.replace(/^\| (.*) \| added \| 1 \| 0 \| 1 \|$/, '$1');
+        };
+        const url = 'https://github.com/x/y/blob/main/f';
+
+        it.each([
+            'src/user_service/my-file.spec.ts',
+            'app/(group)/page.tsx',
+            'docs/Read me & more.md',
+            'assets/icon@2x.png',
+            'routes/$id.tsx',
+        ])('leaves %s as it is, linked or not', async (name) => {
+            expect(await row(name)).toBe(name);
+            expect(await row(name, url)).toBe(`[${name}](${url})`);
+        });
+
+        it.each([
+            ['a|b.ts', 'a&#124;b.ts'],
+            ['`a`.ts', '&#96;a&#96;.ts'],
+            ['app/[id].tsx', 'app/&#91;id&#93;.tsx'],
+            ['x](//evil).ts', 'x&#93;(//evil).ts'],
+            ['<b>*a*~.ts', '&#60;b&#62;&#42;a&#42;&#126;.ts'],
+            ['a/__tests__/b.ts', 'a/&#95;&#95;tests&#95;&#95;/b.ts'],
+            ['a\\b&lt;.ts', 'a&#92;b&amp;lt;.ts'],
+            ['a\nb.ts', 'a b.ts'],
+        ])('keeps the markup in %j inert', async (name, escaped) => {
+            expect(await row(name)).toBe(escaped);
+            expect(await row(name, url)).toBe(`[${escaped}](${url})`);
+        });
+
+        // Hosts read no mention or reference inside a link.
+        it('breaks mentions and references where the name has no link', async () => {
+            expect(await row('packages/@acme/ui/#12.ts')).toBe(
+                'packages/@\u200Bacme/ui/#\u200B12.ts',
+            );
+            expect(await row('packages/@acme/ui.ts', url)).toBe(
+                `[packages/@acme/ui.ts](${url})`,
+            );
+        });
+
+        // Entities were only seen to render on GitHub: elsewhere a name must not
+        // depend on the host decoding one.
+        it.each([
+            PlatformType.GITLAB,
+            PlatformType.BITBUCKET,
+            PlatformType.AZURE_REPOS,
+            PlatformType.FORGEJO,
+        ])('sends no entity to %s, and keeps the row whole', async (host) => {
+            for (const name of [
+                '__init__.py',
+                'pages/_app.tsx',
+                'a/__tests__/b.ts',
+                'app/[repositoryId]/page.tsx',
+            ]) {
+                expect(await row(name, null, host)).toBe(name);
+            }
+            expect(await row('a|b.ts', null, host)).toBe('a\uFF5Cb.ts');
+            expect(await row('a\nb.ts', null, host)).toBe('a b.ts');
+            expect(await row('packages/@acme/ui.ts', null, host)).toBe(
+                'packages/@\u200Bacme/ui.ts',
+            );
+        });
+
+        it('keeps the URL inside its link and its cell', async () => {
+            expect(await row('a.ts', `${url}/(a) |b`)).toBe(
+                `[a.ts](${url}/%28a%29%20%7Cb)`,
+            );
+        });
+
+        it('does not fill a placeholder or a $ pattern that a name spells', async () => {
+            const names = ['@changeSummary/a.ts', "b$'$&.ts"];
+            const body = await processor.processTemplate(
+                '@changedFiles\n@changeSummary\nend',
+                {
+                    changedFiles: names.map(
+                        (filename) =>
+                            ({
+                                filename,
+                                blob_url: url,
+                                status: 'added',
+                                additions: 1,
+                                deletions: 0,
+                                changes: 1,
+                            }) as any,
+                    ),
+                    language: 'en-US',
+                },
+            );
+            const [table, rest] = body.split('\n</details>\n');
+            expect(table.split('\n').slice(-2)).toEqual(
+                names.map(
+                    (name) => `| [${name}](${url}) | added | 1 | 0 | 1 |`,
+                ),
+            );
+            expect(rest.split('\n')).toEqual([
+                '<details>',
+                '<summary>📊 Summary of Changes</summary>',
+                '',
+                '- **Total Files**: 2',
+                '- **Total Lines Added**: 2',
+                '- **Total Lines Removed**: 0',
+                '- **Total Changes**: 2',
+            ]);
+            expect(body.endsWith('\n</details>\nend')).toBe(true);
+        });
+    });
+
     describe('handler registry', () => {
         it('exposes the default placeholders', () => {
             expect(new Set(processor.getAvailablePlaceholders())).toEqual(
@@ -223,29 +448,20 @@ describe('MessageTemplateProcessor', () => {
         });
 
         it('supports async custom handlers', async () => {
-            processor.registerHandler(
-                'asyncOne',
-                async () => 'resolved value',
-            );
+            processor.registerHandler('asyncOne', async () => 'resolved value');
 
-            const result = await processor.processTemplate(
-                'X: @asyncOne',
-                {},
-            );
+            const result = await processor.processTemplate('X: @asyncOne', {});
 
             expect(result).toBe('X: resolved value');
         });
 
         it('overrides an existing default handler when registered with the same name', async () => {
-            processor.registerHandler(
-                'changedFiles',
-                () => '__OVERRIDDEN__',
-            );
+            processor.registerHandler('changedFiles', () => '__OVERRIDDEN__');
 
-            const result = await processor.processTemplate(
-                '@changedFiles',
-                { changedFiles: [], language: 'en-US' },
-            );
+            const result = await processor.processTemplate('@changedFiles', {
+                changedFiles: [],
+                language: 'en-US',
+            });
 
             expect(result).toBe('__OVERRIDDEN__');
         });

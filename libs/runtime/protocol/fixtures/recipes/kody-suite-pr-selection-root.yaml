@@ -1,0 +1,15 @@
+version: 1
+services:
+  compose:
+    files: [docker-compose.yml]
+suite:
+  runner: cypress
+  command: npx cypress run --spec "{specs}"
+  cwd: apps/web
+  specs: "cypress/e2e/**/*.cy.ts"
+  pr_selection:
+    always: { tag: tier, value: critical }
+    areas:
+      file: apps/web/cypress/areas.json
+      tag: domain
+      root: apps/web
