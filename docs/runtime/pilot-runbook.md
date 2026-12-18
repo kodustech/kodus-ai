@@ -79,7 +79,7 @@ Order for an incident: org stop, check `runtime_runs` terminal, then the revert 
 | Run timeout (boot plus probes) | 45 min | none: constant `RUN_TIMEOUT_MS` (`apps/runtime/src/worker/run/run-orchestrator.ts:117`) | worker | `timed_out` "45 min"; the PR check is `timed_out`, "Timed out" (a Run swept while still waiting for room reads as the capacity timeout above) |
 | Fork approval window | set when the fork Run is admitted | none | worker | Run state `timed_out` "fork approval expired"; the PR check is `neutral`, "Approval expired" (nothing ran) |
 | Boot wait | 15 / 30 / 74 min by consumer | none: constants `READY_TIMEOUT_MINUTES`, `PR_BUILD_READY_TIMEOUT_MINUTES` (`libs/runtime/environment/environment-runtime.ts:472,491`) | hub | `boot_timeout` |
-| Setups per environment per UTC day (push-triggered) | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
+| Setups per environment per UTC day (push-triggered), one per 24 h / limit at most | 12 | `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (`runtime-api.config.ts:32`) | API | templates go stale |
 
 Restart rules of section 1 apply to every row.
 

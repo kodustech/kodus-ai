@@ -50,8 +50,9 @@ main's side of a re-run comes from.
 1. A commit lands on the default branch. The push re-runs the environment's setup by itself
    (`github webhook -> runtime.default_branch_push.observed -> RuntimeDefaultBranchPushSetup`; fork-from-checkpoint.md
    R6): only the default branch of a repository in an environment, coalesced per environment, at most
-   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, GitHub only today; a manual "Set up again"
-   still works when the day is spent. The setup runs and bakes; the template rebuild pass finds a
+   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, spread over it (one per 24 h / limit after
+   the latest setup; the newest commit waits as pending), GitHub only today; a manual "Set up again" still works when the
+   day is spent. The setup runs and bakes; the template rebuild pass finds a
    template key no template holds (the recipe and the build inputs: lockfiles, manifests, Dockerfiles; the commit's own
    digest for a multi-repository environment or when the inputs could not be read, `bake-probe.ts`, host-providers.md
    8.2.2) and builds the environment template (`TemplateBuildTrigger.onSetupFinished`). A main commit that changes only app

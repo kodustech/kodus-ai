@@ -139,7 +139,8 @@ the SHA asserted by a webhook, or a repository copy of the managed files. The ef
 `origin: submitted` so that the same validation, shard ceiling and resource limits apply.
 
 A default branch push goes through the existing setup trigger, its release gate, coalescing and
-`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`. Setting that limit to zero disables push setups. Saving the flag does
+`API_RUNTIME_PUSH_SETUP_DAILY_LIMIT`, spread over the day (one push setup per 24 h / limit after the latest setup; a
+recipe change is not held). Setting that limit to zero disables push setups. Saving the flag does
 not itself enable PR suites. A missing, unreadable or invalid YAML blocks setup before download token issuance.
 The product does not silently substitute the old YAML. The editor displays the last setup read-only. To change
 the auxiliary files, send the whole file set and reaffirm the flag. To stop tracking, PUT the intended YAML with
