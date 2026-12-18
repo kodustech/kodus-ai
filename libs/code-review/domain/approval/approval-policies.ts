@@ -95,10 +95,21 @@ export interface PolicyEligibility {
     cause?: EligibilityUnavailableCause;
 }
 
+const settledCauses: ReadonlySet<EligibilityUnavailableCause> = new Set([
+    'insufficient-context',
+    'evidence-too-large',
+    'evidence-incomplete',
+]);
+
+/** An undecided cause that depends only on what the key covers. */
+export const isSettledEligibilityCause = (
+    cause: EligibilityUnavailableCause | undefined,
+): boolean => !!cause && settledCauses.has(cause);
+
 /**
  * A stored result answers the same input again. A verdict of too little
  * evidence is one: asking again only re-rolls the model until it flips (#2946).
- * A failure is not, and a skipped diff costs nothing to recompute.
+ * A skipped diff is one too. A failure is not.
  */
 export function eligibilityReusable(
     cached: PolicyEligibility | undefined,
@@ -109,7 +120,7 @@ export function eligibilityReusable(
         (cached.status === 'eligible' ||
             cached.status === 'ineligible' ||
             (cached.status === 'unavailable' &&
-                cached.cause === 'insufficient-context'))
+                isSettledEligibilityCause(cached.cause)))
     );
 }
 

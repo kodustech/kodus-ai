@@ -6,7 +6,10 @@ import {
 } from './approval-policies.service';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { LLM } from '@libs/llm/llm';
-import { routeCodeReviewModel } from '../stages/route-code-review-model';
+import {
+    routeCodeReviewModel,
+    routeReviewModelForMode,
+} from '../stages/route-code-review-model';
 
 jest.mock('@libs/llm/llm', () => ({ LLM: { run: jest.fn() } }));
 const policy = {
@@ -385,20 +388,46 @@ describe('an instruction with no verdict (#2946)', () => {
         expect(warn).toHaveBeenCalledTimes(2);
     });
 
-    it('names exhausted credits only in the log, never in the comment', async () => {
+    it('never names exhausted credits in the comment, and leaves the log to the credit gate', async () => {
         permissions.gateKodusCreditsForSlot.mockResolvedValue('limit');
         const current = service();
         const warn = failed(current);
+        const log = undecided(current);
         const result = await current.evaluate(request());
         expect(result.decision.reason).toBe(
             'No approval policy matched.\n- `Docs`: Kody could not check the eligibility instruction. It will try again.',
         );
         expect(LLM.run).not.toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledWith(
-            expect.objectContaining({
-                metadata: expect.objectContaining({ cause: 'credits' }),
-            }),
+        expect(warn).not.toHaveBeenCalled();
+        expect(log).not.toHaveBeenCalled();
+    });
+
+    it('reuses an unreadable diff without logging it again', async () => {
+        code.getFilesByPullRequestId.mockResolvedValue([
+            {
+                filename: 'assets/logo.png',
+                status: 'added',
+                additions: 0,
+                deletions: 0,
+            },
+        ]);
+        const current = service();
+        const log = undecided(current);
+        const first = await current.evaluate(request());
+        expect(Object.values(first.eligibility)).toEqual([
+            expect.objectContaining({ cause: 'evidence-incomplete' }),
+        ]);
+        expect(log).toHaveBeenCalledTimes(1);
+        const second = await current.evaluate(
+            request({ previousEligibility: first.eligibility }),
         );
+        expect(second.decision).toMatchObject({
+            kind: 'out-of-scope',
+            requiresHumanApproval: true,
+        });
+        expect(second.eligibility).toEqual(first.eligibility);
+        expect(log).toHaveBeenCalledTimes(1);
+        expect(LLM.run).not.toHaveBeenCalled();
     });
 
     it('logs a judge that throws instead of swallowing it', async () => {
@@ -415,12 +444,154 @@ describe('an instruction with no verdict (#2946)', () => {
             expect.objectContaining({
                 metadata: expect.objectContaining({
                     cause: 'error',
-                    errorType: 'TypeError',
+                    errorName: 'TypeError',
                     policyId: 'docs',
                 }),
             }),
         );
         expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+    });
+});
+
+describe("Kody's own human-review label (#2946)", () => {
+    const tooLittle = async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+        } as any);
+        const first = await service().evaluate(request());
+        jest.mocked(LLM.run).mockClear();
+        permissions.gateKodusCreditsForSlot.mockClear();
+        // Would flip to eligible if asked again.
+        jest.mocked(LLM.run).mockResolvedValue({ judgment: 'eligible' } as any);
+        return first;
+    };
+
+    it('keeps reusing the verdict after Kody labels the PR for a human', async () => {
+        const first = await tooLittle();
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            labels: [...live.labels, 'kody-ready-for-human-review'],
+        });
+        const next = await service().evaluate(
+            request({ previousEligibility: first.eligibility }),
+        );
+        expect(next.decision).toMatchObject({
+            kind: 'out-of-scope',
+            requiresHumanApproval: true,
+        });
+        expect(next.eligibility).toEqual(first.eligibility);
+        expect(LLM.run).not.toHaveBeenCalled();
+        expect(permissions.gateKodusCreditsForSlot).not.toHaveBeenCalled();
+    });
+
+    it('ignores a custom label name in any case, with the setting on or off', async () => {
+        const config = {
+            ...request().config,
+            humanReviewLabelEnabled: false,
+            humanReviewLabelName: 'needs-human',
+        } as any;
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            labels: ['Needs-Human', ...live.labels],
+        });
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+        } as any);
+        const labelled = await service().evaluate(request({ config }));
+        code.getPullRequest.mockResolvedValue(live);
+        const removed = await service().evaluate(
+            request({ config, previousEligibility: labelled.eligibility }),
+        );
+        expect(removed.eligibility).toEqual(labelled.eligibility);
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again when someone else adds a label', async () => {
+        const first = await tooLittle();
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            labels: [...live.labels, 'load-tested'],
+        });
+        const next = await service().evaluate(
+            request({ previousEligibility: first.eligibility }),
+        );
+        expect(next.decision.kind).toBe('approve');
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the label when the team uses that name as an approval condition', async () => {
+        const config = {
+            ...request().config,
+            approvalPolicies: [
+                policy,
+                {
+                    id: 'labelled',
+                    name: 'Labelled',
+                    enabled: false,
+                    labels: ['Kody-Ready-For-Human-Review'],
+                },
+            ],
+        } as any;
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+        } as any);
+        const first = await service().evaluate(request({ config }));
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            labels: [...live.labels, 'kody-ready-for-human-review'],
+        });
+        await service().evaluate(
+            request({ config, previousEligibility: first.eligibility }),
+        );
+        expect(LLM.run).toHaveBeenCalledTimes(2);
+    });
+
+    it("never shows Kody's label to the model", async () => {
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            labels: ['kody-ready-for-human-review', 'docs'],
+        });
+        await service().evaluate(request());
+        expect(LLM.run).toHaveBeenCalledTimes(1);
+        const sent = JSON.stringify(jest.mocked(LLM.run).mock.calls[0][0]);
+        expect(sent).not.toContain('kody-ready-for-human-review');
+        expect(sent).toContain('docs');
+    });
+});
+
+describe('an Ultra review (#2946)', () => {
+    const stored = {
+        version: 2,
+        credentials: [
+            { id: 'credential', provider: 'openai', apiKey: 'ciphertext' },
+        ],
+        models: [
+            { id: 'default', credentialId: 'credential', model: 'gpt-4o' },
+            { id: 'pinned', credentialId: 'credential', model: 'gpt-4o-mini' },
+        ],
+        routing: { defaultModelId: 'default' },
+    };
+
+    it("lets the cron reuse the verdict the review stored on the org's model", async () => {
+        org.findByKey.mockResolvedValue({ configValue: stored });
+        const config = { ...request().config, byokModelId: 'pinned' };
+        const routed = routeReviewModelForMode(stored, config, {
+            ultra: true,
+        });
+        expect(routed.resolvedModelSlot?.model).toBe('gpt-4o');
+        const review = await service().evaluate(
+            request({ config: { ...config, ...routed } }),
+        );
+        jest.mocked(LLM.run).mockClear();
+        const cron = await service().evaluate(
+            request({
+                config,
+                ultra: true,
+                previousEligibility: review.eligibility,
+            }),
+        );
+        expect(cron.eligibility).toEqual(review.eligibility);
+        expect(LLM.run).not.toHaveBeenCalled();
     });
 });
 

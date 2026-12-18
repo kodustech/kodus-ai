@@ -1660,6 +1660,7 @@ export class CheckIfPRCanBeApprovedCronProvider {
                     reviewClean: true,
                     risk,
                     heavy: data.heavy,
+                    ultra: !!data.ultra,
                     previousEligibility: data.approvalPolicyEligibility,
                 });
             if (

@@ -47,3 +47,19 @@ export function routeCodeReviewModel(
         ...(verdict?.reason ? { reason: verdict.reason } : {}),
     };
 }
+
+/**
+ * The model a review's single-model steps run on, by mode. Ultra runs them on
+ * the org's `codeReview` model: a repository's model applies to Balanced and
+ * Heavy only. The approval cron calls this too, so an eligibility verdict the
+ * review stored is found again under the same model.
+ */
+export function routeReviewModelForMode(
+    storedConfig: unknown,
+    codeReviewConfig: { byokModelId?: string; byokModel?: string },
+    mode: { heavy?: boolean; ultra?: boolean },
+): ReturnType<typeof routeCodeReviewModel> {
+    return mode.ultra
+        ? routeCodeReviewModel(storedConfig, {}, false)
+        : routeCodeReviewModel(storedConfig, codeReviewConfig, !!mode.heavy);
+}

@@ -1036,6 +1036,21 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         expect(deps.prRiskAssessment.assess).not.toHaveBeenCalled();
     });
 
+    it.each([
+        [{ mergeModel: { modelId: 'm' } }, true],
+        [undefined, false],
+    ])(
+        'judges with the model the review ran on (ultra: %j)',
+        async (ultra, expected) => {
+            const { deps, execution, run } = namedPolicyCase();
+            (execution.dataExecution as Record<string, unknown>).ultra = ultra;
+            await run();
+            expect(deps.approvalPolicies.evaluate).toHaveBeenCalledWith(
+                expect.objectContaining({ ultra: expected }),
+            );
+        },
+    );
+
     it('persists eligibility for cron reuse without mutating review evidence', async () => {
         const { deps, reviewed, execution, run } = namedPolicyCase();
         const eligibility = { key: { status: 'eligible', key: 'key' } };

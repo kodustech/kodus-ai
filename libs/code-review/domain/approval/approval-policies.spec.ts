@@ -317,8 +317,21 @@ describe('eligibilityReusable', () => {
             { status: 'unavailable', key: 'k', cause: 'model-unavailable' },
             false,
         ],
+        // A skipped diff depends only on what the key covers.
         [
             { status: 'unavailable', key: 'k', cause: 'evidence-too-large' },
+            true,
+        ],
+        [
+            { status: 'unavailable', key: 'k', cause: 'evidence-incomplete' },
+            true,
+        ],
+        [
+            {
+                status: 'unavailable',
+                key: 'other',
+                cause: 'evidence-incomplete',
+            },
             false,
         ],
         // Stored before causes existed: one more call, then it carries one.
