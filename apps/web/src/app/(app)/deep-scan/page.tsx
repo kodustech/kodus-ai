@@ -26,6 +26,7 @@ import {
     selectShownFindings,
     type FindingsStatusFilter,
 } from "./_components/findings-list";
+import { FixQueue } from "./_components/fix-queue";
 import { InstructionReview } from "./_components/instruction-review";
 import { LinkedContractFindings } from "./_components/linked-contract-findings";
 import { RepositoryCombobox } from "./_components/repository-combobox";
@@ -217,6 +218,9 @@ export default function DeepScanPage() {
                         )}
                         {view === "overview" && scans[0] && (
                             <InstructionReview scan={scans[0]} />
+                        )}
+                        {view === "overview" && (
+                            <FixQueue scans={scans} findings={findings} />
                         )}
                         {!showCode && repositoryPicker}
                         {showCode && (

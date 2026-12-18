@@ -50,7 +50,6 @@ it("tags each check with the public weakness IDs it is an instance of, and the p
         ...containerIssues([
             {
                 repository: { fullName: "acme/api" },
-                packages: [],
                 resources: [],
                 containerRisks: [
                     {
@@ -66,7 +65,6 @@ it("tags each check with the public weakness IDs it is an instance of, and the p
         ...secretIssues([
             {
                 repository: { fullName: "acme/api" },
-                packages: [],
                 resources: [],
                 secretRisks: [
                     {
