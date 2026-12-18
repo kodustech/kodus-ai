@@ -77,6 +77,13 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             organizationName: 'Acme',
             removedBy: 'jane@acme.com',
         },
+        [NotificationEvent.DEEP_SCAN_ADVISORIES]: {
+            ids: ['ID-1', 'ID-2'],
+            scanId: 'scan-1',
+            repoName: 'acme/api',
+            scheduled: false,
+            count: 2,
+        },
         [NotificationEvent.DEEP_SCAN_COMPLETED]: {
             scanId: 'scan-1',
             repoName: 'acme/api',

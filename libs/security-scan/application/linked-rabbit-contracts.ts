@@ -218,7 +218,12 @@ export class LinkedRabbitContracts {
         private readonly leases: ISandboxLeaseManager,
     ) {}
 
-    async scope(scan: SecurityScanRecord) {
+    async scope(
+        scan: Pick<
+            SecurityScanRecord,
+            'organizationId' | 'repository' | 'requestedBy' | 'contextProfile'
+        >,
+    ) {
         const userId = scan.requestedBy?.userId;
         const owner =
             userId &&

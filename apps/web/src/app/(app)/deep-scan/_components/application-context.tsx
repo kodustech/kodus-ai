@@ -25,6 +25,7 @@ import {
     Sparkles,
 } from "lucide-react";
 
+import { DependencyAdvisories } from "./dependency-advisories";
 import { ImageChecks } from "./image-checks";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
@@ -441,12 +442,21 @@ function Result({ scan, view }: { scan: SecurityScan; view: ReportView }) {
                             not be verified.
                         </p>
                     )}
-                    {supply && (
-                        <p className="text-text-secondary text-xs">
-                            {report.catalog
-                                ? "Advisories from the configured exact-version catalog only."
-                                : "No advisory catalog configured."}
-                        </p>
+                    {supply &&
+                    report.monitoring &&
+                    scan.status === "completed" ? (
+                        <DependencyAdvisories
+                            scan={scan}
+                            initial={report.monitoring}
+                        />
+                    ) : (
+                        supply && (
+                            <p className="text-text-secondary text-xs">
+                                {report.catalog
+                                    ? "Advisories from the configured exact-version catalog only."
+                                    : "No advisory catalog configured."}
+                            </p>
+                        )
                     )}
                     {supply && report.sources.length > 1 && (
                         <details>

@@ -177,6 +177,19 @@ export const EVENT_DEFAULTS: Readonly<
         ]),
         icon: 'bell',
     },
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: {
+        criticality: Criticality.INFORMATIONAL,
+        category: 'deep_scan',
+        label: 'New dependency advisories',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'info',
+        actionLabel: 'View scan',
+        defaultRoles: [Role.OWNER],
+        directedReadersOnly: true,
+    },
     [NotificationEvent.DEEP_SCAN_COMPLETED]: {
         criticality: Criticality.INFORMATIONAL,
         category: 'deep_scan',

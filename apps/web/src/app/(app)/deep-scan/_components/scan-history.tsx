@@ -34,6 +34,7 @@ import {
     SCAN_STATUS_LABEL,
 } from "../../issues/_components/security-scan/format";
 import { CancelScanButton } from "./cancel-scan-button";
+import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
 
 const STATUS_ICON: Record<SecurityScanStatus, ReactNode> = {
@@ -94,7 +95,22 @@ export const ScanHistoryButton = ({ scans }: { scans: SecurityScan[] }) => {
                     <ul className="divide-card-lv3/60 min-h-0 flex-1 divide-y overflow-y-auto">
                         {scanId &&
                             (linked.data ? (
-                                <ScanRow key={scanId} scan={linked.data} />
+                                <>
+                                    <ScanRow key={scanId} scan={linked.data} />
+                                    {linked.data.applicationReport?.monitoring
+                                        ?.enabled && (
+                                        <li className="p-3">
+                                            <DependencyAdvisories
+                                                scan={linked.data}
+                                                initial={
+                                                    linked.data
+                                                        .applicationReport
+                                                        .monitoring
+                                                }
+                                            />
+                                        </li>
+                                    )}
+                                </>
                             ) : (
                                 <li
                                     role="status"

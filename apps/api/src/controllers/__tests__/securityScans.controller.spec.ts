@@ -426,3 +426,50 @@ it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
             expect(errors(invalid)).toHaveLength(1);
     },
 );
+
+describe('SecurityScansController.advisories', () => {
+    it('requires a writable scan in addition to report visibility and records the authenticated user', async () => {
+        const scan = {
+            repository: { id: 'repo' },
+            applicationReport: {},
+            analyses: ['supply'],
+        };
+        const get = jest.fn().mockResolvedValue(scan);
+        const configure = jest.fn();
+        const getRepositoryScope = jest.fn(async ({ action, resource }) =>
+            action === Action.Create
+                ? ['writable']
+                : resource === ResourceType.Issues
+                  ? ['issues']
+                  : ['readable'],
+        );
+        const controller = new SecurityScansController(
+            { user: { uuid: 'owner', organization: { uuid: 'org' } } } as any,
+            {} as any,
+            { get } as any,
+            {} as any,
+            { getRepositoryScope } as any,
+            { isEnabledFor: async () => true } as any,
+            {} as any,
+            undefined,
+            { configure } as any,
+        );
+        get.mockResolvedValueOnce(scan).mockRejectedValueOnce(
+            new NotFoundException(),
+        );
+        await expect(
+            controller.advisories('scan', { enabled: true }),
+        ).rejects.toThrow(NotFoundException);
+        expect(configure).not.toHaveBeenCalled();
+        expect(get).toHaveBeenNthCalledWith(
+            1,
+            'org',
+            'scan',
+            ['readable'],
+            ['issues'],
+        );
+        expect(get).toHaveBeenNthCalledWith(2, 'org', 'scan', ['writable']);
+        await controller.advisories('scan', { enabled: false });
+        expect(configure).toHaveBeenCalledWith(scan, 'owner', false);
+    });
+});

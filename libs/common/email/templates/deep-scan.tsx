@@ -14,6 +14,7 @@ type Props = {
     repoName: string;
     guidance: string;
     scheduled: boolean;
+    label?: string;
     ctaUrl: string;
 };
 
@@ -30,13 +31,14 @@ function DeepScanEmail({
     repoName,
     guidance,
     scheduled,
+    label,
     ctaUrl,
 }: Props) {
     return (
         <BrandLayout preview={`${repoName} · ${guidance}`}>
             <Heading style={baseHeading}>{title}</Heading>
             <Text style={{ ...mutedText, marginBottom: 4 }}>
-                {scheduled ? 'Scheduled scan' : 'Manual scan'}
+                {label ?? (scheduled ? 'Scheduled scan' : 'Manual scan')}
             </Text>
             <Text
                 style={{ ...baseText, marginTop: 0, overflowWrap: 'anywhere' }}

@@ -109,6 +109,7 @@ export type SecurityScan = {
     contextProfile?: string;
     analyses?: Analysis[];
     applicationReport?: {
+        monitoring?: AdvisoryMonitoring;
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
         partial: boolean;
         catalog: boolean;
@@ -232,3 +233,13 @@ export type ScanEstimate = {
         UsageEstimate & { files: number; unknownSizes: number }
     >
 >;
+
+export type AdvisoryMonitoring = {
+    enabled: boolean;
+    checkedAt?: string;
+    failed?: boolean;
+    partial?: boolean;
+    tracked?: number;
+    otherScan?: boolean;
+    packages?: { name: string; version: string; ids: string[] }[];
+};

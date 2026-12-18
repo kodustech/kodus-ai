@@ -98,6 +98,11 @@ export const RELEASE_INDEX = {
             partialFilterExpression: { fingerprintAliases: { $exists: true } },
         },
     },
+    advisoryMonitorsDue: {
+        collection: 'security_scan_advisory_monitors',
+        key: { nextCheck: 1 },
+        options: { name: 'next_advisory_check' },
+    },
     // Schedules due to run, read by the deep-scan schedule cron.
     scanSchedulesDue: {
         collection: 'security_scan_schedules',

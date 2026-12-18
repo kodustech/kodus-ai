@@ -2,6 +2,7 @@ import { axiosAuthorized } from "src/core/utils/axios";
 import { pathToApiUrl } from "src/core/utils/helpers";
 
 import type {
+    AdvisoryMonitoring,
     SaveScanSchedulePayload,
     ScanEstimate,
     SecurityScan,
@@ -91,6 +92,14 @@ export async function estimateSecurityScan(
     const response = await axiosAuthorized.post<{ data: ScanEstimate }>(
         securityScansPath() + "/estimate",
         payload,
+    );
+    return response.data;
+}
+
+export async function configureAdvisories(id: string, enabled: boolean) {
+    const response = await axiosAuthorized.post<{ data: AdvisoryMonitoring }>(
+        `${securityScansPath()}/${encodeURIComponent(id)}/advisories`,
+        { enabled },
     );
     return response.data;
 }

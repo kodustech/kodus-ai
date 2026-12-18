@@ -1,3 +1,8 @@
+import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
+import {
+    AdvisoryMonitorModel,
+    AdvisoryMonitorSchema,
+} from './infrastructure/advisory-monitor.model';
 import { NotificationModule } from '@libs/notifications/modules/notification.module';
 import { ScanNotifications } from './application/scan-notifications';
 import { CloudConnections } from './application/cloud-connections';
@@ -61,6 +66,7 @@ import {
     imports: [
         NotificationModule,
         MongooseModule.forFeature([
+            { name: AdvisoryMonitorModel.name, schema: AdvisoryMonitorSchema },
             { name: SecurityScanModel.name, schema: SecurityScanSchema },
             {
                 name: SecurityScanCoverageModel.name,
@@ -86,6 +92,7 @@ import {
         forwardRef(() => OrganizationModule),
     ],
     providers: [
+        AdvisoryMonitor,
         ScanNotifications,
         CloudConnections,
         TerraformCode,
@@ -120,6 +127,7 @@ import {
         SecurityScanSchedulesUseCase,
     ],
     exports: [
+        AdvisoryMonitor,
         CloudConnections,
         SECURITY_SCAN_REPOSITORY_TOKEN,
         SecurityScanJobProcessor,

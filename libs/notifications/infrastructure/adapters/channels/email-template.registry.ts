@@ -286,6 +286,16 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         };
     },
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: (metadata, { webUrl }) => {
+        const notice = scanNotice('advisories', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
     [NotificationEvent.DEEP_SCAN_COMPLETED]: (metadata, { webUrl }) => {
         const notice = scanNotice('completed', metadata);
         return {

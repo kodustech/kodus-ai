@@ -1,11 +1,33 @@
 import type { DeepScanPayload } from './events';
 
 export function scanNotice(
-    state: 'completed' | 'failed' | 'budget_reached',
+    state: 'advisories' | 'completed' | 'failed' | 'budget_reached',
     metadata: Record<string, unknown>,
 ) {
     const { scanId, repoName, scheduled, partial } =
         metadata as DeepScanPayload;
+    if (state === 'advisories') {
+        const count = Number(metadata.count);
+        const title =
+            count === 1
+                ? 'New dependency advisory'
+                : 'New dependency advisories';
+        const ids = Array.isArray(metadata.ids)
+            ? metadata.ids.slice(0, 3).join(', ')
+            : '';
+        const subject =
+            count === 1 ? '1 new advisory' : count + ' new advisories';
+        const guidance = `OSV lists ${subject} for this repository${ids ? ' (' + ids + (count > 3 ? ', …' : '') + ')' : ''}. Review the affected versions in Kodus.`;
+        return {
+            title,
+            repoName,
+            guidance,
+            scheduled,
+            label: 'Supply Chain monitoring',
+            body: repoName + ' · ' + guidance,
+            ctaUrl: '/deep-scan?view=supply&scan=' + encodeURIComponent(scanId),
+        };
+    }
     const title =
         state === 'failed'
             ? 'Deep Scan failed'

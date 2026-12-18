@@ -3069,6 +3069,17 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#advisories",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/:id/advisories",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "securityScans.controller.ts#cancel",
     "httpMethod": "POST",
     "urlPath": "/security-scans/:id/cancel",

@@ -26,6 +26,7 @@ export enum NotificationEvent {
 
     // ── Code review ────────────────────────────────────────────
     REVIEW_AUTO_APPROVED = 'review.auto_approved',
+    DEEP_SCAN_ADVISORIES = 'deep_scan.advisories',
     DEEP_SCAN_COMPLETED = 'deep_scan.completed',
     DEEP_SCAN_FAILED = 'deep_scan.failed',
     DEEP_SCAN_BUDGET_REACHED = 'deep_scan.budget_reached',
@@ -202,6 +203,10 @@ export interface NotificationPayloadMap {
         approvedAt: string;
     };
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: DeepScanPayload & {
+        count: number;
+        ids: string[];
+    };
     [NotificationEvent.DEEP_SCAN_COMPLETED]: DeepScanPayload;
     [NotificationEvent.DEEP_SCAN_FAILED]: DeepScanPayload;
     [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: DeepScanPayload;

@@ -1,3 +1,4 @@
+import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { Injectable } from '@nestjs/common';
 
 import { GatedCron } from '@libs/core/infrastructure/services/cron-run-gate';
@@ -15,7 +16,22 @@ const API_CRON_DEEP_SCAN_SCHEDULES =
 export class DeepScanSchedulesCronProvider {
     private readonly logger = createLogger(DeepScanSchedulesCronProvider.name);
 
-    constructor(private readonly schedules: SecurityScanSchedulesUseCase) {}
+    constructor(
+        private readonly schedules: SecurityScanSchedulesUseCase,
+        private readonly advisoryMonitor: AdvisoryMonitor,
+    ) {}
+
+    @GatedCron('* * * * *', { name: 'Deep Scan dependency advisories' })
+    async checkAdvisories() {
+        try {
+            await this.advisoryMonitor.runDue();
+        } catch {
+            this.logger.error({
+                context: DeepScanSchedulesCronProvider.name,
+                message: 'Could not refresh dependency advisories',
+            });
+        }
+    }
 
     @GatedCron(API_CRON_DEEP_SCAN_SCHEDULES, {
         name: 'Deep scan schedules',

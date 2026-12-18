@@ -1,3 +1,4 @@
+import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
 import {
     ANALYSES,
@@ -291,6 +292,12 @@ export class CloudPluginDto {
     @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
 }
+export class MonitorAdvisoriesDto {
+    @ApiProperty()
+    @IsBoolean()
+    enabled: boolean;
+}
+
 export class SetScheduleEnabledDto {
     @ApiProperty()
     @IsString()
@@ -347,6 +354,7 @@ export class SecurityScansController {
         private readonly deepScanGate: DeepScanGate,
         private readonly schedules: SecurityScanSchedulesUseCase,
         private readonly cloudConnections?: CloudConnections,
+        private readonly advisoryMonitor?: AdvisoryMonitor,
     ) {}
 
     /** The caller's organization, once the deep scan is enabled for it. */
@@ -662,6 +670,38 @@ export class SecurityScansController {
         };
     }
 
+    @Post(':id/advisories')
+    @ApiOperation({
+        summary: 'Enable or stop npm advisory monitoring for the repository',
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canCancelScan)
+    async advisories(
+        @Param('id') id: string,
+        @Body() body: MonitorAdvisoriesDto,
+    ) {
+        const organizationId = await this.organizationId();
+        const scan = await this.getSecurityScans.get(
+            organizationId,
+            id,
+            (await this.visibleRepositories()) ?? undefined,
+            await this.issueRepositories(),
+        );
+        const writable = await this.authorizationService.getRepositoryScope({
+            user: this.request.user,
+            action: Action.Create,
+            resource: ResourceType.SecurityScan,
+        });
+        if (writable !== null)
+            await this.getSecurityScans.get(organizationId, id, writable);
+        return this.advisoryMonitor!.configure(
+            scan,
+            this.request.user.uuid,
+            body.enabled,
+        );
+    }
+
     @Post(':id/cancel')
     @ApiOperation({
         summary: 'Cancel a security scan',
@@ -706,11 +746,24 @@ export class SecurityScansController {
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async get(@Param('id') id: string) {
-        return this.getSecurityScans.get(
+        const scan = await this.getSecurityScans.get(
             await this.organizationId(),
             id,
             (await this.visibleRepositories()) ?? undefined,
             await this.issueRepositories(),
         );
+        if (
+            scan.applicationReport &&
+            scan.analyses?.includes('supply') &&
+            this.advisoryMonitor
+        )
+            return {
+                ...scan,
+                applicationReport: {
+                    ...scan.applicationReport,
+                    monitoring: await this.advisoryMonitor.status(scan),
+                },
+            };
+        return scan;
     }
 }

@@ -90,6 +90,8 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
         ctaUrl: m.prUrl as string | undefined,
     }),
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: (metadata) =>
+        scanNotice('advisories', metadata),
     [NotificationEvent.DEEP_SCAN_COMPLETED]: (metadata) =>
         scanNotice('completed', metadata),
     [NotificationEvent.DEEP_SCAN_FAILED]: (metadata) =>
