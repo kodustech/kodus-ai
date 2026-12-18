@@ -160,9 +160,23 @@ export function importGraphCallsOf(budget: ImportGraphBudget | undefined): numbe
     return Math.min(calls, IMPORT_GRAPH_LIMITS.maxCalls);
 }
 
-/** What one call has spent: reader calls and bytes scanned, and when the scan last gave the event loop a turn. */
+/**
+ * File texts one Run already read at one commit, answered with no reader call (planner `run-file-texts.ts`). A text it
+ * answers costs the call neither a reader call nor a read, as a node of a warm commit graph costs neither: only what
+ * goes to the reader counts.
+ */
+export interface FileTexts {
+    get(path: string): string | null | undefined;
+    keep(path: string, text: string | null): void;
+}
+
+/** What one call has spent: reader calls, files asked of the reader, bytes scanned, and when the scan last gave the event loop a turn. */
 class Spend {
     calls = 0;
+    /** Files asked of the reader (a text a FileTexts answered is not one). */
+    fetched = 0;
+    /** Files whose read failed (a failed readMany counts each file it asked): they read as none, and the round's log says how many. */
+    failed = 0;
     scanned = 0;
     private sinceYield = 0;
     constructor(readonly maxCalls: number) {}
@@ -183,28 +197,49 @@ class Spend {
 }
 
 /**
- * The text of each path, through one readMany call per READ_MANY_MAX paths
- * when the reader has one, else one read a path, IMPORT_GRAPH_LIMITS.parallel
- * at a time; never more calls than `spend` has left (the paths past it are
- * not in the answer). A failed call reads its paths as none.
+ * The text of each path: what `known` holds first, with no call; the rest
+ * through one readMany call per READ_MANY_MAX paths when the reader has one,
+ * else one read a path, IMPORT_GRAPH_LIMITS.parallel at a time; never more
+ * calls than `spend` has left (the paths past it are not in the answer). A
+ * failed call reads its paths as none, is not kept in `known`, and is counted
+ * in `spend.failed` (GraphOutcome `readFailures`).
  */
-async function readAll(reader: RepoReader, paths: readonly string[], spend: Spend): Promise<Map<string, string | null>> {
+async function readAll(reader: RepoReader, paths: readonly string[], spend: Spend, known?: FileTexts): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     const max = IMPORT_GRAPH_LIMITS.fileBytes;
+    const asked: string[] = [];
+    for (const p of paths) {
+        const hit = known?.get(p);
+        if (hit !== undefined) out.set(p, hit);
+        else asked.push(p);
+    }
     if (reader.readMany) {
-        for (let i = 0; i < paths.length && spend.callsLeft > 0; i += READ_MANY_MAX) {
-            const chunk = paths.slice(i, i + READ_MANY_MAX);
+        for (let i = 0; i < asked.length && spend.callsLeft > 0; i += READ_MANY_MAX) {
+            const chunk = asked.slice(i, i + READ_MANY_MAX);
             spend.calls++;
-            const got = await reader.readMany([...chunk], max).catch(() => new Map<string, string | null>());
-            for (const p of chunk) out.set(p, got.get(p) ?? null);
+            spend.fetched += chunk.length;
+            const got = await reader.readMany([...chunk], max).catch(() => ((spend.failed += chunk.length), new Map<string, string | null>()));
+            for (const p of chunk) {
+                out.set(p, got.get(p) ?? null);
+                // A path left out of the answer (or a failed call) is asked again next time.
+                if (got.has(p)) known?.keep(p, got.get(p)!);
+            }
         }
         return out;
     }
-    const allowed = paths.slice(0, spend.callsLeft);
+    const allowed = asked.slice(0, spend.callsLeft);
     for (let i = 0; i < allowed.length; i += IMPORT_GRAPH_LIMITS.parallel) {
         const chunk = allowed.slice(i, i + IMPORT_GRAPH_LIMITS.parallel);
         spend.calls += chunk.length;
-        const texts = await Promise.all(chunk.map((p) => reader.read(p, max).catch(() => null)));
+        spend.fetched += chunk.length;
+        const texts = await Promise.all(
+            chunk.map((p) =>
+                reader.read(p, max).then(
+                    (t) => (known?.keep(p, t), t),
+                    () => (spend.failed++, null),
+                ),
+            ),
+        );
         chunk.forEach((p, k) => out.set(p, texts[k]));
     }
     return out;
@@ -285,12 +320,12 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
     return out;
 }
 
-async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, changed: readonly string[] = []): Promise<ResolveContext> {
+async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, changed: readonly string[] = [], known?: FileTexts): Promise<ResolveContext> {
     const found = paths.filter((p) => CONFIG_FILE.test(p) && !SKIPPED_DIR.test(p)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     // The declaration of the workspaces (root package.json, pnpm-workspace.yaml) is read first: it says which manifests are packages.
     // A reader of many files at once gets the first configs in one call (the root ones sort first); a config one of them
     // extends is read on its own.
-    const prefetched = reader.readMany ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend) : new Map<string, string | null>();
+    const prefetched = reader.readMany ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend, known) : new Map<string, string | null>();
     const readFirst = async (p: string) => {
         if (prefetched.has(p)) return prefetched.get(p)!;
         if (!found.includes(p) || spend.callsLeft <= 0) return null;
@@ -313,7 +348,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     const workspaceFirst = [...manifests.filter(holdsChange), ...manifests.filter((p) => !holdsChange(p))].slice(0, WORKSPACE_MANIFEST_READS);
     if (reader.readMany) {
         const missing = workspaceFirst.filter((p) => !prefetched.has(p));
-        if (missing.length) for (const [p, t] of await readAll(reader, missing, spend)) prefetched.set(p, t);
+        if (missing.length) for (const [p, t] of await readAll(reader, missing, spend, known)) prefetched.set(p, t);
     }
     const first = new Set(workspaceFirst);
     const configs = [...workspaceFirst, ...found.filter((p) => !first.has(p) && p !== 'pnpm-workspace.yaml')];
@@ -343,11 +378,11 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     return { files, aliases, packages };
 }
 
-async function commitGraph(reader: RepoReader, changed: string[], spend: Spend): Promise<CommitGraph | undefined> {
+async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, known?: FileTexts): Promise<CommitGraph | undefined> {
     const paths = await treeOf(reader, changed, Date.now() + IMPORT_GRAPH_LIMITS.millis, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
-    return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed), nodes: new Map() };
+    return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed, known), nodes: new Map() };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */
@@ -444,7 +479,20 @@ export async function routesReaching(
     return (await reachGraph(source, changedPaths, targets))?.routes ?? {};
 }
 
-type ReachSource = { base: RepoReader; head?: RepoReader; cacheKey?: string; cache?: ImportGraphCache; signal?: AbortSignal; budget?: ImportGraphBudget };
+/**
+ * Where a call reads: the readers at the base and head; the commit cache key (one commit of one repository of one
+ * organization) and cache (the process-wide one by default); the texts the Run already read at each side (`texts`, never
+ * counted against the budget); a stop signal; the budget.
+ */
+type ReachSource = {
+    base: RepoReader;
+    head?: RepoReader;
+    cacheKey?: string;
+    cache?: ImportGraphCache;
+    texts?: { base: FileTexts; head: FileTexts };
+    signal?: AbortSignal;
+    budget?: ImportGraphBudget;
+};
 
 /** The routes reaching each target, and the graph they were found in (for the entry finder). */
 async function reachGraph(source: ReachSource, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
@@ -455,7 +503,7 @@ async function reachGraph(source: ReachSource, changedPaths: readonly string[], 
         const spend = new Spend(importGraphCallsOf(source.budget));
         let pending = source.cacheKey ? cache.get(source.cacheKey) : undefined;
         if (pending === undefined) {
-            pending = commitGraph(source.base, [...changedPaths], spend);
+            pending = commitGraph(source.base, [...changedPaths], spend, source.texts?.base);
             if (source.cacheKey) cache.set(source.cacheKey, pending);
         }
         // No graph adds no route, so the plan is unchanged and the file stays unmapped (never settled).
@@ -493,6 +541,8 @@ export interface GraphOutcome {
     reads: number;
     /** Reader calls the whole call made (tree, configs, reads). */
     calls: number;
+    /** Files whose read failed and so read as none (an edge the graph lost); absent when none failed. */
+    readFailures?: number;
 }
 
 /**
@@ -522,10 +572,10 @@ export async function entriesReaching(
             const out = new Map<string, string | null>();
             const base = paths.filter((p) => !changedTexts.has(p));
             for (const p of paths) if (changedTexts.has(p)) out.set(p, changedTexts.get(p)!);
-            if (base.length) for (const [p, t] of await readAll(source.base, base, spend)) out.set(p, t);
+            if (base.length) for (const [p, t] of await readAll(source.base, base, spend, source.texts?.base)) out.set(p, t);
             return out;
         };
-        const firebaserc = spend.callsLeft > 0 ? (spend.calls++, await source.base.read('.firebaserc', IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null)) : null;
+        const firebaserc = (await readAll(source.base, ['.firebaserc'], spend, source.texts?.base)).get('.firebaserc') ?? null;
         const project = projectOf(firebaserc);
         for (const t of targets.filter(isGraphFile)) {
             const text = changedTexts.get(t);
@@ -555,7 +605,8 @@ export async function entriesReaching(
     } catch {
         // The entry finder only adds to the graph's routes: nothing found changes nothing.
     }
-    return { routes, entries, graph: { ...reached.graph, calls: reached.spend.calls } };
+    const failed = reached.spend.failed;
+    return { routes, entries, graph: { ...reached.graph, calls: reached.spend.calls, ...(failed ? { readFailures: failed } : {}) } };
 }
 
 /**
@@ -590,8 +641,10 @@ async function readAbove(source: ReachSource, r: Reached, routeFiles: string[], 
             .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
             .slice(0, Math.min(IMPORT_GRAPH_LIMITS.batch, reads - done))
             .map(([p]) => p);
-        const texts = await readAll(source.base, batch, spend);
-        done += texts.size;
+        const asked = spend.fetched;
+        const texts = await readAll(source.base, batch, spend, source.texts?.base);
+        // Only files asked of the reader spend the reads; a text the Run already had is free, as a warm node was.
+        done += spend.fetched - asked;
         if (!texts.size) return;
         for (const [p, text] of texts) {
             const node = await scannedNodeOf(p, text, g, spend);
@@ -609,7 +662,7 @@ function projectOf(text: string | null): string | undefined {
 }
 
 async function reach(
-    source: { base: RepoReader; head?: RepoReader; signal?: AbortSignal; budget?: ImportGraphBudget },
+    source: Pick<ReachSource, 'base' | 'head' | 'texts' | 'signal' | 'budget'>,
     g: CommitGraph,
     changedPaths: readonly string[],
     wanted: string[],
@@ -626,7 +679,7 @@ async function reach(
     const view: CommitGraph = { ...g, files, ctx: { ...g.ctx, files } };
     const reader = source.head ?? source.base;
     // An unreadable changed file (or one past the call bound) is a null node: it reaches no route and stays unmapped.
-    const changedTexts = outOfTime() ? new Map<string, string | null>() : await readAll(reader, [...changed], spend);
+    const changedTexts = outOfTime() ? new Map<string, string | null>() : await readAll(reader, [...changed], spend, source.head ? source.texts?.head : source.texts?.base);
     for (const [f, text] of changedTexts) nodes.set(f, await scannedNodeOf(f, text, view, spend));
 
     const candidates = g.paths.filter((p) => isGraphFile(p) && !changed.has(p));
@@ -674,8 +727,10 @@ async function reach(
         // the clock checked between them.
         const step = source.base.readMany ? batch.length : IMPORT_GRAPH_LIMITS.parallel;
         for (let i = 0; i < batch.length && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0; i += step) {
-            const texts = await readAll(source.base, batch.slice(i, i + step), spend);
-            reads += texts.size;
+            const asked = spend.fetched;
+            const texts = await readAll(source.base, batch.slice(i, i + step), spend, source.texts?.base);
+            // A text the Run already read (its commit graph went cold) is no read: only what the reader is asked counts.
+            reads += spend.fetched - asked;
             for (const [p, text] of texts) {
                 // An unreadable file is a null node: one importer fewer, never a route made up.
                 const node = await scannedNodeOf(p, text, g, spend);

@@ -503,7 +503,10 @@ export type RuntimeRunSummary = Pick<
             | "updatedAt"
             | "cost"
         >
-    >;
+    > & {
+        /** The PR's entry points a probe compared on both versions (the Run page's tested count); absent from an older API. */
+        tested?: number;
+    };
 
 /** Closed sets of the evidence key {orgId}/{runId}/{side}/{stepId}/{type}. */
 export type EvidenceSide = "base" | "pr" | "setup";

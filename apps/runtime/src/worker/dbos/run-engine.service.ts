@@ -26,6 +26,8 @@ import { queueRegistrations } from './queue-limits';
 import { releasableRuns } from './queue-line';
 import { setupTurn, type SetupTurn } from './setup-turn';
 import { dbosWorkflowHistory, pruneWorkflowHistory, type WorkflowHistory, type WorkflowRetentionOptions } from '../../shared/persistence/workflow-retention';
+import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
+import { RUN_ENGINE_EXECUTORS, type DrainTarget, type ExecutorLifecycle } from '../drain/executor-lifecycle';
 
 // The Run as a DBOS Transact workflow (ADR-046): workflowID = runId makes the
 // start idempotent, the queue is partitioned by org for fairness, and every
@@ -142,6 +144,8 @@ export const RUN_ENGINE_WORKFLOW_HISTORY = Symbol('RUN_ENGINE_WORKFLOW_HISTORY')
 /** Overrides of WORKFLOW_RETENTION_DEFAULTS (age, batch, cap, budget). */
 export const RUN_ENGINE_WORKFLOW_RETENTION = Symbol('RUN_ENGINE_WORKFLOW_RETENTION');
 const RETENTION_EVERY_MS = 3_600_000;
+/** How long a drained executor's shutdown waits for workflows DBOS still holds (none, once drained). */
+const DRAINED_SHUTDOWN_WAIT_MS = 60_000;
 
 export type StoppedRun = { runId: string; attempt: number; organizationId: string; correlationId: string; headSha: string };
 export type StopState = 'superseded' | 'cancelled' | 'timed_out' | 'errored';
@@ -156,7 +160,12 @@ export type StopState = 'superseded' | 'cancelled' | 'timed_out' | 'errored';
  */
 export const PUBLISH_STEP_RETRY = { retriesAllowed: true, maxAttempts: 8, intervalSeconds: 5, backoffRate: 2 } as const;
 export const isPublishStep = (name: string) => name === 'publish' || name.startsWith('publish:');
-const dbosStep: RunDeps['step'] = (name, fn) => DBOS.runStep(fn, isPublishStep(name) ? { name, ...PUBLISH_STEP_RETRY } : { name });
+/** The executor's fence (ExecutorLifecycle.assertOwned), checked before every step; set by the one engine of the process. */
+let stepFence: (() => void) | undefined;
+const dbosStep: RunDeps['step'] = (name, fn) => {
+    stepFence?.();
+    return DBOS.runStep(fn, isPublishStep(name) ? { name, ...PUBLISH_STEP_RETRY } : { name });
+};
 const stoppedRun = (run: RuntimeRunProjection): StoppedRun => ({
     runId: run.runId,
     attempt: run.attempt,
@@ -166,7 +175,7 @@ const stoppedRun = (run: RuntimeRunProjection): StoppedRun => ({
 });
 
 @Injectable()
-export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
+export class RunEngineService implements OnModuleInit, OnApplicationShutdown, DrainTarget {
     private readonly logger = new Logger('RunEngine');
     private runWorkflow!: (req: RuntimeRunRequested, opts: RunOptions) => Promise<unknown>;
     private forkGateWorkflow!: (req: RuntimeRunRequested) => Promise<unknown>;
@@ -206,6 +215,8 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
         @Optional() @Inject(RUN_ENGINE_WORKFLOW_HISTORY) private readonly workflows: WorkflowHistory = dbosWorkflowHistory,
         @Optional() @Inject(RUN_ENGINE_WORKFLOW_RETENTION) private readonly workflowRetention?: Partial<WorkflowRetentionOptions>,
         @Optional() @Inject(SUITE_SERVICE) private readonly suite?: Pick<SuiteService, 'run'>,
+        /** This task's executor row, heartbeat, fence and drain (worker/drain). Absent: the sweep reads no liveness, as before the table. */
+        @Optional() @Inject(RUN_ENGINE_EXECUTORS) private readonly executors?: ExecutorLifecycle,
     ) {}
 
     async onModuleInit() {
@@ -280,27 +291,98 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             }), { name: ADMISSION_WORKFLOW });
         }
         DBOS.setConfig({ name: 'kody-runtime', systemDatabaseUrl: this.config.databaseUrl, logLevel: this.config.dbosLogLevel, applicationVersion: this.config.releaseVersion, ...(this.config.executorId ? { executorID: this.config.executorId } : {}) });
+        // Launch order (docs/runtime/run-path.md, "Deploys"): the executor's row and its heartbeat before DBOS launches, so
+        // every workflow it recovers or dequeues already has a live row behind it and a slow launch never lapses it; then,
+        // with RUNTIME_EXECUTOR_ID=@auto, the step fence and this release made the latest, so a rollback to an older release
+        // name dequeues and sets the queues as the release it replaced did; then the queues. A fixed id launches as before
+        // the table (the row is only a record).
+        await this.executors?.register();
         await DBOS.launch();
+        if (this.executors?.identity.auto) {
+            stepFence = () => this.executors!.assertOwned();
+            await this.makeLatest();
+        }
         for (const [name, options] of queueRegistrations(this.config, { execution: EXECUTION_QUEUE, admission: ADMISSION_QUEUE, finalize: ADMISSION_FINALIZE_QUEUE, runs: RUN_QUEUE, setups: SETUP_QUEUE, ...(this.suite ? { suites: SUITE_QUEUE } : {}) })) {
             await DBOS.registerQueue(name, options);
         }
         this.launched = true;
         this.logger.log({ msg: 'dbos.launched', queue: this.config.durableAdmission ? EXECUTION_QUEUE : RUN_QUEUE, partitionConcurrency: this.config.partitionConcurrency, globalConcurrency: this.config.globalConcurrency });
-        if (this.config.sweeper) {
+        this.startTimers();
+        this.executors?.start(this);
+    }
+
+    /** The maintenance tick (sweeper replicas) and the queue line (every replica, sweeper or not: a held Run starts only when a line pass releases it). */
+    private startTimers(): void {
+        if (this.config.sweeper && !this.sweeper) {
             this.sweeper = setInterval(() => void this.maintenanceTick(), 15_000);
             this.sweeper.unref?.();
         }
-        // Every replica, sweeper or not: a held Run starts only when a line pass releases it.
-        if (!this.config.durableAdmission) {
+        if (!this.config.durableAdmission && !this.queueLine) {
             this.queueLine = setInterval(() => void this.releaseQueue(), QUEUE_LINE_EVERY_MS);
             this.queueLine.unref?.();
         }
     }
 
     async onApplicationShutdown() {
+        this.executors?.stop();
+        this.stopTimers();
+        // A drained executor has nothing left in flight: its shutdown waits for what DBOS still holds. Otherwise as
+        // before, no wait (a Run's next start resumes it from its last step).
+        if (this.launched) await (this.executors?.drained ? DBOS.shutdown({ workflowCompletionTimeoutMS: DRAINED_SHUTDOWN_WAIT_MS }) : DBOS.shutdown());
+    }
+
+    /**
+     * DBOS treats the version with the newest timestamp as the latest: it dequeues unversioned workflows and sets the
+     * queues. A new version name is inserted as the latest; a name that already exists (a rollback, a restart) is not
+     * retimed by DBOS, so this executor retimes its own. With one executor per deploy that changes nothing but a rollback.
+     */
+    private async makeLatest(): Promise<void> {
+        try {
+            await DBOS.setLatestApplicationVersion(this.config.releaseVersion);
+        } catch (e) {
+            this.logger.warn({ msg: 'dbos.set_latest_failed', release: this.config.releaseVersion, error: (e as Error)?.message });
+        }
+    }
+
+    // ---- DrainTarget (worker/drain): what a draining executor asks of the engine ----
+
+    async latestRelease(): Promise<string> {
+        return (await DBOS.getLatestApplicationVersion()).versionName;
+    }
+
+    stopTimers(): void {
         if (this.sweeper) clearInterval(this.sweeper);
         if (this.queueLine) clearInterval(this.queueLine);
-        if (this.launched) await DBOS.shutdown();
+        this.sweeper = undefined;
+        this.queueLine = undefined;
+    }
+
+    /**
+     * What keeps a draining executor up: its own PENDING workflows of its release, fork gates apart. A gate waits days on
+     * a maintainer: it is the newer release's sweep's once this task is drained (recovered and moved, same id). Queued
+     * workflows of this release are not counted: dispatch is off before the row reads draining, so this task never
+     * dequeues them, and the newer release's sweep moves or ends them. The drain moves nothing itself: every workflow has
+     * one mover, the sweep, so two processes never cancel and rewind the same one.
+     */
+    async outstandingWork(): Promise<number> {
+        const pending = await DBOS.listWorkflows({ applicationVersion: this.config.releaseVersion, executorId: this.ownExecutorId, status: 'PENDING', loadInput: false, loadOutput: false });
+        return pending.filter((wf) => wf.workflowName !== FORK_GATE_WORKFLOW).length;
+    }
+
+    async stopDispatch(): Promise<void> {
+        await DBOS.deactivateEventReceivers();
+    }
+
+    /** A drain undone (the task it drained for died): this release the latest again, dispatch and the timers back on. */
+    async resume(): Promise<void> {
+        await this.makeLatest();
+        await DBOS.initEventReceivers();
+        this.startTimers();
+    }
+
+    /** The DBOS executor id this process runs under ('local' when none is configured, as DBOS does). */
+    private get ownExecutorId(): string {
+        return this.config.executorId ?? 'local';
     }
 
     /**
@@ -708,6 +790,13 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     /** One maintenance tick per cluster: the replica that takes the lock sweeps, reaps and applies retention. */
     async maintenanceTick(now = new Date()): Promise<boolean> {
         try {
+            // With RUNTIME_EXECUTOR_ID=@auto, only the latest release's live, non-draining executors maintain
+            // (ExecutorLifecycle.maySweep, which logs the refusal): an old task left running beside a new one must not sweep
+            // the new one's work. Checked before the lock, so it never holds it idle. Counted apart from a lost lock.
+            if (this.executors && !(await this.executors.maySweep())) {
+                this.metrics.recordMaintenancePass('refused');
+                return false;
+            }
             const ran = await this.locks.tryWithLock(MAINTENANCE_LOCK, async () => {
                 await this.repairAdmission(now);
                 await this.sweep(now);
@@ -755,16 +844,29 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     async sweep(now = new Date()) {
         const live = (await this.projection.listLive()).filter((r) => !isTerminal(r.state));
         const ids = live.flatMap((r) => [r.runId, approvedRunWorkflowId(r.runId)]);
-        const stuck: Awaited<ReturnType<typeof DBOS.listWorkflows>> = [];
+        const auto = this.executors?.identity.auto === true;
         // A Run held in the queue line is queued like an enqueued one. Durable admission holds its executions
         // DELAYED until its own deadline, which ends them: the sweep leaves those to it.
-        // PENDING only for a Run workflow of another release (otherReleaseRun), never on its own.
+        // PENDING only for an orphan (orphanOf), never on its own.
         const sweptStatuses: Array<'CANCELLED' | 'ERROR' | 'ENQUEUED' | 'DELAYED' | 'PENDING'> = ['CANCELLED', 'ERROR', 'ENQUEUED', 'DELAYED', 'PENDING'];
         const ownSwept = new Set<string>(['CANCELLED', 'ERROR', 'ENQUEUED', ...(this.config.durableAdmission ? [] : ['DELAYED'])]);
+        const listed: Awaited<ReturnType<typeof DBOS.listWorkflows>> = [];
         for (let i = 0; i < ids.length; i += SWEEP_BATCH) {
-            const listed = await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false });
-            stuck.push(...listed.filter((wf) => ownSwept.has(wf.status) || otherReleaseRun(wf, this.config.releaseVersion) || otherReleaseGate(wf, this.config.releaseVersion)));
+            listed.push(...(await DBOS.listWorkflows({ workflowIDs: ids.slice(i, i + SWEEP_BATCH), status: sweptStatuses, loadInput: false, loadOutput: false })));
         }
+        // With RUNTIME_EXECUTOR_ID=@auto, every PENDING workflow, whatever it is (a setup, a suite or an admission attempt
+        // holds its queue's concurrency while PENDING, whoever runs it): a dead executor's are recovered below.
+        const pending = auto ? await DBOS.listWorkflows({ status: 'PENDING', loadInput: false, loadOutput: false }) : [];
+        // Who runs what: with auto, the live executors' rows, read once per pass and only now, after the listings. A task
+        // writes its row before DBOS launches, so the executor of any workflow listed above already had a live row when
+        // it claimed it: read before the listing, a task that registered and claimed in between would read as dead, and
+        // recovering it would run its workflow twice. With a fixed id (or no lifecycle), only this release is served: the
+        // rule from before the table, another release's workflow has no executor.
+        const liveness = auto
+            ? ExecutorLiveness.of(await this.executors!.liveRows(), { executorId: this.ownExecutorId, release: this.config.releaseVersion })
+            : ExecutorLiveness.releaseOnly(this.config.releaseVersion);
+        const stuck = listed.filter((wf) => ownSwept.has(wf.status) || orphanOf(wf, liveness) !== undefined);
+        const recovered = auto ? await this.recoverDeadExecutors(pending, liveness) : new Set<string>();
         // The Run's own workflow before its fork gate, as when they were listed by name.
         stuck.sort((a, b) => Number(b.workflowName === RUN_WORKFLOW) - Number(a.workflowName === RUN_WORKFLOW));
         const seen = new Set<string>();
@@ -775,7 +877,26 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
             seen.add(runId);
             const run = await this.projection.get(runId);
             if (!run || isTerminal(run.state)) continue;
-            if (otherReleaseGate(wf, this.config.releaseVersion)) {
+            const orphan = orphanOf(wf, liveness);
+            if (orphan === 'recoverable') {
+                // Case 1: its executor is gone but its release is still served. recoverDeadExecutors above recovered that
+                // id (or will, next pass, if DBOS refused or the id read as live again): the workflow goes back on its
+                // queue under its own release and a live executor of that release resumes it from its last step.
+                const executorId = wf.executorId!;
+                if (!liveness.holdsId(executorId)) {
+                    if (!recovered.has(executorId)) this.logger.warn({ msg: 'sweep.recover_pending', runId, executorId, release: wf.applicationVersion });
+                    continue;
+                }
+                // The id lives on under another release (a fixed id shared by releases): recovering it would re-enqueue
+                // that live executor's own workflows. Handled as one whose release has no executor (cases 2 and 3).
+                this.logger.warn({ msg: 'sweep.recover_skipped', runId, executorId, release: wf.applicationVersion });
+            }
+            if (orphan && auto && isQueuedStatus(wf.status) && !(await this.stillQueued(wf))) {
+                // Listed queued, then its release read unserved: a task of that release may have dequeued it in between
+                // (a draining row is written only once its dispatch stopped, so no dequeue follows that). Judged next pass.
+                continue;
+            }
+            if (orphan && wf.workflowName === FORK_GATE_WORKFLOW) {
                 // The gate waits on a maintainer, not on a worker: it goes on under this release, same id (see moveToRelease).
                 // Refused before the cancel, it is left waiting for the next pass. Cancelled but not rewound, it would read as a
                 // user's cancellation next pass: the Run is ended now as the deploy's.
@@ -785,7 +906,7 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
                 }
                 continue;
             }
-            if (otherReleaseRun(wf, this.config.releaseVersion)) {
+            if (orphan && wf.workflowName === RUN_WORKFLOW) {
                 // Still in the queue and never booted: nothing of it is held, so it goes on under this release. Durable
                 // admission schedules its own executions, so there the Run is ended as one that was running.
                 if (isQueuedStatus(wf.status) && run.state === 'queued' && !this.config.durableAdmission && (await this.moveToRelease(wf, runId, run.organizationId)) === 'moved') continue;
@@ -814,13 +935,61 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
     }
 
     /**
+     * Case 1 for every workflow, not only a Run's (RUNTIME_EXECUTOR_ID=@auto): each executor id with PENDING workflows
+     * that no live executor holds is recovered, once per pass (DBOS.recoverWorkflows re-enqueues every PENDING workflow
+     * of that id, of every release, on its own queue; a live executor of its release resumes it from its last step).
+     * Never this executor, and never an id a live executor holds under any release (it would re-enqueue that executor's
+     * running workflows). The id is read again right before it is recovered. A workflow of a release no live executor
+     * serves goes back to ENQUEUED and stops holding its queue's concurrency, but nobody dequeues it: said at warn (a Run
+     * among them is then moved or ended by the sweep below). Returns the ids recovered.
+     */
+    private async recoverDeadExecutors(pending: Array<{ workflowName: string; applicationVersion?: string; executorId?: string }>, liveness: ExecutorLiveness): Promise<Set<string>> {
+        const byId = new Map<string, typeof pending>();
+        for (const wf of pending) {
+            if (!wf.executorId || wf.executorId === this.ownExecutorId || liveness.holdsId(wf.executorId)) continue;
+            byId.set(wf.executorId, [...(byId.get(wf.executorId) ?? []), wf]);
+        }
+        const recovered = new Set<string>();
+        for (const [executorId, workflows] of byId) {
+            try {
+                if (await this.executors!.isLive(executorId)) {
+                    this.logger.warn({ msg: 'sweep.recover_skipped_live', executorId });
+                    continue;
+                }
+                const handles = await DBOS.recoverWorkflows([executorId]);
+                recovered.add(executorId);
+                const names = [...new Set(workflows.map((w) => w.workflowName))].sort();
+                this.logger.log({ msg: 'sweep.recovered', executorId, workflows: handles.length, names });
+                const unserved = workflows.filter((w) => !w.applicationVersion || !liveness.serves(w.applicationVersion));
+                if (unserved.length) {
+                    const releases = [...new Set(unserved.map((w) => w.applicationVersion ?? 'none'))].sort();
+                    this.logger.warn({ msg: 'sweep.recovered_unserved', executorId, workflows: unserved.length, releases });
+                }
+            } catch (e) {
+                this.logger.warn({ msg: 'sweep.recover_failed', executorId, error: (e as Error)?.message });
+            }
+        }
+        return recovered;
+    }
+
+    /** The workflow is still queued under the release it was listed with (DBOS read now, after the live rows). */
+    private async stillQueued(wf: { workflowID: string; applicationVersion?: string }): Promise<boolean> {
+        const now = await DBOS.getWorkflowStatus(wf.workflowID);
+        return now !== null && isQueuedStatus(now.status) && now.applicationVersion === wf.applicationVersion;
+    }
+
+    /**
      * Moves a workflow of a release no worker runs to this one, in place: cancelled (DBOS rewinds only a workflow
      * that ended), then rewound from its first step under this release's version, same id. A fork's gate keeps
      * receiving its approval on that id, and its first step (`fork:approved?`) finds one already given; a queued
      * Run goes back on the Runs queue under its org. When DBOS refused, says which step (the workflow is untouched before
      * the cancel, ended after it): the caller decides what then.
      */
-    private async moveToRelease(wf: { workflowID: string; status: string; applicationVersion?: string }, runId: string, organizationId?: string): Promise<'moved' | 'not_cancelled' | 'not_rewound'> {
+    private async moveToRelease(
+        wf: { workflowID: string; status: string; applicationVersion?: string },
+        runId: string,
+        organizationId?: string,
+    ): Promise<'moved' | 'not_cancelled' | 'not_rewound'> {
         let step: 'not_cancelled' | 'not_rewound' = 'not_cancelled';
         try {
             await DBOS.cancelWorkflow(wf.workflowID);
@@ -851,19 +1020,29 @@ export class RunEngineService implements OnModuleInit, OnApplicationShutdown {
 export const OTHER_RELEASE_REASON = 'Kodus was updated while this Run was in flight; run it again';
 
 /**
- * A Run workflow, not yet ended, of a release other than this worker's. A deploy sets a new
- * RUNTIME_RELEASE_VERSION and stops the old worker before the new one starts (no two releases run
- * at once); DBOS recovers only workflows of its own version, and resumeWorkflow keeps a workflow's
- * version, so this one never runs again: ended now, not after the 45 min or the queue limit (or
- * never, for one PENDING while still queued). A fork's approval gate is left alone: it waits on an
- * approval, not on a worker.
+ * Whether a Run or fork-gate workflow the sweep listed is an orphan, and of which kind:
+ * - a PENDING one is run by its executor while a live row has its executor id and its release; once that executor is
+ *   gone (heartbeat past the TTL, drained, or no row: a release before the table), it is an orphan;
+ * - a queued one (ENQUEUED, DELAYED) is dequeued by any executor of its release: it is an orphan only when none is live.
+ * `recoverable`: a live executor of its release exists (sweep case 1, DBOS.recoverWorkflows). `unserved`: none does,
+ * so it moves to this release when it never booted (case 2, moveToRelease) or is ended as the deploy's (case 3).
+ * With one worker, a fixed id and a deploy that stops the old release first, every workflow of the old release is
+ * `unserved` and this release's are never orphans: the rule that held before the table.
  */
-/** A fork's approval gate, still waiting, of a release other than this worker's (the same deploy as otherReleaseRun). */
-export const otherReleaseGate = (wf: { workflowName: string; status: string; applicationVersion?: string }, release: string | undefined) =>
-    wf.workflowName === FORK_GATE_WORKFLOW && wf.status === 'PENDING' && !!release && !!wf.applicationVersion && wf.applicationVersion !== release;
-
-export const otherReleaseRun = (wf: { workflowName: string; status: string; applicationVersion?: string }, release: string | undefined) =>
-    wf.workflowName === RUN_WORKFLOW && (wf.status === 'PENDING' || isQueuedStatus(wf.status)) && !!release && !!wf.applicationVersion && wf.applicationVersion !== release;
+export function orphanOf(
+    wf: { workflowName: string; status: string; applicationVersion?: string; executorId?: string },
+    liveness: Pick<ExecutorLiveness, 'runs' | 'serves'>,
+): 'recoverable' | 'unserved' | undefined {
+    const release = wf.applicationVersion;
+    if (!release) return undefined;
+    const gate = wf.workflowName === FORK_GATE_WORKFLOW && wf.status === 'PENDING';
+    const run = wf.workflowName === RUN_WORKFLOW && (wf.status === 'PENDING' || isQueuedStatus(wf.status));
+    if (!gate && !run) return undefined;
+    // Queued, or (never from DBOS) no executor named: judged by its release alone.
+    if (isQueuedStatus(wf.status) || !wf.executorId) return liveness.serves(release) ? undefined : 'unserved';
+    if (liveness.runs(wf.executorId, release)) return undefined;
+    return liveness.serves(release) ? 'recoverable' : 'unserved';
+}
 
 /** A workflow still waiting in the Runs queue: enqueued, or held in its line (DELAYED). */
 const isQueuedStatus = (status: string) => status === 'ENQUEUED' || status === 'DELAYED';

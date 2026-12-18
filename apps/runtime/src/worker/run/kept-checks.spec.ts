@@ -95,7 +95,7 @@ async function run(opts: { kept?: Answers; checks?: KeptCheck[]; trigger?: Runti
     const check = h.published.find((p) => p.kind === 'check' && p.check?.status === 'completed');
     const keptRounds = probe.mock.calls.filter(([, p]) => p.id === PROBE_ID).length;
     const keptGivenSends = probe.mock.calls.filter(([, p]) => p.id.startsWith(`${PROBE_ID}:given`)).length;
-    return { result, projection, report: check?.report, recorded, keptRounds, keptGivenSends, req };
+    return { result, projection, report: check?.report, recorded, keptRounds, keptGivenSends, req, logged: h.logged };
 }
 
 describe('kept checks in a Run', () => {
@@ -118,8 +118,10 @@ describe('kept checks in a Run', () => {
     });
 
     it('a kept check that breaks on a later PR fails the Run as a regression from a kept check', async () => {
-        const { result, projection, report, recorded } = await run({ kept: { base: json(200, '{"total":3}'), pr: json(200, '{"total":4}') } });
+        const { result, projection, report, recorded, logged } = await run({ kept: { base: json(200, '{"total":3}'), pr: json(200, '{"total":4}') } });
         expect(result.state).toBe('regression');
+        // The run log counts the kept check apart from the planner's probes.
+        expect(logged.find((l) => l.msg === 'run.finished')).toMatchObject({ probesKept: 1, probesIntent: 0 });
         const kept = projection.probes!.find((p) => p.probeId === PROBE_ID)!;
         expect(kept).toMatchObject({ source: 'kept_check', keptCheckId: K, verdict: 'finding', findingKind: 'behavior_change' });
         expect(projection.findings!.map((f) => f.source)).toEqual(['kept_check']);

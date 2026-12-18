@@ -104,7 +104,7 @@ export const untestedReason = (
     if (uncovered.reason === "inconclusive" && uncovered.inconclusiveCause === "not_authenticated")
         return {
             detail: [
-                "Not tested: the probe could not authenticate (both versions refused it with 401 or 403). Add a role for these routes in the setup file.",
+                "Not tested: the probe could not authenticate (the app refused it with 401 or 403). Add a role for these routes in the setup file.",
             ],
         };
     if (

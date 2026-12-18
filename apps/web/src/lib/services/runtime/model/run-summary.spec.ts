@@ -107,6 +107,36 @@ describe("runSummary", () => {
         },
     );
 
+    it("a Run left only with changes no request reaches asks for a code review, not a rerun, as its check does", () => {
+        const run = partlyTestedRun({
+            probes: [],
+            findings: [],
+            uncoveredEntryPoints: ["unmapped:scripts/grants.sql"],
+            uncovered: [
+                {
+                    entryPoint: "unmapped:scripts/grants.sql",
+                    reason: "no_probe",
+                    noProbeCause: "planner_declined",
+                },
+            ],
+            check: {
+                conclusion: "neutral",
+                title: "No request reaches these changes · review them as code",
+            },
+        });
+        const summary = summaryOf(run, []);
+        expect(summary.headline).toBe(
+            "No request reaches what is left: review it as code",
+        );
+        expect(plainText(summary.todo!.text)).toContain("as code");
+        const plain = partlyTestedRun({
+            probes: [],
+            findings: [],
+            check: { conclusion: "action_required", title: "Partly tested" },
+        });
+        expect(summaryOf(plain, []).headline).not.toContain("as code");
+    });
+
     it("does not turn a historical successful check into proof when no completed comparison remains in the record", () => {
         const run = partlyTestedRun({
             state: "no_regressions",

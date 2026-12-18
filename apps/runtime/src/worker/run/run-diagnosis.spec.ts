@@ -12,6 +12,23 @@ describe('diagnosisOf', () => {
         expect(d.phases.queueMs).toBe(600_000);
     });
 
+    it('reads the check the publish step stored: one asking for a code review reads Review as code, as its chip does', () => {
+        const check = { conclusion: 'neutral', title: 'No request reaches these changes · review them as code' };
+        const d = diagnosisOf({ check, probes: [] } as never, 'partly_tested', 'partly_tested', '2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z', undefined);
+        expect(d.verdict).toBe('Review as code');
+    });
+
+    it("counts the projection's compared entry points as the check does: a partly tested Run that compared none reads Nothing tested", () => {
+        const at = ['2026-01-01T00:00:00.000Z', '2026-01-01T00:10:00.000Z'] as const;
+        const outside = { probes: [{ probeId: 'p1', entryPoint: 'unmapped', verdict: 'not_reproduced', exercised: 'GET /x', reason: 'same' }] };
+        expect(diagnosisOf(outside as never, 'partly_tested', 'partly_tested', ...at, undefined).verdict).toBe('Nothing tested');
+        const compared = { probes: [{ probeId: 'p1', entryPoint: 'GET /a', verdict: 'not_reproduced', exercised: 'GET /a', reason: 'same' }] };
+        expect(diagnosisOf(compared as never, 'partly_tested', 'partly_tested', ...at, undefined).verdict).toBe('Partly tested');
+        // A finding compares its entry point too.
+        const found = { findings: [{ probeId: 'p2', entryPoint: 'GET /b', verdict: 'finding', exercised: 'GET /b', reason: 'differs' }] };
+        expect(diagnosisOf(found as never, 'partly_tested', 'partly_tested', ...at, undefined).verdict).toBe('Partly tested');
+    });
+
     it('reads a host failure from the projection boot failure', () => {
         const d = diagnosisOf({ bootFailure: { signature: 'host_unavailable', title: 't', errorLine: 'could not be started (cell_crashloop); run it again' } } as never, 'could_not_boot', undefined, '2026-01-01T00:00:00.000Z', '2026-01-01T00:01:00.000Z', undefined);
         expect(d.cause).toBe('host_cell_crashloop');

@@ -232,6 +232,10 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
             }
             const from = template ?? cellBaseOf(pool.hostClass) ?? null;
             if (!from && NEEDS_TEMPLATE.has(pool.provider)) throw new HostFailed('template_missing');
+            // The cell base the machine runs: the template was built on it (resolved by it), or the host boots from it. Kept on
+            // the host row, so a Run whose two sides got machines of different bases (a pool apply between them) is never compared.
+            const cellBase = cellBaseOf(pool.hostClass);
+            const createdPatch = (providerId: string) => ({ providerId, ...(cellBase ? { cellBase } : {}) });
             if (!providerId) {
                 // Known before anything else can fail: a host the provider made is always destroyed (v-core N9).
                 // A Run's or a suite shard's host made from its environment's template may resume a stopped spare of it (§7.0.2).
@@ -241,7 +245,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 // A create that waited for room: the host's own deadlines count from when it was made, not from when the Run asked.
                 startedAt = Math.max(startedAt, created.madeAt);
                 const made = providerId;
-                await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                await d.step('host.created', () => d.store.moveHost(hostId, 'provisioning', 'created', createdPatch(made)), FLEET_STEP_RETRY);
                 if (created.spare) await d.step('spare.row', () => dropSpareRow(made, d), FLEET_STEP_RETRY);
             }
             const runningAt = await waitRunning(cur, providerId, provider, pool, startedAt, d, t);
@@ -262,7 +266,7 @@ export async function runPerRunHost(input: PerRunHostInput, d: PerRunHostDeps): 
                 providerId = recreated.host.providerId;
                 startedAt = Math.max(startedAt, recreated.madeAt);
                 const made = providerId;
-                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', { providerId: made }), FLEET_STEP_RETRY);
+                await dd.step('host.created', () => dd.store.moveHost(cur.hostId, 'provisioning', 'created', createdPatch(made)), FLEET_STEP_RETRY);
                 d.log?.('fleet.host.replaced', { hostId, newHostId: cur.hostId, providerId: oldProviderId, newProviderId: made, boundKey, reason: 'registration_timeout' });
                 const replacedRunningAt = await waitRunning(cur, providerId, provider, pool, startedAt, dd, t);
                 if (!(await waitRegistered(cur, providerId, provider, pool, replacedRunningAt, dd, t))) throw new HostFailed('registration_timeout');

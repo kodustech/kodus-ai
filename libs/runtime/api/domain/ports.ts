@@ -62,14 +62,18 @@ export type { RunProjectionReader, RunStreamStore, RuntimeRunProjection };
  * in-memory one of the tests) is read with `list`.
  */
 export type RunSummaryReader = RunProjectionReader & {
-    listSummaries?(filter: RunListFilter, reportFields: readonly string[]): Promise<RuntimeRunProjection[]>;
+    /** `eachFields`: of each object of these report arrays (`findings`, `probes`), only these keys, so a count reads two keys and not the evidence. */
+    listSummaries?(filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields): Promise<RuntimeRunProjection[]>;
     /** get() of one org's Run with only these report fields (none: its columns only). */
     getSummary?(runId: string, scope: RunScope, reportFields: readonly string[]): Promise<RuntimeRunProjection | null>;
 };
 
+/** Report arrays of the projection a summary may pick keys from, and the keys of each object it reads. */
+export type RunReportEachFields = Partial<Record<'findings' | 'probes', readonly string[]>>;
+
 /** `listSummaries` when the reader has it, else `list` (whole reports). */
-export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[]) =>
-    reader.listSummaries ? reader.listSummaries(filter, reportFields) : reader.list(filter);
+export const listRunSummaries = (reader: RunSummaryReader, filter: RunListFilter, reportFields: readonly string[], eachFields?: RunReportEachFields) =>
+    reader.listSummaries ? reader.listSummaries(filter, reportFields, eachFields) : reader.list(filter);
 /** @deprecated the API holds a RunProjectionReader; the writer belongs to the runtime-worker. */
 export type { RunProjectionStore };
 

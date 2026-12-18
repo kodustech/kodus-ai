@@ -123,13 +123,14 @@ export class InMemoryFleetStore implements FleetStore {
         const h = this.hosts.get(hostId);
         return h ? { ...h } : null;
     }
-    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string } = {}) {
+    async moveHost(hostId: string, to: HostState, reason: HostReason, patch: { providerId?: string; lastError?: string; cellBase?: string } = {}) {
         const h = this.hosts.get(hostId);
         if (!h || h.state === 'terminated' || h.state === to) return;
         this.events.push({ hostId, from: h.state, to, reason });
         h.state = to;
         if (patch.providerId) h.providerId = patch.providerId;
         if (patch.lastError) h.lastError = patch.lastError;
+        if (patch.cellBase) h.cellBase = patch.cellBase;
     }
     async liveHosts(poolId?: string) {
         return [...this.hosts.values()].filter((h) => h.state !== 'terminated' && (!poolId || h.poolId === poolId));
