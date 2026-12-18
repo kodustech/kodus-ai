@@ -1993,7 +1993,17 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 return false;
             // One read of the PR on the host per run and cooldown: a PR whose
             // answer cannot change yet costs no provider call on every pass.
-            const runKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewed.uuid}`;
+            // A push records a run (skipped when the code is the same), so the
+            // newest run of any kind is in the key: a push ends the cooldown.
+            const newestRun =
+                await this.automationExecutionService.findLatestExecutionByFilters(
+                    {
+                        teamAutomation: { uuid: teamAutomationId },
+                        pullRequestNumber: pr.number,
+                        repositoryId: repository.id,
+                    },
+                );
+            const runKey = `${organizationAndTeamData.organizationId}:${platformType}:${repository.id}:${pr.number}:${reviewed.uuid}:${newestRun?.uuid ?? ''}`;
             if (this.restoreCoolingDown(runKey)) return false;
             pauseRun = () =>
                 this.pauseRestore(runKey, RESTORE_RECHECK_APPROVED_MS);
@@ -2352,7 +2362,9 @@ export class CheckIfPRCanBeApprovedCronProvider {
             };
             await this.recordRecheck(reviewed, restoredDecision);
             // The app shows the newest finished run: a skipped one after the
-            // review may carry a hold from before the restore.
+            // review may carry a hold from before the restore. Only a skipped
+            // run takes the restored decision, never a review that finished
+            // meanwhile with its own.
             const newestFinished =
                 await this.automationExecutionService.findLatestExecutionByFilters(
                     {
@@ -2367,7 +2379,12 @@ export class CheckIfPRCanBeApprovedCronProvider {
                         repositoryId: repository.id,
                     },
                 );
-            if (newestFinished?.uuid && newestFinished.uuid !== reviewed.uuid)
+            if (
+                newestFinished?.uuid &&
+                newestFinished.uuid !== reviewed.uuid &&
+                newestFinished.status === AutomationStatus.SKIPPED &&
+                (await reviewedIsNewest())
+            )
                 await this.recordRecheck(newestFinished, restoredDecision);
             if (named || policyActive)
                 await this.postConditionalApprovalReason(

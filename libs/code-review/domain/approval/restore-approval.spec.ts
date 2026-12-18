@@ -88,7 +88,11 @@ describe('riskAtSnapshot', () => {
             live,
         );
 
-        expect(risk).toBeDefined();
+        expect(risk).toEqual({
+            status: 'assessed',
+            level: 'low',
+            snapshot: { configurationKey: 'cfg', ...live },
+        });
     });
 
     it('carries nothing from an assessment of other commits', () => {

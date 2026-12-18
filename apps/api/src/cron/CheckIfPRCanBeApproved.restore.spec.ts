@@ -584,17 +584,55 @@ describe('Restoring an approval the host removed when the branch moved', () => {
 
         await expect(restore(provider)).resolves.toBe(true);
 
-        expect(executions.update).toHaveBeenCalledWith(
-            { uuid: 'run-3' },
-            {
-                dataExecution: expect.objectContaining({
-                    approvalRecheck: expect.objectContaining({
-                        kind: 'approve',
-                        reason: APPROVAL_RESTORED_REASON,
-                    }),
-                }),
-            },
+        const onSkipped = executions.update.mock.calls.find(
+            ([where]) => where.uuid === 'run-3',
         );
+        expect(onSkipped?.[1].dataExecution.approvalRecheck).toEqual({
+            kind: 'approve',
+            reason: APPROVAL_RESTORED_REASON,
+            reviewedHeadSha: LIVE.head,
+            reviewedBaseSha: LIVE.base,
+            decidedAt: expect.any(String),
+        });
+    });
+
+    it('leaves a review that finished meanwhile with its own decision', async () => {
+        const { provider, executions } = build();
+        const reviewed = reviewedRun();
+        executions.findLatestExecutionByFilters.mockImplementation(
+            async (filter: any) =>
+                filter.status?.includes(AutomationStatus.SKIPPED)
+                    ? { uuid: 'run-4', status: AutomationStatus.SUCCESS }
+                    : reviewed,
+        );
+
+        await expect(restore(provider)).resolves.toBe(true);
+
+        expect(
+            executions.update.mock.calls.map(([where]) => where.uuid),
+        ).toEqual(['run-1']);
+    });
+
+    it('ends the cooldown when a push records a new run', async () => {
+        const { provider, codeManagement, executions } = build({
+            state: 'approved',
+        });
+        const reviewed = reviewedRun();
+        let newest = 'run-1';
+        executions.findLatestExecutionByFilters.mockImplementation(
+            async (filter: any) =>
+                filter.status
+                    ? reviewed
+                    : { uuid: newest, status: AutomationStatus.SKIPPED },
+        );
+
+        await restore(provider);
+        await restore(provider);
+        expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(1);
+
+        newest = 'run-5';
+        await restore(provider);
+        expect(codeManagement.getPullRequest).toHaveBeenCalledTimes(2);
     });
 
     it.each([
@@ -696,22 +734,47 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             reviewedBaseSha: LIVE.base,
         };
 
+        // What each write stores, copied when the database gets it.
+        const writes: unknown[] = [];
+        executions.update.mockImplementation(
+            async (where: any, { dataExecution }: any) => {
+                writes.push([
+                    where,
+                    structuredClone(dataExecution.approvalRecheck),
+                ]);
+            },
+        );
+        const stored = () => writes;
+
         await (provider as any).recordRecheck(run, {
             kind: 'hold',
             reason: 'The PR changed after it was reviewed.',
         });
-        expect(run.dataExecution.approvalRecheck).toEqual(
-            expect.objectContaining({ kind: 'hold', lastApproved: kept }),
-        );
-
         await (provider as any).recordRecheck(run, {
             kind: 'hold',
             reason: 'The latest review did not complete.',
         });
-        expect(run.dataExecution.approvalRecheck).toEqual(
-            expect.objectContaining({ kind: 'hold', lastApproved: kept }),
-        );
-        expect(executions.update).toHaveBeenCalledTimes(2);
+
+        expect(stored()).toEqual([
+            [
+                { uuid: 'run-1' },
+                {
+                    lastApproved: kept,
+                    kind: 'hold',
+                    reason: 'The PR changed after it was reviewed.',
+                    decidedAt: expect.any(String),
+                },
+            ],
+            [
+                { uuid: 'run-1' },
+                {
+                    lastApproved: kept,
+                    kind: 'hold',
+                    reason: 'The latest review did not complete.',
+                    decidedAt: expect.any(String),
+                },
+            ],
+        ]);
     });
 
     it('approves again after an amend that kept the reviewed code on the same base', async () => {

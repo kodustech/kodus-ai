@@ -268,20 +268,24 @@ export function bitbucketCloudOwnApprovalState(input: {
                 prefix(update.hash, input.lastApprovedHeadSha),
         )
         .map((update) => update.at as number);
+    // A recorded head the activity does not show cannot be ordered: fail
+    // closed.
+    if (input.lastApprovedHeadSha && !arrived.length) return 'removed';
     if (arrived.length && newest < Math.min(...arrived)) return 'removed';
     const headWhenApproved = updates
         .filter((update) => update.at !== undefined && update.at <= newest)
         .sort((a, b) => (a.at as number) - (b.at as number))
         .at(-1)?.hash;
-    // An update on the commit Kody approved is an edit (title, reviewers),
-    // not a push.
+    // Only an update to another source commit is a push: one on the commit
+    // Kody approved is an edit (title, reviewers), and one without a hash
+    // proves nothing.
+    if (!headWhenApproved) return 'removed';
     return updates.some(
         (update) =>
             update.at !== undefined &&
             update.at > newest &&
-            (!update.hash ||
-                !headWhenApproved ||
-                update.hash !== headWhenApproved),
+            !!update.hash &&
+            update.hash !== headWhenApproved,
     )
         ? 'removed-on-push'
         : 'removed';

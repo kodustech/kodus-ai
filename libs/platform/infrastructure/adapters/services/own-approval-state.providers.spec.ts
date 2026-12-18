@@ -13,6 +13,7 @@ import {
 
 import azureResetThenManual from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/azure-reset-then-manual.json';
 import bitbucketCloudReset from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/bitbucket-cloud-reset.json';
+import { withSourceCommits } from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/with-source-commits';
 import forgejoDismissals from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/forgejo-dismissals.json';
 import githubMergeBaseDismissal from '@libs/platform/domain/platformIntegrations/types/codeManagement/__fixtures__/own-approval/github-merge-base-dismissal.json';
 import { PullRequestReviewState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
@@ -257,7 +258,11 @@ describe('Bitbucket Cloud', () => {
             pullrequests: {
                 get: jest.fn().mockResolvedValue({ data: { participants } }),
                 listActivities: jest.fn().mockResolvedValue({
-                    data: { values: bitbucketCloudReset.activities },
+                    data: {
+                        values: withSourceCommits(
+                            bitbucketCloudReset.activities,
+                        ),
+                    },
                 }),
             },
         };

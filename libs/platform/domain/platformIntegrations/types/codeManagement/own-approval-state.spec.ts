@@ -1,5 +1,6 @@
 import azureResetThenManual from './__fixtures__/own-approval/azure-reset-then-manual.json';
 import bitbucketCloudReset from './__fixtures__/own-approval/bitbucket-cloud-reset.json';
+import { withSourceCommits } from './__fixtures__/own-approval/with-source-commits';
 import forgejoDismissals from './__fixtures__/own-approval/forgejo-dismissals.json';
 import githubMergeBaseDismissal from './__fixtures__/own-approval/github-merge-base-dismissal.json';
 import githubPushDismissal from './__fixtures__/own-approval/github-push-dismissal.json';
@@ -286,9 +287,30 @@ describe('Bitbucket Cloud', () => {
             bitbucketCloudOwnApprovalState({
                 kodyUuid: '{kody}',
                 participants: [],
-                activities: bitbucketCloudReset.activities,
+                activities: withSourceCommits(bitbucketCloudReset.activities),
             }),
         ).toBe('removed-on-push');
+    });
+
+    it('reads updates that name no source commit as no push', () => {
+        expect(
+            bitbucketCloudOwnApprovalState({
+                kodyUuid: '{kody}',
+                participants: [],
+                activities: bitbucketCloudReset.activities,
+            }),
+        ).toBe('removed');
+    });
+
+    it('fails closed when the head Kody last approved is not in the activity', () => {
+        expect(
+            bitbucketCloudOwnApprovalState({
+                kodyUuid: '{kody}',
+                participants: [],
+                activities: withSourceCommits(bitbucketCloudReset.activities),
+                lastApprovedHeadSha: 'cccccccccccc',
+            }),
+        ).toBe('removed');
     });
 
     it('reads a withdrawn approval (gone from the activity) as no approval', () => {
