@@ -402,13 +402,15 @@ function useOf(local: string, got: Reached, into: Set<string>) {
 }
 
 type Resolve = (spec: string, from: string) => string | undefined;
+/** Nest bindings: `<file>#<name>` of a token to the classes a module binds to it (reach.ts `bindingsOf`). */
+export type Bindings = ReadonlyMap<string, readonly { file: string; name: string }[]>;
 
 /**
  * Follow `seed` (names the change sits in, in `chain[0]`) up the chain of
  * importers to its last file; the names that reach each file at the end, or
  * `dead` when an importer on the way does not use any of them.
  */
-export function followNames(chain: readonly string[], facts: ReadonlyMap<string, Facts>, seed: readonly string[], resolve: Resolve): { names: Set<string>; dead: boolean; opaque: boolean } | undefined {
+export function followNames(chain: readonly string[], facts: ReadonlyMap<string, Facts>, seed: readonly string[], resolve: Resolve, bindings?: Bindings): { names: Set<string>; dead: boolean; opaque: boolean } | undefined {
     const first = facts.get(chain[0]);
     if (!first) return undefined;
     let names = closure(first, new Set(seed));
@@ -421,7 +423,15 @@ export function followNames(chain: readonly string[], facts: ReadonlyMap<string,
         const from = chain[i - 1];
         const seeds = new Set<string>();
         for (const imp of f.imports) {
-            if (resolve(imp.spec, chain[i]) !== from) continue;
+            const file = resolve(imp.spec, chain[i]);
+            if (file !== from) {
+                // A Nest token bound to a class of `from`: the file is given an instance of it, so the class's changed members reach it as an injected instance's (`this.repo.m()`).
+                for (const impl of file && bindings ? (bindings.get(`${file}#${imp.imported}`) ?? []) : []) {
+                    const got = impl.file === from ? exported.get(impl.name) : undefined;
+                    if (got) useOf(imp.local, { members: got.members, instance: true }, seeds);
+                }
+                continue;
+            }
             if (imp.imported === '*') {
                 // A namespace: `ns.name(` reaches the exports the change reaches, and `ns` used any other way can reach any of them.
                 if (exported.size) {
@@ -535,6 +545,8 @@ export interface FindEntriesInput {
     /** The most bytes of a file `read` returns (default ENTRY_FINDER_LIMITS.readBytes): a text that long was cut, and what it exports may be past the cut. */
     readLimit?: number;
     resolve: Resolve;
+    /** Nest bindings among the files read: a step from an implementation to a file that injects its token is followed through the token. */
+    bindings?: Bindings;
     /** The Firebase project id (`.firebaserc`), when known. */
     project?: string;
     outOfTime?: () => boolean;
@@ -611,7 +623,7 @@ async function find(input: FindEntriesInput): Promise<EntryCandidate[]> {
         const paths = chains.get(r)!;
         const capped = found.get(r)!.capped;
         const routes = nodes.get(r)?.routes ?? [];
-        const followed = seed ? paths.map((chain) => ({ chain, got: followNames(chain, new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : []))), seed, input.resolve) })) : undefined;
+        const followed = seed ? paths.map((chain) => ({ chain, got: followNames(chain, new Map(chain.flatMap((f) => (factsOf(f) ? [[f, factsOf(f)!] as const] : []))), seed, input.resolve, input.bindings) })) : undefined;
         const rf = factsOf(r);
         const serving = await servingOf(r, input, load, factsOf, outOfTime);
         for (const declared of routes) {

@@ -3,6 +3,7 @@ import ts from 'typescript';
 
 import { READ_MANY_MAX, type RepoReader } from '../repo-reader';
 import { type EntryCandidate, ENTRY_FINDER_LIMITS, findEntries } from './entry-finder';
+import { type DiBinding, diKeyParts, nestDiOf } from './nest-di';
 import { aliasesOf, isWorkspaceDir, packageOf, parseJsonc, workspaceGlobsOf, type PathAliases, type ResolveContext, resolveSpecifier, type WorkspacePackage } from './resolve';
 import { routesOf } from './routes';
 import { scriptOf, vueRouterRoutes } from './vue';
@@ -104,9 +105,16 @@ interface GraphNode {
     routesVia?: Record<string, string[]>;
     /** The file declares a Firebase `onRequest` function. */
     http?: true;
+    /** Nest bindings the file declares (a module's providers): a token served by an implementation (nest-di.ts). */
+    binds?: DiBinding[];
+    /** Nest tokens the file's classes are given (`@Inject(T)`, constructor parameter types), as `<file>#<name>`. */
+    injects?: string[];
+    /** A Nest `@Module`: it wires providers and runs none of their code, so it is no way up from a file it imports. */
+    module?: true;
 }
 
 const HTTP_FUNCTION = /\bonRequest\s*\(|\.https\.onRequest\b/;
+const NEST_MODULE = /@Module\s{0,4}\(/;
 
 interface CommitGraph {
     paths: string[];
@@ -398,6 +406,7 @@ function nodeOf(path: string, text: string | null, g: CommitGraph): GraphNode | 
     const imports = importsOf(script)
         .map((s) => resolveSpecifier(s, path, g.ctx))
         .filter((f): f is string => f !== undefined && f !== path);
+    const di = nestDiOf(path, script, (s) => resolveSpecifier(s, path, g.ctx));
     const routesVia: Record<string, string[]> = {};
     for (const [spec, routes] of vueRouterRoutes(path, text) ?? []) {
         const file = resolveSpecifier(spec, path, g.ctx);
@@ -408,6 +417,8 @@ function nodeOf(path: string, text: string | null, g: CommitGraph): GraphNode | 
         routes: routesOf(path, script, g.files),
         ...(Object.keys(routesVia).length ? { routesVia } : {}),
         ...(HTTP_FUNCTION.test(script) ? { http: true as const } : {}),
+        ...di,
+        ...(NEST_MODULE.test(script) ? { module: true as const } : {}),
     };
 }
 
@@ -418,16 +429,43 @@ function distance(a: string[], b: string[]): number {
     return a.length - common + (b.length - common);
 }
 
-/** Importers of each file, among the nodes known. */
+/** The implementations each Nest token is bound to, among the nodes known: `<file>#<name>` of the token to the file and name of each class that serves it. */
+function bindingsOf(nodes: Map<string, GraphNode | null>): Map<string, { file: string; name: string }[]> {
+    const out = new Map<string, { file: string; name: string }[]>();
+    for (const node of nodes.values()) {
+        for (const b of node?.binds ?? []) {
+            const impl = diKeyParts(b.impl);
+            const list = out.get(b.token) ?? [];
+            if (!list.some((x) => x.file === impl.file && x.name === impl.name)) list.push(impl);
+            out.set(b.token, list);
+        }
+    }
+    return out;
+}
+
+/**
+ * Importers of each file, among the nodes known. A file that injects a Nest
+ * token counts as an importer of each implementation a module binds to it: the
+ * consumer imports only the token's contract file, yet its code runs the
+ * implementation's. A Nest module counts as no importer: it only wires what it
+ * imports, and the walk up the module tree reached routes that never run the
+ * file (an app module, a barrel that re-exports a module).
+ */
 function reverseEdges(nodes: Map<string, GraphNode | null>): Map<string, string[]> {
     const rev = new Map<string, string[]>();
+    const add = (to: string, from: string) => {
+        const list = rev.get(to);
+        if (list) list.push(from);
+        else rev.set(to, [from]);
+    };
+    const bound = bindingsOf(nodes);
     for (const [from, node] of nodes) {
-        if (!node || !isGraphFile(from)) continue;
-        for (const to of node.imports) {
-            const list = rev.get(to);
-            if (list) list.push(from);
-            else rev.set(to, [from]);
-        }
+        if (!node || !isGraphFile(from) || node.module) continue;
+        for (const to of node.imports) add(to, from);
+        if (!node.injects || !bound.size) continue;
+        const served = new Set<string>();
+        for (const token of node.injects) for (const impl of bound.get(token) ?? []) served.add(impl.file);
+        for (const to of served) if (to !== from && !node.imports.includes(to)) add(to, from);
     }
     return rev;
 }
@@ -568,6 +606,7 @@ export async function entriesReaching(
         const started = Date.now();
         await readAbove(source, reached, Object.values(reached.routes).flat().map((r) => r.file), IMPORT_GRAPH_LIMITS.entryReads, started);
         const rev = reverseEdges(nodes);
+        const bindings = bindingsOf(nodes);
         const read = async (paths: string[]) => {
             const out = new Map<string, string | null>();
             const base = paths.filter((p) => !changedTexts.has(p));
@@ -589,6 +628,7 @@ export async function entriesReaching(
                 nodesLimit: IMPORT_GRAPH_LIMITS.nodes,
                 read,
                 resolve: (spec, from) => resolveSpecifier(spec, from, view.ctx),
+                bindings,
                 ...(project ? { project } : {}),
                 outOfTime: () => source.signal?.aborted === true || Date.now() - started > 3 * ENTRY_FINDER_LIMITS.millis,
             });
