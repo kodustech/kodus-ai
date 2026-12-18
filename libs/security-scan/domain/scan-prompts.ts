@@ -326,7 +326,6 @@ ${fenced(params.finding)}
 
 Code around the location:
 ${fenced(params.code)}
-${cloudBlock(params.cloud)}
 Return:
 - title: one line, under 90 characters, naming what an attacker can do (not "Potential issue in ...").
 - severity: critical (remote, unauthenticated, full compromise or mass data access), high (authenticated user reaches other users' data or code execution), medium (limited data or needs unusual conditions), low (hardening with a concrete but small impact).

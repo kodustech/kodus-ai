@@ -81,7 +81,10 @@ it('never passes provider text or a name that is not a plain resource name to th
 
 it('reads those files again for exposure and misconfiguration, capped', () => {
     const byFile = new Map(
-        Array.from({ length: 20 }, (_, i) => [`f${i}.ts`, ['x']] as const),
+        Array.from({ length: 20 }, (_, i): [string, string[]] => [
+            `f${i}.ts`,
+            ['x'],
+        ]),
     );
     const revisits = cloudRevisits(byFile);
     expect(new Set(revisits.map((r) => r.filePath)).size).toBe(15);
