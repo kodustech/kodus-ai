@@ -14,6 +14,8 @@ type Component = {
     path: string;
     parent: string;
     advisories: string[];
+    /** Only a development dependency where the lockfile says so. */
+    dev?: true;
 };
 type Declaration = {
     path: string;
@@ -173,7 +175,13 @@ export function inventory(
     };
     // Reserve space for direct dependencies from later workspace lockfiles.
     const indirect: Component[] = [];
-    function add(path: string, parent: string, name: string, version: string) {
+    function add(
+        path: string,
+        parent: string,
+        name: string,
+        version: string,
+        dev?: boolean,
+    ) {
         if (
             !valid(name) ||
             !valid(version) ||
@@ -189,6 +197,7 @@ export function inventory(
             name,
             version,
             advisories: catalog.get(name + '@' + version) ?? [],
+            ...(dev ? { dev: true as const } : {}),
         });
     }
     function declare(
@@ -284,7 +293,13 @@ export function inventory(
                               '@' +
                               pkg.version
                             : 'root';
-                        add(path, parent, entry.name ?? name, entry.version);
+                        add(
+                            path,
+                            parent,
+                            entry.name ?? name,
+                            entry.version,
+                            entry.dev === true,
+                        );
                     }
                 }
             } else if (path.endsWith('pnpm-lock.yaml')) {
@@ -311,7 +326,14 @@ export function inventory(
                             source.partial = true;
                             continue;
                         }
-                        add(path, parent, name, version);
+                        // A direct devDependency; pnpm does not mark
+                        // transitive ones, so they count as shipped.
+                        const dev =
+                            parent === 'root' &&
+                            !!pkg.devDependencies?.[name] &&
+                            !pkg.dependencies?.[name] &&
+                            !pkg.optionalDependencies?.[name];
+                        add(path, parent, name, version, dev);
                     }
                 }
             } else if (path.endsWith('.tf')) {

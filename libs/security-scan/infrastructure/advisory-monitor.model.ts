@@ -1,6 +1,7 @@
 import { RELEASE_INDEX } from '@libs/core/infrastructure/database/mongo/release-indexes/release-index-definitions';
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import type { PackageNotices } from '../domain/npm-advisories';
+import type { AdvisoryDetail } from '../domain/advisory-details';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 
 @Schema({ collection: 'security_scan_advisory_monitors', timestamps: true })
@@ -18,6 +19,10 @@ export class AdvisoryMonitorModel {
     @Prop({ type: Boolean }) failed?: boolean;
     @Prop({ type: Boolean }) partial?: boolean;
     @Prop({ type: [Object], default: undefined }) packages?: PackageNotices[];
+    /** OSV details of the advisories listed, fetched once each. */
+    @Prop({ type: [Object], default: undefined }) details?: AdvisoryDetail[];
+    /** Advisories OSV withdrew: not shown and never alerted on. */
+    @Prop({ type: [String], default: undefined }) withdrawn?: string[];
 }
 export const AdvisoryMonitorSchema =
     SchemaFactory.createForClass(AdvisoryMonitorModel);

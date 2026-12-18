@@ -9,7 +9,16 @@ import {
     SecurityScanStatus,
     type SecurityScanRecord,
 } from '../domain/security-scan.types';
-import { newAdvisoryIds, publishedAdvisories } from '../domain/npm-advisories';
+import {
+    advisoryDetails,
+    newAdvisoryIds,
+    publishedAdvisories,
+} from '../domain/npm-advisories';
+import {
+    DETAILS_KEPT,
+    packageAlerts,
+    urgencyOf,
+} from '../domain/advisory-details';
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
 import { SecurityScanModel } from '../infrastructure/security-scan.model';
 import { DeepScanGate } from './deep-scan.gate';
@@ -52,7 +61,15 @@ export class AdvisoryMonitor {
                       tracked: monitor.packages?.length,
                       checkedAt: monitor.checkedAt,
                       partial: monitor.partial,
-                      packages: monitor.packages?.filter((p) => p.ids.length),
+                      packages: packageAlerts(
+                          (monitor.packages ?? []).map((p) => ({
+                              ...p,
+                              ids: p.ids.filter(
+                                  (id) => !monitor.withdrawn?.includes(id),
+                              ),
+                          })),
+                          monitor.details ?? [],
+                      ),
                   }
                 : { otherScan: !!monitor.scanId }),
         };
@@ -164,12 +181,54 @@ export class AdvisoryMonitor {
                 source,
                 AbortSignal.timeout(20_000),
             );
+            // Details of each advisory, fetched once: severity, CVE and the
+            // version that fixes it. Withdrawn ones are dropped.
+            const listed = new Set(snapshot.packages.flatMap((p) => p.ids));
+            const kept = (watch.details ?? []).filter((d) => listed.has(d.id));
+            const withdrawnBefore = (watch.withdrawn ?? []).filter((id) =>
+                listed.has(id),
+            );
+            const missing = [...listed].filter(
+                (id) =>
+                    !kept.some((d) => d.id === id) &&
+                    !withdrawnBefore.includes(id),
+            );
+            const fetched = missing.length
+                ? await advisoryDetails(
+                      missing,
+                      new Set(
+                          snapshot.packages
+                              .filter((p) => p.ids.length)
+                              .map((p) => p.name),
+                      ),
+                      AbortSignal.timeout(20_000),
+                  )
+                : { details: [], withdrawn: [], more: false };
+            const details = [...kept, ...fetched.details].slice(
+                0,
+                DETAILS_KEPT,
+            );
+            const withdrawn = [...withdrawnBefore, ...fetched.withdrawn].slice(
+                0,
+                500,
+            );
             const ids = newAdvisoryIds(
                 watch.checkedAt && watch.packages,
                 snapshot.packages,
+            ).filter((id) => !withdrawn.includes(id));
+            // Alert on what asks to be acted on now, or what could not be
+            // rated yet; the rest waits on the report.
+            const byId = new Map(details.map((d) => [d.id, d]));
+            const urgent = ids.filter((id) =>
+                snapshot.packages.some(
+                    (p) =>
+                        p.ids.includes(id) &&
+                        (!byId.has(id) ||
+                            urgencyOf([byId.get(id)], !!p.dev) === 'now'),
+                ),
             );
             const scanId = String(scan._id);
-            if (ids.length && (await this.monitors.exists(owned))) {
+            if (urgent.length && (await this.monitors.exists(owned))) {
                 await this.notifications.emit({
                     event: NotificationEvent.DEEP_SCAN_ADVISORIES,
                     organizationId,
@@ -182,14 +241,17 @@ export class AdvisoryMonitor {
                         scanId,
                         repoName: repository.fullName,
                         scheduled: !!scan.scheduleId,
-                        count: ids.length,
-                        ids: ids.slice(0, 3),
+                        count: urgent.length,
+                        ids: urgent.slice(0, 3),
                     },
                 });
             }
             await this.monitors.updateOne(owned, {
                 $set: {
                     ...snapshot,
+                    partial: snapshot.partial || fetched.more,
+                    details,
+                    withdrawn,
                     scanId,
                     checkedAt: new Date(),
                     failed: false,

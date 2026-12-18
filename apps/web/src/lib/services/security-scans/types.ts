@@ -1,3 +1,5 @@
+import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
 export const analysisNames: Record<Analysis, string> = {
     code: "Code Security",
@@ -325,5 +327,6 @@ export type AdvisoryMonitoring = {
     partial?: boolean;
     tracked?: number;
     otherScan?: boolean;
-    packages?: { name: string; version: string; ids: string[] }[];
+    /** Packages with advisories, most urgent first; see advisory-details.ts. */
+    packages?: PackageAlert[];
 };

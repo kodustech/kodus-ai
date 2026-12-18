@@ -40,7 +40,13 @@ it('sends only unique pinned npm versions, follows pagination and deduplicates n
     expect(snapshot).toEqual({
         partial: true,
         packages: [
-            { name: pkg.name, version: pkg.version, ids: ['ID-1', 'ID-2'] },
+            {
+                name: pkg.name,
+                version: pkg.version,
+                ids: ['ID-1', 'ID-2'],
+                // Pulled in by another package: what to upgrade instead.
+                via: ['private'],
+            },
         ],
     });
     expect(newAdvisoryIds(undefined, snapshot.packages)).toEqual([]);

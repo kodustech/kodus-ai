@@ -70,15 +70,22 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 { emit } as any,
             );
             const fetchMock = jest.spyOn(globalThis, 'fetch');
-            const result = (...ids: string[]) =>
-                Response.json({
-                    results: [{ vulns: ids.map((id) => ({ id })) }],
-                });
-            fetchMock
-                .mockResolvedValueOnce(result('OLD'))
-                .mockImplementation(async () =>
-                    result('OLD', 'NEW-A', 'NEW-B'),
-                );
+            let listed = ['OLD'];
+            // The batch query lists IDs; each advisory is then read by its ID.
+            fetchMock.mockImplementation(async (url) =>
+                String(url).includes('querybatch')
+                    ? Response.json({
+                          results: [{ vulns: listed.map((id) => ({ id })) }],
+                      })
+                    : Response.json({
+                          id: decodeURIComponent(String(url).split('/').pop()!),
+                          database_specific: { severity: 'HIGH' },
+                      }),
+            );
+            const batches = () =>
+                fetchMock.mock.calls.filter((c) =>
+                    String(c[0]).includes('querybatch'),
+                ).length;
             const tick = async () => {
                 await monitors.updateMany(
                     {},
@@ -92,11 +99,12 @@ const gate = resolveMongoTestGate('kodus_test', false);
                 failed: false,
             });
             expect(emit).not.toHaveBeenCalled();
+            listed = ['OLD', 'NEW-A', 'NEW-B'];
             expect(
                 await service.status({ ...input, organizationId: 'other' }),
             ).toEqual({ enabled: false });
             await tick();
-            expect(fetchMock).toHaveBeenCalledTimes(2);
+            expect(batches()).toBe(2);
             expect(emit).toHaveBeenCalledWith(
                 expect.objectContaining({
                     recipients: { kind: 'user', userId: 'user' },
@@ -112,11 +120,20 @@ const gate = resolveMongoTestGate('kodus_test', false);
             await tick();
             expect(await service.status(input)).toMatchObject({
                 failed: true,
-                packages: [{ ids: ['NEW-A', 'NEW-B', 'OLD'] }],
+                packages: [
+                    {
+                        urgency: 'now',
+                        advisories: [
+                            { id: 'NEW-A', severity: 'high' },
+                            { id: 'NEW-B', severity: 'high' },
+                            { id: 'OLD', severity: 'high' },
+                        ],
+                    },
+                ],
             });
             scope.mockResolvedValueOnce([]);
             await tick();
-            expect(fetchMock).toHaveBeenCalledTimes(4);
+            expect(batches()).toBe(4);
             const next = await scans.collection.insertOne({
                 ...scan,
                 _id: new mongoose.Types.ObjectId(),
@@ -134,7 +151,7 @@ const gate = resolveMongoTestGate('kodus_test', false);
             ).toMatchObject({ failed: false, tracked: 1 });
             await service.configure(input, 'user', false);
             await tick();
-            expect(fetchMock).toHaveBeenCalledTimes(5);
+            expect(batches()).toBe(5);
             expect(await service.status(input)).toEqual({ enabled: false });
         });
     },

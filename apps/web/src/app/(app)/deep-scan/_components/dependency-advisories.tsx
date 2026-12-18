@@ -1,7 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@components/ui/button";
 import { Switch } from "@components/ui/switch";
+import {
+    upgradePrompt,
+    type PackageAlert,
+} from "@libs/security-scan/domain/advisory-details";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import {
@@ -12,6 +17,9 @@ import type {
     AdvisoryMonitoring,
     SecurityScan,
 } from "@services/security-scans/types";
+import { Copy } from "lucide-react";
+import { IssueSeverityLevelBadge } from "src/core/components/system/issue-severity-level-badge";
+import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 export function DependencyAdvisories({
     scan,
@@ -63,7 +71,10 @@ export function DependencyAdvisories({
             <p className="text-text-secondary text-xs">
                 Every 15 minutes, Kodus sends npm package names and versions,
                 including private ones, from this repository’s latest Supply
-                Chain scan to OSV.dev. Alerts start after the first check.
+                Chain scan to OSV.dev, then reads each advisory by its ID for
+                its severity and fixed version. Alerts start after the first
+                check and go out only for what needs action now: critical, high
+                or malicious in code that ships. The rest stays here.
             </p>
             {error && (
                 <p role="alert">
@@ -111,30 +122,99 @@ export function DependencyAdvisories({
                         )
                     )}
                     {!!state.packages?.length && (
-                        <ul className="max-h-60 space-y-2 overflow-auto text-xs">
-                            {state.packages.map((p) => (
-                                <li
-                                    key={p.name + "@" + p.version}
-                                    className="flex flex-wrap gap-2">
-                                    <code className="break-all">
-                                        {p.name}@{p.version}
-                                    </code>
-                                    {p.ids.map((id) => (
-                                        <a
-                                            key={id}
-                                            className="text-primary-light underline"
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            href={`https://osv.dev/vulnerability/${encodeURIComponent(id)}`}>
-                                            {id}
-                                        </a>
-                                    ))}
-                                </li>
-                            ))}
-                        </ul>
+                        <AdvisoryList packages={state.packages} />
                     )}
                 </>
             )}
         </section>
+    );
+}
+
+const urgencyCopy: Record<PackageAlert["urgency"], string> = {
+    now: "Act now",
+    soon: "Plan it",
+    later: "Low priority",
+};
+
+/**
+ * Most urgent first: critical, high and malicious in code that ships; the
+ * low-priority ones (low severity, or only in tests and build tools) fold
+ * away, so the list is what to fix, not everything OSV lists.
+ */
+function AdvisoryList({ packages }: { packages: PackageAlert[] }) {
+    const [all, setAll] = useState(false);
+    const focus = packages.filter((p) => p.urgency !== "later");
+    const shown = all || !focus.length ? packages : focus;
+    const fixable = packages.filter((p) => p.urgency !== "later");
+    return (
+        <div className="flex flex-col gap-2">
+            {!!fixable.length && (
+                <div className="flex justify-end">
+                    <Button
+                        size="xs"
+                        variant="helper"
+                        leftIcon={<Copy />}
+                        onClick={() =>
+                            ClipboardHelpers.copyTextToClipboard(
+                                upgradePrompt(fixable),
+                            )
+                        }>
+                        Copy prompt
+                    </Button>
+                </div>
+            )}
+            <ul className="max-h-80 space-y-3 overflow-auto text-xs">
+                {shown.map((p) => (
+                    <li
+                        key={p.name + "@" + p.version}
+                        className="flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <IssueSeverityLevelBadge
+                                severity={p.advisories[0].severity}
+                            />
+                            <code className="break-all">
+                                {p.name}@{p.version}
+                            </code>
+                            <span className="text-text-secondary">
+                                {urgencyCopy[p.urgency]}
+                                {p.dev ? " · development only" : ""}
+                                {!p.direct && p.via?.length
+                                    ? " · via " + p.via.join(", ")
+                                    : ""}
+                            </span>
+                        </div>
+                        <p>
+                            {p.advisories.some((a) => a.malicious)
+                                ? "Malicious release: remove it and check what it ran."
+                                : p.upgradeTo
+                                  ? `Upgrade to ${p.upgradeTo} or later${!p.direct && p.via?.length ? ", through " + p.via.join(", ") : ""}.`
+                                  : "No fixed version yet."}
+                        </p>
+                        <ul className="text-text-secondary space-y-0.5">
+                            {p.advisories.map((a) => (
+                                <li key={a.id}>
+                                    <a
+                                        className="text-primary-light underline"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        href={`https://osv.dev/vulnerability/${encodeURIComponent(a.id)}`}>
+                                        {a.cve ?? a.id}
+                                    </a>
+                                    {a.summary ? " · " + a.summary : ""}
+                                </li>
+                            ))}
+                        </ul>
+                    </li>
+                ))}
+            </ul>
+            {!all && focus.length > 0 && focus.length < packages.length && (
+                <button
+                    type="button"
+                    className="text-primary-light self-start text-xs"
+                    onClick={() => setAll(true)}>
+                    Show {packages.length - focus.length} low-priority
+                </button>
+            )}
+        </div>
     );
 }

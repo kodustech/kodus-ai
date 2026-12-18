@@ -1,7 +1,23 @@
 import { z } from 'zod';
 import type { Source } from './application-report';
+import {
+    ADVISORY_ID,
+    DETAILS_PER_CHECK,
+    advisoryDetail,
+    type AdvisoryDetail,
+} from './advisory-details';
 
-export type PackageNotices = { name: string; version: string; ids: string[] };
+export type PackageNotices = {
+    name: string;
+    version: string;
+    ids: string[];
+    /** A dependency the repository declares itself, not one pulled in by another. */
+    direct?: true;
+    /** Every place it is used is a development dependency (tests, build tools). */
+    dev?: true;
+    /** Packages that pull it in, when it is not direct: what to upgrade instead. */
+    via?: string[];
+};
 export type AdvisorySnapshot = {
     packages: PackageNotices[];
     partial: boolean;
@@ -45,6 +61,23 @@ export async function publishedAdvisories(
             continue;
         }
         versions.set(name + '@' + version, { name, version, ids: [] });
+    }
+    // Where each version is used: declared directly, only in development,
+    // or pulled in by which packages.
+    for (const pkg of versions.values()) {
+        const uses = source.packages.filter(
+            (p) => p.name === pkg.name && p.version === pkg.version,
+        );
+        if (uses.some((p) => p.parent === 'root')) pkg.direct = true;
+        else {
+            const via = [
+                ...new Set(uses.map((p) => p.parent.replace(/@[^@]*$/, ''))),
+            ]
+                .filter((v) => /^(?:@[\w.-]+\/)?[\w.-]{1,160}$/.test(v))
+                .slice(0, 3);
+            if (via.length) pkg.via = via;
+        }
+        if (uses.length && uses.every((p) => p.dev)) pkg.dev = true;
     }
     const packages = [...versions.values()];
     for (let start = 0; start < packages.length; start += 200) {
@@ -99,4 +132,53 @@ export function newAdvisoryIds(
             current.flatMap((p) => p.ids).filter((id) => !before.has(id)),
         ),
     ].sort();
+}
+
+/**
+ * Details of the advisories not known yet, at most DETAILS_PER_CHECK per
+ * call: one GET per advisory ID, which carries nothing from the repository.
+ * A withdrawn advisory comes back as `withdrawn`; one that failed to load is
+ * left out, to be asked again next time.
+ */
+export async function advisoryDetails(
+    ids: string[],
+    packages: ReadonlySet<string>,
+    signal: AbortSignal,
+    request = fetch,
+): Promise<{ details: AdvisoryDetail[]; withdrawn: string[]; more: boolean }> {
+    const wanted = ids.filter((id) => ADVISORY_ID.test(id));
+    const batch = wanted.slice(0, DETAILS_PER_CHECK);
+    const details: AdvisoryDetail[] = [];
+    const withdrawn: string[] = [];
+    let failed = false;
+    for (let i = 0; i < batch.length; i += 5)
+        await Promise.all(
+            batch.slice(i, i + 5).map(async (id) => {
+                try {
+                    const response = await request(
+                        'https://api.osv.dev/v1/vulns/' +
+                            encodeURIComponent(id),
+                        { signal, redirect: 'error' },
+                    );
+                    if (!response.ok) throw new Error('OSV unavailable');
+                    const body = await response.json();
+                    // Withdrawn only when OSV says so for this ID; any other
+                    // answer that does not parse is asked again next time.
+                    if (body?.id === id && typeof body.withdrawn === 'string') {
+                        withdrawn.push(id);
+                        return;
+                    }
+                    const detail = advisoryDetail(body, packages);
+                    if (detail?.id !== id) throw new Error('Invalid advisory');
+                    details.push(detail);
+                } catch {
+                    failed = true;
+                }
+            }),
+        );
+    return {
+        details,
+        withdrawn,
+        more: failed || wanted.length > batch.length,
+    };
 }

@@ -15,7 +15,15 @@ it("requires opt-in and shows published IDs for the checked version", async () =
         enabled: true,
         checkedAt: new Date().toISOString(),
         tracked: 1,
-        packages: [{ name: "fixture", version: "1.0.0", ids: ["ID-1"] }],
+        packages: [
+            {
+                name: "fixture",
+                version: "1.0.0",
+                direct: true,
+                urgency: "soon",
+                advisories: [{ id: "ID-1", severity: "unknown" }],
+            },
+        ],
     });
     render(<DependencyAdvisories scan={scan} initial={{ enabled: false }} />);
     expect(screen.getByText(/including private ones/)).toBeTruthy();
@@ -35,4 +43,48 @@ it("does not report a failed check as clear", () => {
     );
     expect(screen.getByRole("status")).toBeTruthy();
     expect(screen.queryByText(/No advisories/)).toBeNull();
+});
+it("shows what to fix first with its fixed version, and folds the low-priority ones", () => {
+    render(
+        <DependencyAdvisories
+            scan={scan}
+            initial={{
+                enabled: true,
+                checkedAt: new Date().toISOString(),
+                tracked: 2,
+                packages: [
+                    {
+                        name: "web-lib",
+                        version: "4.17.20",
+                        urgency: "now",
+                        via: ["parent-lib"],
+                        upgradeTo: "4.17.21",
+                        advisories: [
+                            {
+                                id: "GHSA-1",
+                                severity: "high",
+                                cve: "CVE-2021-23337",
+                                fixed: "4.17.21",
+                            },
+                        ],
+                    },
+                    {
+                        name: "test-tool",
+                        version: "1.0.0",
+                        direct: true,
+                        dev: true,
+                        urgency: "later",
+                        advisories: [{ id: "GHSA-2", severity: "low" }],
+                    },
+                ],
+            }}
+        />,
+    );
+    expect(
+        screen.getByText("Upgrade to 4.17.21 or later, through parent-lib."),
+    ).toBeTruthy();
+    expect(screen.getByText("CVE-2021-23337")).toBeTruthy();
+    expect(screen.queryByText(/test-tool/)).toBeNull();
+    fireEvent.click(screen.getByText("Show 1 low-priority"));
+    expect(screen.getByText(/test-tool/)).toBeTruthy();
 });
