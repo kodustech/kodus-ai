@@ -3,7 +3,6 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +47,7 @@ func (p *preparation) fetchSubmodules(workDir string) error {
 		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return blockerErr(protocol.BlockerKindPlatform, "submodule_fetch", fmt.Errorf("submodule %s: %w", s.Path, err))
 		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {
 			return blockerErr(protocol.BlockerKindPlatform, "submodule_fetch", fmt.Errorf("submodule %s: %w", s.Path, err))
 		}
 		if err := os.Rename(tmp, dest); err != nil {
@@ -101,16 +100,11 @@ func submoduleDir(repo, path string) (string, error) {
 }
 
 func emptyDir(dir string) (bool, error) {
-	f, err := os.Open(dir)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	if errors.Is(err, io.EOF) {
-		return true, nil
-	}
-	return false, err
+	return len(entries) == 0, nil
 }
 
 // missingSubmodules are the paths the recipe lists that the claim brought
