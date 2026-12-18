@@ -49,15 +49,18 @@ export async function governance(
             new GetAccountSummaryCommand({}),
             { abortSignal },
         );
-        // An organization that manages root access centrally removes the
-        // member account's root password: no password, nothing to protect.
-        const rootSignsIn = SummaryMap.AccountPasswordPresent !== 0;
-        if (SummaryMap.AccountMFAEnabled === 0 && rootSignsIn)
+        // AWS does not document AccountPasswordPresent, so it never hides
+        // the finding: it only adds the case where it may not apply.
+        if (SummaryMap.AccountMFAEnabled === 0)
             add({
                 severity: 'critical',
                 title: 'Root user has no MFA',
                 resource: 'root',
-                detail: 'Anyone with the root password controls the whole account, billing included. CIS AWS 1.5.',
+                detail:
+                    'Anyone with the root password controls the whole account, billing included. CIS AWS 1.5.' +
+                    (SummaryMap.AccountPasswordPresent === 0
+                        ? ' The account reports no root password: if your organization removed its root credentials (centralized root access), mark this as not acted on.'
+                        : ''),
                 fix: {
                     text: 'Sign in as root and add an MFA device, preferably a hardware key. Then keep the root user for the few tasks that need it.',
                     url: IAM_CONSOLE + '#/security_credentials',

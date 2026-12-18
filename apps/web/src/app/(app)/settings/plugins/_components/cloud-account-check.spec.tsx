@@ -309,3 +309,17 @@ it("names a refused governance read instead of showing the account as clean", as
     ).toBeTruthy();
     expect(screen.queryByText("No failed security controls.")).toBeNull();
 });
+
+it("says what governance checked, not that every control passed, when Security Hub was not read", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "read" };
+    data.threats = undefined;
+    data.findings = [];
+    renderPanel();
+    expect(
+        await screen.findByText(
+            "Root user, password policy and admin grants are fine. Security Hub controls were not read.",
+        ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No failed security controls.")).toBeNull();
+});

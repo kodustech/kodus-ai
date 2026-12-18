@@ -129,13 +129,13 @@ describe('the governance read', () => {
         ).toBe(true);
     });
 
-    it('says nothing of a root user an organization removed, or of a strong policy', async () => {
+    it('says nothing of a root user with MFA and no key, or of a strong policy', async () => {
         mockAws({
             GetAccountSummary: () => ({
                 SummaryMap: {
-                    AccountMFAEnabled: 0,
+                    AccountMFAEnabled: 1,
                     AccountAccessKeysPresent: 0,
-                    AccountPasswordPresent: 0,
+                    AccountPasswordPresent: 1,
                 },
             }),
             GetAccountPasswordPolicy: () => ({
@@ -199,4 +199,24 @@ describe('the governance read', () => {
                 .governance,
         ).toBe(false);
     });
+});
+
+it('still reports a root user without MFA when the account says it has no root password', async () => {
+    mockAws({
+        GetAccountSummary: () => ({
+            SummaryMap: { AccountMFAEnabled: 0, AccountPasswordPresent: 0 },
+        }),
+        GetAccountPasswordPolicy: () => ({
+            PasswordPolicy: { MinimumPasswordLength: 14 },
+        }),
+        ListEntitiesForPolicy: () => ({}),
+    });
+    const report = await readAccount(profile({ governance: true }));
+    expect(report.findings).toEqual([
+        expect.objectContaining({
+            severity: 'critical',
+            title: 'Root user has no MFA',
+            detail: expect.stringContaining('centralized root access'),
+        }),
+    ]);
 });

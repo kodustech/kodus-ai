@@ -271,6 +271,12 @@ export function AccountCheckPanel({
                             <KindSection
                                 key={k}
                                 kind={k}
+                                emptyText={
+                                    k === "account" &&
+                                    !(report.modules.threats === "read" && hub)
+                                        ? "Root user, password policy and admin grants are fine. Security Hub controls were not read."
+                                        : undefined
+                                }
                                 issues={issues.filter((i) => i.kind === k)}
                                 open={open}
                                 onToggle={(key, isOpen) =>
@@ -403,8 +409,11 @@ function KindSection({
     picked,
     onPick,
     children,
+    emptyText,
 }: {
     kind: Kind;
+    /** Says what was read when only part of the section's modules was. */
+    emptyText?: string;
     issues: Issue[];
     open: string[];
     onToggle: (key: string, open: boolean) => void;
@@ -448,7 +457,7 @@ function KindSection({
                 </ul>
             ) : (
                 <p className="text-text-secondary rounded-lg border px-3 py-2 text-xs">
-                    {empty[kind]}
+                    {emptyText ?? empty[kind]}
                 </p>
             )}
         </section>
