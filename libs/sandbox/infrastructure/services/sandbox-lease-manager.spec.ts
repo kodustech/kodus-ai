@@ -171,6 +171,8 @@ describe('SandboxLeaseManager', () => {
             expect.any(String),
             undefined,
             undefined,
+            undefined,
+            undefined,
         );
 
         // Release: decrement lease
@@ -1803,6 +1805,8 @@ describe('SandboxLeaseManager', () => {
             'mock-sandbox-id',
             undefined,
             true,
+            undefined,
+            undefined,
         );
     });
 
@@ -2543,6 +2547,421 @@ describe('SandboxLeaseManager', () => {
     });
 
     // ─── Local sandbox cleanup tests ─────────────────────────────────────
+
+    describe('local sandbox joiner', () => {
+        it('shares an existing local checkout with a joiner when E2B is not configured (#2418)', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2418';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-shared2418',
+            );
+            const providerCleanup = jest.fn();
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: providerCleanup,
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+
+            leaseRepo.upsertAcquire.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+            leaseRepo.findByPrKey.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+            leaseRepo.decrementLease.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 1,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+
+            const result = await manager.acquire(prKey, 'conversation');
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).toHaveBeenCalledWith(localSandboxId);
+            expect(
+                sandboxProvider.createSandboxWithRepo,
+            ).not.toHaveBeenCalled();
+            expect(Sandbox.connect).not.toHaveBeenCalled();
+            expect(result.sandbox.type).toBe('local');
+            expect(result.sandbox.sandboxId).toBe(localSandboxId);
+            expect(result.sandbox.repoDir).toBe(localSandboxId);
+            expect(result.sandbox.baseBranch).toBe('main');
+            expect(result.sandbox.cleanup).not.toBe(providerCleanup);
+            expect(result.wasCreated).toBe(false);
+
+            await result.sandbox.cleanup();
+            expect(leaseRepo.decrementLease).toHaveBeenCalledWith(
+                prKey,
+                localSandboxId,
+            );
+        });
+
+        it('warns when an existing local checkout cannot be reconnected', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2419';
+            const os = require('os');
+            const path = require('path');
+            const missingSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-missing2419',
+            );
+            const warn = jest.spyOn((manager as any).logger, 'warn');
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(null);
+
+            leaseRepo.upsertAcquire.mockResolvedValue({
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: missingSandboxId,
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            } as any);
+
+            const result = await manager.acquire(prKey, 'conversation');
+
+            expect(result.sandbox.type).toBe('null');
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: expect.stringContaining(
+                        'could not be reconnected',
+                    ),
+                }),
+            );
+        });
+
+        it('does not reuse a local checkout created for a different commit (#2418)', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2420';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-othercommit2420',
+            );
+            const freshSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-fresh2420',
+            );
+            const cloneParams = {
+                cloneUrl: 'https://github.com/org/repo.git',
+                authToken: 'token',
+                branch: 'feature',
+                platform: 'GITHUB' as any,
+                checkoutSha: 'b'.repeat(40),
+            };
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: jest.fn(),
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            const freshInstance = {
+                ...localInstance,
+                sandboxId: freshSandboxId,
+                repoDir: freshSandboxId,
+            };
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+            sandboxProvider.createSandboxWithRepo.mockResolvedValue(
+                freshInstance,
+            );
+
+            const existingLease = {
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                checkoutSha: 'a'.repeat(40),
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 35 * 60 * 1000),
+            };
+            leaseRepo.upsertAcquire
+                .mockResolvedValueOnce(existingLease as any)
+                .mockResolvedValueOnce({
+                    _id: prKey,
+                    leaseCount: 1,
+                    state: 'CREATING',
+                    createdAt: new Date(),
+                    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+                } as any);
+            leaseRepo.findByPrKey.mockResolvedValue(existingLease as any);
+
+            const result = await manager.acquire(
+                prKey,
+                'review',
+                undefined,
+                cloneParams,
+            );
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).not.toHaveBeenCalled();
+            expect(sandboxProvider.createSandboxWithRepo).toHaveBeenCalledWith(
+                cloneParams,
+            );
+            expect(leaseRepo.retire).toHaveBeenCalledWith(
+                prKey,
+                localSandboxId,
+                expect.objectContaining({ ownHolds: 1 }),
+            );
+            expect(result.sandbox.sandboxId).toBe(freshSandboxId);
+            expect(result.wasCreated).toBe(true);
+        });
+
+        it('reuses a local checkout created for the same commit (#2418)', async () => {
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2421';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-samecommit2421',
+            );
+            const checkoutSha = 'a'.repeat(40);
+            const cloneParams = {
+                cloneUrl: 'https://github.com/org/repo.git',
+                authToken: 'token',
+                branch: 'feature',
+                platform: 'GITHUB' as any,
+                checkoutSha,
+            };
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: jest.fn(),
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+
+            const existingLease = {
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                checkoutSha,
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            };
+            leaseRepo.upsertAcquire.mockResolvedValue(existingLease as any);
+            leaseRepo.findByPrKey.mockResolvedValue(existingLease as any);
+
+            const result = await manager.acquire(
+                prKey,
+                'review',
+                undefined,
+                cloneParams,
+            );
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).toHaveBeenCalledWith(localSandboxId);
+            expect(
+                sandboxProvider.createSandboxWithRepo,
+            ).not.toHaveBeenCalled();
+            expect(leaseRepo.retire).not.toHaveBeenCalled();
+            expect(result.sandbox.type).toBe('local');
+            expect(result.sandbox.sandboxId).toBe(localSandboxId);
+            expect(result.wasCreated).toBe(false);
+        });
+
+        it('does not reuse a local checkout with a different pending diff (#2418)', async () => {
+            const crypto = require('crypto');
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2422';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-otherdiff2422',
+            );
+            const freshSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-fresh2422',
+            );
+            const checkoutSha = 'a'.repeat(40);
+            const cloneParams = {
+                cloneUrl: 'https://github.com/org/repo.git',
+                authToken: 'token',
+                branch: 'feature',
+                platform: 'GITHUB' as any,
+                checkoutSha,
+                unifiedDiff: 'diff --git a/x b/x\n+second diff\n',
+            };
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: jest.fn(),
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            const freshInstance = {
+                ...localInstance,
+                sandboxId: freshSandboxId,
+                repoDir: freshSandboxId,
+            };
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+            sandboxProvider.createSandboxWithRepo.mockResolvedValue(
+                freshInstance,
+            );
+
+            const existingLease = {
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                checkoutSha,
+                diffDigest: crypto
+                    .createHash('sha256')
+                    .update('diff --git a/x b/x\n+first diff\n')
+                    .digest('hex'),
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 35 * 60 * 1000),
+            };
+            leaseRepo.upsertAcquire
+                .mockResolvedValueOnce(existingLease as any)
+                .mockResolvedValueOnce({
+                    _id: prKey,
+                    leaseCount: 1,
+                    state: 'CREATING',
+                    createdAt: new Date(),
+                    expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+                } as any);
+            leaseRepo.findByPrKey.mockResolvedValue(existingLease as any);
+
+            const result = await manager.acquire(
+                prKey,
+                'review',
+                undefined,
+                cloneParams,
+            );
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).not.toHaveBeenCalled();
+            expect(sandboxProvider.createSandboxWithRepo).toHaveBeenCalledWith(
+                cloneParams,
+            );
+            expect(result.sandbox.sandboxId).toBe(freshSandboxId);
+            expect(result.wasCreated).toBe(true);
+        });
+
+        it('reuses a local checkout with the same pending diff (#2418)', async () => {
+            const crypto = require('crypto');
+            const prKey = '7e2e97b8-aefa-422e-92d4-30b378c0332e:repo:2423';
+            const os = require('os');
+            const path = require('path');
+            const localSandboxId = path.join(
+                os.tmpdir(),
+                'kodus-sandbox-samediff2423',
+            );
+            const checkoutSha = 'a'.repeat(40);
+            const unifiedDiff = 'diff --git a/x b/x\n+same diff\n';
+            const cloneParams = {
+                cloneUrl: 'https://github.com/org/repo.git',
+                authToken: 'token',
+                branch: 'feature',
+                platform: 'GITHUB' as any,
+                checkoutSha,
+                unifiedDiff,
+            };
+            const localInstance = {
+                type: 'local',
+                sandboxId: localSandboxId,
+                repoDir: localSandboxId,
+                cleanup: jest.fn(),
+                remoteCommands: {} as any,
+                run: jest.fn(),
+                readFile: jest.fn(),
+                writeFile: jest.fn(),
+            } as any;
+            configService.get.mockReturnValue(undefined);
+            (sandboxProvider as any).reconnectSandbox = jest
+                .fn()
+                .mockResolvedValue(localInstance);
+
+            const existingLease = {
+                _id: prKey,
+                leaseCount: 2,
+                state: 'READY',
+                sandboxId: localSandboxId,
+                baseBranch: 'main',
+                checkoutSha,
+                diffDigest: crypto
+                    .createHash('sha256')
+                    .update(unifiedDiff)
+                    .digest('hex'),
+                createdAt: new Date(),
+                expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+            };
+            leaseRepo.upsertAcquire.mockResolvedValue(existingLease as any);
+            leaseRepo.findByPrKey.mockResolvedValue(existingLease as any);
+
+            const result = await manager.acquire(
+                prKey,
+                'review',
+                undefined,
+                cloneParams,
+            );
+
+            expect(
+                (sandboxProvider as any).reconnectSandbox,
+            ).toHaveBeenCalledWith(localSandboxId);
+            expect(
+                sandboxProvider.createSandboxWithRepo,
+            ).not.toHaveBeenCalled();
+            expect(result.sandbox.type).toBe('local');
+            expect(result.sandbox.sandboxId).toBe(localSandboxId);
+            expect(result.wasCreated).toBe(false);
+        });
+    });
 
     describe('local sandbox cleanup', () => {
         it('cleans local dir immediately when leaseCount reaches zero on release', async () => {
