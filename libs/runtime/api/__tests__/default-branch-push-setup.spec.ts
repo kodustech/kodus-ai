@@ -110,7 +110,8 @@ describe('a push to an environment default branch sets it up again', () => {
         expect(await outcomes(service, push({ branch: 'feature' }))).toEqual(['not_default_branch']);
         expect(git.readFileAtCommit).not.toHaveBeenCalled();
         expect(await outcomes(service, push({ headSha: THIRD_SHA }))).toEqual(['requested']);
-        expect(git.readFileAtCommit).toHaveBeenCalledTimes(1);
+        // Only the recipe is read from the pushed commit besides the compose files the setup records its services from.
+        expect(git.readFileAtCommit.mock.calls.filter(([file]) => file.path === '.kodus/workspace.yaml')).toHaveLength(1);
         expect(git.readFileAtCommit).toHaveBeenCalledWith({
             organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop',
             path: '.kodus/workspace.yaml', sha: NEW_SHA, maxBytes: RUNTIME_RECIPE_MAX_BYTES,
@@ -330,7 +331,8 @@ it('rebuilds from the linked configuration repository at its trusted SHA without
         origin: 'submitted', path: '.kodus/workspace.yaml', sha: SHA, configurationSha: NEW_SHA, content: 'version: 1\n# current',
         files: [{ path: '.kodus/Dockerfile', content: 'FROM node:24' }],
     });
-    expect(git.readFileAtCommit.mock.calls.map(([file]) => file)).toEqual([
+    // The configuration repository is read only at its trusted SHA; the product repository's compose files (the setup's services) are separate reads.
+    expect(git.readFileAtCommit.mock.calls.map(([file]) => file).filter((file) => file.repositoryId === 'infra')).toEqual([
         { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: source.path, maxBytes: RUNTIME_RECIPE_MAX_BYTES },
         { organizationId: ORG, teamId: TEAM, integrationId: 'connection', repositoryId: 'infra', repositoryName: 'acme/infra', sha: NEW_SHA, path: '.kodus/Dockerfile', maxBytes: 16384 },
     ]);

@@ -4,7 +4,7 @@ import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
-import { bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
+import { attributeToNotBootedServices, bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
 
 import { provedPair } from '@libs/runtime/run/testing/proved-pair';
 
@@ -478,5 +478,35 @@ describe('a browser probe that could not play', () => {
     it('never carries a URL: the report has the category only', () => {
         const report = reportOf([lost('GET /orders', 'foreign_host')], ['GET /orders']);
         expect(JSON.stringify(report.uncovered)).not.toMatch(/https?:/);
+    });
+});
+
+// A PR that changes only files of a compose service the setup switched off (a profile) used to get no probe and no reason.
+describe('attributeToNotBootedServices', () => {
+    const services = [
+        { name: 'api', sourceRoots: ['apps/api'] },
+        { name: 'web', sourceRoots: ['apps/web'] },
+    ];
+    const uncovered = [
+        { entryPoint: 'unmapped:apps/web/x.tsx', reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const },
+        { entryPoint: 'unmapped:apps/api/y.ts', reason: 'no_probe' as const },
+        { entryPoint: 'unmapped:README.md', reason: 'no_probe' as const },
+        { entryPoint: 'GET /apps/web', reason: 'no_probe' as const },
+    ];
+
+    it('names the service that did not boot, only for its own files, and the report and comment say it', () => {
+        const out = attributeToNotBootedServices(uncovered, services, ['api']);
+        expect(out[0]).toEqual({ entryPoint: 'unmapped:apps/web/x.tsx', reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'web' });
+        expect(out.slice(1)).toEqual(uncovered.slice(1));
+        const report = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested', verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['unmapped:apps/web/x.tsx'], uncoveredDetail: out.slice(0, 1) } as any);
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('belongs to the `web` service, which this environment does not boot');
+        expect(comment).toContain('Turn it on in the setup file (the compose profile that switches it off) to test it.');
+    });
+
+    it('makes no claim when the service booted, and none without the setup services (an older record)', () => {
+        expect(attributeToNotBootedServices(uncovered, services, ['api', 'web'])).toEqual(uncovered);
+        expect(attributeToNotBootedServices(uncovered, undefined, [])).toEqual(uncovered);
     });
 });

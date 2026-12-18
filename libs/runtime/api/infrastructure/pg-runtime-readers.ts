@@ -275,6 +275,7 @@ export class ProjectionEnvironmentReader implements RuntimeEnvironmentReader {
             ...(ready?.key && (ready.sha || ready.recipe) ? { servingRecipe: { sha: ready.sha, recipe: ready.recipe } } : {}),
             ...(imageId ? { imageId } : {}),
             ...(expose?.length ? { expose } : {}),
+            ...(ready?.services?.length ? { services: ready.services } : {}),
         };
     }
 }

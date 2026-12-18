@@ -80,7 +80,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
+    uncovered?: Array<{ reason: string; noProbeCause?: string; notBootedService?: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
     bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
@@ -195,6 +195,10 @@ const coreOf = (i: RunDiagnosisInput): Core => {
             const oomPartly = outOfMemoryOf(i.bootFailure);
             if (oomPartly) return { verdict: partly, ...oomPartly };
             if (i.prEgressDenied) return { verdict: partly, cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
+            // A service name the report's schema checked: changed files of a compose service the environment does not boot.
+            const notBooted = i.uncovered?.find((u) => u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService);
+            if (notBooted?.notBootedService)
+                return { verdict: partly, cause: 'partly_tested', causeText: `files of the \`${notBooted.notBootedService}\` service changed, and this environment does not boot it`, fix: 'Turn it on in the setup file (the compose profile that switches it off) to test it.' };
             return { verdict: partly, cause: 'partly_tested', causeText: nothing ? 'no entry point of the pull request had a check that compared both versions' : 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
         case 'nothing_to_test':

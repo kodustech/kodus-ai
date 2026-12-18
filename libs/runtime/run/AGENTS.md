@@ -48,7 +48,7 @@ The Run and the setup as both sides of the queue see them: the outbox messages b
 
 ## Module map
 
-Files (32, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `failure-cause.ts`, `host-failure-words.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-repo-tokens.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `source-ticket.ts`, `suite-publish.ts`, `suite-verdict.ts`, `tested-entry-points.ts`
+Files (33, tests apart): `boot-failure.ts`, `browser-refusal-words.ts`, `build-inputs.ts`, `environment-setup.ts`, `exercised-lines.ts`, `failure-cause.ts`, `host-failure-words.ts`, `index.ts`, `leaf-changes.ts`, `pr-title.ts`, `recipe-author-version.ts`, `recipe-inference.ts`, `recipe-resources.ts`, `recipe.ts`, `replay-lanes.ts`, `reproduction.ts`, `response-diff.ts`, `run-diagnosis.ts`, `run-messages.ts`, `run-projection.ts`, `run-repo-tokens.ts`, `run-report.ts`, `run-state.ts`, `run-stream.ts`, `run-workspace.ts`, `sealed-secret.ts`, `service-attribution.ts`, `setup-repo-tokens.ts`, `side-outcome.ts`, `source-ticket.ts`, `suite-publish.ts`, `suite-verdict.ts`, `tested-entry-points.ts`
 
 Imports these Runtime modules:
 

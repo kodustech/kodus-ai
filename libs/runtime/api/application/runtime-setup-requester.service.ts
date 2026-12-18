@@ -48,13 +48,14 @@ import { RUN_TOKEN_DEFAULT_TTL_SECONDS, signSetupToken } from '../domain/run-tok
 import { RepositoryFullNameSchema } from '@libs/runtime/contracts/workspace';
 import { RuntimeEnvironmentMembers } from './environment-members.service';
 import { readBuildInputsDigest } from './build-inputs.reader';
+import { readComposeServices } from './compose-services.reader';
 import { readGitRecipe, resolveGitSource, RecipeSourceError } from './git-recipe';
 import { inferRecipeAtCommit } from './recipe-inference.reader';
 import { sealForRuntime } from './secret-sealer';
 
 type Resolved = Pick<RuntimeEnvironmentSetupRequested,
     | 'ref' | 'repoToken' | 'llmToken' | 'recipe' | 'blocker' | 'repositoryFullName'
-    | 'machineSize' | 'workspace' | 'buildInputsDigest'
+    | 'machineSize' | 'workspace' | 'buildInputsDigest' | 'services'
 >;
 
 const blocked = (kind: SetupRequestBlockerKind, message: string, extra: Resolved = {}): Resolved => ({
@@ -297,12 +298,17 @@ export class RuntimeSetupRequester {
         if ('blocker' in workspace) return { ...base, ref, recipe, blocker: workspace.blocker };
         // Only a setup of one repository: a multi-repository bake keys on every repository's commit (setupRefsDigest).
         const buildInputsDigest = workspace.entries ? undefined : await readBuildInputsDigest(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content);
+        // Same bound: one repository, whose compose files the recipe names. Never blocks a setup.
+        const services = workspace.entries ? undefined : await readComposeServices(this.git, { ...orgTeam, ...repo, sha: head.sha }, recipe.content, (error) =>
+                  this.logger.warn({ message: 'runtime.setup.compose_services_unread', context: RuntimeSetupRequester.name, metadata: { organizationId: orgTeam.organizationId, repositoryId: repo.repositoryId, errorName: error instanceof Error ? error.name : typeof error } }),
+              );
         return {
             ...base,
             ref,
             recipe,
             ...sized,
             ...(buildInputsDigest ? { buildInputsDigest } : {}),
+            ...(services ? { services } : {}),
             repoToken: sealedRepoToken,
             ...this.llmTokenFor(env, sealFor),
             // Only an environment of several repositories carries it: a single-repository setup stays as it was.

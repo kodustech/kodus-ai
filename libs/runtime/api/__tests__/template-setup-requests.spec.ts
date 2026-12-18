@@ -118,14 +118,16 @@ describe('opt-in default-branch YAML with managed build files', () => {
     it('pins the YAML to the resolved main SHA and keeps the submitted build files', async () => {
         const { result, readFileAtCommit } = setup(async () => RECIPE);
         expect(await result).toMatchObject({ ref: { sha: SHA }, recipe: { content: RECIPE, files, sha: SHA, origin: 'submitted' } });
-        expect(readFileAtCommit).toHaveBeenCalledTimes(1);
+        // Besides the recipe, only the compose files the setup records its services from are read.
+        expect(readFileAtCommit.mock.calls.filter(([file]: any) => file.path === '.kodus/workspace.yaml')).toHaveLength(1);
         expect(readFileAtCommit).toHaveBeenCalledWith(expect.objectContaining({ sha: SHA, path: '.kodus/workspace.yaml', repositoryId: REPO }));
     });
 
     it('leaves existing saved recipes alone', async () => {
         const { result, readFileAtCommit } = setup(async () => RECIPE, false);
         expect(await result).toMatchObject({ recipe: { content: saved.content, files } });
-        expect(readFileAtCommit).not.toHaveBeenCalled();
+        // The saved recipe is not re-read from Git; only the compose files for the setup's services are.
+        expect(readFileAtCommit.mock.calls.filter(([file]: any) => file.path === '.kodus/workspace.yaml')).toHaveLength(0);
     });
 
     it.each([

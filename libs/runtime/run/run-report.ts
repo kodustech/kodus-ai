@@ -236,7 +236,7 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * target_not_exposed: the planner named a compose service and port, one the Run's machines booted, that serves the code under test
  * and that the recipe's services.expose does not list (carried with it as `unreachableTarget`, checked by the worker; the one-line fix is an expose entry).
  */
-export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed'] as const;
+export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed', 'service_not_booted'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /**
@@ -251,6 +251,8 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
     validation_only: 'its requests were refused the same way on both sides before the changed code ran',
     // Read only when the entry has no checked service and port (the schema allows it); the row with them says the exact recipe line.
     target_not_exposed: 'the service that serves it is not exposed in the recipe',
+    // Read only when the entry has no checked service name (the schema allows it); the row with it names the service.
+    service_not_booted: 'it belongs to a service this environment does not boot',
 };
 
 /**
@@ -280,6 +282,8 @@ export const UncoveredSchema = z.strictObject({
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
     /** For target_not_exposed: the service and port to add to services.expose. Two checked fields, never the planner's text. */
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
+    /** For service_not_booted: the compose service the changed file belongs to, which this environment does not boot. A checked name, never a path or file content. */
+    notBootedService: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
     /**

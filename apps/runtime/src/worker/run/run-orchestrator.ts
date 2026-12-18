@@ -80,7 +80,7 @@ import { claimIdFor } from '../../shared/claim-id';
 import { externalVerificationPlan } from './external-verification';
 import { keptOutcomesOf, type PlayedKeptCheck } from './kept-checks';
 import { planReportOf } from './plan-report';
-import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, uncoveredNotCompared, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
+import { bootBlockerOf, coldBuildTimeout, infraBootBlocker, uncoveredByBoot, uncoveredNotCompared, noProbeCauseOf, probeNotSentOf, uncoveredByMemberNotBooted, attributeToNotBootedServices, uncoveredOf, unreachableTargetOf, buildReport, observedOf, replayOf } from './report';
 import { buildCacheOf, buildStepsOf, phasesOf } from './build-steps';
 import { phase, runEvidence } from './run-helpers';
 import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreachable';
@@ -2186,13 +2186,15 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         expose: req.environment.expose,
         recipe: req.environment.recipe,
     });
+    // A changed file of a service this environment does not boot says so (after the verdict: it never changes what the gate decided).
+    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
     await deps.step('verdict', async () => {
         await deps.projection.upsert(req.runId, {
             probes,
             findings: verdict.findings,
             ...(reproduction ? { reproduction: redactDeep(reproduction, canaries) } : {}),
             uncoveredEntryPoints: verdict.uncoveredEntryPoints,
-            uncovered,
+            uncovered: reportedUncovered,
             verdictState: verdict.verdictState,
             ...(exercised ? { exercised } : {}),
             ...(kept ? { keptChecks: kept } : {}),
