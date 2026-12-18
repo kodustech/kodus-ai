@@ -2,13 +2,12 @@ import { redactSecrets } from '@libs/llm/review-error-diagnostics';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import type { AccountSummary } from '../domain/application-report';
+import { RESOURCE_NAME } from '../domain/cloud-facts';
 
 /** Resources looked up per scan, and places kept per resource. */
 export const USAGE_RESOURCES = 15;
 export const USAGE_PLACES = 3;
-// Bucket-like names only: long enough not to match everywhere, and nothing a
-// shell or git could read as an option.
-const NAME = /^[a-z0-9][a-z0-9._-]{4,62}$/;
+const NAME = RESOURCE_NAME;
 // oxlint-disable-next-line no-control-regex -- strip C0 controls from repository lines
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 

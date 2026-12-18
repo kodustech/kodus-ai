@@ -5,6 +5,7 @@
  * into findings. The job processor persists what this returns; the eval runs
  * this same engine and scores its findings, so both see one code path.
  */
+import { cloudRevisits, factsFor } from '../domain/cloud-facts';
 import { z } from 'zod';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 
@@ -240,6 +241,12 @@ export interface SecurityScanEngineParams {
      * whatever the pattern scan draws, so a fix can resolve them.
      */
     revisit?: Array<{ filePath: string; vulnerabilityClass: string }>;
+    /**
+     * What the account read found about the resources each file names
+     * (`cloudFactsByFile`): told to the lenses and the verifier that read
+     * the file, and those files are read again even when unchanged.
+     */
+    cloud?: ReadonlyMap<string, string[]>;
     /**
      * A finding's own issue identity (ownFingerprintOf): names the issue a
      * finding folded into another is one more place of. Without it no
@@ -517,6 +524,8 @@ export class SecurityScanEngine {
                   (file) => surface.files[file]?.classes,
               )
             : new Set<string>();
+        const cloudRevisit = params.cloud ? cloudRevisits(params.cloud) : [];
+        for (const r of cloudRevisit) unchanged.delete(r.filePath);
         const hitsByFile = new Map<string, SurfaceHit[]>();
         for (const hit of surface.hits) {
             const list = hitsByFile.get(hit.file);
@@ -573,7 +582,7 @@ export class SecurityScanEngine {
                         readable,
                         languages,
                     ),
-                    (params.revisit ?? []).filter(
+                    [...(params.revisit ?? []), ...cloudRevisit].filter(
                         (r) => !unchanged.has(r.filePath),
                     ),
                     readable,
@@ -1152,6 +1161,11 @@ export class SecurityScanEngine {
                         description: finding.description,
                         attackPath: finding.attackPath,
                         code: snippet,
+                        cloud: factsFor(params.cloud, [
+                            finding.filePath,
+                            unit.file,
+                            ...unit.relatedFiles,
+                        ]),
                     }),
                     signal,
                 }),
@@ -1775,6 +1789,10 @@ export class SecurityScanEngine {
                 unit,
                 vulnClass,
                 hits,
+                cloud: factsFor(params.cloud, [
+                    unit.file,
+                    ...unit.relatedFiles,
+                ]),
             }),
             agentName: `security-scan-${vulnClass}`,
             usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,

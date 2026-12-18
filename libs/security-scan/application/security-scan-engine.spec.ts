@@ -3414,6 +3414,38 @@ describe('incremental scans', () => {
         expect(result.unchangedFiles).toBe(1);
     });
 
+    it('reads again a file whose conclusion holds when the cloud read found something about a resource it uses, and tells the lens', async () => {
+        const runLens = fakeLens(() => []);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+
+        await engine.run({
+            ...baseParams(),
+            sandbox: stagedSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            mode: 'incremental',
+            coverage: ledger(),
+            cloud: new Map([
+                [
+                    controller,
+                    [
+                        'uploads-prod (account Prod): exposure, critical, Bucket is public',
+                    ],
+                ],
+            ]),
+        } as any);
+
+        expect(filesLensed(runLens)).toContain(controller);
+        const told = runLens.mock.calls
+            .map(([input]: any) => input.userPrompt as string)
+            .filter((p) => p.includes("Observed in the team's cloud account"));
+        expect(told.length).toBeGreaterThan(0);
+        expect(told[0]).toContain('uploads-prod (account Prod)');
+    });
+
     it('reads it again when a file its conclusion leaned on changed', async () => {
         const runLens = fakeLens(() => []);
         const engine = new SecurityScanEngine({

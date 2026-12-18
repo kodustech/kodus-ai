@@ -2,6 +2,7 @@ import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
 import { triageCloud } from './cloud-triage';
 import { resourceUsage } from './resource-usage';
+import { cloudFactsByFile } from '../domain/cloud-facts';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
@@ -768,6 +769,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                           repositoryHost: scan.repository.host ?? '',
                           repositoryId: scan.repository.id,
                       }),
+            cloud: cloudFactsByFile(
+                (applicationReport ?? scan.applicationReport)?.accounts,
+            ),
             reproduce: true,
             onPlanned: async (units, languages) => {
                 planned = true;
