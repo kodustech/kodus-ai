@@ -288,6 +288,12 @@ product with the org's BYOK key, which never reaches the worker.
   revocation, into a fresh directory it then moves into the path (`internal/agent/submodules.go`); a path that
   leaves the repository, crosses a link or already has files is refused (`submodule_fetch`). The pins enter the
   template key (`build-inputs.reader.ts`) and the extracted content enters the build fingerprint.
+  A PR side whose submodule did not come (`submodule_fetch`, `submodule_unavailable`, `submodules_unsupported`) is
+  never a regression: `CELL_FAULT_SIGNATURES` (`report.ts`) holds them, so the Run is partly tested and names the path.
+  Dev 2026-12-17: a setup fetched the pin and its build read the submodule's file; a Run on a pin bump fetched each
+  side's own pin (`submodule.fetched`, two SHAs); a PR pointing the submodule at a missing repository ended `partly_tested`
+  with `download status 404`. Not proven live: the GitHub App installation token per submodule (the dev stack used a PAT
+  org) and `suite.pr_selection.areas.root` (spec only).
 - Compose `Up` runs sandbox, build, render, data, up, record (`internal/drivers/dockergvisor/up.go:25-46`).
 - Image pulls: compose never pulls (every service runs with `pull_policy: never`); the cell pulls each image-only service itself, except one whose `image:` is the `image:` of a service the same project builds. That one runs the build's image, so a recipe can build an image once and share it (`app: {build, image: x}`, `cypress: {image: x}`) without a registry round trip (`internal/compose/sandbox/image.go`, `sharedBuilt`).
 - **gVisor:** containers run under the `runsc` runtime, the default and a requirement
