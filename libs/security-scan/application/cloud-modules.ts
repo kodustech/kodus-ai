@@ -15,6 +15,7 @@ import {
 } from '../domain/cloud-connection';
 import { authenticate, awsCredentials, readStorage } from './cloud-read';
 import { keysGranted } from './leaked-keys';
+import { governanceGranted } from './cloud-governance';
 
 export type ModuleState = Partial<Record<CloudModule, boolean>>;
 
@@ -107,6 +108,8 @@ export async function checkModules(
                 ));
         if (wanted.includes('keys'))
             modules.keys = await keysGranted(credentials, signal);
+        if (wanted.includes('governance'))
+            modules.governance = await governanceGranted(credentials, signal);
     } catch {
         for (const m of wanted) modules[m] ??= false;
     } finally {

@@ -281,6 +281,7 @@ export function SetupSheet({
                                 const {
                                     threats: _threats,
                                     keys: _keys,
+                                    governance: _governance,
                                     iacKind: _iacKind,
                                     iacRepositories: _iacRepositories,
                                     iacPath: _iacPath,

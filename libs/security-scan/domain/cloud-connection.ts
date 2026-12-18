@@ -40,11 +40,23 @@ const common = {
  * What a connection may read. Posture (storage settings) is always on; AWS can
  * add threats (Security Hub, GuardDuty) and keys (whether an access key the
  * scan found written in a repository is this account's, still active, and
- * when it was last used). The template grants exactly the enabled modules.
+ * when it was last used) and governance (the account's root user, password
+ * policy and who holds AdministratorAccess). The template grants exactly the
+ * enabled modules.
  */
-export const cloudModules = ['posture', 'threats', 'keys'] as const;
+export const cloudModules = [
+    'posture',
+    'threats',
+    'keys',
+    'governance',
+] as const;
 export type CloudModule = (typeof cloudModules)[number];
-type AwsModules = { posture?: true; threats?: boolean; keys?: boolean };
+type AwsModules = {
+    posture?: true;
+    threats?: boolean;
+    keys?: boolean;
+    governance?: boolean;
+};
 /** Connections stored with the retired cost module parse without it; any other unknown module is refused. */
 function withoutCost(value: AwsModules | undefined) {
     if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -62,10 +74,16 @@ const awsModules = z
                 posture: z.literal(true).default(true),
                 threats: z.boolean().default(false),
                 keys: z.boolean().default(false),
+                governance: z.boolean().default(false),
             })
             .strict(),
     )
-    .default({ posture: true, threats: false, keys: false });
+    .default({
+        posture: true,
+        threats: false,
+        keys: false,
+        governance: false,
+    });
 const postureOnly = z
     .object({ posture: z.literal(true).default(true) })
     .strict()

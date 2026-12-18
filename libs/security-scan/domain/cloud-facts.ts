@@ -17,7 +17,7 @@ const rank = { critical: 0, high: 1, medium: 2, low: 3 } as const;
  * What the account read found about the resources each file names, for the
  * auditors that read the file. Only Kodus wording reaches them: a resource
  * name that passes `RESOURCE_NAME`, the kind and severity, and a title only
- * when Kodus wrote it (S3 posture). Provider titles stay out: the auditor
+ * when Kodus wrote it (S3 posture, IAM governance). Provider titles stay out: the auditor
  * runs tools, so provider text never reaches it.
  */
 export function cloudFactsByFile(
@@ -29,7 +29,7 @@ export function cloudFactsByFile(
         for (const f of account.findings) {
             if (!f.usedIn?.length || !RESOURCE_NAME.test(f.resource)) continue;
             const what =
-                f.source === 'S3'
+                f.source === 'S3' || f.source === 'IAM'
                     ? f.title
                     : `reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`;
             const text = `${f.resource} (account ${name}): ${f.kind ?? 'finding'}, ${f.severity}, ${what}`;

@@ -273,3 +273,39 @@ it("copies one prompt for the cloud issues picked, and only those", async () => 
     expect(prompt).toContain("Access logging is off");
     expect(prompt).not.toContain("zlib");
 });
+
+it("shows account governance under account controls even without Security Hub", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "read" };
+    data.threats = undefined;
+    data.findings = [
+        {
+            module: "governance",
+            severity: "critical",
+            title: "Root user has no MFA",
+            resource: "root",
+            source: "IAM",
+            kind: "account",
+            fix: { text: "Sign in as root and add an MFA device." },
+        },
+    ];
+    renderPanel();
+    const controls = await screen.findByRole("region", {
+        name: "Account security controls",
+    });
+    expect(within(controls).getByText("Root user has no MFA")).toBeTruthy();
+    // Threats were never read: no section claims there are none.
+    expect(screen.queryByText("No signs of an attack.")).toBeNull();
+});
+
+it("names a refused governance read instead of showing the account as clean", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "denied" };
+    data.threats = undefined;
+    data.findings = [];
+    renderPanel();
+    expect(
+        await screen.findByText(/AWS refused the Account governance read/),
+    ).toBeTruthy();
+    expect(screen.queryByText("No failed security controls.")).toBeNull();
+});

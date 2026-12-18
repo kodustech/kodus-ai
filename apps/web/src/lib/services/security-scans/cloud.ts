@@ -12,10 +12,11 @@ export const providers = {
 export type Provider = keyof typeof providers;
 /**
  * What a connection reads: storage settings, and on AWS threats (Security
- * Hub, GuardDuty) and keys (what the account says about an access key a scan
- * found in the code).
+ * Hub, GuardDuty), keys (what the account says about an access key a scan
+ * found in the code) and governance (root user, password policy, standing
+ * admin grants).
  */
-export type CloudModule = "posture" | "threats" | "keys";
+export type CloudModule = "posture" | "threats" | "keys" | "governance";
 export type Connection = {
     id: string;
     name: string;

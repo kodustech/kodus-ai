@@ -70,7 +70,7 @@ export function chainEvidence(
             account: text(f.account, 48),
             // The verifier runs tools: only our words and a plain name reach
             // it, never a provider title.
-            label: `${f.severity} · ${f.source === 'S3' ? f.title : `${f.kind ?? 'finding'} reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`} · ${PLAIN.test(f.resource) ? f.resource : 'a resource of the account'}`,
+            label: `${f.severity} · ${f.source === 'S3' || f.source === 'IAM' ? f.title : `${f.kind ?? 'finding'} reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`} · ${PLAIN.test(f.resource) ? f.resource : 'a resource of the account'}`,
             ...(f.code && { place: `${f.code.file}:${f.code.line}` }),
             row: {
                 id: 'C' + i,

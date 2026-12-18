@@ -17,6 +17,7 @@ it('parses a connection stored with the retired cost module, without it', () => 
         posture: true,
         threats: true,
         keys: false,
+        governance: false,
     });
     expect(modulesOf(parsed)).toEqual(['posture', 'threats']);
     expect(modulesOf({ modules: { cost: true } as never })).toEqual([]);
@@ -32,5 +33,6 @@ it('defaults the modules of a connection stored before modules', () => {
         posture: true,
         threats: false,
         keys: false,
+        governance: false,
     });
 });

@@ -114,6 +114,7 @@ describe('the Keys grant', () => {
             posture: true,
             threats: true,
             keys: false,
+            governance: false,
         });
     });
 

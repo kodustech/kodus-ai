@@ -39,7 +39,12 @@ export function CloudPriorities({
                 (f) =>
                     ({
                         ...f,
-                        module: f.source === "S3" ? "posture" : "threats",
+                        module:
+                            f.source === "S3"
+                                ? "posture"
+                                : f.source === "IAM"
+                                  ? "governance"
+                                  : "threats",
                     }) as AccountFinding,
             ),
         );

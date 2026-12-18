@@ -27,17 +27,19 @@ import { severityColorVar } from "src/core/components/system/issue-severity-leve
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
-const moduleOf: Record<Kind, CloudModule> = {
-    threat: "threats",
-    exposure: "posture",
-    account: "threats",
-    vulnerability: "threats",
-    hygiene: "posture",
+/** The modules whose read can fill each section. */
+const moduleOf: Record<Kind, CloudModule[]> = {
+    threat: ["threats"],
+    exposure: ["posture"],
+    account: ["threats", "governance"],
+    vulnerability: ["threats"],
+    hygiene: ["posture"],
 };
 const moduleNames: Record<CloudModule, string> = {
     posture: "Posture",
     threats: "Threats",
     keys: "Leaked keys",
+    governance: "Account governance",
 };
 const empty: Record<Kind, string> = {
     threat: "No signs of an attack.",
@@ -258,8 +260,13 @@ export function AccountCheckPanel({
                         </div>
                     )}
                     {kinds
-                        .filter((k) => report.modules[moduleOf[k]] === "read")
-                        .filter((k) => hub || moduleOf[k] !== "threats")
+                        .filter((k) =>
+                            moduleOf[k].some(
+                                (m) =>
+                                    report.modules[m] === "read" &&
+                                    (hub || m !== "threats"),
+                            ),
+                        )
                         .map((k) => (
                             <KindSection
                                 key={k}

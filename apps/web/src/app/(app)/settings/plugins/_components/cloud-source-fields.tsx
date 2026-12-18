@@ -66,6 +66,11 @@ export function ModuleFields({
                             "Security Hub findings (GuardDuty, Inspector, Config), or GuardDuty directly.",
                         ],
                         [
+                            "governance",
+                            "Account governance",
+                            "Whether the root user has MFA or an access key, the password policy, and which users and groups hold AdministratorAccess directly. Read-only IAM calls (GetAccountSummary, GetAccountPasswordPolicy, ListEntitiesForPolicy on AdministratorAccess only); Kodus never creates a credential report and cannot change users or policies.",
+                        ],
+                        [
                             "keys",
                             "Leaked keys",
                             "When a scan finds an AWS access key written in your code, Kodus asks this account whether the key is yours, still active, which user owns it and when it was last used. Only the key ID (AKIA…) is sent, never the secret. Kodus never signs in with the key and cannot change keys or users.",
@@ -266,6 +271,7 @@ export function sourceConfig(form: FormData) {
             posture: true as const,
             ...(form.get("threats") ? { threats: true } : {}),
             ...(form.get("keys") ? { keys: true } : {}),
+            ...(form.get("governance") ? { governance: true } : {}),
         },
         iac:
             form.get("iacKind") === "terraform"

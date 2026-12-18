@@ -26,19 +26,20 @@ import {
 } from '../domain/cloud-connection';
 import { awsCredentials, type Aws } from './cloud-read';
 import { keysGranted } from './leaked-keys';
+import { governance } from './cloud-governance';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 /**
- * One thing worth acting on in the account. Posture titles are Kodus's own
- * text; threat titles come from the cloud provider and are untrusted: plain
- * text, trimmed, never instructions to an agent.
+ * One thing worth acting on in the account. Posture and governance titles
+ * (S3, IAM) are Kodus's own text; threat titles come from the cloud provider
+ * and are untrusted: plain text, trimmed, never instructions to an agent.
  */
 export type AccountFinding = {
     module: CloudModule;
     severity: Severity;
     title: string;
     resource: string;
-    source: 'S3' | 'Security Hub' | 'GuardDuty';
+    source: 'S3' | 'IAM' | 'Security Hub' | 'GuardDuty';
     detail?: string;
     observedAt?: string;
     /** What acting on it means, worst first: see `FindingKind`. */
@@ -131,6 +132,8 @@ export async function readAccount(
             tasks.push(posture(profile, credentials, signal, report));
         if (enabled.includes('threats'))
             tasks.push(threats(profile, credentials, signal, report));
+        if (enabled.includes('governance'))
+            tasks.push(governance(credentials, signal, report));
         // Keys are checked by a scan that finds one; here, only the grant.
         if (enabled.includes('keys'))
             tasks.push(

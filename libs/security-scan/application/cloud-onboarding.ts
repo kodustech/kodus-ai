@@ -292,6 +292,11 @@ export function awsPolicies(p: AwsConfig) {
                 },
             ]),
         });
+    if (modules.includes('governance'))
+        policies.push({
+            PolicyName: 'Governance',
+            PolicyDocument: doc(awsGovernanceStatements),
+        });
     if (modules.includes('keys'))
         policies.push({
             PolicyName: 'Keys',
@@ -299,6 +304,24 @@ export function awsPolicies(p: AwsConfig) {
         });
     return policies;
 }
+
+/**
+ * Governance: the account summary (root MFA, root access keys), the password
+ * policy, and who holds the AWS managed AdministratorAccess policy. Read-only
+ * metadata: nothing here creates a credential report or changes the account.
+ */
+export const awsGovernanceStatements = [
+    {
+        Effect: 'Allow',
+        Action: ['iam:GetAccountSummary', 'iam:GetAccountPasswordPolicy'],
+        Resource: '*',
+    },
+    {
+        Effect: 'Allow',
+        Action: ['iam:ListEntitiesForPolicy'],
+        Resource: 'arn:aws:iam::aws:policy/AdministratorAccess',
+    },
+];
 
 /**
  * Keys: which account owns an access key ID, and, for this account's users,
