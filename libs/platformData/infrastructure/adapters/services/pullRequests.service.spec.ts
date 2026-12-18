@@ -1,6 +1,7 @@
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { PullRequestsService } from './pullRequests.service';
+import type { SaveDataStructureOptions } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 
 /**
  * Regression test for issue #1045 / Bug C — race condition recovery.
@@ -1049,6 +1050,159 @@ describe('PullRequestsService.aggregateAndSaveDataStructure — an event that ch
         const [, , written] =
             pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls[0];
         expect(written).toHaveProperty('commits', []);
+    });
+});
+
+// The code host refused the credential, so the files and commits were not
+// read: the record says so until an event reads them.
+describe('PullRequestsService — a pull request saved without its files', () => {
+    const stubRepository = { id: 'repo-1', name: 'repo' };
+    const stubOrg = { organizationId: 'org-1', teamId: 'team-1' };
+    let stored: Record<string, unknown> | null;
+    let service: PullRequestsService;
+    let pullRequestsRepository: any;
+
+    beforeEach(() => {
+        stored = {
+            uuid: 'pr-uuid-1',
+            organizationId: 'org-1',
+            repository: { id: 'repo-1', name: 'repo' },
+        };
+        pullRequestsRepository = {
+            findByNumberAndRepositoryId: jest.fn(async () => stored),
+            findByNumberAndRepositoryName: jest.fn().mockResolvedValue(null),
+            create: jest.fn(async (pr: unknown) => pr),
+            update: jest.fn(async () => stored),
+            updateIfLifecycleUnchanged: jest.fn(async () => stored),
+            appendPrLevelSuggestions: jest.fn(),
+        };
+        service = new PullRequestsService(
+            pullRequestsRepository as any,
+            {} as any,
+        );
+        jest.spyOn(
+            service as any,
+            'prefetchUsersForExtraction',
+        ).mockResolvedValue(undefined);
+        jest.spyOn(service as any, 'extractUser').mockResolvedValue(null);
+        jest.spyOn(service as any, 'extractUsers').mockResolvedValue([]);
+        jest.spyOn(
+            service as any,
+            'handleExistingPullRequest',
+        ).mockResolvedValue(stored);
+        jest.spyOn(
+            service as any,
+            'initializeCodeReviewStructure',
+        ).mockResolvedValue({ number: 2, files: [], commits: [] });
+    });
+
+    const save = (options?: SaveDataStructureOptions) =>
+        service.aggregateAndSaveDataStructure(
+            { number: 2, state: 'open', user: { username: 'someone' } },
+            stubRepository,
+            [],
+            [],
+            [],
+            PlatformType.GITHUB,
+            stubOrg,
+            [],
+            undefined,
+            options,
+        );
+    const written = () => {
+        const calls = [
+            ...pullRequestsRepository.updateIfLifecycleUnchanged.mock.calls.map(
+                (call: unknown[]) => call[2],
+            ),
+            ...pullRequestsRepository.update.mock.calls.map(
+                (call: unknown[]) => call[1],
+            ),
+        ];
+        expect(calls).toHaveLength(1);
+        return calls[0];
+    };
+
+    it('marks a new pull request whose files could not be read', async () => {
+        stored = null;
+
+        await save({ filesUnchanged: true, filesPending: true });
+
+        expect(pullRequestsRepository.create.mock.calls[0][0]).toMatchObject({
+            filesPending: true,
+        });
+    });
+
+    it('leaves a new pull request with its files unmarked', async () => {
+        stored = null;
+
+        await save();
+
+        expect(
+            pullRequestsRepository.create.mock.calls[0][0],
+        ).not.toHaveProperty('filesPending');
+    });
+
+    it('marks a stored pull request whose files could not be read', async () => {
+        await save({ filesUnchanged: true, filesPending: true });
+
+        expect(written()).toHaveProperty('filesPending', true);
+    });
+
+    it('clears the mark once an event writes the files', async () => {
+        stored!.filesPending = true;
+
+        await save();
+
+        expect(written()).toHaveProperty('filesPending', false);
+    });
+
+    it("clears the mark on the review's save too", async () => {
+        stored!.filesPending = true;
+
+        await save({ keepStoredState: true });
+
+        expect(written()).toHaveProperty('filesPending', false);
+    });
+
+    it('keeps the mark through an event that read no files', async () => {
+        stored!.filesPending = true;
+
+        await save({ filesUnchanged: true });
+
+        expect(written()).not.toHaveProperty('filesPending');
+    });
+
+    it('writes nothing about it on a pull request that was never marked', async () => {
+        await save();
+
+        expect(written()).not.toHaveProperty('filesPending');
+    });
+
+    describe('hasPendingFiles', () => {
+        it('reads only the mark of the pull request, found by repository id', async () => {
+            stored!.filesPending = true;
+
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(true);
+            expect(
+                pullRequestsRepository.findByNumberAndRepositoryId,
+            ).toHaveBeenCalledWith(2, 'repo-1', stubOrg, {
+                'filesPending': 1,
+                'repository.id': 1,
+            });
+        });
+
+        it('is false for a pull request without the mark, or not stored', async () => {
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(false);
+
+            stored = null;
+            await expect(
+                service.hasPendingFiles(2, stubRepository, stubOrg),
+            ).resolves.toBe(false);
+        });
     });
 });
 

@@ -4310,11 +4310,15 @@ export class BitbucketCloudService implements Omit<
         newConnection?: boolean;
     }): Promise<CreateAuthIntegrationResult> {
         try {
-            const { organizationAndTeamData, token, username, email } = params;
+            const { organizationAndTeamData, token, username } = params;
+            // An API token signs in with the account's email; an app
+            // password, or a blank email, with the username.
+            const email = params.email?.trim() || undefined;
+            const signInUser = email ?? username;
 
             const bitbucketAPI = new Bitbucket({
                 auth: {
-                    username: email ?? username,
+                    username: signInUser,
                     password: token,
                 },
             });
@@ -4334,7 +4338,7 @@ export class BitbucketCloudService implements Omit<
             const checkRepos = await this.checkRepositoryPermissions({
                 bitbucketAPI,
                 auth: {
-                    username: email ?? username,
+                    username: signInUser,
                     token,
                 },
             });

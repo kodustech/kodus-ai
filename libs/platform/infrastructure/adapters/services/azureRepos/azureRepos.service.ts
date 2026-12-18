@@ -3714,19 +3714,34 @@ export class AzureReposService implements Omit<
                 },
             });
 
+            // The given credential replaces the stored one; a field it
+            // leaves out or leaves blank keeps its stored value.
+            const isGiven = (value: unknown): boolean =>
+                value !== undefined &&
+                value !== null &&
+                !(typeof value === 'string' && !value.trim());
+            const given = Object.fromEntries(
+                Object.entries(params.authDetails ?? {}).filter(([, value]) =>
+                    isGiven(value),
+                ),
+            );
+            const storedOrganization =
+                authIntegration?.authDetails?.organization;
+            const givenOrganization = params.authDetails?.organization;
+
             await this.authIntegrationService.update(
                 { uuid: authIntegration?.uuid },
                 {
                     authDetails: {
                         ...authIntegration?.authDetails,
+                        ...given,
                         organization: {
-                            id:
-                                params.authDetails.organization?.id ??
-                                authIntegration?.authDetails?.organization?.id,
-                            name:
-                                params.authDetails.organization?.name ??
-                                authIntegration?.authDetails?.organization
-                                    ?.name,
+                            id: isGiven(givenOrganization?.id)
+                                ? givenOrganization.id
+                                : storedOrganization?.id,
+                            name: isGiven(givenOrganization?.name)
+                                ? givenOrganization.name
+                                : storedOrganization?.name,
                         },
                     },
                 },
