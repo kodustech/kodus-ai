@@ -1237,6 +1237,29 @@ describe('explicit gateway deadlines', () => {
         }).catch((error) => error.message);
     }
 
+    async function lookupResponse() {
+        const json = await success().json();
+        json.choices[0] = {
+            index: 0,
+            message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                    {
+                        id: 't1',
+                        type: 'function',
+                        function: {
+                            name: 'lookup',
+                            arguments: '{}',
+                        },
+                    },
+                ],
+            },
+            finish_reason: 'tool_calls',
+        };
+        return Response.json(json);
+    }
+
     function holdSilk(status: number | 'missing price' | 'busy') {
         mockProvider(200);
         const transport = global.fetch;
@@ -1326,26 +1349,7 @@ describe('explicit gateway deadlines', () => {
                         return transport(url, init);
                     sent.push(new URL(String(url)).hostname);
                     if (sent.length === 1) {
-                        const json = await success().json();
-                        json.choices[0] = {
-                            index: 0,
-                            message: {
-                                role: 'assistant',
-                                content: null,
-                                tool_calls: [
-                                    {
-                                        id: 't1',
-                                        type: 'function',
-                                        function: {
-                                            name: 'lookup',
-                                            arguments: '{}',
-                                        },
-                                    },
-                                ],
-                            },
-                            finish_reason: 'tool_calls',
-                        };
-                        return Response.json(json);
+                        return lookupResponse();
                     }
                     if (sent.length === 2)
                         return new Response(null, { status: 402 });
@@ -1498,15 +1502,26 @@ describe('explicit gateway deadlines', () => {
         // A sixth call shares both queues but still has time to recover.
         const survivor = jest.fn();
         const recovered = run(survivor, new AbortController().signal);
+        const cancelled = new AbortController();
+        const cancelReport = jest.fn();
+        const stopped = run(cancelReport, cancelled.signal).catch(
+            (error) => error,
+        );
         await jest.advanceTimersByTimeAsync(299_999);
-        for (const { reporter } of validations)
-            expect(reporter).not.toHaveBeenCalled();
+        const reason = new Error('Caller stopped the review');
+        cancelled.abort(reason);
+        const earlyReports = validations.map(
+            ({ reporter }) => reporter.mock.calls.length,
+        );
         await jest.advanceTimersByTimeAsync(1);
         const results = await Promise.all(calls);
         const beforeRelease = [...sent];
         release.resolve();
         await jest.advanceTimersByTimeAsync(1);
         await Promise.all(blockers);
+        expect(await stopped).toBe(reason);
+        expect(cancelReport).not.toHaveBeenCalled();
+        expect(earlyReports).toEqual([0, 0, 0, 0, 0]);
         expect(beforeRelease).toEqual(['S']);
         expect((await recovered).text).toBe('OK');
         expect(sent).toEqual(['S', 'F']);
@@ -1536,8 +1551,8 @@ describe('explicit gateway deadlines', () => {
         }
     });
 
-    it.each([200, 401])(
-        'reports only terminal failures when five loops hit a full queue (fallback HTTP %i)',
+    it.each([200, 401, 'step failure'])(
+        'reports only terminal failures when five loops hit a full queue (fallback %s)',
         async (status) => {
             process.env.API_KODUS_PROVIDER_MAX_CONCURRENT = '1';
             delete process.env.API_KODUS_PROVIDER_REFUSELESS_API_KEY;
@@ -1550,7 +1565,8 @@ describe('explicit gateway deadlines', () => {
                 if (!String(url).startsWith('https://fireworks.invalid/'))
                     return gateway(url, init);
                 sent.push('F');
-                return status === 200
+                if (status === 'step failure') return lookupResponse();
+                return status !== 401
                     ? success()
                     : Response.json(
                           { error: { message: 'fallback key rejected' } },
@@ -1559,6 +1575,7 @@ describe('explicit gateway deadlines', () => {
             };
             const blocker = generate();
             await jest.advanceTimersByTimeAsync(1);
+            const stepFailure = new Error('post-processing failed');
             const calls = Array.from({ length: 5 }, () =>
                 LLM.run({
                     byokConfig: {
@@ -1574,11 +1591,25 @@ describe('explicit gateway deadlines', () => {
                     organizationId: 'org-queue',
                     runName: 'queued-loop',
                     messages: [{ role: 'user', content: 'ping' }],
-                    loop: { tools: {}, maxSteps: 1 },
+                    loop: {
+                        tools: {
+                            lookup: {
+                                inputSchema: z.object({}),
+                                execute: async () => 'found',
+                            },
+                        },
+                        maxSteps: 2,
+                        prepareStep: ({ stepNumber }) => {
+                            if (stepNumber > 0) throw stepFailure;
+                        },
+                    },
                     reporter,
                 }).then(
                     (answer) => answer.text,
-                    (error) => error.statusCode,
+                    (error) =>
+                        error === stepFailure
+                            ? 'step failure'
+                            : error.statusCode,
                 ),
             );
             await jest.advanceTimersByTimeAsync(19999);
@@ -1587,10 +1618,10 @@ describe('explicit gateway deadlines', () => {
             release.resolve();
             expect(await blocker).toBe('OK');
             expect(await Promise.all(calls)).toEqual(
-                Array(5).fill(status === 200 ? 'OK' : 401),
+                Array(5).fill(status === 200 ? 'OK' : status),
             );
             expect(sent).toEqual(['S', 'F', 'F', 'F', 'F', 'F']);
-            expect(reporter).toHaveBeenCalledTimes(status === 200 ? 0 : 5);
+            expect(reporter).toHaveBeenCalledTimes(status === 401 ? 5 : 0);
             for (const [report] of reporter.mock.calls)
                 expect(report).toStrictEqual({
                     organizationId: 'org-queue',

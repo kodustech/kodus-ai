@@ -200,12 +200,14 @@ export class LLM {
         if (req.loop) {
             const loop = req.loop;
             const { reporter } = req;
-            let fallbackUnreported = false;
+            let fallbackReported = false;
+            let fallbackQueueExpired = false;
             const attempt = (
                 attemptSlot: NormalizedModel | undefined,
                 control: FailoverAttemptControl,
             ) => {
                 let report = reporter;
+                let onInitialQueueTimeout: (() => void) | undefined;
                 if (
                     attemptSlot !== slot &&
                     reporter &&
@@ -213,9 +215,11 @@ export class LLM {
                 ) {
                     // A deadline can end the fallback in its limiter, before
                     // the model wrapper has a chance to report anything.
-                    fallbackUnreported = true;
+                    onInitialQueueTimeout = () => {
+                        fallbackQueueExpired = true;
+                    };
                     report = (failure) => {
-                        fallbackUnreported = false;
+                        fallbackReported = true;
                         reporter(failure);
                     };
                 }
@@ -229,6 +233,7 @@ export class LLM {
                     attrs: req.attrs,
                     organizationId: req.organizationId,
                     reporter: report,
+                    onInitialQueueTimeout,
                     queueTimeoutMs: req.queueTimeoutMs,
                     provider: req.provider,
                     providerOptions: req.providerOptions,
@@ -241,7 +246,10 @@ export class LLM {
             const execute = () =>
                 runWithModelFailover(attempts, attempt, failoverOpts);
             return slot?.provider === 'kodus' && slot.fallback && reporter
-                ? reportRateLimitOnlyIfFinal(execute, () => fallbackUnreported)
+                ? reportRateLimitOnlyIfFinal(
+                      execute,
+                      () => fallbackQueueExpired && !fallbackReported,
+                  )
                 : execute();
         }
 

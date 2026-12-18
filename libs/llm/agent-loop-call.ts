@@ -1,4 +1,5 @@
 import { kodusCall } from './providers/kodus/receipt';
+import { BYOKQueueTimeout, wasAbortedBeforeSlot } from './byok-limiter';
 import { kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
@@ -158,6 +159,7 @@ function requestWithStepRetries<T>(
  *  in it: 180 s when the slot has a fallback to move to, so the failover is
  *  not held back by a busy queue. */
 interface StepLimit {
+    onInitialQueueTimeout?: () => void;
     completed?: boolean;
     key: string | undefined;
     totalMs: number | undefined;
@@ -200,6 +202,15 @@ async function stepRetries<T>(
             limit.completed = true;
             return result;
         } catch (err) {
+            if (
+                limit.onInitialQueueTimeout &&
+                !limit.completed &&
+                (err instanceof BYOKQueueTimeout ||
+                    (signal?.reason?.name === 'TimeoutError' &&
+                        wasAbortedBeforeSlot(signal)))
+            ) {
+                limit.onInitialQueueTimeout();
+            }
             if (isAbortError(err) || signal?.aborted) throw err;
             if (retriesWereExhausted(err)) {
                 throw attempts > 1 ? exhausted(err) : err;
@@ -292,6 +303,8 @@ export interface AgentLoopSeams {
 }
 
 export interface AgentLoopParams {
+    /** The loop expired waiting for capacity before its first answer. */
+    onInitialQueueTimeout?: () => void;
     /** The resolved BYOK slot (or undefined → managed default). */
     byokConfig?: NormalizedModel;
     /** System prompt (cache-marked here when the provider honors inline markers). */
@@ -530,6 +543,7 @@ export async function runAgentLoopCall(
         model,
         params.provider ?? slot?.provider,
         {
+            onInitialQueueTimeout: params.onInitialQueueTimeout,
             key: rateLimitKey(slot, organizationId),
             totalMs: (slot as { fallback?: unknown } | undefined)?.fallback
                 ? RATE_LIMIT_WINDOW_BUDGET_MS

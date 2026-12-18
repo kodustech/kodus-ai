@@ -192,9 +192,9 @@ function endsWith(err: unknown, target: unknown, depth = 0): boolean {
  */
 export async function reportRateLimitOnlyIfFinal<T>(
     fn: () => Promise<T>,
-    // Only the outer model cascade knows whether the fallback failed
+    // Only the outer model cascade knows whether the fallback queue expired
     // without its own report. A recovered call still drops all held errors.
-    fallbackUnreported?: () => boolean,
+    unreportedQueueTimeout?: () => boolean,
 ): Promise<T> {
     const scope: { last?: HeldReport } = {};
     try {
@@ -203,7 +203,7 @@ export async function reportRateLimitOnlyIfFinal<T>(
         const held = scope.last;
         if (held) {
             const matches = endsWith(err, held.err);
-            if (!matches && !fallbackUnreported?.()) throw err;
+            if (!matches && !unreportedQueueTimeout?.()) throw err;
             // Carry the terminal failure through any enclosing retry scope.
             if (!holdRateLimitReport(matches ? held.err : err, held.report)) {
                 try {
