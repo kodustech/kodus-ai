@@ -673,6 +673,30 @@ describe('Restoring an approval the host removed when the branch moved', () => {
             );
         });
 
+        it('does not approve a policy approval that asks for a person', async () => {
+            const evaluate = jest.fn().mockResolvedValue({
+                decision: {
+                    kind: 'approve',
+                    reason: 'Matched Docs.',
+                    requiresHumanApproval: true,
+                },
+                eligibility: {},
+            });
+            const { provider, codeManagement } = build({
+                approvalPolicies: { evaluate },
+                runs: {
+                    reviewed: reviewedRun({
+                        approvalDecision: { kind: 'approve', reason: 'x' },
+                        approvalReviewSummary: summary,
+                    }),
+                },
+            });
+
+            await expect(restore(provider, config)).resolves.toBe(false);
+
+            expect(codeManagement.approvePullRequest).not.toHaveBeenCalled();
+        });
+
         it('does not approve what the policies hold now', async () => {
             const evaluate = jest.fn().mockResolvedValue({
                 decision: {

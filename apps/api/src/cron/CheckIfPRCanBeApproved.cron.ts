@@ -2266,9 +2266,15 @@ export class CheckIfPRCanBeApprovedCronProvider {
                 }
             }
 
+            // A rule that wants a person (scope, sensitive paths, risk) never
+            // ends in an approval here; the check stays in case one ever does.
+            if (decision.requiresHumanApproval)
+                return skip('the PR needs a human approval');
             // The checks above take provider round trips: the PR must still be
             // the one they judged, and no newer run (a rerun on this head that
             // failed or found something) may have replaced this review.
+            // Whenever the restore declines, the normal approval checks below
+            // this pass judge the PR, and a new push gets a normal review.
             if (
                 (await this.hasInProgressReviewExecution({
                     teamAutomationId,
