@@ -1,6 +1,7 @@
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
 import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
+import { ThreatModels } from '@libs/security-scan/application/threat-models';
 import {
     ANALYSES,
     type Analysis,
@@ -298,6 +299,13 @@ export class AcceptedRiskDto {
     operation: 'list' | 'accept' | 'undo';
     @IsOptional() @IsObject() config?: Record<string, unknown>;
 }
+export class ThreatModelDto {
+    @IsString() teamId: string;
+    @IsString() repositoryId: string;
+    @IsIn(['list', 'mark', 'clear'])
+    operation: 'list' | 'mark' | 'clear';
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
 export class MonitorAdvisoriesDto {
     @ApiProperty()
     @IsBoolean()
@@ -362,6 +370,7 @@ export class SecurityScansController {
         private readonly cloudConnections?: CloudConnections,
         private readonly advisoryMonitor?: AdvisoryMonitor,
         private readonly acceptedRisk?: AcceptedRisks,
+        private readonly threatModels?: ThreatModels,
     ) {}
 
     /** The caller's organization, once the deep scan is enabled for it. */
@@ -506,6 +515,39 @@ export class SecurityScansController {
             repository,
             body.operation === 'undo'
                 ? { ...(body.config ?? {}), undo: true }
+                : (body.config ?? {}),
+            this.request.user?.email,
+        );
+    }
+
+    @Post('threat-model')
+    @ApiOperation({
+        summary: "A repository's threat model",
+        description:
+            "The areas the last scan's pattern map found, and the team's marks on them (exposure, data at stake, criticality, a note for people). Marks raise where scans look first; they never lower a severity or drop a finding. Listing needs read access to the repository's scans; marking, the right to scan it.",
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async threatModel(@Body() body: ThreatModelDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (!this.threatModels) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const repository = await this.startSecurityScan.repositoryKeyOf(
+            { organizationId, teamId: body.teamId },
+            body.repositoryId,
+        );
+        if (body.operation === 'list')
+            return this.threatModels.list(organizationId, repository);
+        return this.threatModels.mark(
+            organizationId,
+            repository,
+            body.operation === 'clear'
+                ? { ...(body.config ?? {}), clear: true }
                 : (body.config ?? {}),
             this.request.user?.email,
         );

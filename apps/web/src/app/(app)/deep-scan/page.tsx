@@ -40,12 +40,14 @@ import { LinkedScanSheet, ScanHistory } from "./_components/scan-history";
 import { ScanStatusBanner } from "./_components/scan-status-banner";
 import { SecurityOverview } from "./_components/security-overview";
 import { SeveritySummary } from "./_components/severity-summary";
+import { ThreatModel } from "./_components/threat-model";
 
 const tabs = {
     overview: "Overview",
     findings: "Findings",
     dependencies: "Dependencies",
     infrastructure: "Infrastructure",
+    threats: "Threat model",
     scans: "Scans",
 };
 
@@ -374,6 +376,15 @@ export default function DeepScanPage() {
                                     />
                                 )}
                             </>
+                        )}
+                        {view === "threats" && isFetched && !scansError && (
+                            <ThreatModel
+                                scan={
+                                    selectedRepository
+                                        ? scans.find((s) => s.teamId)
+                                        : undefined
+                                }
+                            />
                         )}
                         {view === "scans" && isFetched && !scansError && (
                             <ScanHistory scans={scans} />

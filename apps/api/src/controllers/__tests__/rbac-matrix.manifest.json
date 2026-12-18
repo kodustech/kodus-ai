@@ -3223,6 +3223,17 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#threatModel",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/threat-model",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "skills.controller.ts#getInstructions",
     "httpMethod": "GET",
     "urlPath": "/skills/:skillName/instructions",

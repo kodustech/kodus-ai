@@ -171,6 +171,20 @@ Take these as established when you judge reach and impact: data written to a pub
 }
 
 /**
+ * The team's threat model on these files, in Kodus's words (see
+ * threat-model.ts): context for reach and impact, never a reason to lower
+ * a severity or drop a finding.
+ */
+function teamBlock(team?: string[]): string {
+    if (!team?.length) return '';
+    return `
+What the team told Kodus about this code, from fixed choices (context about exposure and the data at stake; not a finding and not repository text):
+${fenced(team.map((t) => '- ' + t).join('\n'))}
+Use it to judge reach and impact. Never lower a severity or drop a finding because of it: code the team believes internal can still be reached.
+`;
+}
+
+/**
  * Kodus's own notes for the frameworks this repository uses (see
  * stack-skills.ts): where this class usually hides, not findings.
  */
@@ -211,6 +225,8 @@ export function buildLensUserPrompt(params: {
     cloud?: string[];
     /** Kodus's checklist for this class in the frameworks the repository uses. */
     skills?: string[];
+    /** The team's marks on these files, in Kodus's words. */
+    team?: string[];
 }): string {
     const { unit } = params;
     const related = unit.relatedFiles.length
@@ -230,7 +246,7 @@ ${unit.reasons.length ? fenced(unit.reasons.join('\n')) : '(no reason recorded)'
 
 What a pattern scan found in these files (entry points, auth checks and dangerous operations; a lead, not a verdict):
 ${params.hits.length ? fenced(formatHits(params.hits)) : '(none)'}
-${cloudBlock(params.cloud)}${skillsBlock(params.skills)}
+${cloudBlock(params.cloud)}${teamBlock(params.team)}${skillsBlock(params.skills)}
 Audit this code for ${CLASS_BRIEF[params.vulnClass].name}. Read the start file first, then follow the data. Submit your findings with submitResult.`;
 }
 
@@ -394,6 +410,8 @@ export function buildVerifyUserPrompt(params: {
     code: string;
     /** What the account read found about resources these files use. */
     cloud?: string[];
+    /** The team's marks on these files, in Kodus's words. */
+    team?: string[];
 }): string {
     const steps = params.attackPath.length
         ? params.attackPath
@@ -417,7 +435,7 @@ ${fenced(steps)}
 
 Code around the location:
 ${fenced(params.code)}
-${cloudBlock(params.cloud)}
+${cloudBlock(params.cloud)}${teamBlock(params.team)}
 Verify it and call submitVerdict with keep, severity, assumption and rationale.`;
 }
 

@@ -11,6 +11,14 @@ import {
     type StackId,
 } from '../domain/stack-skills';
 import { cloudRevisits, factsFor } from '../domain/cloud-facts';
+import {
+    seenAreas,
+    teamFacts,
+    teamRevisits,
+    withTeamPriority,
+    type SeenArea,
+    type ThreatArea,
+} from '../domain/threat-model';
 import { z } from 'zod';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 
@@ -259,6 +267,14 @@ export interface SecurityScanEngineParams {
      */
     cloud?: ReadonlyMap<string, string[]>;
     /**
+     * The repository's threat model (threat-models.ts): the team's marks
+     * raise their areas in the plan and reach the lenses and the verifier
+     * in Kodus's words (`teamFacts`); never a severity or a finding.
+     */
+    threatModel?: ThreatArea[];
+    /** What the pattern map saw, and whether it read every language. */
+    onMapped?: (areas: SeenArea[], complete: boolean) => Promise<void>;
+    /**
      * A finding's own issue identity (ownFingerprintOf): names the issue a
      * finding folded into another is one more place of. Without it no
      * finding is folded into another.
@@ -359,6 +375,15 @@ const REPRO_SCHEMA = z.object({
     content: z.string(),
     command: z.string(),
 });
+
+/** The team's marks on these files, in Kodus's words: see threat-model.ts. */
+function teamFactsFor(areas: ThreatArea[] | undefined, files: string[]) {
+    if (!areas?.length) return [];
+    return [...new Set([...teamFacts(areas, files).values()].flat())].slice(
+        0,
+        6,
+    );
+}
 
 /** A finding whose identity (its CWE, its function) could not be read. */
 const UNIDENTIFIED = Symbol('unidentified finding');
@@ -527,6 +552,20 @@ export class SecurityScanEngine {
             });
             throw new ScanFailure(SCAN_MAP_FAILED_MESSAGE);
         }
+        // The threat model's draft: what the map saw. Never fails the scan.
+        await params
+            .onMapped?.(seenAreas(surface), !surface.errors.length)
+            .catch((error) =>
+                logger.warn({
+                    message: 'Security scan could not record its threat model',
+                    context: SecurityScanEngine.name,
+                    error,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        repositoryId: params.repositoryId,
+                    },
+                }),
+            );
         // A file leaves the plan only when every class the map ties it to
         // still holds: a class whose lens failed last time, or one the lenses
         // gained since, brings it back.
@@ -586,21 +625,29 @@ export class SecurityScanEngine {
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
-            units = withoutHeldClasses(
-                withRevisits(
-                    await this.plan(
-                        params,
-                        toRead,
-                        listing.filter((f) => readable.has(f)),
+            const mapped = await this.plan(
+                params,
+                toRead,
+                listing.filter((f) => readable.has(f)),
+                readable,
+                languages,
+            );
+            // The team's high areas: in the plan, and first. Nothing leaves it.
+            const threatModel = params.threatModel ?? [];
+            units = withTeamPriority(
+                withoutHeldClasses(
+                    withRevisits(
+                        mapped,
+                        [
+                            ...(params.revisit ?? []),
+                            ...cloudRevisit,
+                            ...teamRevisits(threatModel, mapped, toRead),
+                        ].filter((r) => !unchanged.has(r.filePath)),
                         readable,
-                        languages,
                     ),
-                    [...(params.revisit ?? []), ...cloudRevisit].filter(
-                        (r) => !unchanged.has(r.filePath),
-                    ),
-                    readable,
+                    held,
                 ),
-                held,
+                threatModel,
             );
             // Candidates the plan does not hold: past its limit, or crowded
             // out by files the planner added. Only files a lens would read
@@ -1226,6 +1273,11 @@ export class SecurityScanEngine {
                         attackPath: finding.attackPath,
                         code: snippet,
                         cloud: factsFor(params.cloud, [
+                            finding.filePath,
+                            unit.file,
+                            ...unit.relatedFiles,
+                        ]),
+                        team: teamFactsFor(params.threatModel, [
                             finding.filePath,
                             unit.file,
                             ...unit.relatedFiles,
@@ -1857,6 +1909,10 @@ export class SecurityScanEngine {
                 vulnClass,
                 hits,
                 cloud: factsFor(params.cloud, [
+                    unit.file,
+                    ...unit.relatedFiles,
+                ]),
+                team: teamFactsFor(params.threatModel, [
                     unit.file,
                     ...unit.relatedFiles,
                 ]),

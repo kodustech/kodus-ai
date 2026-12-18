@@ -19,6 +19,7 @@ import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { packageReach } from './package-reach';
+import { ThreatModels } from './threat-models';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -168,6 +169,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         @Optional()
         @InjectModel(AdvisoryMonitorModel.name)
         private readonly advisoryMonitors?: Model<AdvisoryMonitorModel>,
+        @Optional()
+        private readonly threatModels?: ThreatModels,
     ) {}
 
     /** Dependency alerts are on for this repository: its owner agreed to OSV. */
@@ -909,6 +912,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             cloud: cloudFactsByFile(
                 (applicationReport ?? scan.applicationReport)?.accounts,
             ),
+            // The team's marks; a failed read scans as if there were none.
+            threatModel: await this.threatModels
+                ?.list(scan.organizationId, scan.repository)
+                .catch(() => []),
+            onMapped: async (areas, complete) =>
+                this.threatModels?.recordSeen(
+                    scan.organizationId,
+                    scan.repository,
+                    areas,
+                    complete,
+                ),
             reproduce: true,
             onPlanned: async (units, languages) => {
                 planned = true;
