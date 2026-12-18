@@ -1430,9 +1430,6 @@ export class PullRequestsService implements IPullRequestsService {
             attempt++
         ) {
             const lifecycle = await decide(stored);
-            if (!Object.keys(lifecycle).length && !Object.keys(fields).length) {
-                return existingPR;
-            }
             // Guarded even with nothing to change: a decision to leave the
             // state alone was made from `stored` too (a reopen that found the
             // PR open must see a close saved while it waited).

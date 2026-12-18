@@ -484,5 +484,25 @@ let available = false;
                 closedAt: '2026-12-10T09:00:00Z',
             });
         });
+
+        it('moves updatedAt when an event that lost the insert changes nothing', async () => {
+            // A reconciliation answer read before it must find the row changed.
+            let readAt: Date | undefined;
+            providerState = 'open';
+            await saveWhileHeld(
+                payload('closed', { state: 'closed' }),
+                async () => {
+                    await save(payload('opened', { state: 'open' }));
+                    readAt = (await stored())?.updatedAt;
+                    await new Promise((resolve) => setTimeout(resolve, 5));
+                },
+            );
+
+            const after = await stored();
+            expect(after?.status).toBe('open');
+            expect(after?.updatedAt.getTime()).toBeGreaterThan(
+                readAt!.getTime(),
+            );
+        });
     },
 );
