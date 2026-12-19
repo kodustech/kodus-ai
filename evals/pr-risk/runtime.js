@@ -80,8 +80,10 @@ function stageFor(item, storedConfig, { withMap = false } = {}) {
     };
     const integrations = new IntegrationService(integrationRepository, {});
     const factory = new PlatformIntegrationFactory();
+    // The stages freeze the PR they were given: a later read gets a new snapshot.
+    let livePr = pr;
     factory.registerCodeManagementService(PlatformType.GITHUB, {
-        getPullRequest: async () => pr,
+        getPullRequest: async () => livePr,
         getFilesByPullRequestId: async () => item.files,
     });
     const host = new CodeManagementService(integrations, factory);
@@ -130,6 +132,9 @@ function stageFor(item, storedConfig, { withMap = false } = {}) {
     const permissions = new PermissionValidationService(license, parameters);
     return {
         pr,
+        setLabels: (labels) => {
+            livePr = { ...pr, labels };
+        },
         approvalStage: new DecidePrApprovalStage(
             host,
             maps,

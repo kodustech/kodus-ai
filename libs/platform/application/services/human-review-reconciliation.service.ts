@@ -3,7 +3,7 @@ import {
     PULL_REQUESTS_SERVICE_TOKEN,
 } from '@libs/platformData/domain/pullRequests/contracts/pullRequests.service.contracts';
 import { ImplementationStatus } from '@libs/platformData/domain/pullRequests/enums/implementationStatus.enum';
-import { isHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
+import { managedHumanReviewLabelName } from '@libs/code-review/domain/approval/human-review-label-name';
 import { Inject, Injectable } from '@nestjs/common';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
 import { approvalPrMetadataKey } from '@libs/code-review/domain/approval/approval-pr-metadata';
@@ -188,20 +188,7 @@ export class HumanReviewReconciliationService {
         if (config.reviewSettingsError)
             throw new ReconciliationError('settings_unavailable');
         if (config.humanReviewLabelEnabled !== true) return;
-        const name =
-            config.humanReviewLabelName ?? 'kody-ready-for-human-review';
-        const approvalInputs = [
-            ...(config.approvalLabels ?? []),
-            ...(config.approvalPolicies ?? []).flatMap((p) => p.labels ?? []),
-        ];
-        if (!isHumanReviewLabelName(name)) return;
-        if (
-            approvalInputs.some(
-                (label) => label.toLowerCase() === name.toLowerCase(),
-            )
-        )
-            return;
-        return name;
+        return managedHumanReviewLabelName(config);
     }
 
     private latestExecution(t: HumanReviewTarget) {
