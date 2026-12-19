@@ -2439,11 +2439,12 @@ async function learnUsedLogins(run: RunScope, ready: ReadySides, used: readonly 
                 runId: req.runId,
                 attempt: req.attempt,
                 loginPath: req.configuredLogins?.[role]?.loginPath ?? '/login',
-                // Everything the model reads: masked of every known value, and a canary stops the learning.
+                // Everything the model reads. The worker holds no value of a configured login, so it cannot mask one: the exploration
+                // runs signed out and the cell refuses a placeholder in it (nothing is ever typed), and the cell masks what it returns.
+                // What the worker adds is the canary check: a canary in the text stops the learning.
                 guard: (text) => {
-                    const masked = roles.redact(text);
-                    if (containsCanary(masked, canaries)) throw new CanaryLeakError('llm_prompt');
-                    return masked;
+                    if (containsCanary(text, canaries)) throw new CanaryLeakError('llm_prompt');
+                    return text;
                 },
                 ...(deps.log ? { log: deps.log } : {}),
             });

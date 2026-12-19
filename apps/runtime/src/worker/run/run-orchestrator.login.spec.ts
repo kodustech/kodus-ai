@@ -24,7 +24,7 @@ async function planWithRole() {
     return { plan, key: asked[0]?.key as string };
 }
 
-async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>) {
+async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form') {
     const { plan, key } = await planWithRole();
     const h = inMemoryRunDeps();
     h.deps.pastPlans = { find: async () => ({ runId: 'x', plan: { ...plan, reuseKey: key } }) } as never;
@@ -33,15 +33,17 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>) {
     h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
     h.deps.loginLoop = () => loop;
     const sides: string[] = [];
-    h.deps.env.exploreBrowser = async () => ({ status: 'observed', snapshot: 'login form', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }) as never;
+    const req = shopRunRequest({ configuredLogins: logins } as never);
+    const canary = h.deps.canaries.forRun(req)[0].value;
+    const exploreClaims: string[] = [];
+    h.deps.env.exploreBrowser = async (claimId: string) => (exploreClaims.push(claimId), { status: 'observed', snapshot: snapshotOf(canary), candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }) as never;
     h.deps.env.openSession = async (claimId: string) => {
         sides.push(claimId);
         return (openResults.shift() === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 2, durationMs: 1 }) as never;
     };
-    const req = shopRunRequest({ configuredLogins: logins } as never);
     await h.projection.upsert(req.runId, { runId: req.runId } as never).catch(() => undefined);
     const result = await runRuntimeRun(req, h.deps);
-    return { result, store, marked, sides, h, req };
+    return { result, store, marked, sides, h, req, exploreClaims };
 }
 
 describe('learned login in a Run', () => {
@@ -51,6 +53,13 @@ describe('learned login in a Run', () => {
         expect(out.sides.length).toBeGreaterThanOrEqual(3);
         expect(new Set(out.sides).size).toBe(2);
     });
+    it('the PR side never learns: exploration and the learning open run on the base claim only', async () => {
+        const out = await run(async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, ['open', 'open', 'open']);
+        const base = out.sides[0];
+        expect(out.exploreClaims.length).toBeGreaterThan(0);
+        expect(new Set(out.exploreClaims)).toEqual(new Set([base]));
+        expect(new Set(out.sides).size).toBe(2);
+    });
     it('a failed learning withholds the role on both sides; the Run still finishes', async () => {
         const out = await run(async (_p, handle) => { await handle('save_login', script); await handle('save_login', script); }, ['fail', 'fail']);
         expect(out.store.has('admin')).toBe(false);
@@ -58,5 +67,11 @@ describe('learned login in a Run', () => {
         const report = JSON.stringify([out.result, await out.h.projection.get(out.req.runId)]);
         expect(report).toContain('login of role');
         expect(out.result).toBeDefined();
+    });
+    it('a canary in what the cell returns from an exploration stops the learning: nothing is stored as learned', async () => {
+        const seen: string[] = [];
+        const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => `page ${c}`);
+        expect(out.store.has('admin')).toBe(false);
+        expect(seen).toEqual([]);
     });
 });

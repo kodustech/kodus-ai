@@ -32,14 +32,14 @@ sequenceDiagram
   participant M as Model (via the product gateway)
   participant C as Cell
   participant O as OpenBao
-  W->>M: "sign in as admin" (placeholders only)
-  M->>W: explore: goto /login, fill(email, {{kody:admin.email}}), ...
-  W->>C: browser.explore (placeholders)
-  C->>O: read the admin password (claim token)
-  C->>C: swap placeholders, type, mask the values in what comes back
-  C->>W: page snapshot, masked
-  M->>W: save_login(steps, signed-in selector)
+  W->>M: "sign in as admin" (names the role and the placeholders only)
+  M->>W: explore: goto /login (signed out, no placeholders)
+  W->>C: browser.explore (signed out)
+  C->>W: page snapshot (the cell masks what it knows)
+  M->>W: save_login(steps with placeholders, signed-in selector)
   W->>C: session.open(admin, script) on base
+  C->>O: read the admin password (claim token)
+  C->>C: swap placeholders, type, mask the values
   C->>W: ok (never the session)
   W->>W: store the script (placeholders only)
   Note over W,C: every later Run: session.open on base and on PR, no model
@@ -52,7 +52,7 @@ sequenceDiagram
 2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
    worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
    two exploration rounds). The learner is a model loop through the product's model-turn gateway with two tools:
-   `explore` (a browser exploration whose `fill` values may be placeholders) and `save_login` (the steps and a CSS
+   `explore` (a browser exploration that runs signed out and only looks at the page: the worker and the cell both refuse a placeholder in it, because nothing is typed while exploring) and `save_login` (the only place placeholders go: the steps and a CSS
    selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
    script that signs in is stored.
 3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers

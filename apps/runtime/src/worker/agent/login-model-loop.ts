@@ -13,7 +13,7 @@ export const LOGIN_TURN_MAX_OUTPUT_TOKENS = 1_500;
 /**
  * The learner's model loop through the product's model-turn gateway (task 'runtime.plan', the same client and auth the planner
  * uses). Its own step cap: every explore and every save is one step. Anything model-bound goes through `LoginLearnerArgs.guard`
- * before it reaches here: the loop only carries the prompt and the tool results the learner already masked.
+ * before it reaches here: the loop only carries the prompt and the tool results the learner already checked (canaries; values are masked by the cell).
  */
 export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: string; attempt: number; runToken: string; role: string; signal?: AbortSignal }): LoginModelLoop {
     return async (prompt, handle) => {
@@ -46,7 +46,7 @@ export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: strin
             system: 'You write a sign-in for a web app with the tools you are given. You never see credentials.',
             messages: [{ role: 'user', content: prompt }],
             tools: {
-                explore: tool({ description: 'Browser exploration: {steps, viewport, timeoutMs}. Fill values may be the placeholders.', inputSchema: open, execute: async (input) => handle('explore', input) }),
+                explore: tool({ description: 'Browser exploration, signed out: {steps, viewport, timeoutMs}. Only to look at the page (goto, read); never fill the form and never use placeholders here.', inputSchema: open, execute: async (input) => handle('explore', input) }),
                 save_login: tool({ description: 'Save the sign-in: {steps, signedIn}. It is checked by signing in for real.', inputSchema: open, execute: async (input) => handle('save_login', input) }),
             },
             maxRetries: 0,
