@@ -80,6 +80,7 @@ export interface StartSecurityScanInput {
     modelId?: string;
     /** The schedule starting it, when one does. */
     scheduleId?: string;
+    includeLinkedRepositories?: boolean;
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -254,6 +255,9 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.includeLinkedRepositories && {
+                    includeLinkedRepositories: true,
+                }),
                 status: SecurityScanStatus.QUEUED,
                 budget: {
                     ...(input.budget.maxUsd !== undefined && rates
@@ -389,8 +393,14 @@ export class StartSecurityScanUseCase {
     ) {
         // A failed lookup throws (a 5xx, worth retrying); only a confirmed
         // absence is the caller's to fix.
-        const platform =
-            await this.codeManagementService.findTypeIntegration(orgTeam);
+        const platform = await this.codeManagementService.findTypeIntegration(
+            orgTeam,
+            {
+                id: String(repository.id),
+                name: repository.name,
+                fullName: repository.full_name,
+            },
+        );
         // The platform is half the repository's identity (an id is only
         // unique on it): without an active integration there is no knowing
         // which repository this is, nor a way to clone it.

@@ -10,7 +10,6 @@
         "sourceMap": false,
         "inlineSources": false,
         "target": "ES2021",
-        "baseUrl": ".",
         "paths": {
             "@libs/*": ["./libs/*"],
             "@apps/*": ["./apps/*/src"]

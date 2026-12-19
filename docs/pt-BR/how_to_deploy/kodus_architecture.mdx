@@ -60,7 +60,7 @@ O worker cria as filas `workflow.jobs.*` na sua primeira conexão. Se ele nunca 
 
 - **PostgreSQL** (com a extensão pgvector): dados da aplicação, jobs de workflow e o outbox, o AST graph de cada repositório, e os schemas do MCP Manager e do data warehouse de analytics.
 - **MongoDB**: dados de pull requests e reviews, Kody Rules e leases de sandbox.
-- **RabbitMQ**: as filas de jobs nas quais o worker publica e das quais consome. A imagem RabbitMQ da Kodus inclui o plugin delayed message exchange e cria os virtual hosts `kodus-ai` e `kodus-ast`. Se você usa seu próprio broker, habilite o plugin `rabbitmq_delayed_message_exchange`, crie os dois virtual hosts e defina `consumer_timeout = 7200000`.
+- **RabbitMQ**: as filas de jobs nas quais o worker publica e das quais consome. A imagem RabbitMQ da Kodus cria os virtual hosts `kodus-ai` e `kodus-ast`. Se você usa seu próprio broker, crie os dois virtual hosts e defina `consumer_timeout = 7200000`. Os retries esperam em filas com TTL, então nenhum plugin é necessário no broker; o Kodus 2.2.19 e anteriores também precisam do plugin `rabbitmq_delayed_message_exchange`.
 
 Com o Docker Compose, você pode apontar a Kodus para o seu próprio PostgreSQL, MongoDB ou RabbitMQ; veja [Instalação](/pt-BR/how_to_deploy/deploy_kodus/generic_vm#configuração-do-banco-de-dados).
 

@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { ConfigService } from '@nestjs/config';
 
 import { PlatformType } from '@libs/core/domain/enums';
+import { graphCheckoutFiles } from '@libs/code-review/workflow/graph-checkout';
 import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/local-sandbox.service';
 import { buildAgentTools } from '@libs/code-review/infrastructure/agents/engine/agent-tools.factory';
 import { UNINITIALIZED_SUBMODULE_MARKER } from '@libs/code-review/infrastructure/agents/engine/uninitialized-submodules';
@@ -79,6 +80,7 @@ describe('sandbox checkout of a repository with submodules', () => {
     let server: Server;
     let port: number;
     let serverRoot: string;
+    let expectedParent: string;
     let scratch: string;
     let sandboxService: LocalSandboxService;
     /** Every Authorization header the foreign host was offered. */
@@ -116,6 +118,14 @@ describe('sandbox checkout of a repository with submodules', () => {
                             QUERY_STRING: query,
                             REQUEST_METHOD: req.method || 'GET',
                             CONTENT_TYPE: req.headers['content-type'] || '',
+                            // Without it the server answers protocol v0 to a v2 client.
+                            ...(req.headers['git-protocol']
+                                ? {
+                                      HTTP_GIT_PROTOCOL: String(
+                                          req.headers['git-protocol'],
+                                      ),
+                                  }
+                                : {}),
                         }),
                     },
                 );
@@ -304,6 +314,9 @@ describe('sandbox checkout of a repository with submodules', () => {
             );
             await git(['-C', dir, 'add', 'app.ts']);
             await git(['-C', dir, 'commit', '-m', 'base with no submodule']);
+            expectedParent = (
+                await git(['-C', dir, 'rev-parse', 'HEAD'])
+            ).stdout.trim();
             await git(['-C', dir, 'checkout', '-q', '-b', 'main']);
             await writeFile(
                 join(dir, '.gitmodules'),
@@ -480,6 +493,31 @@ describe('sandbox checkout of a repository with submodules', () => {
             baseBranch,
             platform: PlatformType.GITHUB,
         } as any);
+
+    it('compares the checked-out parent and requests a snapshot for an unavailable baseline', async () => {
+        const sandbox = await sandboxService.createSandboxWithRepo({
+            cloneUrl: `http://127.0.0.1:${port}/super-adds.git`,
+            authToken: 'test-token',
+            branch: 'main',
+            platform: PlatformType.GITHUB,
+            includeParentCommit: true,
+        });
+        try {
+            const head = (
+                await sandbox.run('git rev-parse HEAD')
+            ).stdout.trim();
+            const base = (
+                await sandbox.run('git rev-parse HEAD^')
+            ).stdout.trim();
+            expect(base).toBe(expectedParent);
+            expect(await graphCheckoutFiles(sandbox, base, head)).toBeNull();
+            expect(
+                await graphCheckoutFiles(sandbox, '0'.repeat(40), head),
+            ).toBeNull();
+        } finally {
+            await sandbox.cleanup();
+        }
+    });
 
     it('populates a submodule declared with a RELATIVE url, the idiomatic form', async () => {
         const sandbox = await checkout('super-relative');
@@ -731,5 +769,96 @@ describe('sandbox checkout of a repository with submodules', () => {
         } finally {
             await sandbox.cleanup?.();
         }
+    });
+
+    /**
+     * #2960: a repository can use SHA-256 objects, and so can its submodule.
+     * The parent is fetched by the provider (which starts over in the format
+     * the server names); the submodule is cloned by git itself. Only same-format
+     * pairs: git refuses to add a submodule of another object format (the CI
+     * runner's git does), so a mixed pair is not a checkout to support.
+     */
+    describe.each([
+        ['sha1', 'sha1'],
+        ['sha256', 'sha256'],
+    ])('a %s repository with a %s submodule', (parentFormat, childFormat) => {
+        const name = `fmt-${parentFormat}-${childFormat}`;
+        let headSha = '';
+
+        beforeAll(async () => {
+            const child = join(scratch, `${name}-child`);
+            await git(['init', '-b', 'main', `--object-format=${childFormat}`, child]);
+            await writeFile(
+                join(child, 'date.ts'),
+                'export const coerceToDate = (v: unknown) => new Date(String(v));\n',
+                'utf8',
+            );
+            await git(['-C', child, 'add', '.']);
+            await git(['-C', child, 'commit', '-m', 'child']);
+            await publish(child, `${name}-child`);
+
+            const dir = join(scratch, name);
+            await git(['init', '-b', 'main', `--object-format=${parentFormat}`, dir]);
+            // The gitlink is authored by git itself (a local path), then the
+            // declared url is pointed at the HTTP server the provider reads.
+            await git([
+                '-c',
+                'protocol.file.allow=always',
+                '-C',
+                dir,
+                'submodule',
+                'add',
+                child,
+                'packages/commons',
+            ]);
+            await writeFile(
+                join(dir, '.gitmodules'),
+                `[submodule "packages/commons"]\n\tpath = packages/commons\n\turl = http://127.0.0.1:${port}/${name}-child.git\n`,
+                'utf8',
+            );
+            await git(['-C', dir, 'add', '.gitmodules']);
+            await git(['-C', dir, 'commit', '-m', name]);
+            headSha = (await git(['-C', dir, 'rev-parse', 'HEAD'])).stdout.trim();
+            await publish(dir, name);
+        });
+
+        it('checks out a full commit id, the way the CLI and security scans ask for it', async () => {
+            expect(headSha).toHaveLength(parentFormat === 'sha256' ? 64 : 40);
+            const sandbox = await sandboxService.createSandboxWithRepo({
+                cloneUrl: `http://127.0.0.1:${port}/${name}.git`,
+                authToken: 'test-token',
+                branch: 'main',
+                checkoutSha: headSha,
+                platform: PlatformType.GITHUB,
+            } as any);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse HEAD && git rev-parse --show-object-format',
+                );
+                expect(out.exitCode).toBe(0);
+                expect(out.stdout.trim().split('\n')).toEqual([
+                    headSha,
+                    parentFormat,
+                ]);
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
+
+        it('checks out the repository and populates the submodule', async () => {
+            const sandbox = await checkout(name);
+            try {
+                const out = await sandbox.run(
+                    'git rev-parse --show-object-format && git -C packages/commons rev-parse --show-object-format && cat packages/commons/date.ts',
+                );
+                expect(out.exitCode).toBe(0);
+                const [parent, sub, ...rest] = out.stdout.trim().split('\n');
+                expect(parent).toBe(parentFormat);
+                expect(sub).toBe(childFormat);
+                expect(rest.join('\n')).toContain('coerceToDate');
+            } finally {
+                await sandbox.cleanup?.();
+            }
+        });
     });
 });

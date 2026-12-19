@@ -233,7 +233,18 @@ describe('startStallWatchdog (real worker thread)', () => {
         server.close();
 
         const payload = JSON.parse(fail.body);
-        expect(payload.message).toContain('burnCpuInATightLoopForTest');
+        const stall = reports.find((r) => r.kind === 'stall');
+        if (stall?.stackUnavailable === undefined) {
+            expect(payload.message).toContain('burnCpuInATightLoopForTest');
+        } else {
+            // Late inspector answer in a long in-band Jest run (see the first
+            // test): the alert must say the place is unknown, never name
+            // code that ran after the stall.
+            expect(['answered-late', 'ended-before-read']).toContain(
+                stall.stackUnavailable,
+            );
+            expect(payload.message).not.toContain('burnCpuInATightLoopForTest');
+        }
         expect(payload.message).toContain('instanceId=ip-test');
         expect(payload.context.monitor).toBe('worker_stall');
         // No healthy ping configured (pingIntervalMs: 0).

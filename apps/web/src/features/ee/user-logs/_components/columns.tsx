@@ -2,16 +2,18 @@
 
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import type { UserLog } from "@services/userLogs/types";
-import type { ColumnDef } from "@tanstack/react-table";
 import { formatDistanceToNow } from "date-fns";
 import { enUS } from "date-fns/locale";
 import { EyeIcon } from "lucide-react";
 
 import { LogDetailsModal } from "./log-details-modal";
 
-export const columns: ColumnDef<UserLog>[] = [
+export const columns: DataTableColumnDef<UserLog>[] = [
     {
         accessorKey: "_action",
         header: ({ column }) => (

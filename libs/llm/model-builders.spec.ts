@@ -397,7 +397,7 @@ describe('bedrockModelFromCredentials — the forced json tool is the answer', (
             { type: 'text', text: findings },
         ];
         const out = await generateWith({ content, providerMetadata: {} });
-        expect(out.content).toBe(content);
+        expect(out.content).toStrictEqual(content);
     });
 
     it("leaves an agent's ordinary tool call and its text untouched", async () => {
@@ -411,6 +411,6 @@ describe('bedrockModelFromCredentials — the forced json tool is the answer', (
             },
         ];
         const out = await generateWith({ content });
-        expect(out.content).toBe(content);
+        expect(out.content).toStrictEqual(content);
     });
 });

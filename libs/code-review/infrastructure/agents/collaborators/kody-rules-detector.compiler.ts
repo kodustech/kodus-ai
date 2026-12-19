@@ -33,10 +33,14 @@ import {
 import { FileChange } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import { ruleAppliesToFile } from '@libs/code-review/infrastructure/agents/collaborators/kody-rules-sharded.judge';
 import { extensionScopeAppliesToFile } from '@libs/common/utils/kody-rules/file-patterns';
-import { isCosmeticRule } from '@libs/common/utils/kody-rules/is-cosmetic-rule';
+import {
+    isCosmeticRule,
+    mentionsFormatting,
+} from '@libs/common/utils/kody-rules/is-cosmetic-rule';
 import { wasDeclinedByLegacyCosmeticGate } from '@libs/common/utils/kody-rules/compile-hash';
 import { reviewUnitKey } from '@libs/common/utils/kody-rules/review-unit';
 import { createLogger } from '@libs/core/log/logger';
+export { DETECTOR_COMPILER_VERSION } from './kody-rules-detector.compiler-version';
 
 export { isCosmeticRule };
 
@@ -51,6 +55,10 @@ const detectorLogger = createLogger('KodyRulesDetector');
  * once the contract was made explicit). Making it explicit removes the
  * model-dependence, which matters because on self-hosted the compiler runs on
  * the customer's BYOK model.
+ *
+ * Changing what this prompt or the output schema produces? Bump
+ * DETECTOR_COMPILER_VERSION (./kody-rules-detector.compiler-version.ts), or
+ * rules already attempted never see the change.
  */
 export const COMPILER_SYSTEM_PROMPT = `You compile a team code-review rule into a deterministic detector, or decline.
 
@@ -150,8 +158,22 @@ export function buildCompilerUserPrompt(rule: Partial<IKodyRule>): string {
         parts.push(
             'This rule was previously declined as formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
         );
+    } else if (mentionsFormatting(rule)) {
+        parts.push(
+            'This rule mentions formatting. Include "cosmetic": true for formatting or "cosmetic": false for a substantive rule.',
+        );
     }
     return parts.join('\n');
+}
+
+/**
+ * The system prompt's mechanical template has no `cosmetic` key, so an
+ * omitted verdict cannot clear a rule the local gate only half recognizes.
+ */
+export function needsExplicitCosmeticVerdict(
+    rule: Partial<IKodyRule>,
+): boolean {
+    return wasDeclinedByLegacyCosmeticGate(rule) || mentionsFormatting(rule);
 }
 
 /**
@@ -243,7 +265,11 @@ export function normalizeDetectorExtensions(
         // template's punctuation and can never be part of an extension, so
         // stripping them recovers a correct answer without loosening what
         // counts as one: the pattern below still rejects globs and paths.
-        const e = raw.trim().toLowerCase().replace(/^<+|>+$/g, '').trim();
+        const e = raw
+            .trim()
+            .toLowerCase()
+            .replace(/^<+|>+$/g, '')
+            .trim();
         if (!e) continue;
         const dotted = e.startsWith('.') ? e : `.${e}`;
         // A real extension: one or more dot-prefixed alphanumeric segments.
@@ -328,11 +354,11 @@ export async function compileRuleDetector(
     }
 
     const out = await runCompiler(rule);
-    // A weak model can omit cosmetic on mechanical answers. An unchanged
-    // legacy decline needs an explicit non-cosmetic verdict before arming.
+    // A model can omit cosmetic on mechanical answers. A legacy decline or a
+    // rule mentioning formatting needs an explicit non-cosmetic verdict.
     if (
         out?.cosmetic === true ||
-        (out?.cosmetic !== false && wasDeclinedByLegacyCosmeticGate(rule))
+        (out?.cosmetic !== false && needsExplicitCosmeticVerdict(rule))
     ) {
         return {
             detector: null,
@@ -415,6 +441,10 @@ export async function compileRuleDetector(
             reason: out.reason,
             extensions: normalizeDetectorExtensions(out.extensions),
         },
+        // Reaching here past the verdict check means the model said false.
+        ...(needsExplicitCosmeticVerdict(rule) && {
+            cosmeticSource: 'model' as const,
+        }),
     };
 }
 
@@ -608,7 +638,10 @@ export function buildDetectorCandidates(
     // and the prompt should list each candidate once, in file order.
     for (const perFile of index.values()) {
         for (const [filename, lines] of perFile) {
-            perFile.set(filename, [...new Set(lines)].sort((a, b) => a - b));
+            perFile.set(
+                filename,
+                [...new Set(lines)].sort((a, b) => a - b),
+            );
         }
     }
     return index;

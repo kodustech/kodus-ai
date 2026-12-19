@@ -9,23 +9,23 @@ import {
 } from "@components/ui/table";
 import {
     flexRender,
-    getCoreRowModel,
-    useReactTable,
+    useTable,
     type Column,
+    type RowData,
 } from "@tanstack/react-table";
 import { cn } from "src/core/utils/components";
 
-import { getColumns } from "./columns";
+import { getColumns, teamActivityTableFeatures } from "./columns";
 
 //These are the important styles to make sticky column pinning work!
 //Apply styles like this using your CSS strategy of choice with this kind of logic to head cells, data cells, footer cells, etc.
 //View the index.css file for more needed styles such as border-collapse: separate
-const getCommonPinningStyles = (
-    column: Column<any>,
+const getCommonPinningStyles = <TData extends RowData>(
+    column: Column<typeof teamActivityTableFeatures, TData, unknown>,
 ): React.ComponentProps<"th"> => {
     const isPinned = column.getIsPinned();
     const isLastLeftPinnedColumn =
-        isPinned === "left" && column.getIsLastColumn("left");
+        isPinned === "start" && column.getIsLastColumn("start");
 
     return {
         className: cn(
@@ -33,8 +33,8 @@ const getCommonPinningStyles = (
         ),
         style: {
             left:
-                isPinned === "left"
-                    ? `${column.getStart("left")}px`
+                isPinned === "start"
+                    ? `${column.getStart("start")}px`
                     : undefined,
             position: isPinned ? "sticky" : "relative",
             width: column.getSize(),
@@ -54,11 +54,11 @@ export const DataTable = ({
 }) => {
     const columns = getColumns({ startDate, endDate });
 
-    const table = useReactTable({
+    const table = useTable({
+        features: teamActivityTableFeatures,
         data,
         columns,
-        getCoreRowModel: getCoreRowModel(),
-        state: { columnPinning: { left: ["developer"] } },
+        state: { columnPinning: { start: ["developer"], end: [] } },
     });
 
     return (

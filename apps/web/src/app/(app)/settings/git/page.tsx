@@ -1,12 +1,14 @@
-import { redirect } from "next/navigation";
-import { Badge } from "@components/ui/badge";
+import { Suspense } from "react";
+// eslint-disable-next-line camelcase -- Next.js's own export name
+import { redirect, unstable_rethrow } from "next/navigation";
+import { Alert, AlertDescription } from "@components/ui/alert";
 import { Page } from "@components/ui/page";
 import {
     getRepositorySelection,
     type RepositorySelection,
 } from "@services/codeManagement/repositorySelection";
 import { getWebhookCreationFailures } from "@services/codeManagement/webhookCreationFailures";
-import { getIntegrationConfig } from "@services/integrations/integrationConfig/fetch";
+import { getRepositoryRows } from "@services/integrations/integrationConfig/fetch";
 import { getConnections } from "@services/setup/fetch";
 import { ErrorCard } from "src/core/components/ui/error-card";
 import {
@@ -18,17 +20,24 @@ import {
 import { getGlobalSelectedTeamId } from "src/core/utils/get-global-selected-team-id";
 import { getCurrentPathnameOnServerComponents } from "src/core/utils/headers";
 import { safeArray } from "src/core/utils/safe-array";
-import {
-    getOrganizationMembers,
-    MEMBERS_UNAVAILABLE,
-} from "src/features/ee/subscription/_services/billing/fetch";
 import { getAutoLicenseAssignmentConfig } from "src/lib/services/organizationParameters/fetch";
 
 import { GitProviders } from "./_components/_providers";
+import { AddConnectionButton } from "./_components/add-connection";
+import { AuthorFilters } from "./_components/author-filters";
 import { GitConnectedProvider } from "./_components/connected-provider";
-import { IgnoredUsersCard } from "./_components/ignored-users-card";
-import { ReviewAllRepositoriesCard } from "./_components/review-all-repositories-card";
-import { GitRepositoriesTable } from "./_components/table";
+import { inBatches } from "./_components/in-batches";
+import { packRepositories } from "./_components/repository-index";
+import { UpdateCredentialFromLink } from "./_components/update-credential-from-link";
+import { connectionLabel } from "./_constants";
+
+// Ancillary reads fall back, but a session redirect still has to happen.
+const orFallback =
+    <T,>(fallback: T) =>
+    (error: unknown): T => {
+        unstable_rethrow(error);
+        return fallback;
+    };
 
 const MANUAL_SELECTION: RepositorySelection = {
     mode: "manual",
@@ -40,20 +49,11 @@ export default async function GitSettings() {
     const teamId = await getGlobalSelectedTeamId();
 
     let connectionsResult: Awaited<ReturnType<typeof getConnections>> = [];
-    let connectedRepositories: Awaited<
-        ReturnType<typeof getIntegrationConfig>
-    > = [];
+    let connectedRepositories: Awaited<ReturnType<typeof getRepositoryRows>> =
+        [];
     let autoLicenseAssignmentConfig: Awaited<
         ReturnType<typeof getAutoLicenseAssignmentConfig>
     > = undefined;
-    let organizationMembersRaw: Awaited<
-        ReturnType<typeof getOrganizationMembers>
-    > = MEMBERS_UNAVAILABLE;
-    let webhookFailures: Awaited<
-        ReturnType<typeof getWebhookCreationFailures>
-    > = {};
-    let webhookFailuresUnavailable = false;
-    let repositorySelection: RepositorySelection = MANUAL_SELECTION;
     let connectionsError = false;
 
     try {
@@ -61,54 +61,101 @@ export default async function GitSettings() {
             connectionsResult,
             connectedRepositories,
             autoLicenseAssignmentConfig,
-            organizationMembersRaw,
-            webhookFailures,
-            repositorySelection,
         ] = await Promise.all([
             getConnections(teamId),
-            getIntegrationConfig({ teamId }),
-            getAutoLicenseAssignmentConfig().catch(() => undefined),
-            getOrganizationMembers({ teamId }).catch(() => MEMBERS_UNAVAILABLE),
-            // Ancillary read: left unguarded it would reject the whole batch
-            // and blank the connections and repositories that loaded fine,
-            // because those are only assigned by the destructuring. So it is
-            // guarded -- but NOT with an empty payload, which reads as the
-            // healthy "this team has no webhook failures": the table is told
-            // the status could not be loaded instead (#2003 review).
-            getWebhookCreationFailures(teamId).catch(() => {
-                webhookFailuresUnavailable = true;
-                return {};
-            }),
-            getRepositorySelection(teamId).catch(() => MANUAL_SELECTION),
+            getRepositoryRows(teamId),
+            getAutoLicenseAssignmentConfig().catch(orFallback(undefined)),
         ]);
     } catch (err) {
+        unstable_rethrow(err);
         console.error("[GitSettings] error fetching data:", err);
         connectionsError = true;
     }
 
     const connections = safeArray(connectionsResult);
 
-    const organizationMembers =
-        organizationMembersRaw.status === "ok"
-            ? organizationMembersRaw.members.map((member) => {
-                  const normalizedName =
-                      member.name?.trim() ||
-                      member.displayName?.trim() ||
-                      member.username?.trim() ||
-                      member.login?.trim() ||
-                      "Unknown member";
+    // An ancillary read: when it fails, the table says the status could not
+    // be loaded rather than showing the healthy "no failures" (#2003 review).
+    const readWebhookFailures = (connectionId?: string) =>
+        getWebhookCreationFailures(teamId, connectionId)
+            .then((failures) => ({ failures, unavailable: false }))
+            .catch(
+                orFallback({
+                    failures: {} as Awaited<
+                        ReturnType<typeof getWebhookCreationFailures>
+                    >,
+                    unavailable: true,
+                }),
+            );
 
-                  return { id: member.id.toString(), name: normalizedName };
-              })
-            : [];
-
-    const gitConnection = connections.find(
+    const gitConnections = connections.filter(
         (c) => c.category === "CODE_MANAGEMENT",
     );
+    const gitConnection = gitConnections[0];
+    const workspacePlanReservedUntil =
+        gitConnection?.workspacePlanReservedUntil ?? null;
+    // Laid out by the workspace's connections, which a member granted only
+    // some of them does not all see.
+    const severalConnections =
+        gitConnections.length > 1 ||
+        (gitConnection?.workspaceConnectionCount ?? 0) > 1;
 
-    const hasFilters =
-        (autoLicenseAssignmentConfig?.ignoredUsers?.length ?? 0) > 0 ||
-        (autoLicenseAssignmentConfig?.allowedUsers?.length ?? 0) > 0;
+    const readRepositorySelection = (connectionId?: string) =>
+        getRepositorySelection(teamId, connectionId)
+            .then((selection) => ({ selection, unavailable: false }))
+            .catch(
+                orFallback({
+                    selection: MANUAL_SELECTION,
+                    unavailable: true,
+                }),
+            );
+
+    // Git ids differ per provider and host, so with several connections
+    // each one reads its own webhook failures, and repository selection.
+    const byConnection = severalConnections
+        ? await inBatches(gitConnections, async (connection) => {
+              const [webhooks, selectionState] = await Promise.all([
+                  readWebhookFailures(connection.connectionId),
+                  readRepositorySelection(connection.connectionId),
+              ]);
+              return { webhooks, selectionState };
+          })
+        : [];
+
+    const [singleWebhooks, singleSelectionState] =
+        !severalConnections && gitConnection
+            ? await Promise.all([
+                  readWebhookFailures(),
+                  readRepositorySelection(gitConnection.connectionId),
+              ])
+            : [
+                  { failures: {}, unavailable: false },
+                  { selection: MANUAL_SELECTION, unavailable: false },
+              ];
+    const repositorySelection = singleSelectionState.selection;
+
+    // Partition once instead of scanning every repository for each connection.
+    const repositoriesByConnection = new Map<
+        string | undefined,
+        typeof connectedRepositories
+    >();
+    if (severalConnections) {
+        for (const repository of connectedRepositories) {
+            const { connectionId } = repository;
+            const group = repositoriesByConnection.get(connectionId);
+            if (group) group.push(repository);
+            else repositoriesByConnection.set(connectionId, [repository]);
+        }
+    }
+
+    const hasFilters = [
+        autoLicenseAssignmentConfig,
+        ...Object.values(autoLicenseAssignmentConfig?.connections ?? {}),
+    ].some(
+        (lists) =>
+            (lists?.ignoredUsers?.length ?? 0) > 0 ||
+            (lists?.allowedUsers?.length ?? 0) > 0,
+    );
 
     const pathname = await getCurrentPathnameOnServerComponents();
 
@@ -117,6 +164,7 @@ export default async function GitSettings() {
     // 3. a team reviewing every repository may have none yet while the first sync runs;
     if (
         gitConnection &&
+        !severalConnections &&
         connectedRepositories.length === 0 &&
         repositorySelection.mode !== "all" &&
         pathname === "/settings/git"
@@ -137,64 +185,147 @@ export default async function GitSettings() {
 
                 {gitConnection && (
                     <Page.HeaderActions>
-                        <GitConnectedProvider connection={gitConnection} />
+                        <AddConnectionButton />
                     </Page.HeaderActions>
                 )}
             </Page.Header>
 
             <Page.Content>
+                {gitConnections.length > 0 && (
+                    // A rejected-credential notice links here to open the
+                    // credential update of its connection.
+                    <Suspense fallback={null}>
+                        <UpdateCredentialFromLink
+                            connections={gitConnections}
+                        />
+                    </Suspense>
+                )}
+
+                {workspacePlanReservedUntil && (
+                    <Alert variant="info">
+                        <AlertDescription>
+                            The workspace plan and its seats are held for the
+                            next Git connection you add, until{" "}
+                            {new Date(
+                                workspacePlanReservedUntil,
+                            ).toLocaleDateString("en-US", {
+                                dateStyle: "medium",
+                            })}
+                            . Then they go to the oldest connection without a
+                            subscription of its own.
+                        </AlertDescription>
+                    </Alert>
+                )}
+
                 <Tabs defaultValue="repositories" className="flex flex-col">
-                    <TabsList className="mt-5">
+                    <TabsList>
                         <TabsTrigger value="repositories">
                             Repositories
                         </TabsTrigger>
-                        <TabsTrigger
-                            value="filters"
-                            className="flex items-center gap-2">
-                            PR author filters
-                            {hasFilters && (
-                                <Badge className="ml-2 h-2 w-2 min-w-2 rounded-full">
-                                    <b>!</b>
-                                </Badge>
-                            )}
+                        <TabsTrigger value="filters">
+                            <span className="flex items-center gap-2">
+                                PR author filters
+                                {hasFilters && (
+                                    <span
+                                        aria-label="Active filters"
+                                        className="bg-primary-light size-1.5 rounded-full"
+                                    />
+                                )}
+                            </span>
                         </TabsTrigger>
                         <div className="flex-1" />
                     </TabsList>
 
-                    <TabsContent value="repositories">
+                    <TabsContent value="repositories" className="gap-5 pt-5">
                         {connectionsError ? (
                             <ErrorCard
                                 variant="card"
                                 message="Failed to load connections. Please try again."
                             />
+                        ) : severalConnections ? (
+                            <div className="flex flex-col gap-5">
+                                {gitConnections.map((connection, index) => {
+                                    const connectionRepositories =
+                                        repositoriesByConnection.get(
+                                            connection.connectionId,
+                                        ) ?? [];
+
+                                    const connectionSelectionState =
+                                        byConnection[index]?.selectionState ?? {
+                                            selection: MANUAL_SELECTION,
+                                            unavailable: false,
+                                        };
+
+                                    return (
+                                        <GitConnectedProvider
+                                            key={connection.connectionId}
+                                            connection={connection}
+                                            connections={gitConnections}
+                                            repositoryIndex={packRepositories(
+                                                connectionRepositories,
+                                            )}
+                                            webhookFailures={
+                                                byConnection[index]?.webhooks
+                                                    .failures
+                                            }
+                                            webhookFailuresUnavailable={
+                                                byConnection[index]?.webhooks
+                                                    .unavailable
+                                            }
+                                            initialRepositorySelection={
+                                                connectionSelectionState.selection
+                                            }
+                                            repositorySelectionUnavailable={
+                                                connectionSelectionState.unavailable
+                                            }
+                                            showConnectionActions
+                                        />
+                                    );
+                                })}
+                            </div>
                         ) : gitConnection ? (
-                            <>
-                                <ReviewAllRepositoriesCard
-                                    platformName={gitConnection.platformName}
-                                    initialSelection={repositorySelection}
-                                />
-                                <GitRepositoriesTable
-                                    platformName={gitConnection.platformName}
-                                    repositories={connectedRepositories}
-                                    webhookFailures={webhookFailures}
+                            <div className="flex flex-col gap-5">
+                                <GitConnectedProvider
+                                    connection={gitConnection}
+                                    repositoryIndex={packRepositories(
+                                        connectedRepositories,
+                                    )}
+                                    webhookFailures={singleWebhooks.failures}
                                     webhookFailuresUnavailable={
-                                        webhookFailuresUnavailable
+                                        singleWebhooks.unavailable
                                     }
-                                    reviewsAllRepositories={
-                                        repositorySelection.mode === "all"
+                                    initialRepositorySelection={
+                                        repositorySelection
+                                    }
+                                    repositorySelectionUnavailable={
+                                        singleSelectionState.unavailable
                                     }
                                 />
-                            </>
+                            </div>
                         ) : (
                             <GitProviders />
                         )}
                     </TabsContent>
 
-                    <TabsContent value="filters" className="max-w-3xl">
-                        <IgnoredUsersCard
-                            organizationMembers={organizationMembers}
-                            autoLicenseAssignmentConfig={
-                                autoLicenseAssignmentConfig
+                    <TabsContent
+                        value="filters"
+                        className="max-w-3xl gap-5 pt-5">
+                        <AuthorFilters
+                            teamId={teamId}
+                            config={autoLicenseAssignmentConfig}
+                            connections={
+                                severalConnections
+                                    ? gitConnections.map((connection) => ({
+                                          connectionId: connection.connectionId,
+                                          connectionName: connectionLabel(
+                                              connection,
+                                              gitConnections,
+                                          ),
+                                          platformName: connection.platformName,
+                                      }))
+                                    : gitConnection
+                                      ? [{}]
+                                      : []
                             }
                         />
                     </TabsContent>

@@ -2,6 +2,7 @@ import {
     AstGraphRepository,
     GraphNodeJson,
     GraphEdgeJson,
+    graphCounts,
 } from './astGraph.repository';
 
 /**
@@ -563,5 +564,39 @@ describe('AstGraphRepository — exportSubgraphJsonString', () => {
         );
         const out = await repo.exportSubgraphJsonString('REPO', ['src/a.ts']);
         expect(out).toBe(FALLBACK);
+    });
+});
+
+describe('graphCounts', () => {
+    const delta = {
+        replacedAll: false,
+        deletedNodes: 10,
+        deletedEdges: 40,
+        insertedNodes: 12,
+        insertedEdges: 35,
+    };
+
+    it('applies a file-scoped write to the stored counts', () => {
+        expect(
+            graphCounts(
+                { astGraphNodeCount: 1000, astGraphEdgeCount: 5000 },
+                delta,
+            ),
+        ).toEqual({ nodeCount: 1002, edgeCount: 4995 });
+    });
+
+    it('counts only the inserted rows when the write replaced everything', () => {
+        expect(
+            graphCounts(
+                { astGraphNodeCount: 1000, astGraphEdgeCount: 5000 },
+                { ...delta, replacedAll: true },
+            ),
+        ).toEqual({ nodeCount: 12, edgeCount: 35 });
+    });
+
+    it('never goes below zero when the stored counts lag the rows', () => {
+        expect(
+            graphCounts({ astGraphNodeCount: 0, astGraphEdgeCount: 0 }, delta),
+        ).toEqual({ nodeCount: 2, edgeCount: 0 });
     });
 });

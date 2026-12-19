@@ -209,9 +209,6 @@ export class CodeManagementTools {
 
         return {
             name: 'KODUS_LIST_REPOSITORIES',
-            annotations: {
-                readOnlyHint: true,
-            },
             description:
                 'List all repositories accessible to the team. Use this to discover available repositories, check repository metadata (private/public, archived status, languages), or when you need to see what repositories exist before performing other operations.',
             inputSchema,
@@ -1080,10 +1077,12 @@ export class CodeManagementTools {
                         };
                     }
 
+                    // `||`, not `??`: GitLab, and GitHub for a file with no
+                    // changed line, send an empty patch, not a missing one.
                     return {
                         success: true,
                         data:
-                            file.patch ??
+                            file.patch ||
                             `${params.filePath} changed without a textual diff (binary, renamed only, or too large to show)`,
                     };
                 },

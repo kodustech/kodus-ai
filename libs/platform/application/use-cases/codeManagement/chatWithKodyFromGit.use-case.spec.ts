@@ -17,6 +17,9 @@ jest.mock('@libs/core/log/langfuse', () => ({
 import { withLangfuseObservation } from '@libs/core/log/langfuse';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
+import { AzureReposService } from '@libs/platform/infrastructure/adapters/services/azureRepos/azureRepos.service';
+import { GitlabService } from '@libs/platform/infrastructure/adapters/services/gitlab.service';
+
 import { ChatWithKodyFromGitUseCase } from './chatWithKodyFromGit.use-case';
 
 const skippedWith = (reason: string, message: string) => ({
@@ -173,6 +176,36 @@ describe('ChatWithKodyFromGitUseCase', () => {
         );
     });
 
+    it('hands a quote reply to the Business Logic replies, the mention after the quote', async () => {
+        const handle = jest.fn().mockResolvedValue({ handled: true });
+        (useCase as any).businessLogicReplies = { handle };
+        const body =
+            '> Only teachers can download the export\n\n@kody this is done in the guard';
+
+        await useCase.execute({
+            event: 'issue_comment',
+            platformType: PlatformType.GITHUB,
+            payload: {
+                action: 'created',
+                repository: { id: 'repo-1', name: 'kodus-extension' },
+                issue: {
+                    id: 456,
+                    body: 'PR description body',
+                    pull_request: {
+                        url: 'https://api.github.com/repos/kodus/kodus-extension/pulls/132',
+                    },
+                },
+                comment: { id: 123, body },
+                sender: { id: 'user-1', login: 'alice' },
+            },
+        } as any);
+
+        expect(handle).toHaveBeenCalledWith(
+            expect.objectContaining({ message: body }),
+        );
+        expect(conversationAgentUseCase.execute).not.toHaveBeenCalled();
+    });
+
     it('reads the branch from the PR when the GitHub comment webhook leaves it out', async () => {
         (codeManagementService as any).getPullRequest = jest
             .fn()
@@ -205,6 +238,77 @@ describe('ChatWithKodyFromGitUseCase', () => {
                 }),
             }),
         );
+    });
+
+    describe('Forgejo inline replies (#2790 review)', () => {
+        // Real Forgejo shape: a reply in Kody's submitted review is an
+        // issue_comment whose URL carries no /files# and no path.
+        const reply = (id: number) => ({
+            event: 'issue_comment',
+            platformType: PlatformType.FORGEJO,
+            payload: {
+                action: 'created',
+                is_pull: true,
+                repository: {
+                    id: 26,
+                    name: 'r',
+                    full_name: 'o/r',
+                    html_url: 'https://codeberg.org/o/r',
+                },
+                issue: { number: 21, pull_request: { merged: false } },
+                comment: {
+                    id,
+                    body: '@kody is this still needed for CU-86a1b2c3d?',
+                    html_url: `https://codeberg.org/o/r/pulls/21#issuecomment-${id}`,
+                    user: { id: 7, login: 'bob' },
+                },
+                sender: { id: 7, login: 'bob' },
+            },
+        });
+        const run = async (reviewComments: object[]) => {
+            codeManagementService.getPullRequestReviewComment.mockResolvedValue(
+                reviewComments,
+            );
+            const businessLogic = jest
+                .spyOn(useCase as any, 'handleBusinessLogicReply')
+                .mockResolvedValue(true);
+            const conversation = jest
+                .spyOn(useCase as any, 'handleConversationFlow')
+                .mockResolvedValue(undefined);
+            await useCase.execute(reply(50) as any);
+            return { businessLogic, conversation };
+        };
+
+        it('routes an @kody reply under a Kody code finding to the conversation flow, not Business Logic', async () => {
+            const { businessLogic, conversation } = await run([
+                {
+                    id: 40,
+                    body: 'Possible null.\n<!-- kody-codereview -->',
+                    path: 'a.ts',
+                    position: 3,
+                },
+                { id: 50, body: 'reply', path: 'a.ts', position: 3 },
+            ]);
+
+            expect(businessLogic).not.toHaveBeenCalled();
+            expect(conversation).toHaveBeenCalledTimes(1);
+        });
+
+        it('offers the comment to Business Logic when the review comments cannot be read', async () => {
+            // The conversation flow reads the same list and cannot answer;
+            // a top-level waiver or dispute still gets recorded.
+            const { businessLogic } = await run(null as any);
+
+            expect(businessLogic).toHaveBeenCalledTimes(1);
+        });
+
+        it('still offers a top-level comment to Business Logic first', async () => {
+            const { businessLogic } = await run([
+                { id: 40, body: 'finding', path: 'a.ts', position: 3 },
+            ]);
+
+            expect(businessLogic).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('resolves a Forgejo comment on the instance that sent it', async () => {
@@ -1352,6 +1456,184 @@ describe('ChatWithKodyFromGitUseCase', () => {
     });
 });
 
+// QA retest on #2420 (Failed 2): Azure numbers comments within a thread, so
+// a thread's first comment is 1 on every thread, and a finding stores the
+// thread id. Thread 1474 is the bot's live PR-level thread on Azure PR 236;
+// 1475 is the other PR-level comment that review posted.
+describe('ChatWithKodyFromGitUseCase — Azure finding behind a thread', () => {
+    const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
+    const KODY_BODY =
+        '![kody code-review](https://img.shields.io/badge/kody-code--review-312B4B?labelColor=C9BBF2) ![Kody Rules](https://img.shields.io/badge/Kody_Rules-4527A0) ![high](https://img.shields.io/badge/severity_level-high-6B6B92)\n\n**PR title is not scoped with the [qa2420-file] prefix and module**\n\n`/qa2420/MembershipBilling.cs` \u2014 "update" does not identify the module or the change. Retitle it to start with the required prefix and module, e.g. `[qa2420-file] billing: add monthly fee, check-in summary and average dues`.\n\n**Also found in:**\n- `/qa2420/AverageDues.cs`\n\nKody rule violation: [QA2420 clear scoped PR title \\(file scope\\)](https://qa.web.kodus.io/settings/code-review/2007810a-9897-407b-accc-6d8498dc36bb/kody-rules/87393f42-23e6-4000-a27b-2453162b96cc?teamId=1da33d1a-4549-4f9b-9460-f1e6aa2538d0)\n\n<details>\n<summary>Prompt for LLM</summary>\n\n````text\nPR title is not scoped with the [qa2420-file] prefix and module\n\n`/qa2420/MembershipBilling.cs` \u2014 The PR title is "update", which does not identify the module or the change. Retitle it to start with the required prefix followed by the module, e.g. `[qa2420-file] billing: add monthly fee, check-in summary and average dues`.\n\n**Also found in:**\n- `/qa2420/AverageDues.cs`\n\nKody rule violation: [QA2420 clear scoped PR title \\(file scope\\)](https://qa.web.kodus.io/settings/code-review/2007810a-9897-407b-accc-6d8498dc36bb/kody-rules/87393f42-23e6-4000-a27b-2453162b96cc?teamId=1da33d1a-4549-4f9b-9460-f1e6aa2538d0)\n````\n\n</details>\n\n<!-- kody-codereview -->\n&#8203;';
+    const QUESTION =
+        '@kody which Kody Rule is this comment about, and what is its rule id?';
+
+    // The comments as the real AzureReposService groups the threads the
+    // Azure API returns: the root comment carries the thread, the rest are
+    // its replies.
+    async function reviewComments() {
+        const azure = Object.create(AzureReposService.prototype);
+        azure.getAuthDetails = async () => ({ orgName: 'org', token: 't' });
+        azure.getProjectIdFromRepository = async () => 'project-1';
+        const author = (name: string) => ({
+            id: name,
+            uniqueName: name,
+            displayName: name,
+        });
+        azure.azureReposRequestHelper = {
+            getPullRequestComments: async () => [
+                {
+                    id: 1474,
+                    status: 'active',
+                    comments: [
+                        {
+                            id: 1,
+                            parentCommentId: 0,
+                            content: KODY_BODY,
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:30:00.000Z',
+                            author: author('gabriel'),
+                        },
+                        {
+                            id: 2,
+                            parentCommentId: 1,
+                            content: QUESTION,
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:34:00.000Z',
+                            author: author('junior'),
+                        },
+                    ],
+                },
+                {
+                    id: 1475,
+                    status: 'active',
+                    comments: [
+                        {
+                            id: 1,
+                            parentCommentId: 0,
+                            content: KODY_BODY.replace('PR title', 'File name'),
+                            commentType: 'text',
+                            publishedDate: '2026-11-28T23:30:01.000Z',
+                            author: author('gabriel'),
+                        },
+                    ],
+                },
+            ],
+        };
+        return azure.getPullRequestReviewComment({
+            organizationAndTeamData: { organizationId: ORGANIZATION_ID },
+            filters: { repository: { id: 'repo-1' }, pullRequestNumber: 236 },
+        });
+    }
+
+    it('resolves the PR-level finding a reply in its thread is about', async () => {
+        const comments = await reviewComments();
+        const conversationAgentUseCase = {
+            execute: jest.fn().mockResolvedValue('an answer'),
+        };
+        const useCase = new ChatWithKodyFromGitUseCase(
+            {
+                findTeamAndOrganizationIdByConfigKey: jest
+                    .fn()
+                    .mockResolvedValue({
+                        integration: {
+                            organization: { uuid: ORGANIZATION_ID },
+                        },
+                        team: { uuid: 'team-1' },
+                    }),
+                getPullRequestReviewComment: jest
+                    .fn()
+                    .mockResolvedValue(comments),
+                createResponseToComment: jest
+                    .fn()
+                    .mockResolvedValue({ id: 3, threadId: 1474 }),
+                updateResponseToComment: jest.fn().mockResolvedValue({}),
+                getCloneParams: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            conversationAgentUseCase as any,
+            { execute: jest.fn() } as any,
+            {
+                validateExecutionPermissions: jest
+                    .fn()
+                    .mockResolvedValue({ allowed: true }),
+            } as any,
+            {
+                acquire: jest.fn().mockResolvedValue({
+                    sandbox: { type: 'null' },
+                    leaseId: 'lease',
+                    wasCreated: true,
+                    sandboxId: 'sb',
+                }),
+                release: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            {
+                findByNumberAndRepositoryId: jest.fn().mockResolvedValue({
+                    files: [],
+                    prLevelSuggestions: [
+                        {
+                            id: 'sug-title',
+                            label: 'kody_rules',
+                            brokenKodyRulesIds: [
+                                '87393f42-23e6-4000-a27b-2453162b96cc',
+                            ],
+                            comment: { id: 1474 },
+                        },
+                        {
+                            id: 'sug-file-name',
+                            label: 'kody_rules',
+                            brokenKodyRulesIds: ['file-name-rule'],
+                            comment: { id: 1475 },
+                        },
+                    ],
+                }),
+            } as any,
+        );
+
+        await useCase.execute({
+            event: 'ms.vss-code.git-pullrequest-comment-event',
+            platformType: PlatformType.AZURE_REPOS,
+            payload: {
+                resource: {
+                    comment: {
+                        id: 2,
+                        content: QUESTION,
+                        parentCommentId: 1,
+                        author: { displayName: 'junior', id: 'junior' },
+                        _links: {
+                            threads: {
+                                href: 'https://dev.azure.com/org/proj/_apis/git/repositories/repo-1/pullRequests/236/threads/1474',
+                            },
+                        },
+                    },
+                    pullRequest: {
+                        pullRequestId: 236,
+                        repository: { id: 'repo-1', name: 'claude-ares' },
+                        sourceRefName: 'refs/heads/qa2420',
+                        targetRefName: 'refs/heads/main',
+                        description: 'update',
+                    },
+                    repository: { project: { name: 'claude-ares' } },
+                },
+                resourceContainers: { project: { id: 'project-1' } },
+            },
+        } as any);
+
+        expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                prepareContext: expect.objectContaining({
+                    codeManagementContext: expect.objectContaining({
+                        originalComment: expect.objectContaining({
+                            suggestionId: 'sug-title',
+                            brokenKodyRulesIds: [
+                                '87393f42-23e6-4000-a27b-2453162b96cc',
+                            ],
+                        }),
+                    }),
+                }),
+            }),
+        );
+    });
+});
+
 describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
     const KODY_COMMENT_ID = 555;
     // buildPrKey rejects a non-UUID organization id.
@@ -1529,6 +1811,289 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                     codeManagementContext: expect.objectContaining({
                         originalComment: expect.objectContaining({
                             suggestionId: undefined,
+                        }),
+                    }),
+                }),
+            }),
+        );
+    });
+
+    describe('Forgejo lookups (#2779)', () => {
+        // Forgejo sends every PR comment, general or code, as issue_comment
+        // with the same shape: issue + pull_request, no path or review id.
+        const forgejoComment = (id: number, pullRequest: object = {}) => ({
+            event: 'issue_comment',
+            platformType: PlatformType.FORGEJO,
+            payload: {
+                action: 'created',
+                is_pull: true,
+                repository: {
+                    id: 26,
+                    full_name: 'o/r',
+                    default_branch: 'main',
+                },
+                issue: {
+                    number: 21,
+                    body: 'Issue body',
+                    pull_request: { merged: false },
+                },
+                pull_request: { number: 21, ...pullRequest },
+                comment: {
+                    id,
+                    body: '@kody explain',
+                    html_url: `https://codeberg.org/o/r/pulls/21#issuecomment-${id}`,
+                    pull_request_url: 'https://codeberg.org/o/r/pulls/21',
+                    user: { id: 7, login: 'bob' },
+                },
+                sender: { id: 7, login: 'bob' },
+            },
+        });
+        const issueComment = {
+            ...forgejoComment(123),
+            payload: {
+                ...forgejoComment(123).payload,
+                pull_request: undefined,
+            },
+        };
+        const reviewComment = forgejoComment(456, {
+            number: 22,
+            body: 'PR body',
+            head: { ref: 'feature/x' },
+            base: { ref: 'develop' },
+        });
+        const lookups = Object.assign(
+            Object.create(ChatWithKodyFromGitUseCase.prototype),
+            { logger: { log: jest.fn(), warn: jest.fn() } },
+        );
+        const call = (method: string, params: unknown) =>
+            lookups[method](params);
+
+        afterEach(() => {
+            // No lookup falls to the "Unsupported platform type" default.
+            expect(lookups.logger.warn).not.toHaveBeenCalled();
+        });
+
+        it('reads the PR number from an issue comment and a review comment', () => {
+            expect(call('getPullRequestNumber', issueComment)).toBe(21);
+            expect(call('getPullRequestNumber', reviewComment)).toBe(22);
+        });
+
+        it('reads the comment id', () => {
+            expect(call('getCommentId', issueComment)).toBe(123);
+            expect(call('getCommentId', reviewComment)).toBe(456);
+        });
+
+        it('reads the head ref', () => {
+            expect(call('getHeadRef', reviewComment)).toBe('feature/x');
+        });
+
+        it('reads the base ref', () => {
+            expect(call('getBaseRef', reviewComment)).toBe('develop');
+        });
+
+        it('reads the default branch', () => {
+            expect(call('getDefaultBranch', issueComment)).toBe('main');
+        });
+
+        it('reads the git user from the comment', () => {
+            expect(call('getGitUser', issueComment)).toEqual({
+                id: 7,
+                username: 'bob',
+            });
+        });
+
+        it('reads the PR description from the PR or the issue', () => {
+            expect(call('getPullRequestDescription', reviewComment)).toBe(
+                'PR body',
+            );
+            expect(call('getPullRequestDescription', issueComment)).toBe(
+                'Issue body',
+            );
+        });
+    });
+});
+
+describe('ChatWithKodyFromGitUseCase — GitLab PR-level finding (#2420 QA)', () => {
+    const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
+    const RULE_ID = '399b9294-cdb7-4f1e-8da1-21808133c266';
+    // The discussion GitLab !1 held on QA: Kody's PR-level finding and the
+    // reply asking about it.
+    const DISCUSSION_ID = '25d741288321343ea456efe2f27bfdc8145d4d9e';
+    const KODY_NOTE_ID = 4350506109;
+    const REPLY_NOTE_ID = 4350508781;
+    const KODY_BODY =
+        '![kody code-review](https://img.shields.io/badge/kody-code--review-312B4B?labelColor=C9BBF2) ![Kody Rules](https://img.shields.io/badge/Kody_Rules-4527A0) ![high](https://img.shields.io/badge/severity_level-high-6B6B92)\n\n**PR title missing [qa2420] prefix and module/operation description**\n\nThe title "update" neither starts with the required `[qa2420]` prefix nor names the module and operation. Rename it to the convention, e.g. `[qa2420] qa2420: add average dues, check-in report, and membership billing calculations`.\n\nKody rule violation: [QA2420 PR title prefix](https://qa.web.kodus.io/settings/code-review/<repo>/kody-rules/399b9294-cdb7-4f1e-8da1-21808133c266?teamId=<team>)';
+    const QUESTION = '@kody this rule is wrong, update it';
+
+    // The comments as the real GitlabService reads the discussions the
+    // GitLab API returns for the MR.
+    async function reviewComments() {
+        const gitlab = Object.create(GitlabService.prototype);
+        gitlab.getAuthDetails = async () => ({});
+        const author = (id: number, username: string) => ({
+            id,
+            username,
+            name: username,
+        });
+        gitlab.instanceGitlabApi = () => ({
+            MergeRequestDiscussions: {
+                all: async () => [
+                    {
+                        id: DISCUSSION_ID,
+                        individual_note: false,
+                        notes: [
+                            {
+                                id: KODY_NOTE_ID,
+                                type: 'DiscussionNote',
+                                body: KODY_BODY,
+                                created_at: '2026-11-29T20:39:35.170Z',
+                                author: author(1, 'sartorijr'),
+                            },
+                            {
+                                id: REPLY_NOTE_ID,
+                                type: 'DiscussionNote',
+                                body: QUESTION,
+                                created_at: '2026-11-29T20:40:41.396Z',
+                                author: author(1, 'sartorijr'),
+                            },
+                        ],
+                    },
+                    {
+                        id: 'b0c1a2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9',
+                        individual_note: false,
+                        notes: [
+                            {
+                                id: 4350506200,
+                                type: 'DiffNote',
+                                body: 'Remove the console call.',
+                                created_at: '2026-11-29T20:39:36.000Z',
+                                author: author(1, 'sartorijr'),
+                            },
+                        ],
+                    },
+                ],
+            },
+        });
+        return gitlab.getPullRequestReviewComment({
+            organizationAndTeamData: { organizationId: ORGANIZATION_ID },
+            filters: {
+                repository: { id: 77 },
+                pullRequestNumber: 1,
+                discussionId: DISCUSSION_ID,
+            },
+        });
+    }
+
+    it('resolves the finding stored under the discussion id', async () => {
+        const comments = await reviewComments();
+        const conversationAgentUseCase = {
+            execute: jest.fn().mockResolvedValue('an answer'),
+        };
+        const useCase = new ChatWithKodyFromGitUseCase(
+            {
+                findTeamAndOrganizationIdByConfigKey: jest
+                    .fn()
+                    .mockResolvedValue({
+                        integration: {
+                            organization: { uuid: ORGANIZATION_ID },
+                        },
+                        team: { uuid: 'team-1' },
+                    }),
+                getPullRequestReviewComment: jest
+                    .fn()
+                    .mockResolvedValue(comments),
+                addReactionToComment: jest.fn().mockResolvedValue(undefined),
+                createResponseToComment: jest
+                    .fn()
+                    .mockResolvedValue({ id: 4350508951 }),
+                removeReactionsFromComment: jest
+                    .fn()
+                    .mockResolvedValue(undefined),
+                getCloneParams: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            conversationAgentUseCase as any,
+            { execute: jest.fn() } as any,
+            {
+                validateExecutionPermissions: jest
+                    .fn()
+                    .mockResolvedValue({ allowed: true }),
+            } as any,
+            {
+                acquire: jest.fn().mockResolvedValue({
+                    sandbox: { type: 'null' },
+                    leaseId: 'lease',
+                    wasCreated: true,
+                    sandboxId: 'sb',
+                }),
+                release: jest.fn().mockResolvedValue(undefined),
+            } as any,
+            {
+                findByNumberAndRepositoryId: jest.fn().mockResolvedValue({
+                    files: [
+                        {
+                            suggestions: [
+                                {
+                                    id: 'sug-console',
+                                    label: 'kody_rules',
+                                    brokenKodyRulesIds: ['console-rule'],
+                                    comment: { id: 4350506200 },
+                                },
+                            ],
+                        },
+                    ],
+                    // createIssueComment opened a discussion, and its id is
+                    // what the record holds (QA stores the 40-hex id).
+                    prLevelSuggestions: [
+                        {
+                            id: 'f188e488-f777-4ad5-bec0-45cd63252944',
+                            label: 'kody_rules',
+                            brokenKodyRulesIds: [RULE_ID],
+                            comment: { id: DISCUSSION_ID },
+                        },
+                    ],
+                }),
+            } as any,
+        );
+
+        await useCase.execute({
+            event: 'Note Hook',
+            platformType: PlatformType.GITLAB,
+            payload: {
+                object_kind: 'note',
+                event_type: 'note',
+                object_attributes: {
+                    id: REPLY_NOTE_ID,
+                    note: QUESTION,
+                    noteable_type: 'MergeRequest',
+                    type: 'DiscussionNote',
+                    discussion_id: DISCUSSION_ID,
+                    action: 'create',
+                },
+                project: {
+                    id: 77,
+                    name: 'claude-ares',
+                    namespace: 'sartorijr',
+                    path_with_namespace: 'sartorijr/claude-ares',
+                    default_branch: 'main',
+                },
+                merge_request: {
+                    iid: 1,
+                    source_branch: 'qa2420',
+                    target_branch: 'main',
+                    description: 'update',
+                },
+                user: { id: 1, username: 'sartorijr' },
+            },
+        } as any);
+
+        expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+                prepareContext: expect.objectContaining({
+                    codeManagementContext: expect.objectContaining({
+                        originalComment: expect.objectContaining({
+                            suggestionId:
+                                'f188e488-f777-4ad5-bec0-45cd63252944',
+                            brokenKodyRulesIds: [RULE_ID],
                         }),
                     }),
                 }),

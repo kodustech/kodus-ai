@@ -33,7 +33,7 @@ export type SandboxLeaseCleanupStatus =
  * cleaned up properly.
  */
 @Schema({ collection: 'sandbox_leases', timestamps: false })
-export class SandboxLeaseModel extends CoreDocument {
+export class SandboxLeaseModel extends CoreDocument<string> {
     // prKey: "{orgId}:{repoId}:{prNumber}" — used as the document _id.
     // SECURITY: regex enforces that the first segment is a UUID (the
     // organizationId) so a malformed prKey can never reach Mongo. A doc
@@ -65,6 +65,23 @@ export class SandboxLeaseModel extends CoreDocument {
      */
     @Prop({ type: String, required: false })
     baseBranch?: string;
+
+    /**
+     * Commit the local checkout was created from, when the creator asked for
+     * one (a CLI review on an unpushed branch). A joiner asking for a commit
+     * reuses a local checkout only when it matches this, so overlapping
+     * reviews after a push never read the previous head.
+     */
+    @Prop({ type: String, required: false })
+    checkoutSha?: string;
+
+    /**
+     * Digest of the unifiedDiff applied on top of the checkout, when the
+     * creator asked for one. A joiner asking for the same commit with a
+     * different (or no) diff must not read the patched directory.
+     */
+    @Prop({ type: String, required: false })
+    diffDigest?: string;
 
     /**
      * The review user lost every root path before the repository arrived

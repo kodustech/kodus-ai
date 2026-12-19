@@ -1,3 +1,4 @@
+import { withoutLeadingQuote } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import { createThreadId } from '@libs/common/utils/thread-id';
 import {
     bitbucketWebhookSource,
@@ -179,7 +180,8 @@ class CommandManager {
     }
 
     getCommandType(userQuestion: string): CommandType {
-        const handler = this.handlers.find((h) => h.canHandle(userQuestion));
+        const command = withoutLeadingQuote(userQuestion);
+        const handler = this.handlers.find((h) => h.canHandle(command));
         return handler?.getCommandType() ?? CommandType.UNKNOWN;
     }
 }
@@ -444,7 +446,12 @@ export class ChatWithKodyFromGitUseCase {
             // decision on that comment, not a question for the chat.
             const businessLogicReply =
                 commandType === CommandType.CONVERSATION &&
-                this.isGeneralComment(params)
+                (await this.isGeneralComment(
+                    params,
+                    repository,
+                    pullRequestNumber,
+                    organizationAndTeamData,
+                ))
                     ? await this.handleBusinessLogicReply(
                           params,
                           repository,
@@ -692,7 +699,12 @@ export class ChatWithKodyFromGitUseCase {
     }
 
     /** A comment on the PR itself, not on a line of code. */
-    private isGeneralComment(params: WebhookParams): boolean {
+    private async isGeneralComment(
+        params: WebhookParams,
+        repository?: Repository,
+        pullRequestNumber?: number,
+        organizationAndTeamData?: OrganizationAndTeamData,
+    ): Promise<boolean> {
         switch (params.platformType) {
             case PlatformType.GITHUB:
                 return params.event !== 'pull_request_review_comment';
@@ -703,6 +715,26 @@ export class ChatWithKodyFromGitUseCase {
             case PlatformType.AZURE_REPOS:
                 return !params.payload?.resource?.comment?.threadContext
                     ?.filePath;
+            case PlatformType.FORGEJO: {
+                // Forgejo sends every PR comment as issue_comment, with no
+                // path or review id and the same URL shape: a comment is
+                // inline only when it is one of the PR's review comments.
+                const commentId = this.getCommentId(params);
+                const reviewComments =
+                    await this.codeManagementService.getPullRequestReviewComment(
+                        {
+                            organizationAndTeamData,
+                            filters: { pullRequestNumber, repository },
+                        },
+                    );
+                // Unreadable list: the conversation flow reads the same list
+                // and cannot answer either, so keep Business Logic decisions
+                // on top-level comments working.
+                if (!Array.isArray(reviewComments)) {
+                    return true;
+                }
+                return !reviewComments.some((c) => c?.id === commentId);
+            }
             default:
                 return !params.payload?.comment?.path;
         }
@@ -1370,7 +1402,20 @@ export class ChatWithKodyFromGitUseCase {
             organizationAndTeamData,
             repositoryId: repository.id,
             pullRequestNumber,
-            originalKodyCommentId: originalKodyComment?.id,
+            // Azure numbers comments within a thread, so a thread's first
+            // comment is 1 on every thread; a finding stores the thread id,
+            // inline (the created thread) and PR-level (#2420) alike.
+            originalKodyCommentId:
+                params.platformType === PlatformType.AZURE_REPOS
+                    ? (originalKodyComment?.threadId ?? originalKodyComment?.id)
+                    : originalKodyComment?.id,
+            // GitLab stores an inline finding under its first note id, but a
+            // PR-level one under the discussion createIssueComment opened.
+            discussionId:
+                params.platformType === PlatformType.GITLAB
+                    ? (params.payload?.object_attributes?.discussion_id ??
+                      comment.discussionId)
+                    : undefined,
         });
 
         const prepareContext = this.prepareContext({
@@ -1762,6 +1807,13 @@ export class ChatWithKodyFromGitUseCase {
                 return params.payload?.pullrequest?.id;
             case PlatformType.AZURE_REPOS:
                 return params.payload?.resource?.pullRequest?.pullRequestId;
+            case PlatformType.FORGEJO:
+                // An issue_comment carries the PR as `issue`; a review comment as `pull_request`.
+                return (
+                    params.payload?.pull_request?.number ||
+                    params.payload?.issue?.number ||
+                    0
+                );
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType}`,
@@ -1825,6 +1877,8 @@ export class ChatWithKodyFromGitUseCase {
                         '',
                     ) || ''
                 );
+            case PlatformType.FORGEJO:
+                return params.payload?.pull_request?.head?.ref || '';
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType} for head ref`,
@@ -1852,6 +1906,8 @@ export class ChatWithKodyFromGitUseCase {
                         '',
                     ) || ''
                 );
+            case PlatformType.FORGEJO:
+                return params.payload?.pull_request?.base?.ref || '';
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType} for base ref`,
@@ -1888,6 +1944,12 @@ export class ChatWithKodyFromGitUseCase {
                         'refs/heads/',
                         '',
                     ) || ''
+                );
+            case PlatformType.FORGEJO:
+                return (
+                    params.payload?.repository?.default_branch ||
+                    params.payload?.pull_request?.base?.repo?.default_branch ||
+                    ''
                 );
             default:
                 this.logger.warn({
@@ -1955,6 +2017,12 @@ export class ChatWithKodyFromGitUseCase {
                 description = this.normalizeDescription(
                     params.payload?.resource?.pullRequest?.description,
                 );
+                break;
+            case PlatformType.FORGEJO:
+                description =
+                    this.normalizeDescription(
+                        params.payload?.pull_request?.body,
+                    ) || this.normalizeDescription(params.payload?.issue?.body);
                 break;
             default:
                 this.logger.warn({
@@ -2072,6 +2140,8 @@ export class ChatWithKodyFromGitUseCase {
                 return params.payload?.comment?.id;
             case PlatformType.AZURE_REPOS:
                 return params.payload?.resource?.comment?.id;
+            case PlatformType.FORGEJO:
+                return params.payload?.comment?.id;
             default:
                 this.logger.warn({
                     message: `Unsupported platform type: ${params.platformType}`,
@@ -2333,17 +2403,22 @@ export class ChatWithKodyFromGitUseCase {
         repositoryId,
         pullRequestNumber,
         originalKodyCommentId,
+        discussionId,
     }: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryId?: string;
         pullRequestNumber?: number;
         originalKodyCommentId?: string | number;
+        discussionId?: string;
     }): Promise<OriginatingSuggestion | undefined> {
+        const commentIds = [originalKodyCommentId, discussionId]
+            .filter((id) => id != null && id !== '')
+            .map(String);
         if (
             !this.pullRequestsService ||
             !repositoryId ||
             pullRequestNumber == null ||
-            originalKodyCommentId == null
+            !commentIds.length
         ) {
             return undefined;
         }
@@ -2356,7 +2431,6 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                 );
 
-            const commentId = String(originalKodyCommentId);
             // Line-level findings hang off files[]; PR-level ones live in their
             // own array. Both carry the rule ids, so search both.
             const suggestion = [
@@ -2364,7 +2438,7 @@ export class ChatWithKodyFromGitUseCase {
                     (file) => file.suggestions ?? [],
                 ) ?? []),
                 ...(pullRequest?.prLevelSuggestions ?? []),
-            ].find((s) => String(s?.comment?.id) === commentId);
+            ].find((s) => commentIds.includes(String(s?.comment?.id)));
 
             if (!suggestion) {
                 return undefined;
@@ -2384,6 +2458,7 @@ export class ChatWithKodyFromGitUseCase {
                     organizationAndTeamData,
                     pullRequestNumber,
                     originalKodyCommentId,
+                    discussionId,
                 },
                 error,
             });
@@ -2396,7 +2471,9 @@ export class ChatWithKodyFromGitUseCase {
     }
 
     private mentionsKody(comment: Comment): boolean {
-        const commentBody = comment.body.toLowerCase();
+        const commentBody = withoutLeadingQuote(comment.body)
+            .trimStart()
+            .toLowerCase();
         return [KODY_COMMANDS.KODY_MENTION, KODY_COMMANDS.KODUS_MENTION].some(
             (keyword) => commentBody.startsWith(keyword),
         );
@@ -2830,6 +2907,10 @@ export class ChatWithKodyFromGitUseCase {
                 gitUser.id = params.payload?.resource?.comment?.author?.id;
                 gitUser.username =
                     params.payload?.resource?.comment?.author?.uniqueName;
+                break;
+            case PlatformType.FORGEJO:
+                gitUser.id = params.payload?.comment?.user?.id;
+                gitUser.username = params.payload?.comment?.user?.login;
                 break;
             default:
                 break;

@@ -17,6 +17,10 @@ describe('UpdateCliRepositorySettingsUseCase', () => {
                                 configs: {
                                     suggestionControl: {
                                         groupingMode: 'full',
+                                        limitationType: 'pr',
+                                        maxSuggestions: 3,
+                                        severityLimits: { high: 2 },
+                                        applyFiltersToKodyRules: true,
                                     },
                                 },
                             },
@@ -55,8 +59,9 @@ describe('UpdateCliRepositorySettingsUseCase', () => {
                 ignorePaths: ['dist/**'],
                 baseBranches: ['main'],
                 ignoredTitleKeywords: ['draft*'],
+                // The retired keys stored on the repository are not sent back.
                 suggestionControl: {
-                    groupingMode: 'full',
+                    applyFiltersToKodyRules: true,
                     severityLevelFilter: 'medium',
                 },
             },
@@ -67,6 +72,6 @@ describe('UpdateCliRepositorySettingsUseCase', () => {
             repositoryId: 'repo-1',
             skipAuthorization: true,
         });
-        expect(result.requestChangesMinSeverity).toBe('medium');
+        expect(result).toMatchObject({ requestChangesMinSeverity: 'medium' });
     });
 });

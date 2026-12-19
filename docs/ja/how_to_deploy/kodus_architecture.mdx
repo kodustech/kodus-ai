@@ -60,7 +60,7 @@ workerは最初の接続時に`workflow.jobs.*`キューを作成します。た
 
 - **PostgreSQL**（pgvector拡張機能付き）：アプリケーションデータ、ワークフローのジョブとoutbox、各リポジトリのASTグラフ、MCP Managerとアナリティクスウェアハウスのスキーマ。
 - **MongoDB**：プルリクエストとレビューのデータ、Kody Rules、サンドボックスのリース。
-- **RabbitMQ**：workerが発行および消費するジョブキュー。KodusのRabbitMQイメージには、delayed message exchangeプラグインが同梱されており、`kodus-ai`と`kodus-ast`の仮想ホストが作成されます。自前のブローカーを使う場合は、`rabbitmq_delayed_message_exchange`プラグインを有効にし、両方の仮想ホストを作成して、`consumer_timeout = 7200000`を設定してください。
+- **RabbitMQ**：workerが発行および消費するジョブキュー。KodusのRabbitMQイメージは`kodus-ai`と`kodus-ast`の仮想ホストを作成します。自前のブローカーを使う場合は、両方の仮想ホストを作成して、`consumer_timeout = 7200000`を設定してください。リトライはTTL付きのキューで待機するため、ブローカーのプラグインは不要です。ただしKodus 2.2.19以前では`rabbitmq_delayed_message_exchange`プラグインも必要です。
 
 Docker Composeでは、Kodusを自前のPostgreSQL、MongoDB、RabbitMQに向けることができます。[Installation](/ja/how_to_deploy/deploy_kodus/generic_vm#データベースの設定)を参照してください。
 

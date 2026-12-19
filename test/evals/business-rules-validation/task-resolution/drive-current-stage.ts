@@ -3,7 +3,10 @@ import { IntentJudge } from '@libs/agents/business-validation/judge/intent-judge
 import { AiSdkAgentRunner } from '@libs/agent-harness/infrastructure/ai-sdk/ai-sdk-agent-runner';
 import { BusinessLogicPublisher } from '@libs/platform/application/services/business-logic-publisher.service';
 import { SkillLoaderService } from '@libs/agents/skills/skill-loader.service';
-import { BusinessLogicValidationStage } from '@libs/code-review/pipeline/stages/business-logic-validation.stage';
+import {
+    AwaitBusinessLogicValidationStage,
+    BusinessLogicValidationStage,
+} from '@libs/code-review/pipeline/stages/business-logic-validation.stage';
 
 import { frozenContext } from '../../../fixtures/frozen-pipeline-context';
 
@@ -128,8 +131,9 @@ export async function driveCurrentStage(
             runs as never,
         );
 
+        // Started beside the review, settled before its comments (#2747).
         const stage = new BusinessLogicValidationStage(service, publisher);
-        const result = await stage.execute(
+        const started = await stage.execute(
             frozenContext({
                 organizationAndTeamData: ORG,
                 platformType: 'GITHUB',
@@ -171,6 +175,9 @@ export async function driveCurrentStage(
                 })),
             } as never),
         );
+        const result = await new AwaitBusinessLogicValidationStage(
+            stage,
+        ).execute(started);
         judge.mockRestore();
         translate.mockRestore();
         agentRun.mockRestore();

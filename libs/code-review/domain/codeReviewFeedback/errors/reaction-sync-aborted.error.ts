@@ -13,6 +13,8 @@ import { ICollectedReaction } from '../interfaces/codeReviewFeedback.interface';
  */
 export class ReactionSyncAbortedError extends RateLimitError {
     readonly partialReactions: ICollectedReaction[];
+    unreadRefs: Array<{ repositoryId: string; number: number }> = [];
+    batchSize = 0;
 
     constructor(params: {
         resetAt: Date;
@@ -27,5 +29,26 @@ export class ReactionSyncAbortedError extends RateLimitError {
         });
         this.name = 'ReactionSyncAbortedError';
         this.partialReactions = params.partialReactions;
+    }
+}
+
+/** A deadline can leave a smaller batch to resume after persistence. */
+export class ReactionSyncDeadlineError extends Error {
+    constructor(
+        readonly partialReactions: ICollectedReaction[],
+        readonly unreadRefs: Array<{
+            repositoryId: string;
+            number: number;
+        }> = [],
+        readonly batchSize = unreadRefs.length,
+        cause?: unknown,
+    ) {
+        super(
+            cause
+                ? 'Reaction sync interrupted by a PR lookup failure'
+                : 'Reaction sync timed out before all comments could be read',
+            { cause },
+        );
+        this.name = 'ReactionSyncDeadlineError';
     }
 }

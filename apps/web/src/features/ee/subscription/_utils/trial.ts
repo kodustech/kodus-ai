@@ -1,5 +1,6 @@
 import {
     TRIAL_UNLOCK_BYOK_REWARD_LABEL,
+    TRIAL_UNLOCK_CODE_ORG_MEMBERS,
     TRIAL_UNLOCK_CODE_ORG_REWARD,
     TRIAL_UNLOCK_COMPANY_EMAIL_REWARD,
     TRIAL_UNLOCK_TEAM_REWARD,
@@ -128,12 +129,14 @@ const fallbackUnlocks = (params: {
         key: "code_org_10_plus",
         title: "10+ developer code org",
         description:
-            params.codeHostMembersCount && params.codeHostMembersCount >= 10
+            params.codeHostMembersCount &&
+            params.codeHostMembersCount >= TRIAL_UNLOCK_CODE_ORG_MEMBERS
                 ? "Your connected code org has at least 10 members."
                 : "Counts the members of the Git organization Kodus is connected to. Connect your org (not a personal account) — it qualifies automatically once it reaches 10 developers. Switching orgs requires reconnecting the integration.",
         rewardLabel: `+${TRIAL_UNLOCK_CODE_ORG_REWARD} reviews`,
         status:
-            params.codeHostMembersCount && params.codeHostMembersCount >= 10
+            params.codeHostMembersCount &&
+            params.codeHostMembersCount >= TRIAL_UNLOCK_CODE_ORG_MEMBERS
                 ? "completed"
                 : "available",
         kind: "action",

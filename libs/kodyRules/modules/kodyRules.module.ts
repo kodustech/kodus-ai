@@ -8,6 +8,7 @@ import { PromptsModule } from '@libs/code-review/modules/prompts.module';
 import { PullRequestsModule } from '@libs/code-review/modules/pull-requests.module';
 import { GlobalCacheModule } from '@libs/core/cache/cache.module';
 import { KodyRulesRepository } from '@libs/ee/kodyRules/repository/kodyRules.repository';
+import { KodyRuleAutoPausesRepository } from '@libs/ee/kodyRules/repository/kodyRuleAutoPauses.repository';
 import { KodyRulesValidationService } from '@libs/ee/kodyRules/service/kody-rules-validation.service';
 import { KodyRulesService } from '@libs/ee/kodyRules/service/kodyRules.service';
 import { KodyRuleDetectorCompilerService } from '@libs/ee/kodyRules/service/kody-rule-detector-compiler.service';
@@ -61,6 +62,12 @@ import { UpdateGlobalRulesSourceRepositoriesUseCase } from '../application/use-c
 import { ResyncGlobalRulesUseCase } from '../application/use-cases/resync-global-rules.use-case';
 import { GetGlobalRulesImportStatusUseCase } from '../application/use-cases/get-global-rules-import-status.use-case';
 import { KODY_RULES_REPOSITORY_TOKEN } from '../domain/contracts/kodyRules.repository.contract';
+import { KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN } from '../domain/contracts/kodyRuleAutoPauses.repository.contract';
+import { GetAutoPauseHistoryUseCase } from '../application/use-cases/get-auto-pause-history.use-case';
+import {
+    KodyRuleAutoPauseModel,
+    KodyRuleAutoPauseSchema,
+} from '../infrastructure/adapters/repositories/schemas/kodyRuleAutoPause.model';
 import { KODY_RULES_SERVICE_TOKEN } from '../domain/contracts/kodyRules.service.contract';
 import {
     KodyRulesModel,
@@ -85,6 +92,10 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
             {
                 name: KodyRulesModel.name,
                 schema: KodyRulesSchema,
+            },
+            {
+                name: KodyRuleAutoPauseModel.name,
+                schema: KodyRuleAutoPauseSchema,
             },
         ]),
         forwardRef(() => PlatformCoreModule),
@@ -119,6 +130,11 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
             provide: KODY_RULES_SERVICE_TOKEN,
             useClass: KodyRulesService,
         },
+        {
+            provide: KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+            useClass: KodyRuleAutoPausesRepository,
+        },
+        GetAutoPauseHistoryUseCase,
         GenerateKodyRulesUseCase,
         GenerateInitialKodyRulesUseCase,
         ApplyPendingKodyRulesUseCase,
@@ -171,6 +187,8 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
     exports: [
         KODY_RULES_REPOSITORY_TOKEN,
         KODY_RULES_SERVICE_TOKEN,
+        KODY_RULE_AUTO_PAUSES_REPOSITORY_TOKEN,
+        GetAutoPauseHistoryUseCase,
         GenerateKodyRulesUseCase,
         GenerateInitialKodyRulesUseCase,
         ApplyPendingKodyRulesUseCase,

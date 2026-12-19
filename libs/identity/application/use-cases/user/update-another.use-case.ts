@@ -1,4 +1,6 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { ConnectionAccessService } from '@libs/identity/infrastructure/adapters/services/permissions/connection-access.service';
+import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createLogger } from '@libs/core/log/logger';
@@ -27,6 +29,7 @@ import { ActionType } from '@libs/core/infrastructure/config/types/general/codeR
 import { NotificationService } from '@libs/notifications/application/notification.service';
 import { NotificationEvent } from '@libs/notifications/domain/catalog/events';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
+import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 
 @Injectable()
 export class UpdateAnotherUserUseCase implements IUseCase {
@@ -50,6 +53,8 @@ export class UpdateAnotherUserUseCase implements IUseCase {
         private readonly notificationService: NotificationService,
 
         private readonly telemetry: TelemetryService,
+
+        private readonly connectionAccess: ConnectionAccessService,
     ) {}
 
     async execute(
@@ -98,6 +103,12 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                 );
             }
 
+            await this.ensureAnActiveOwnerRemains(
+                targetUser,
+                data,
+                organization.uuid,
+            );
+
             const previousRole = targetUser.role;
 
             const updatedUser = await this.usersService.update(
@@ -117,6 +128,15 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                 context: UpdateAnotherUserUseCase.name,
                 metadata: { userId, targetUserId, data },
             });
+
+            // Owners hold no grants: one demoted keeps reading what they
+            // read, every connection, until an owner narrows it.
+            if (previousRole === Role.OWNER && role && role !== Role.OWNER) {
+                await this.connectionAccess.grantOrganizationConnections(
+                    targetUserId,
+                    organizationId,
+                );
+            }
 
             if (role && previousRole !== role) {
                 const actingUser = await this.usersService.findOne({
@@ -161,8 +181,7 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                     });
                 } catch (notifyError) {
                     this.logger.error({
-                        message:
-                            'Failed to emit org.role_changed notification',
+                        message: 'Failed to emit org.role_changed notification',
                         error:
                             notifyError instanceof Error
                                 ? notifyError
@@ -188,6 +207,39 @@ export class UpdateAnotherUserUseCase implements IUseCase {
                 context: UpdateAnotherUserUseCase.name,
             });
             throw error;
+        }
+    }
+
+    // Only owners can change roles, so an organization left without an
+    // active owner cannot get one back.
+    private async ensureAnActiveOwnerRemains(
+        targetUser: IUser,
+        { role, status }: UpdateAnotherUserDto,
+        organizationId: string,
+    ): Promise<void> {
+        const isActiveOwner =
+            targetUser.role === Role.OWNER &&
+            targetUser.status === STATUS.ACTIVE;
+        const leavesOwnership =
+            (role && role !== Role.OWNER) ||
+            (status && status !== STATUS.ACTIVE);
+
+        if (!isActiveOwner || !leavesOwnership) {
+            return;
+        }
+
+        const activeOwners = await this.usersService.find(
+            { organization: { uuid: organizationId }, role: Role.OWNER },
+            [STATUS.ACTIVE],
+        );
+        const otherActiveOwners = (activeOwners ?? []).filter(
+            (owner) => owner.uuid !== targetUser.uuid,
+        );
+
+        if (otherActiveOwners.length === 0) {
+            throw new BadRequestException(
+                'The organization must keep at least one active owner',
+            );
         }
     }
 }

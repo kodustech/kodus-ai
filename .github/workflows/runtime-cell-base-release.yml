@@ -1,0 +1,381 @@
+name: "Runtime: cell base release"
+
+# Takes a cell change the rest of the way to the pools once its cell base
+# image is applied: saves the agent37 template from that image, boots it and
+# checks its cell version, then opens the kodus-infra PR that moves the pools'
+# base (`cell_base_template`). Nothing else changes: merging and applying that
+# PR rewrites the fleet/pools secret, and the fleet-apply task (kodus-infra
+# stacks/aws/runtime-control-plane/README.md, step 8) writes the pools.
+#
+# Order of a cell release (README, step 9):
+#   1. "Runtime: cell base image" from the commit; its infra PR applied
+#      (prod-post-apply merges it, so the infra base branch is what is applied).
+#   2. This workflow, by hand or on a published release (prod). On a release it
+#      builds only when the release's cell differs from the cell the pools run
+#      (the commit in cell_base_template; a hand-made name with no commit
+#      counts as different, once), so a cell change a release could not take
+#      yet is taken by the next one; on a release whose image is not applied
+#      yet it stops green and its summary names the next steps. Every product
+#      release enters the gate job, so in prod it waits for the production
+#      approval: the key that reads kodus-infra exists only in the qa and
+#      production environments.
+#      It refuses to build when the applied image packs a cell that differs from
+#      the commit's (CELL_PATHS: what build-cell-base.sh packs into the
+#      template): the template would carry the old cell under a new name.
+#   3. Its infra PR, applied, then the fleet-apply task.
+# A pool switch touches no running host: the base is read only when a host is
+# created, and environment templates of the old base are built again.
+#
+# Reruns are safe: a name agent37 already holds is booted and checked instead
+# of built again (runtime-cell-base.yml, outcome `existing`), and no PR is
+# opened when the pools already name it.
+
+on:
+    release:
+        types: [ published ]
+    workflow_dispatch:
+        inputs:
+            environment:
+                description: "Stack"
+                type: choice
+                options: [ qa, prod ]
+                default: qa
+            name:
+                description: "Template name, kodus-cell-<release> (default: kodus-cell-a37-<cell commit>-i<installer commit> of the applied image)"
+                type: string
+                required: false
+                default: ""
+
+concurrency:
+    group: runtime-cell-base-release-${{ inputs.environment || 'prod' }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+
+env:
+    # What build-cell-base.sh packs into the template: the cell (its binaries, builder-image and browser-runner), and the
+    # three scripts of scripts/runtime/dev-agent37 it runs or copies (the build script itself runs in the cell base image).
+    # Nothing else in that directory or in docker/runtime-cell-base ends up on a pool host.
+    CELL_PATHS: apps/runtime-cell scripts/runtime/dev-agent37/build-cell-base.sh scripts/runtime/dev-agent37/entrypoint.sh scripts/runtime/dev-agent37/base-setup.sh
+
+jobs:
+    # No environment and no secret: a tag that is no product release (web-*, ...)
+    # asks nobody for an approval. Whether the cell changed is the gate's to say:
+    # only it can read which cell the pools run.
+    changes:
+        name: Is it a product release
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        outputs:
+            cell: ${{ steps.release.outputs.cell }}
+        env:
+            RELEASE_TAG: ${{ github.event.release.tag_name || '' }}
+        steps:
+            - name: Product releases only
+              id: release
+              run: |
+                  set -euo pipefail
+                  if [ "$GITHUB_EVENT_NAME" != release ]; then echo "cell=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+                  # Product releases only (X.Y.Z); web-* and other tags have their own workflows.
+                  if [[ $RELEASE_TAG =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "cell=true" >> "$GITHUB_OUTPUT"
+                  else echo "cell=false" >> "$GITHUB_OUTPUT"; fi
+
+    gate:
+        name: The applied image carries this commit's cell
+        needs: changes
+        if: needs.changes.outputs.cell == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        environment: ${{ (inputs.environment || 'prod') == 'prod' && 'production' || 'qa' }}
+        permissions:
+            contents: read
+            id-token: write
+        outputs:
+            proceed: ${{ steps.check.outputs.proceed || 'false' }}
+            name: ${{ steps.check.outputs.name }}
+            version: ${{ steps.check.outputs.version }}
+            environment: ${{ steps.check.outputs.environment }}
+        env:
+            STACK_ENV: ${{ inputs.environment || 'prod' }}
+            INPUT_NAME: ${{ inputs.name || '' }}
+            INFRA_REPO: ${{ vars.INFRA_REPO }}
+            INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
+            INFRA_GITHUB_APP_ID: ${{ vars.INFRA_GITHUB_APP_ID }}
+            REPO_OWNER: ${{ github.repository_owner }}
+        steps:
+            - name: Check the inputs
+              run: |
+                  set -euo pipefail
+                  [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
+                  [ -z "$INPUT_NAME" ] || [[ $INPUT_NAME =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] ||
+                    { echo "::error::name: kodus-cell- and 1 to 52 lowercase letters, digits and hyphens"; exit 1; }
+                  for v in INFRA_REPO INFRA_BASE_BRANCH INFRA_GITHUB_APP_ID; do
+                    if [ -z "${!v:-}" ]; then echo "::error::Missing required variable: $v"; exit 1; fi
+                  done
+                  repo="$INFRA_REPO"
+                  if [[ "$repo" == */* ]]; then owner="${repo%%/*}"; name="${repo#*/}"
+                  else owner="$REPO_OWNER"; name="$repo"; fi
+                  { echo "INFRA_REPO_OWNER=$owner"; echo "INFRA_REPO_NAME=$name"; } >> "$GITHUB_ENV"
+
+            - name: Checkout code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+                  fetch-depth: 0
+
+            # v1.12.0: the first with permission-* inputs; the token reads the infra repo and can do nothing else.
+            - name: Get infra repo token (GitHub App, read)
+              id: infra_token
+              uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547 # v1.12.0
+              with:
+                  app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
+                  private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+                  owner: ${{ env.INFRA_REPO_OWNER }}
+                  repositories: ${{ env.INFRA_REPO_NAME }}
+                  permission-contents: read
+
+            - name: Checkout infra repo
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+                  persist-credentials: false
+
+            # A release is compared with the cell the pools run (cell_base_template), never with the previous release:
+            # a release that changed the cell before its image was applied stopped here, and the next one, with no cell
+            # change of its own, still carries it. A hand-made name (no cell commit in it, kodus-cell-2-2-24) counts as a
+            # change: the release builds the canonical template of its cell. A pools' cell base this cannot read fails
+            # the job (never "unchanged"). By hand, the image check below decides alone.
+            - name: Compare with the cell the pools run
+              id: pools
+              if: github.event_name == 'release'
+              run: |
+                  set -euo pipefail
+                  out=$(./scripts/runtime/cell-base-pools.sh "infra/envs/aws/$STACK_ENV/runtime-control-plane.tfvars" "$GITHUB_SHA")
+                  echo "$out" >> "$GITHUB_OUTPUT"
+                  changed=$(sed -n 's/^changed=//p' <<<"$out")
+                  running=$(sed -n 's/^running=//p' <<<"$out")
+                  template=$(sed -n 's/^template=//p' <<<"$out")
+                  if [ -z "$running" ]; then
+                    echo "The pools run \`$template\`, a hand-made name that carries no cell commit: this release builds the canonical template of its cell (\`kodus-cell-a37-<cell commit>-i<installer>\`) and opens the PR that moves the pools to it." >> "$GITHUB_STEP_SUMMARY"
+                  elif [ "$changed" = false ]; then
+                    echo "The pools run \`$template\` (cell \`${running::12}\`), the cell of this release: nothing to build." >> "$GITHUB_STEP_SUMMARY"
+                  else
+                    echo "The pools run \`$template\` (cell \`${running::12}\`), whose cell differs from this release's." >> "$GITHUB_STEP_SUMMARY"
+                  fi
+
+            - name: Configure AWS Credentials (OIDC)
+              if: steps.pools.outputs.changed != 'false'
+              uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
+                  aws-region: ${{ secrets.AWS_REGION }}
+                  mask-aws-account-id: true
+
+            - name: Login to Amazon ECR
+              id: login-ecr
+              if: steps.pools.outputs.changed != 'false'
+              uses: aws-actions/amazon-ecr-login@19d944daaa35f0fa1d3f7f8af1d3f2e5de25c5b7 # v2.1.4
+
+            - name: Mask ECR registry
+              if: steps.pools.outputs.changed != 'false'
+              env:
+                  ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+              run: echo "::add-mask::$ECR_REGISTRY"
+
+            # cell_base_image on the infra base branch is the applied image (its PR
+            # is merged after the apply). Its labels say which commit it packs.
+            - name: Compare the applied image with this commit
+              id: check
+              if: steps.pools.outputs.changed != 'false'
+              run: |
+                  set -euo pipefail
+                  tfvars="infra/envs/aws/$STACK_ENV/runtime-control-plane.tfvars"
+                  line=$(grep -cE '^[[:space:]]*cell_base_template[[:space:]]*=' "$tfvars" || true)
+                  [ "$line" = 1 ] || { echo "::error::$tfvars has no single cell_base_template line: the pools are not written from Terraform yet (kodus-infra, pools as code)"; exit 1; }
+                  image=$(sed -nE 's/^[[:space:]]*cell_base_image[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$tfvars")
+                  [[ $image =~ ^[^[:space:]\"@]+@sha256:[0-9a-f]{64}$ ]] || { echo "::error::cell_base_image in $tfvars is not pinned by digest"; exit 1; }
+                  labels=$(docker buildx imagetools inspect "$image" --format '{{json .Image}}' |
+                    jq -c 'if has("config") then .config.Labels else ([.[]] | map(select(.config.Labels != null)) | .[0].config.Labels) end')
+                  version=$(jq -r '."io.kodus.runtime.cell.version" // empty' <<<"$labels")
+                  revision=$(jq -r '."org.opencontainers.image.revision" // empty' <<<"$labels")
+                  installer=$(jq -r '."io.kodus.runtime.installer.revision" // empty' <<<"$labels")
+                  [[ $installer =~ ^[0-9a-f]{9}$ ]] || { echo "::error::the applied image has no installer revision label"; exit 1; }
+                  [[ $version =~ ^a37-[0-9a-f]{12}$ ]] || { echo "::error::the applied image has no cell version label a37-<commit>"; exit 1; }
+                  [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the applied image has no revision label"; exit 1; }
+                  git cat-file -e "$revision^{commit}" 2>/dev/null || { echo "::error::the applied image's commit $revision is not in this repository"; exit 1; }
+                  # shellcheck disable=SC2086 # CELL_PATHS is a list of paths
+                  if ! git diff --quiet "$revision" "$GITHUB_SHA" -- $CELL_PATHS; then
+                    prefix=$( [ "$STACK_ENV" = prod ] && echo PROD || echo QA )
+                    {
+                      echo "### The applied cell base image is not the cell of \`$GITHUB_REF_NAME\`: nothing built"
+                      echo
+                      echo "Applied: \`$version\` (commit \`${revision::12}\`). \`$GITHUB_REF_NAME\`: commit \`${GITHUB_SHA::12}\`. Running Runs and hosts are not touched."
+                      echo
+                      if git merge-base --is-ancestor "$GITHUB_SHA" "$revision" 2>/dev/null; then
+                        # The image is ahead of this ref: building this ref's image would take the pools back.
+                        echo "The applied image packs a later commit than \`$GITHUB_REF_NAME\`. Nothing to do for it: the next release that contains \`${revision::12}\` builds its template."
+                      else
+                        echo "Next, in order:"
+                        echo "1. Actions, \"Runtime: cell base image\": Use workflow from \`$GITHUB_REF_NAME\` (a release tag or main, never a branch that is squashed away), environment \`$STACK_ENV\`, installer_commit left at its default. Approve it."
+                        echo "2. Apply its kodus-infra PR \"$prefix Runtime Deploy: cell base image ${GITHUB_SHA::12}-i<installer>\" (\`atlantis apply -p aws-$STACK_ENV-runtime-control-plane\`; prod-post-apply merges it)."
+                        echo "3. Re-run all jobs of this run (same ref, same commit), or run this workflow by hand from \`$GITHUB_REF_NAME\`, environment \`$STACK_ENV\`. It then builds the template and opens the PR that moves the pools."
+                      fi
+                      echo
+                      git diff --stat "$revision" "$GITHUB_SHA" -- $CELL_PATHS | tail -1
+                    } >> "$GITHUB_STEP_SUMMARY"
+                    # A release is published before its image is applied: said, not red. By hand, a refusal.
+                    if [ "$GITHUB_EVENT_NAME" = release ]; then
+                      echo "::notice::the applied cell base image is not this release's cell yet: nothing built"
+                      echo "proceed=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                    fi
+                    echo "::error::the applied cell base image packs ${revision::12}, whose cell differs from ${GITHUB_SHA::12}: apply this commit's image first (run summary: the next steps)"
+                    exit 1
+                  fi
+                  # The installer is part of the base: the same cell with another installer is another template.
+                  name="${INPUT_NAME:-kodus-cell-$version-i$installer}"
+                  [[ $name =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] || { echo "::error::template name $name is not kodus-cell-<release>"; exit 1; }
+                  {
+                    echo "proceed=true"
+                    echo "name=$name"
+                    echo "version=$version"
+                    echo "environment=$STACK_ENV"
+                  } >> "$GITHUB_OUTPUT"
+                  echo "Applied image packs \`$version\`, the cell of this commit: template \`$name\`." >> "$GITHUB_STEP_SUMMARY"
+
+    build:
+        name: Save and check the template
+        needs: gate
+        if: needs.gate.outputs.proceed == 'true'
+        permissions:
+            contents: read
+            id-token: write
+        uses: ./.github/workflows/runtime-cell-base.yml
+        with:
+            environment: ${{ needs.gate.outputs.environment }}
+            name: ${{ needs.gate.outputs.name }}
+            expect_version: ${{ needs.gate.outputs.version }}
+        # Only what the build job reads; both live in the qa and production environments, which its job names.
+        secrets:
+            RUNTIME_CELL_BASE_ROLE_ARN: ${{ secrets.RUNTIME_CELL_BASE_ROLE_ARN }}
+            AWS_REGION: ${{ secrets.AWS_REGION }}
+
+    infra_pr:
+        name: Open the kodus-infra PR (cell_base_template)
+        needs: [ gate, build ]
+        # Only after the template was saved (or found) and a VM from it ran the expected cell.
+        if: needs.build.result == 'success' && (needs.build.outputs.outcome == 'built' || needs.build.outputs.outcome == 'existing')
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        environment: ${{ needs.gate.outputs.environment == 'prod' && 'production' || 'qa' }}
+        permissions:
+            contents: read
+        env:
+            STACK_ENV: ${{ needs.gate.outputs.environment }}
+            NAME: ${{ needs.gate.outputs.name }}
+            VERSION: ${{ needs.gate.outputs.version }}
+            OUTCOME: ${{ needs.build.outputs.outcome }}
+            INFRA_REPO: ${{ vars.INFRA_REPO }}
+            INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
+            REPO_OWNER: ${{ github.repository_owner }}
+        steps:
+            - name: Names
+              run: |
+                  set -euo pipefail
+                  repo="$INFRA_REPO"
+                  if [[ "$repo" == */* ]]; then owner="${repo%%/*}"; name="${repo#*/}"
+                  else owner="$REPO_OWNER"; name="$repo"; fi
+                  {
+                    echo "INFRA_REPO_OWNER=$owner"
+                    echo "INFRA_REPO_NAME=$name"
+                    echo "TFVARS_PATH=envs/aws/$STACK_ENV/runtime-control-plane.tfvars"
+                    echo "ATLANTIS_PROJECT=aws-$STACK_ENV-runtime-control-plane"
+                    echo "TITLE_PREFIX=$( [ "$STACK_ENV" = prod ] && echo PROD || echo QA )"
+                  } >> "$GITHUB_ENV"
+
+            - name: Get infra repo token (GitHub App)
+              id: infra_token
+              uses: actions/create-github-app-token@5d869da34e18e7287c1daad50e0b8ea0f506ce69 # v1.11.0
+              with:
+                  app-id: ${{ vars.INFRA_GITHUB_APP_ID }}
+                  private-key: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+                  owner: ${{ env.INFRA_REPO_OWNER }}
+                  repositories: ${{ env.INFRA_REPO_NAME }}
+
+            - name: Checkout infra repo
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: ${{ env.INFRA_REPO }}
+                  ref: ${{ env.INFRA_BASE_BRANCH }}
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+                  # create-pull-request pushes with its own token input, never with a credential left in the checkout.
+                  persist-credentials: false
+
+            - name: Update tfvars
+              id: tfvars
+              working-directory: infra
+              run: |
+                  set -euo pipefail
+                  [[ $NAME =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] || { echo "::error::template name $NAME"; exit 1; }
+                  n=$(grep -cE '^[[:space:]]*cell_base_template[[:space:]]*=[[:space:]]*"[^"]*"' "$TFVARS_PATH" || true)
+                  [ "$n" = 1 ] || { echo "::error::expected one cell_base_template line in $TFVARS_PATH, found $n"; exit 1; }
+                  current=$(sed -nE 's/^[[:space:]]*cell_base_template[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$TFVARS_PATH")
+                  echo "CURRENT=$current" >> "$GITHUB_ENV"
+                  if [ "$current" = "$NAME" ]; then
+                    echo "The pools already name $NAME: nothing to open." >> "$GITHUB_STEP_SUMMARY"
+                    echo "changed=false" >> "$GITHUB_OUTPUT"
+                    exit 0
+                  fi
+                  sed -i -E "s/^([[:space:]]*cell_base_template[[:space:]]*=[[:space:]]*)\"[^\"]*\"/\1\"$NAME\"/" "$TFVARS_PATH"
+                  changed="$(git diff --name-only)"
+                  [ "$changed" = "$TFVARS_PATH" ] || { echo "::error::unexpected changed files: $changed"; exit 1; }
+                  # Only the cell_base_template line.
+                  lines=$(git diff -U0 -- "$TFVARS_PATH" | grep -E '^[+-][^+-]' | grep -cvE '^[+-][[:space:]]*cell_base_template[[:space:]]*=' || true)
+                  [ "$lines" = 0 ] || { echo "::error::the tfvars change touches more than cell_base_template"; exit 1; }
+                  echo "changed=true" >> "$GITHUB_OUTPUT"
+
+            - name: Create PR (cell base template)
+              if: steps.tfvars.outputs.changed == 'true'
+              uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+              with:
+                  token: ${{ steps.infra_token.outputs.token }}
+                  path: infra
+                  # deploy/<env>-cellbase-*: kodus-infra prod-post-apply.yml merges an applied PR only from
+                  # deploy/prod-runtime-* and deploy/prod-cellbase-* branches. Left open after its apply, the base
+                  # branch would keep the old template, and the next Runtime PR's apply would write it back.
+                  branch: deploy/${{ env.STACK_ENV }}-cellbase-template-${{ env.NAME }}
+                  base: ${{ env.INFRA_BASE_BRANCH }}
+                  title: "${{ env.TITLE_PREFIX }} Runtime Deploy: cell base template ${{ env.NAME }}"
+                  commit-message: "${{ env.STACK_ENV }}: pools start from cell base template ${{ env.NAME }}"
+                  body: |
+                      ## Kody Runtime cell base template
+
+                      Sets `cell_base_template` (the pools' `agent37.base`) from `${{ env.CURRENT }}` to `${{ env.NAME }}`.
+                      The template was ${{ env.OUTCOME == 'built' && 'saved by this run' || 'already on agent37' }}, and a VM booted from it ran cell `${{ env.VERSION }}` (kodus-ai run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+
+                      ## Atlantis Commands
+                      ```bash
+                      atlantis plan -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+                      ```bash
+                      atlantis apply -p ${{ env.ATLANTIS_PROJECT }}
+                      ```
+
+                      ## Before the apply
+                      - [ ] The Runtime deploy (`PROD Runtime Deploy: New version ...`) of the release this cell comes from (run ref `${{ github.ref_name }}`), or a later one, is applied: a cell is never newer than its hub (kodus-ai docs/runtime/cell-distribution.md, skew policy).
+                      - [ ] The plan changes only `cell_base_template` and the `fleet/pools` secret. Anything else (an image, `release_version`) means this branch is behind its base: "Update branch", then plan again.
+
+                      ## After the apply
+                      The apply only rewrites the `fleet/pools` secret; the running fleet ignores it. Run the fleet-apply task (stacks/aws/runtime-control-plane/README.md, step 8): `--dry-run` first, then without it.
+                      Hosts already running keep their cell; new hosts start from `${{ env.NAME }}`, and environment templates of the old base are built again.
+
+                      ## Rollback
+                      Revert this PR, apply, run the fleet-apply task. `${{ env.CURRENT }}` stays on agent37.
+
+                      ---
+                      *Triggered by: @${{ github.actor }}*

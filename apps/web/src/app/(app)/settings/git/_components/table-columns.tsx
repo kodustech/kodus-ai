@@ -2,7 +2,10 @@
 
 import { useRouter } from "next/navigation";
 import { Button } from "@components/ui/button";
-import { DataTableColumnHeader } from "@components/ui/data-table";
+import {
+    DataTableColumnHeader,
+    type DataTableColumnDef,
+} from "@components/ui/data-table";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -12,23 +15,24 @@ import {
 import { magicModal } from "@components/ui/magic-modal";
 import { toast } from "@components/ui/toaster/use-toast";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
-import { createOrUpdateRepositories } from "@services/codeManagement/fetch";
-import type { Repository } from "@services/codeManagement/types";
+import { removeRepository } from "@services/codeManagement/fetch";
 import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
+import { type RepositoryRow } from "@services/integrations/integrationConfig/fetch";
 import { PARAMETERS_PATHS } from "@services/parameters";
 import { updateCodeReviewParameterRepositories } from "@services/parameters/fetch";
 import { ParametersConfigKey } from "@services/parameters/types";
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
-import { ColumnDef } from "@tanstack/react-table";
-import { Ellipsis } from "lucide-react";
+import { Ellipsis, Trash2Icon } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 import { IntegrationCategory } from "src/core/types";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
 import { DeleteModal } from "./_modals/remove-repository-modal";
 
-export const columns: ColumnDef<Repository>[] = [
+export const createColumns = (
+    repositoryCount: number,
+): DataTableColumnDef<RepositoryRow>[] => [
     {
         id: "name",
         header: ({ column }) => (
@@ -37,15 +41,22 @@ export const columns: ColumnDef<Repository>[] = [
         accessorFn: ({ organizationName, name }) =>
             `${organizationName}/${name}`,
 
-        cell: ({ renderValue }) => (
-            <span className="font-medium">{renderValue<string>()}</span>
+        cell: ({ row }) => (
+            <span className="text-sm">
+                <span className="text-text-tertiary">
+                    {row.original.organizationName}/
+                </span>
+                <span className="text-text-primary font-medium">
+                    {row.original.name}
+                </span>
+            </span>
         ),
     },
     {
         id: "actions",
         meta: { align: "right" },
 
-        cell: ({ row, table }) => {
+        cell: function RepositoryActions({ row }) {
             const router = useRouter();
             const { teamId } = useSelectedTeamId();
             const { generateQueryKey, resetQueries, invalidateQueries } =
@@ -56,15 +67,19 @@ export const columns: ColumnDef<Repository>[] = [
             );
 
             const saveSelectedRepositoriesAction = async () => {
-                const repositoriesWithoutThisOne = table
-                    .getRowModel()
-                    .rows.map((r) => r.original)
-                    .filter((r) => r.id !== row.original.id);
-
-                await createOrUpdateRepositories(
-                    repositoriesWithoutThisOne,
-                    teamId,
-                );
+                const { connectionId, id } = row.original;
+                try {
+                    if (!connectionId) throw new Error("Missing connection");
+                    await removeRepository(teamId, connectionId, id);
+                } catch {
+                    toast({
+                        variant: "danger",
+                        title: "Could not remove repository",
+                        description:
+                            "Reload the page to check the current selection and try again.",
+                    });
+                    return;
+                }
 
                 await updateCodeReviewParameterRepositories(teamId);
 
@@ -119,17 +134,18 @@ export const columns: ColumnDef<Repository>[] = [
             return (
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                        <Button variant="helper" size="icon-xs">
+                        <Button
+                            variant="helper"
+                            size="icon-xs"
+                            aria-label={`Actions for ${row.original.organizationName}/${row.original.name}`}>
                             <Ellipsis />
                         </Button>
                     </DropdownMenuTrigger>
 
                     <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                            disabled={
-                                !canDelete ||
-                                table.getRowModel().rows.length === 1
-                            }
+                            leftIcon={<Trash2Icon />}
+                            disabled={!canDelete || repositoryCount === 1}
                             className="text-danger"
                             onClick={async () => {
                                 magicModal.show(() => (
@@ -139,7 +155,7 @@ export const columns: ColumnDef<Repository>[] = [
                                     />
                                 ));
                             }}>
-                            Remove repository integration
+                            Remove repository
                         </DropdownMenuItem>
                     </DropdownMenuContent>
                 </DropdownMenu>

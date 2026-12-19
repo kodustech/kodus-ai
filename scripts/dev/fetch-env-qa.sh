@@ -136,8 +136,6 @@ KEYS=(
 
     "/qa/kodus-orchestrator/API_EXA_KEY"
 
-    "/qa/kodus-orchestrator/API_JWT_PRIVATE_KEY"
-
     "/qa/kodus-orchestrator/API_BILLING_WEBHOOK_SECRET"
 )
 

@@ -70,6 +70,7 @@ function build(globalConfigs: Record<string, unknown>, repos: RepoSeed[]) {
             }),
         } as any,
         { codeReviewSettingsUpdated: jest.fn() } as any,
+        { getTypeIntegration: jest.fn() } as any,
     );
 
     const save = (
@@ -215,6 +216,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase — first save for a team wit
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const savedGlobalConfigs = () =>

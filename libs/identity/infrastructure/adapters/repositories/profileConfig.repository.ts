@@ -66,11 +66,13 @@ export class ProfileConfigRepository implements IProfileConfigRepository {
                     ...otherFilterAttributes,
                     ...profileCondition,
                 },
-                relations: [
-                    'profile',
-                    'profile.user',
-                    'profile.user.organization',
-                ],
+                relations: {
+                    profile: {
+                        user: {
+                            organization: true,
+                        },
+                    },
+                },
             };
 
             if (configValue && Object.keys(configValue)?.length > 0) {

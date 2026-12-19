@@ -15,7 +15,7 @@ import { CliAuthSessionModel } from './schemas/cli-auth-session.model';
  * Explicit projection for every read of `cli_auth_sessions` — keeps the
  * SQL focused on what `toInterface` actually needs and, for the joined
  * `user` relation, brings only `uuid` instead of the entire row. Without
- * this, `findOne({ relations: ['user'] })` issues a `SELECT *` join that
+ * this, `findOne({ relations: { user: true } })` issues a `SELECT *` join that
  * pulls password hashes and other heavy user columns we never read here.
  */
 const SESSION_SELECT: FindOptionsSelect<CliAuthSessionModel> = {
@@ -85,7 +85,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     async findByState(state: string): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { state },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -96,7 +98,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     ): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { deviceCode },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -105,7 +109,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
     async findByUserCode(userCode: string): Promise<ICliAuthSession | null> {
         const model = await this.repo.findOne({
             where: { userCode, status: 'pending' },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return model ? this.toInterface(model) : null;
@@ -129,7 +135,9 @@ export class CliAuthSessionRepository implements ICliAuthSessionRepository {
 
         const updated = await this.repo.findOne({
             where: { uuid },
-            relations: ['user'],
+            relations: {
+                user: true,
+            },
             select: SESSION_SELECT,
         });
         return updated ? this.toInterface(updated) : null;

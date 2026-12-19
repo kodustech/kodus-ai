@@ -636,5 +636,6 @@ CASES.push(...require('./guide-cases').GUIDE_CASES);
 CASES.push(...require('./instruction-cases').INSTRUCTION_CASES);
 CASES.push(...require('./architecture-cases').ARCHITECTURE_CASES);
 CASES.push(...require('./code-pattern-cases').CODE_PATTERN_CASES);
+CASES.push(...require('./spec-cases').SPEC_CASES);
 
 module.exports = { CASES };

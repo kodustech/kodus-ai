@@ -1,4 +1,4 @@
-import { reviewedCommitIn } from './reviewed-commit';
+import { reviewedBaseOf, reviewedCommitIn } from './reviewed-commit';
 
 describe('reviewedCommitIn', () => {
     const full = 'abcdef123456' + '0'.repeat(28);
@@ -23,5 +23,27 @@ describe('reviewedCommitIn', () => {
     it('returns nothing when the commit left the PR or none was given', () => {
         expect(reviewedCommitIn([other], full)).toBeUndefined();
         expect(reviewedCommitIn([other], undefined)).toBeUndefined();
+    });
+});
+
+describe('reviewedBaseOf', () => {
+    it('reads the branch and the commit the last review stored', () => {
+        expect(
+            reviewedBaseOf({
+                reviewedBaseBranch: 'lower',
+                reviewedBaseSha: 'base-at-review',
+            }),
+        ).toEqual({ branch: 'lower', sha: 'base-at-review' });
+    });
+
+    it('keeps the branch alone for an execution stored before the commit was', () => {
+        expect(reviewedBaseOf({ reviewedBaseBranch: 'main' })).toEqual({
+            branch: 'main',
+        });
+    });
+
+    it('is undefined when the last review stored neither', () => {
+        expect(reviewedBaseOf(undefined)).toBeUndefined();
+        expect(reviewedBaseOf({ reviewedBaseSha: '' })).toBeUndefined();
     });
 });

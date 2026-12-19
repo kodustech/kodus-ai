@@ -12,6 +12,19 @@ describe('WebhookContextService', () => {
     let teamAutomationServiceMock: any;
     let automationServiceMock: any;
 
+    it('resolves a unique push connection with review disabled without enabling review', async () => {
+        const config = buildConfig('org', 'team');
+        const row = { ...config, integration: { ...config.integration, uuid: 'conn', reviewEnabled: false } };
+        integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row]);
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toEqual({
+            organizationAndTeamData: { organizationId: 'org', teamId: 'team', integrationId: 'conn' },
+        });
+        expect(automationServiceMock.find).not.toHaveBeenCalled();
+        expect(await service.getContext(PlatformType.GITHUB, '7')).toBeNull();
+        integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue([row, row]);
+        expect(await service.getRuntimePushContext(PlatformType.GITHUB, '7')).toBeNull();
+    });
+
     const buildConfig = (
         organizationId: string,
         teamId: string,
@@ -560,6 +573,54 @@ describe('WebhookContextService', () => {
             const result = await service.getContext(PlatformType.FORGEJO, '26');
 
             expect(result).toBeNull();
+        });
+    });
+
+    describe('connections', () => {
+        const connectionConfig = (
+            integrationUuid: string,
+            reviewEnabled?: boolean,
+        ) => ({
+            team: { uuid: 'team-uuid', organization: { uuid: 'org-uuid' } },
+            integration: {
+                uuid: integrationUuid,
+                ...(reviewEnabled === undefined ? {} : { reviewEnabled }),
+                authIntegration: { authDetails: {} },
+            },
+        });
+
+        it('names the connection the repository is listed on', async () => {
+            integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue(
+                [connectionConfig('conn-gh-b')],
+            );
+
+            const result = await service.getContext(PlatformType.GITHUB, '123');
+
+            expect(result?.organizationAndTeamData).toEqual({
+                organizationId: 'org-uuid',
+                teamId: 'team-uuid',
+                integrationId: 'conn-gh-b',
+            });
+        });
+
+        it('skips a connection whose reviews are turned off', async () => {
+            const warn = jest
+                .spyOn((service as any).logger, 'warn')
+                .mockImplementation(() => undefined);
+            integrationConfigServiceMock.findIntegrationConfigWithTeams.mockResolvedValue(
+                [connectionConfig('conn-off', false)],
+            );
+
+            const result = await service.getContext(PlatformType.GITHUB, '123');
+
+            expect(result).toBeNull();
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        reviewDisabledConnectionIds: ['conn-off'],
+                    }),
+                }),
+            );
         });
     });
 

@@ -15,7 +15,10 @@ import {
     KodyRulesOrigin,
     KodyRulesType,
 } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
-import { CentralizedPrMetadata } from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
+import {
+    CentralizedPrMetadata,
+    isCentralizedPrMetadata,
+} from '@libs/centralized-config/infrastructure/adapters/services/centralized-config-pr.service';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 
 import { CreateOrUpdateKodyRulesUseCase } from './create-or-update.use-case';
@@ -34,7 +37,10 @@ import { CreateKodyRuleDto } from '@libs/ee/kodyRules/dtos/create-kody-rule.dto'
  * feeds the rule's persisted `fileScope`; see `resolveLibraryRuleFileScope`.
  */
 const LANGUAGE_EXTENSIONS = new Map<string, string[]>([
-    ['jsts', ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts', '.vue']],
+    [
+        'jsts',
+        ['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts', '.vue'],
+    ],
     // Legacy spellings: library entries and API consumers predating the
     // client's `jsts` key may still send `typescript`/`javascript`. Treat them
     // as aliases so a rule declared with either spelling still gets a scope —
@@ -181,10 +187,8 @@ export class AddLibraryKodyRulesUseCase {
                 if (!result) {
                     throw new Error('Failed to add library Kody rule');
                 }
-                if (
-                    (result as CentralizedPrMetadata)?.mode === 'centralized-pr'
-                ) {
-                    centralizedPrResult = result as CentralizedPrMetadata;
+                if (isCentralizedPrMetadata(result)) {
+                    centralizedPrResult = result;
                 } else {
                     results.push(result);
                 }
@@ -235,11 +239,8 @@ export class AddLibraryKodyRulesUseCase {
                             'Failed to add library Kody rule for directory',
                         );
                     }
-                    if (
-                        (result as CentralizedPrMetadata)?.mode ===
-                        'centralized-pr'
-                    ) {
-                        centralizedPrResult = result as CentralizedPrMetadata;
+                    if (isCentralizedPrMetadata(result)) {
+                        centralizedPrResult = result;
                     } else {
                         results.push(result);
                     }

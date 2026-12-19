@@ -13,7 +13,10 @@ jest.mock(
 
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { IWebhookEventParams } from '@libs/platform/domain/platformIntegrations/interfaces/webhook-event-handler.interface';
-import { BitbucketPullRequestHandler } from './bitbucketPullRequest.handler';
+import {
+    BitbucketPullRequestHandler,
+    bitbucketMergeCommitSha,
+} from './bitbucketPullRequest.handler';
 
 describe('BitbucketPullRequestHandler deterministic logic', () => {
     let handler: BitbucketPullRequestHandler;
@@ -221,15 +224,17 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
             expect(call(event)).toBe(true);
         });
     });
-    // getCommitsForPullRequestForCodeReview returns null when Bitbucket rejects
-    // the call (dead credentials, 2FA); reading `.length` on it logged a
-    // misleading TypeError on every such webhook (87/day).
+    // getCommitsForPullRequestForCodeReview returns null when Bitbucket fails
+    // the call for a non-transient reason; reading `.length` on it logged a
+    // misleading TypeError on every such webhook (87/day). A refused
+    // credential throws instead.
     describe('shouldTriggerCodeReview on pullrequest:updated', () => {
         const buildHandler = (commits: unknown) => {
             const codeManagement = {
-                getCommitsForPullRequestForCodeReview: jest
-                    .fn()
-                    .mockResolvedValue(commits),
+                getCommitsForPullRequestForCodeReview:
+                    commits instanceof Error
+                        ? jest.fn().mockRejectedValue(commits)
+                        : jest.fn().mockResolvedValue(commits),
             };
             const h = new BitbucketPullRequestHandler(
                 {
@@ -275,6 +280,34 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
             expect(h.logger.error).not.toHaveBeenCalled();
         });
 
+        it('still reviews the open PR when Bitbucket refuses the credential, logging a warning with the organization', async () => {
+            const refusal = Object.assign(new Error('Unauthorized'), {
+                name: 'HTTPError',
+                status: 401,
+                request: {},
+            });
+            const h = buildHandler(refusal);
+
+            await expect(h.shouldTriggerCodeReview(params)).resolves.toBe(true);
+            expect(h.logger.error).not.toHaveBeenCalled();
+            expect(h.logger.warn).toHaveBeenCalledWith({
+                message: 'Error checking PR commits: Unauthorized',
+                context: 'BitbucketPullRequestHandler',
+                serviceName: 'BitbucketPullRequestHandler',
+                metadata: {
+                    organizationAndTeamData: {
+                        organizationId: 'org-1',
+                        teamId: 'team-1',
+                    },
+                    prId: 7,
+                    event: 'pullrequest:updated',
+                    reason: 'code_host_credential_rejected',
+                    status: 401,
+                },
+                error: refusal,
+            });
+        });
+
         it('skips the review when the head commit was already analyzed', async () => {
             const h = buildHandler([{ sha: 'stored-sha' }]);
 
@@ -282,5 +315,100 @@ describe('BitbucketPullRequestHandler deterministic logic', () => {
                 false,
             );
         });
+    });
+});
+
+describe('bitbucketMergeCommitSha', () => {
+    it('reads the merge commit, not the pre-merge target tip, on Data Center', () => {
+        expect(
+            bitbucketMergeCommitSha({
+                isDataCenterEvent: true,
+                pullrequest: {
+                    toRef: { latestCommit: 'target-tip' },
+                    properties: { mergeCommit: { id: 'merge-commit' } },
+                },
+            }),
+        ).toBe('merge-commit');
+    });
+
+    it('reads merge_commit.hash on Cloud', () => {
+        expect(
+            bitbucketMergeCommitSha({
+                pullrequest: { merge_commit: { hash: 'cloud-merge' } },
+            }),
+        ).toBe('cloud-merge');
+    });
+});
+
+describe('BitbucketPullRequestHandler on a Data Center merge', () => {
+    it('forwards the merge commit, not the pre-merge target tip, to the graph update', async () => {
+        const execute = jest.fn().mockResolvedValue(undefined);
+        const handler = new BitbucketPullRequestHandler(
+            {
+                getContext: async () => ({
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
+                    },
+                }),
+            } as any,
+            {} as any,
+            { execute: async () => ({ status: 'closed' }) } as any,
+            {} as any,
+            {
+                getDefaultBranch: async () => 'main',
+                getFilesByPullRequestId: async () => [],
+            } as any,
+            { execute: jest.fn() } as any,
+            { emit: jest.fn() } as any,
+            {} as any,
+            {} as any,
+            { create: async () => undefined } as any,
+            { execute } as any,
+        );
+        jest.spyOn(handler as any, 'shouldTriggerCodeReview').mockResolvedValue(
+            false,
+        );
+
+        await handler.execute({
+            event: 'pr:merged',
+            platformType: PlatformType.BITBUCKET,
+            payload: {
+                isDataCenterEvent: true,
+                eventKey: 'pr:merged',
+                actor: { name: 'dev' },
+                pullrequest: {
+                    id: 7,
+                    state: 'MERGED',
+                    properties: { mergeCommit: { id: 'merge-commit' } },
+                    toRef: {
+                        id: 'refs/heads/main',
+                        displayId: 'main',
+                        latestCommit: 'target-tip',
+                        repository: {
+                            id: 42,
+                            name: 'repo',
+                            slug: 'repo',
+                            project: { key: 'P' },
+                        },
+                    },
+                    fromRef: {
+                        id: 'refs/heads/feature',
+                        displayId: 'feature',
+                        latestCommit: 'feature-tip',
+                        repository: {
+                            id: 42,
+                            name: 'repo',
+                            slug: 'repo',
+                            project: { key: 'P' },
+                        },
+                    },
+                },
+            },
+        } as any);
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute.mock.calls[0][0].newSha).toBe('merge-commit');
     });
 });

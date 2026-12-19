@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GitTokenDocs } from "@components/system/git-token-docs";
 import { Button } from "@components/ui/button";
 import { Card, CardHeader } from "@components/ui/card";
@@ -25,21 +25,23 @@ import { useAsyncAction } from "@hooks/use-async-action";
 import { createCodeManagementIntegration } from "@services/codeManagement/fetch";
 import { INTEGRATION_CONFIG } from "@services/integrations/integrationConfig";
 import { useReactQueryInvalidateQueries } from "@hooks/use-invalidate-queries";
-import { AxiosError } from "axios";
 import { Save } from "lucide-react";
 import { AuthMode, IntegrationCategory, PlatformType } from "src/core/types";
+import { setIntegrationError } from "src/core/utils/extract-error-message";
 import { revalidateServerSidePath } from "src/core/utils/revalidate-server-side";
 
-// Token-based providers shown on the connected card. GitHub is excluded: its
-// connected flow is OAuth-app driven, so there is no PAT to rotate from here.
-// Azure Repos and Bitbucket are excluded too: this modal sends only a token
-// and a host, while Azure validates an org name, Bitbucket Cloud
-// authenticates with an email and Bitbucket Data Center with BASIC auth.
+// Providers whose credential this modal updates in place. The update sends
+// the new secret; the API keeps what the credential is bound to (Azure
+// organization, Bitbucket account and server, GitHub Enterprise host). Which
+// connections offer it is `credentialUpdateOf`.
 const UPDATE_TOKEN_PLATFORMS: Partial<
     Record<Lowercase<PlatformType>, PlatformType>
 > = {
+    github: PlatformType.GITHUB,
     gitlab: PlatformType.GITLAB,
     forgejo: PlatformType.FORGEJO,
+    bitbucket: PlatformType.BITBUCKET,
+    azure_repos: PlatformType.AZURE_REPOS,
 };
 
 type UpdateTokenPlatformKey = keyof typeof UPDATE_TOKEN_PLATFORMS;
@@ -56,6 +58,25 @@ type Props = {
     platformKey: UpdateTokenPlatformKey;
     platformName: string;
     teamId: string;
+    /** The Git connection whose token is rotated. */
+    connectionId?: string;
+    /** Bitbucket only: the connection signs in to its own server. */
+    dataCenter?: boolean;
+    /** The sign-in mode the update keeps: a Data Center password is basic. */
+    authMode?: AuthMode.TOKEN | AuthMode.BASIC;
+};
+
+/** What the secret is called where the user creates it. */
+const secretLabel = (
+    platformKey: UpdateTokenPlatformKey,
+    dataCenter: boolean,
+    authMode: AuthMode,
+): string => {
+    if (platformKey !== "bitbucket") return "Personal Access Token";
+    if (!dataCenter) return "API token";
+    return authMode === AuthMode.BASIC
+        ? "Basic auth password"
+        : "HTTP access token";
 };
 
 export const UpdateTokenIntegrationModal = ({
@@ -63,9 +84,13 @@ export const UpdateTokenIntegrationModal = ({
     platformKey,
     platformName,
     teamId,
+    connectionId,
+    dataCenter = false,
+    authMode = AuthMode.TOKEN,
 }: Props) => {
     const initialHost = host?.trim() ?? "";
     const [token, setToken] = useState("");
+    const [email, setEmail] = useState("");
     const [error, setError] = useState({ message: "" });
     const [selfhosted, setSelfhosted] = useState(!!initialHost);
     const [selfHostedUrl, setSelfHostedUrl] = useState(initialHost);
@@ -73,11 +98,19 @@ export const UpdateTokenIntegrationModal = ({
     const { invalidateQueries, generateQueryKey } =
         useReactQueryInvalidateQueries();
 
+    // Fields stay editable while a link is pending; a refusal or a "not
+    // applied" that lands after an edit or a mode switch answers a submission
+    // no longer shown. A success still closes: the credential was stored.
+    const editsRef = useRef(0);
+
     useEffect(() => {
+        editsRef.current += 1;
         setError({ message: "" });
-    }, [token]);
+    }, [token, email, selfhosted, selfHostedUrl]);
 
     const integrationType = UPDATE_TOKEN_PLATFORMS[platformKey];
+    const bitbucketCloud = platformKey === "bitbucket" && !dataCenter;
+    const secret = secretLabel(platformKey, dataCenter, authMode);
 
     const canSubmit =
         !!token.trim() &&
@@ -87,16 +120,23 @@ export const UpdateTokenIntegrationModal = ({
     const [updateToken, { loading }] = useAsyncAction(async () => {
         if (!integrationType) return;
         magicModal.lock();
+        const submittedAt = editsRef.current;
 
         try {
             const response = await createCodeManagementIntegration({
                 integrationType,
-                authMode: AuthMode.TOKEN,
+                authMode,
                 token: token.trim(),
-                host: selfhosted ? selfHostedUrl.trim() : undefined,
+                host:
+                    SELF_HOSTED_KEYS.has(platformKey) && selfhosted
+                        ? selfHostedUrl.trim()
+                        : undefined,
+                // Blank keeps the email the connection holds.
+                email: bitbucketCloud ? email.trim() || undefined : undefined,
                 organizationAndTeamData: {
                     teamId,
                 },
+                connectionId,
             });
 
             // The endpoint can answer 200 with a status that is not SUCCESS —
@@ -108,6 +148,7 @@ export const UpdateTokenIntegrationModal = ({
 
             if (status && status !== "SUCCESS") {
                 magicModal.unlock();
+                if (editsRef.current !== submittedAt) return;
 
                 // Name only the cause the server reported: an unexpected
                 // status must not blame the account on its own.
@@ -125,7 +166,7 @@ export const UpdateTokenIntegrationModal = ({
 
                 toast({
                     variant: "danger",
-                    title: `${platformName} token not applied`,
+                    title: `${platformName} credential not applied`,
                     description,
                 });
                 return;
@@ -133,8 +174,8 @@ export const UpdateTokenIntegrationModal = ({
 
             toast({
                 variant: "success",
-                title: `${platformName} token updated`,
-                description: "Applied to the existing integration.",
+                title: `${platformName} credential updated`,
+                description: "Applied to the existing connection.",
             });
 
             await invalidateQueries({
@@ -155,21 +196,13 @@ export const UpdateTokenIntegrationModal = ({
             magicModal.hide();
         } catch (caught) {
             magicModal.unlock();
+            if (editsRef.current !== submittedAt) return;
 
-            if (caught instanceof AxiosError && caught.status === 400) {
-                setError({ message: "Invalid Token" });
-                return;
-            }
-
-            toast({
-                variant: "warning",
-                title: "Failed to update token",
-                description: "Please try again later",
-            });
+            setIntegrationError(caught, setError);
         }
     });
 
-    // Not a token-rotatable provider (e.g. Github OAuth-app) — nothing to show.
+    // Not a provider whose credential this modal updates — nothing to show.
     if (!integrationType) {
         return null;
     }
@@ -179,14 +212,31 @@ export const UpdateTokenIntegrationModal = ({
             <DialogContent>
                 <DialogHeader>
                     <DialogTitle>
-                        <span>{platformName}</span> - Update token
+                        <span>{platformName}</span> - Update credential
                     </DialogTitle>
                 </DialogHeader>
 
                 <p className="text-text-secondary text-sm">
-                    Replaces the stored personal access token in place. Webhooks
-                    and selected repositories are kept.
+                    Replaces the stored credential in place. Webhooks, selected
+                    repositories and settings are kept.
                 </p>
+
+                {bitbucketCloud && (
+                    <FormControl.Root>
+                        <FormControl.Label htmlFor="credential-email">
+                            Email
+                        </FormControl.Label>
+                        <FormControl.Input>
+                            <Input
+                                id="credential-email"
+                                type="email"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                placeholder="Atlassian account email (blank keeps the current one)"
+                            />
+                        </FormControl.Input>
+                    </FormControl.Root>
+                )}
 
                 <FormControl.Root>
                     <FormControl.Input>
@@ -195,7 +245,7 @@ export const UpdateTokenIntegrationModal = ({
                             value={token}
                             error={error.message}
                             onChange={(e) => setToken(e.target.value)}
-                            placeholder="Personal Access Token"
+                            placeholder={secret}
                         />
 
                         <FormControl.Error>{error.message}</FormControl.Error>
@@ -258,7 +308,7 @@ export const UpdateTokenIntegrationModal = ({
                         loading={loading}
                         leftIcon={<Save />}
                         disabled={!canSubmit}>
-                        Update token
+                        Update credential
                     </Button>
                 </DialogFooter>
             </DialogContent>

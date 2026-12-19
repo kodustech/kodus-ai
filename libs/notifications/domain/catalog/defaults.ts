@@ -199,6 +199,26 @@ export const EVENT_DEFAULTS: Readonly<
         icon: 'info',
     },
 
+    // ── Git integration ────────────────────────────────────────
+
+    // Every automatic review of the connection is skipped until its
+    // credential is updated, so it pages the owners like a failed payment.
+    // The label names the page, not an action: a GitHub App's 403 has no
+    // credential to update there.
+    [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: {
+        criticality: Criticality.CRITICAL,
+        category: 'review',
+        label: 'Git Provider Rejected the Credential',
+        defaultChannels: new Set([
+            NotificationChannel.EMAIL,
+            NotificationChannel.IN_APP,
+        ]),
+        icon: 'shield-alert',
+        pageSeverity: true,
+        actionLabel: 'Open Git settings',
+        defaultRoles: [Role.OWNER],
+    },
+
     // ── Billing ────────────────────────────────────────────────
 
     [NotificationEvent.BILLING_PAYMENT_FAILED]: {

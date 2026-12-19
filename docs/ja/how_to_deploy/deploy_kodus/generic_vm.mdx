@@ -126,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`rabbitmq_delayed_message_exchange` プラグインを有効にし、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。
+仮想ホストは `kodus-ai` でなければなりません。独自のブローカーを使う場合は、`USE_LOCAL_RABBITMQ=false` を設定し、`kodus-ai` と `kodus-ast` の仮想ホストを作成し、`rabbitmq.conf` に `consumer_timeout = 7200000` を設定します。デフォルトの 30 分では、それより長く実行されるレビューのチャネルが閉じられてしまいます。ブローカーのプラグインは不要です。ただし Kodus 2.2.19 以前では `rabbitmq_delayed_message_exchange` プラグインも必要です。
 
 ### Worker の設定
 

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import {
     FindManyOptions,
     FindOneOptions,
+    FindOptionsRelations,
     FindOptionsWhere,
     In,
     LessThan,
@@ -14,9 +15,16 @@ import {
 import { createLogger } from '@libs/core/log/logger';
 import { AutomationStatus } from '@libs/automation/domain/automation/enum/automation-status';
 import type { AutomationType } from '@libs/automation/domain/automation/enum/automation-type';
-import { IAutomationExecutionRepository } from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
+import {
+    type LatestExecutionOptions,
+    IAutomationExecutionRepository,
+} from '@libs/automation/domain/automationExecution/contracts/automation-execution.repository';
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
+import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import {
     mapSimpleModelsToEntities,
@@ -26,6 +34,27 @@ import { createNestedConditions } from '@libs/core/infrastructure/repositories/m
 
 import { AutomationExecutionModel } from './schemas/automationExecution.model';
 import { TeamAutomationModel } from './schemas/teamAutomation.model';
+
+// A newer run on the same commit reuses the open GitHub check, and every
+// Forgejo run on a commit posts under the same id, from any PR on that
+// commit: that run owns the check now. A newer run still in progress on the
+// same PR may be about to. `automation_execution` is the row being judged.
+const NEWER_RUN_OWNS_CHECK = `EXISTS (
+    SELECT 1 FROM automation_execution newer
+    WHERE newer.team_automation_id = automation_execution.team_automation_id
+      AND newer."repositoryId" = automation_execution."repositoryId"
+      AND newer."createdAt" > automation_execution."createdAt"
+      AND ((newer."pullRequestNumber" = automation_execution."pullRequestNumber"
+            AND newer.status = :inProgress)
+           OR newer."dataExecution"->'checkRun'->>'id' = automation_execution."dataExecution"->'checkRun'->>'id')
+)`;
+
+// The written dataExecution, with the stored `checkRun` laid over it when
+// there is one.
+const KEEP_STORED_CHECK_RUN = `CASE WHEN "dataExecution"->'checkRun' IS NULL
+    THEN CAST(:dataExecutionWrite AS jsonb)
+    ELSE CAST(:dataExecutionWrite AS jsonb) || jsonb_build_object('checkRun', "dataExecution"->'checkRun')
+END`;
 
 @Injectable()
 export class AutomationExecutionRepository implements IAutomationExecutionRepository {
@@ -92,12 +121,29 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity> {
         try {
             const conditions = this.getFilterConditions(filter);
+            const { dataExecution, ...rest } = data;
+            // Only mergeCheckRun writes `checkRun`; a dataExecution built from
+            // an older copy of the row must not take it away.
+            const keepsCheckRun =
+                dataExecution !== null && typeof dataExecution === 'object';
 
-            const updateResult =
-                await this.automationExecutionRepository.update(
-                    conditions,
-                    data,
-                );
+            const updateResult = await this.automationExecutionRepository
+                .createQueryBuilder()
+                .update()
+                .set(
+                    keepsCheckRun
+                        ? {
+                              ...rest,
+                              dataExecution: () => KEEP_STORED_CHECK_RUN,
+                          }
+                        : data,
+                )
+                .where(conditions)
+                .setParameter(
+                    'dataExecutionWrite',
+                    keepsCheckRun ? JSON.stringify(dataExecution) : null,
+                )
+                .execute();
 
             if (updateResult.affected === 0) {
                 this.logger.warn({
@@ -172,6 +218,78 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         );
     }
 
+    async findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]> {
+        const rows = await this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where('automation_execution.createdAt >= :createdAfter', {
+                createdAfter: filter.createdAfter,
+            })
+            .andWhere('automation_execution.updatedAt < :settledBefore', {
+                settledBefore: filter.settledBefore,
+            })
+            .andWhere('automation_execution.status IN (:...finished)', {
+                finished: [
+                    AutomationStatus.SUCCESS,
+                    AutomationStatus.PARTIAL_ERROR,
+                    AutomationStatus.ERROR,
+                    AutomationStatus.SKIPPED,
+                ],
+            })
+            .andWhere(
+                `"automation_execution"."dataExecution"->'checkRun'->>'id' IS NOT NULL`,
+            )
+            .andWhere(
+                `"automation_execution"."dataExecution"->'checkRun'->>'concludedAt' IS NULL`,
+            )
+            .andWhere(
+                `COALESCE(("automation_execution"."dataExecution"->'checkRun'->>'sweepAttempts')::int, 0) < :maxAttempts`,
+                { maxAttempts: filter.maxAttempts },
+            )
+            .andWhere(`NOT ${NEWER_RUN_OWNS_CHECK}`, {
+                inProgress: AutomationStatus.IN_PROGRESS,
+            })
+            .orderBy('automation_execution.createdAt', 'ASC')
+            .limit(filter.limit)
+            .getMany();
+
+        return mapSimpleModelsToEntities(rows, AutomationExecutionEntity);
+    }
+
+    async isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        const count = await this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where('automation_execution.uuid = :uuid', { uuid })
+            .andWhere(NEWER_RUN_OWNS_CHECK, {
+                inProgress: AutomationStatus.IN_PROGRESS,
+            })
+            .getCount();
+
+        return count > 0;
+    }
+
+    async mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean> {
+        // Raw SQL so `updatedAt` stays put: the heartbeat gate and the
+        // watchdog's grace window both read it.
+        const [updated] = await this.automationExecutionRepository.query(
+            `UPDATE automation_execution
+                SET "dataExecution" = jsonb_set(
+                    COALESCE("dataExecution", '{}'::jsonb),
+                    '{checkRun}',
+                    COALESCE("dataExecution"->'checkRun', '{}'::jsonb) || $2::jsonb
+                )
+              WHERE uuid = $1
+              RETURNING uuid`,
+            [uuid, JSON.stringify(patch)],
+        );
+
+        return Array.isArray(updated) && updated.length > 0;
+    }
+
     async delete(uuid: string): Promise<void> {
         try {
             await this.automationExecutionRepository.delete(uuid);
@@ -215,18 +333,18 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
     ): Promise<AutomationExecutionEntity[]> {
         try {
             // Determine which relations to load based on the filter
-            const relations = ['teamAutomation', 'codeReviewExecutions'];
-
             // Only load deep nested relations if the filter requires them
-            if (filter?.teamAutomation) {
-                const teamAutomationFilter = filter.teamAutomation;
-                if (teamAutomationFilter.team) {
-                    relations.push('teamAutomation.team');
-                    if (teamAutomationFilter.team.organization) {
-                        relations.push('teamAutomation.team.organization');
-                    }
-                }
-            }
+            const teamFilter = filter?.teamAutomation?.team;
+            const relations: FindOptionsRelations<AutomationExecutionModel> = {
+                teamAutomation: teamFilter
+                    ? {
+                          team: teamFilter.organization
+                              ? { organization: true }
+                              : true,
+                      }
+                    : true,
+                codeReviewExecutions: true,
+            };
 
             const findOneOptions: FindManyOptions<AutomationExecutionModel> = {
                 where: filter as FindOptionsWhere<AutomationExecutionModel>,
@@ -625,6 +743,115 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
         }
     }
 
+    async findStandingApprovalDecisions(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
+        teamAutomationIds?: string[];
+    }): Promise<
+        Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+            approvalRecheck?: Record<string, any>;
+            approvalDecision?: Record<string, any>;
+        }>
+    > {
+        const { organizationAndTeamData, pullRequests } = params;
+        if (!pullRequests.length) return [];
+        try {
+            const scoped = await this.pullRequestExecutionsOfTeam(
+                organizationAndTeamData,
+                params.teamAutomationIds,
+            );
+            if (!scoped) return [];
+
+            const repositoryIds = [
+                ...new Set(pullRequests.map((pr) => pr.repositoryId)),
+            ];
+            const pullRequestNumbers = [
+                ...new Set(pullRequests.map((pr) => pr.pullRequestNumber)),
+            ];
+            // One row per PR: the newest run that finished and stored a
+            // decision. Only the two decision objects leave the database, not
+            // the run's whole data.
+            const rows = await scoped.queryBuilder
+                .select('automation_execution.repositoryId', 'repositoryId')
+                .addSelect(
+                    'automation_execution.pullRequestNumber',
+                    'pullRequestNumber',
+                )
+                .addSelect(
+                    `"automation_execution"."dataExecution"->'approvalRecheck'`,
+                    'approvalRecheck',
+                )
+                .addSelect(
+                    `"automation_execution"."dataExecution"->'approvalDecision'`,
+                    'approvalDecision',
+                )
+                .distinctOn([
+                    'automation_execution.repositoryId',
+                    'automation_execution.pullRequestNumber',
+                ])
+                .andWhere(
+                    'automation_execution.repositoryId IN (:...repositoryIds)',
+                    {
+                        repositoryIds,
+                    },
+                )
+                .andWhere(
+                    'automation_execution.pullRequestNumber IN (:...pullRequestNumbers)',
+                    { pullRequestNumbers },
+                )
+                .andWhere('automation_execution.status NOT IN (:...running)', {
+                    running: [
+                        AutomationStatus.PENDING,
+                        AutomationStatus.IN_PROGRESS,
+                    ],
+                })
+                .andWhere(
+                    `(jsonb_typeof("automation_execution"."dataExecution"->'approvalRecheck') = 'object'
+                        OR jsonb_typeof("automation_execution"."dataExecution"->'approvalDecision') = 'object')`,
+                )
+                .orderBy('automation_execution.repositoryId')
+                .addOrderBy('automation_execution.pullRequestNumber')
+                .addOrderBy('automation_execution.createdAt', 'DESC')
+                .addOrderBy('automation_execution.uuid', 'DESC')
+                .getRawMany();
+
+            // The two id lists are a cross product: keep the pairs asked for.
+            const asked = new Set(
+                pullRequests.map(
+                    (pr) => `${pr.repositoryId}_${pr.pullRequestNumber}`,
+                ),
+            );
+            return rows
+                .filter((row) =>
+                    asked.has(`${row.repositoryId}_${row.pullRequestNumber}`),
+                )
+                .map((row) => ({
+                    repositoryId: String(row.repositoryId),
+                    pullRequestNumber: Number(row.pullRequestNumber),
+                    ...(row.approvalRecheck && {
+                        approvalRecheck: row.approvalRecheck,
+                    }),
+                    ...(row.approvalDecision && {
+                        approvalDecision: row.approvalDecision,
+                    }),
+                }));
+        } catch (error) {
+            this.logger.error({
+                message: 'Failed to find standing approval decisions',
+                context: AutomationExecutionRepository.name,
+                error,
+                metadata: { organizationAndTeamData },
+            });
+            // The caller decides what "could not ask" means.
+            throw error;
+        }
+    }
+
     // Distinct reviewed PRs (one row per repo+PR) with whether any of that PR's
     // executions errored. Powers the segment facet counts (All / Errored) and
     // the reviewed-key set the Awaiting facet subtracts from. GROUP BY collapses
@@ -800,25 +1027,9 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 );
             }
 
-            let total = 0;
-            if (includeTotal) {
-                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
-                // teamAutomation/team/organization joins are LEFT JOINs onto
-                // ManyToOne relations, so each automation_execution still yields
-                // exactly one row (one match or null) — no fan-out, so
-                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
-                const countRow = await queryBuilder
-                    .clone()
-                    .select('COUNT(*)', 'cnt')
-                    .getRawOne<{ cnt: string }>();
-                total = Number(countRow?.cnt ?? 0);
-
-                if (total === 0) {
-                    return { data: [], total: 0 };
-                }
-            }
-
+            // Keep ordering and pagination off the optional COUNT query.
             const executions = await queryBuilder
+                .clone()
                 .orderBy('automation_execution.createdAt', order)
                 // Deterministic tiebreaker, mirroring the ordering the previous
                 // DISTINCT-pagination wrapper produced (createdAt, uuid).
@@ -830,6 +1041,28 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 .offset(skip)
                 .limit(take)
                 .getMany();
+
+            let total = 0;
+            // A short page proves the exact total, except an empty page
+            // beyond the first (the offset may overshoot the last row).
+            if (
+                includeTotal &&
+                take > 0 &&
+                executions.length < take &&
+                (skip === 0 || executions.length > 0)
+            ) {
+                total = skip + executions.length;
+            } else if (includeTotal) {
+                // COUNT(*) instead of getCount()'s COUNT(DISTINCT uuid). The
+                // teamAutomation/team/organization joins are LEFT JOINs onto
+                // ManyToOne relations, so each automation_execution still yields
+                // exactly one row (one match or null) — no fan-out, so
+                // COUNT(*) === COUNT(DISTINCT uuid) without the disk-spilling sort.
+                const countRow = await queryBuilder
+                    .select('COUNT(*)', 'cnt')
+                    .getRawOne<{ cnt: string }>();
+                total = Number(countRow?.cnt ?? 0);
+            }
 
             const mapped =
                 (mapSimpleModelsToEntities(
@@ -851,7 +1084,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
     async findLatestExecutionByFilters(
         filters?: Partial<any>,
-        options?: { rethrow?: boolean },
+        options?: LatestExecutionOptions,
     ): Promise<AutomationExecutionEntity | null> {
         try {
             const queryBuilder =
@@ -861,6 +1094,23 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
 
             let result: AutomationExecutionModel | null = null;
 
+            if (options?.ignoreVerifiedNoChange)
+                queryBuilder.andWhere(
+                    `NOT (automation_execution.status='skipped' AND COALESCE(automation_execution."dataExecution"->>'unchangedReviewedHead','false')='true')`,
+                );
+            if (options?.repositoryInstance) {
+                // Unknown historical identities still supersede an older clean
+                // run, but never establish readiness on their own.
+                queryBuilder.andWhere(
+                    `(automation_execution."dataExecution"->>'providerHost' IS NULL OR
+                    (automation_execution."dataExecution"->>'platformType' = :instancePlatform AND
+                     automation_execution."dataExecution"->>'providerHost' = :instanceHost))`,
+                    {
+                        instancePlatform: options.repositoryInstance.platform,
+                        instanceHost: options.repositoryInstance.host,
+                    },
+                );
+            }
             if (filters) {
                 Object.keys(filters).forEach((key) => {
                     const value =
@@ -891,6 +1141,40 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             });
             if (options?.rethrow) throw error;
         }
+    }
+
+    async findPreviousPullRequestExecution(params: {
+        teamAutomationId: string;
+        repositoryId: string;
+        pullRequestNumber: number;
+        excludeUuid: string;
+        before?: Date;
+    }): Promise<AutomationExecutionEntity | null> {
+        const queryBuilder = this.automationExecutionRepository
+            .createQueryBuilder('automation_execution')
+            .where(
+                'automation_execution.team_automation_id = :teamAutomationId',
+                { teamAutomationId: params.teamAutomationId },
+            )
+            .andWhere('automation_execution.repositoryId = :repositoryId', {
+                repositoryId: params.repositoryId,
+            })
+            .andWhere(
+                'automation_execution.pullRequestNumber = :pullRequestNumber',
+                { pullRequestNumber: params.pullRequestNumber },
+            )
+            .andWhere('automation_execution.uuid != :excludeUuid', {
+                excludeUuid: params.excludeUuid,
+            });
+        if (params.before) {
+            queryBuilder.andWhere('automation_execution.createdAt < :before', {
+                before: params.before,
+            });
+        }
+        const result = await queryBuilder
+            .orderBy('automation_execution.createdAt', 'DESC')
+            .getOne();
+        return mapSimpleModelToEntity(result, AutomationExecutionEntity);
     }
 
     async hasPullRequestExecutionWithDataKey(params: {
@@ -979,6 +1263,8 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         try {
@@ -1017,6 +1303,10 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
                     'mayAllowNoComments',
                 )
+                .addSelect(
+                    `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+                    'kodyApproved',
+                )
                 .where('success.createdAt BETWEEN :startDate AND :endDate')
                 .andWhere('success.team_automation_id = :teamAutomationId')
                 .andWhere('success.status IN (:...reviewStatuses)')
@@ -1040,6 +1330,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     repositoryId: string;
                     pullRequestNumber: number | string;
                     mayAllowNoComments: boolean | null;
+                    kodyApproved: boolean | null;
                 }>();
 
             return (result ?? [])
@@ -1047,6 +1338,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                     repositoryId: item.repositoryId,
                     pullRequestNumber: Number(item.pullRequestNumber),
                     mayAllowNoComments: item.mayAllowNoComments === true,
+                    kodyApproved: item.kodyApproved === true,
                 }))
                 .filter(
                     (item) =>

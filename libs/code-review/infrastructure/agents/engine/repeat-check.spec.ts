@@ -1,3 +1,4 @@
+import { KodusCompletionUnconfirmed } from '@libs/llm/providers/kodus/route-error';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
@@ -47,6 +48,116 @@ jest.mock('@libs/llm/managed-slot', () => ({
 const hasManagedModelKeyMock = hasManagedModelKey as jest.Mock;
 
 const slot = { provider: 'openai', model: 'm' } as unknown as NormalizedModel;
+
+it.each([502, 503, 'reset', 'outage'])(
+    'suppresses a rephrased duplicate through the real gateway after %s',
+    async (failure) => {
+        const env = process.env;
+        const original = global.fetch;
+        const model = 'deepseek-v4.1-flash-1214';
+        process.env = {
+            ...env,
+            API_KODUS_PROVIDER_MODELS: model,
+            API_KODUS_PROVIDER_SILK_API_KEY: 'fixture',
+            API_KODUS_PROVIDER_REFUSELESS_API_KEY: '',
+        };
+        const completions: string[] = [];
+        const outage = failure === 'outage';
+        if (outage)
+            jest.useFakeTimers({
+                doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+            });
+        try {
+            global.fetch = async (url, init) => {
+                if (String(url).endsWith('/models'))
+                    return Response.json({
+                        data: [
+                            {
+                                id: model,
+                                pricing: {
+                                    prompt: '0.00000008',
+                                    completion: '0.00000024',
+                                    input_cache_read: '0.000000006',
+                                },
+                            },
+                        ],
+                    });
+                completions.push(String(url));
+                if (outage && completions.length <= 5)
+                    return new Response(null, { status: 503 });
+                if (completions.length === 1) {
+                    if (failure === 'reset')
+                        throw Object.assign(new Error('reset'), {
+                            code: 'ECONNRESET',
+                        });
+                    return new Response(null, { status: Number(failure) });
+                }
+                if (outage)
+                    await new Promise((resolve) => setTimeout(resolve, 20000));
+                const messages = JSON.parse(String(init?.body)).messages;
+                const prompt = messages.at(-1).content as string;
+                const verdicts = Array.from(
+                    prompt.matchAll(/<Finding n="(\d+)">/g),
+                    ([, n]) => ({
+                        finding: Number(n),
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    }),
+                );
+                return Response.json({
+                    id: 'retry',
+                    object: 'chat.completion',
+                    created: 1,
+                    model,
+                    choices: [
+                        {
+                            index: 0,
+                            message: {
+                                role: 'assistant',
+                                content: JSON.stringify({ verdicts }),
+                            },
+                            finish_reason: 'stop',
+                        },
+                    ],
+                    usage: {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        total_tokens: 15,
+                    },
+                });
+            };
+            const finding = {
+                label: 'bug',
+                relevantFile: 'src/retry.ts',
+                suggestionContent: 'Retries never execute.',
+            };
+            const findings = Array.from(
+                { length: outage ? 25 : 1 },
+                (_, n) => ({
+                    ...finding,
+                    suggestionContent: finding.suggestionContent + ' Case ' + n,
+                }),
+            );
+            const pending = checkRepeats(findings, [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: { provider: 'kodus', model } as NormalizedModel,
+            });
+            if (outage) await jest.advanceTimersByTimeAsync(210000);
+            const result = await pending;
+            expect(completions).toEqual(
+                Array(outage ? 14 : 2).fill(
+                    'https://api.silkcompute.com/chat/completions',
+                ),
+            );
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual(findings);
+        } finally {
+            if (outage) jest.useRealTimers();
+            global.fetch = original;
+            process.env = env;
+        }
+    },
+);
 
 describe('repeatCandidates', () => {
     it('offers earlier comments on the same file, of the same rule anywhere, and with the same code anywhere', () => {
@@ -334,11 +445,11 @@ describe('repeatCandidates', () => {
 });
 
 describe('occurrenceKeys', () => {
-    // Two entries meet under a key: the same occurrence by code.
-    const sameOccurrenceByCode = (
-        a: Parameters<typeof occurrenceKeys>[0],
-        b: Parameters<typeof occurrenceKeys>[0],
-    ) => occurrenceKeys(a).some((key) => occurrenceKeys(b).includes(key));
+    // Two entries meet under a key: the same occurrence by code. Entries
+    // carry a label too, which the keys must ignore.
+    type Entry = Parameters<typeof occurrenceKeys>[0] & { label?: string };
+    const sameOccurrenceByCode = (a: Entry, b: Entry) =>
+        occurrenceKeys(a).some((key) => occurrenceKeys(b).includes(key));
 
     const finding: RepeatCheckFinding = {
         label: 'kody_rules',
@@ -386,6 +497,91 @@ describe('occurrenceKeys', () => {
                 bugComment,
             ),
         ).toBe(false);
+    });
+});
+
+describe('repeat check: places listed under "Also found in"', () => {
+    const grouped = earlier({
+        suggestionId: 'grouped',
+        relevantFile: 'src/a.ts',
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        suggestionContent:
+            'Validate the input.\n\n**Also found in:**\n- `src/b.ts:76-76`\n',
+    });
+    const finding: RepeatCheckFinding = {
+        label: 'kody_rules',
+        brokenKodyRulesIds: ['rule-x'],
+        relevantFile: 'src/b.ts',
+        relevantLinesStart: 76,
+        relevantLinesEnd: 76,
+        suggestionContent: 'Validate the input.',
+    };
+
+    it('ranks a comment that listed the finding file ahead of the same rule elsewhere', () => {
+        const others = Array.from({ length: 14 }, (_, i) =>
+            earlier({
+                suggestionId: `rule-${i}`,
+                relevantFile: `src/x${i}.ts`,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-x'],
+            }),
+        );
+        const ids = repeatCandidates(finding, [...others, grouped]).map(
+            (c) => c.suggestionId,
+        );
+        expect(ids[0]).toBe('grouped');
+    });
+
+    const earlierBlock = (prompt: string) =>
+        prompt
+            .slice(
+                prompt.indexOf('  <Earlier id="grouped">'),
+                prompt.indexOf('  </Earlier>'),
+            )
+            .split('\n');
+
+    it('shows the listed places as part of where the earlier comment is', () => {
+        const prompt = buildRepeatCheckPrompt([
+            { finding, candidates: [grouped] },
+        ]);
+        const block = earlierBlock(prompt);
+        expect(block.slice(1, 3)).toEqual([
+            '  Where: src/a.ts:10-10',
+            '  Also covers: src/b.ts:76-76',
+        ]);
+        expect(block.find((line) => line.startsWith('  Comment:'))).toBe(
+            '  Comment: Validate the input.',
+        );
+    });
+
+    // A finding with no line is listed by its file alone (kody-rules-merge).
+    it('keeps a place listed by its file alone', () => {
+        const fileOnly = earlier({
+            ...grouped,
+            suggestionContent:
+                'Validate the input.\n\n**Also found in:**\n- `src/b.ts`\n',
+        });
+        const ids = repeatCandidates(
+            { ...finding, relevantLinesStart: undefined },
+            [
+                ...Array.from({ length: 14 }, (_, i) =>
+                    earlier({
+                        suggestionId: `rule-${i}`,
+                        relevantFile: `src/x${i}.ts`,
+                        label: 'kody_rules',
+                        brokenKodyRulesIds: ['rule-x'],
+                    }),
+                ),
+                fileOnly,
+            ],
+        ).map((c) => c.suggestionId);
+        expect(ids[0]).toBe('grouped');
+        expect(
+            earlierBlock(
+                buildRepeatCheckPrompt([{ finding, candidates: [fileOnly] }]),
+            )[2],
+        ).toBe('  Also covers: src/b.ts');
     });
 });
 
@@ -830,7 +1026,7 @@ describe('checkRepeats', () => {
         expect(result.withheld).toEqual([again]);
     });
 
-    it("without a verdict, holds a finder-linked finding on its comment's file and an answered point raised again in its file, moved or reworded, and posts the rest", async () => {
+    it("without a verdict, holds a finder-linked finding on its comment's file and an answered point raised again far from its lines, and posts the rest", async () => {
         const answered = earlier({
             suggestionId: 'answered',
             relevantFile: 'src/label.ts',
@@ -857,23 +1053,14 @@ describe('checkRepeats', () => {
             relevantFile: 'src/consumer.ts',
             revisesSuggestionId: 'bug-old',
         };
-        // Lines moved since the earlier round: matched by what it says.
+        // Lines moved far since the earlier round: matched by what it says.
         const reraise = {
             label: 'bug',
             relevantFile: 'src/label.ts',
-            relevantLinesStart: 9,
-            relevantLinesEnd: 9,
+            relevantLinesStart: 60,
+            relevantLinesEnd: 60,
             suggestionContent:
                 'authorLabel renders undefined when the user is missing.',
-        };
-        // On its lines, in other words.
-        const reworded = {
-            label: 'bug',
-            relevantFile: 'src/label.ts',
-            relevantLinesStart: 4,
-            relevantLinesEnd: 4,
-            suggestionContent:
-                'authorLabel reads name from a user that can be missing, so the header shows undefined.',
         };
         // On the answered lines, but another problem.
         const elsewhere = {
@@ -889,14 +1076,291 @@ describe('checkRepeats', () => {
         );
 
         const result = await checkRepeats(
-            [linked, linkedElsewhere, reraise, reworded, elsewhere],
+            [linked, linkedElsewhere, reraise, elsewhere],
             [bugComment, answered],
             { organizationId: 'org-1', byokConfig: slot },
         );
 
         expect(result.model).toBe('failed');
-        expect(result.withheld).toEqual([linked, reraise, reworded]);
+        expect(result.withheld).toEqual([linked, reraise]);
         expect(result.kept).toEqual([linkedElsewhere, elsewhere]);
+    });
+
+    describe('an answered point raised again near its lines (#2676)', () => {
+        const answered = earlier({
+            suggestionId: 'answered',
+            relevantFile: 'src/gitlab.service.ts',
+            relevantLinesStart: 3255,
+            relevantLinesEnd: 3260,
+            answered: true,
+            suggestionContent:
+                'GitLab webhook config lookup drops repository-name fallback. Without a fallback, a call with no repositoryFullName can never reach the same-repository match, and the lookup yields undefined when the payload has no project URL.',
+        });
+        const reraise = (over: Partial<RepeatCheckFinding> = {}) => ({
+            label: 'bug',
+            relevantFile: 'src/gitlab.service.ts',
+            relevantLinesEnd: 3237,
+            suggestionContent:
+                'GitLab config lookup loses id-only fallback without host. Callers that cannot supply the instance host now get null instead of a config, for a GitLab payload without project or repository URLs. Fall back to the id-only lookup.',
+            ...over,
+        });
+
+        const answer = (verdict: string, earlierId: string | null) =>
+            runSpy.mockImplementation(async ({ user }) => ({
+                verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
+                    ([, n]) => ({ finding: Number(n), verdict, earlierId }),
+                ),
+            }));
+
+        it("turns the model's new_place into a repeat, even reworded and 18 lines away", async () => {
+            const finding = reraise();
+            answer('new_place', 'answered');
+            const result = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(1);
+            expect(result.repeats).toEqual([
+                { finding, earlier: answered, by: 'code' },
+            ]);
+            expect(result.kept).toEqual([]);
+        });
+
+        it('keeps a different problem, and a failure the answered change caused with its link', async () => {
+            const finding = reraise();
+            answer('different_problem', null);
+            const different = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            answer('caused_by_earlier', 'answered');
+            const caused = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(different.kept).toEqual([finding]);
+            expect(caused.kept).toEqual([finding]);
+            expect(caused.revisions).toEqual([{ finding, earlier: answered }]);
+        });
+
+        it('posts it when the model fails, as without the rule', async () => {
+            const finding = reraise();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([]);
+            expect(result.kept).toEqual([finding]);
+        });
+
+        // The answered comment listed the finding's file under "Also found in".
+        const listing = {
+            ...answered,
+            suggestionContent: `${answered.suggestionContent}\n\n**Also found in:**\n- \`src/gitlab-config.ts:100-104\`\n`,
+        };
+
+        it('turns a new_place into a repeat near a place the answered comment listed', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 112,
+            });
+            answer('new_place', 'answered');
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.repeats).toEqual([
+                { finding, earlier: listing, by: 'code' },
+            ]);
+        });
+
+        it('holds the answered point raised again at a listed place when the model fails', async () => {
+            const finding = reraise({
+                relevantFile: 'src/gitlab-config.ts',
+                relevantLinesEnd: 102,
+                suggestionContent: answered.suggestionContent,
+            });
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const result = await checkRepeats([finding], [listing], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(result.model).toBe('failed');
+            expect(result.withheld).toEqual([finding]);
+        });
+
+        it('keeps a new_place when the thread was not answered, its suggestion was applied, more than 20 lines away, about something else, linked by the finder, or another rule', async () => {
+            const notAnswered = { ...answered, answered: false };
+            const appliedAnswered = {
+                ...answered,
+                outcome: 'implemented' as const,
+            };
+            const far = reraise({ relevantLinesEnd: 3200 });
+            const other = reraise({
+                suggestionContent:
+                    'The SQL built here interpolates userId; use a parameter.',
+            });
+            const linked = reraise({ revisesSuggestionId: 'answered' });
+            const ruleAnswered = {
+                ...answered,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+            };
+            const otherRule = reraise({
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-pii-in-logs'],
+            });
+            answer('new_place', 'answered');
+
+            const unanswered = await checkRepeats([reraise()], [notAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            const rest = await checkRepeats([far, other, linked], [answered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            const rule = await checkRepeats([otherRule], [ruleAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+            const applied = await checkRepeats([reraise()], [appliedAnswered], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+            expect(unanswered.kept).toHaveLength(1);
+            expect(applied.kept).toHaveLength(1);
+            expect(rest.kept).toEqual([far, other, linked]);
+            expect(rule.kept).toEqual([otherRule]);
+        });
+    });
+
+    describe('another rule against a change the developer applied', () => {
+        const appliedRule = earlier({
+            suggestionId: 'rule-a',
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-prefer-map'],
+            outcome: 'implemented',
+            existingCode: 'const order = orders.find((o) => o.id === id);',
+            improvedCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent: 'Use a Map for lookups inside the loop.',
+        });
+        const revert: RepeatCheckFinding = {
+            label: 'kody_rules',
+            brokenKodyRulesIds: ['rule-no-premature-index'],
+            relevantFile: 'src/orders.ts',
+            relevantLinesStart: 10,
+            relevantLinesEnd: 10,
+            existingCode:
+                'const ordersById = new Map(orders.map((o) => [o.id, o]));',
+            suggestionContent:
+                'Do not build `ordersById` for a single lookup; find the order directly.',
+        };
+        const answer = (verdict: string) =>
+            runSpy.mockResolvedValue({
+                verdicts: [{ finding: 0, verdict, earlierId: 'rule-a' }],
+            });
+        const run = () =>
+            checkRepeats([revert], [appliedRule], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+
+        it('is offered, and the prompt says only a reversal or a consequence applies', () => {
+            expect(
+                repeatCandidates(revert, [appliedRule]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-a']);
+            const prompt = buildRepeatCheckPrompt([
+                { finding: revert, candidates: [appliedRule] },
+            ]);
+            expect(
+                prompt
+                    .split('\n')
+                    .filter((line) => line.startsWith('  Another rule')),
+            ).toEqual([
+                '  Another rule than the finding: reverses_earlier or caused_by_earlier when the finding undoes or follows from its change, otherwise different_problem',
+            ]);
+        });
+
+        it('is offered on its lines when the change added no name, and not elsewhere', () => {
+            const removal = earlier({
+                suggestionId: 'rule-removal',
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-no-console'],
+                outcome: 'implemented',
+                existingCode: "console.log('order', order);",
+                improvedCode: '',
+                suggestionContent: 'Remove the console.log.',
+            });
+            const addLogging: RepeatCheckFinding = {
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['rule-log-order-events'],
+                relevantFile: 'src/orders.ts',
+                relevantLinesStart: 10,
+                relevantLinesEnd: 10,
+                suggestionContent: 'Log the order when it is created.',
+            };
+            expect(
+                repeatCandidates(addLogging, [removal]).map(
+                    (c) => c.suggestionId,
+                ),
+            ).toEqual(['rule-removal']);
+            expect(
+                repeatCandidates(
+                    {
+                        ...addLogging,
+                        relevantLinesStart: 80,
+                        relevantLinesEnd: 80,
+                    },
+                    [removal],
+                ),
+            ).toEqual([]);
+            expect(
+                repeatCandidates(addLogging, [
+                    { ...removal, outcome: 'pending' },
+                ]),
+            ).toEqual([]);
+        });
+
+        it('drops a reversal and links a consequence', async () => {
+            answer('reverses_earlier');
+            const reversed = await run();
+            answer('caused_by_earlier');
+            const caused = await run();
+            expect(reversed.reversals).toEqual([
+                { finding: revert, earlier: appliedRule, by: 'model' },
+            ]);
+            expect(reversed.kept).toEqual([]);
+            expect(caused.kept).toEqual([revert]);
+            expect(caused.revisions).toEqual([
+                { finding: revert, earlier: appliedRule },
+            ]);
+        });
+
+        it('never takes it as the same occurrence, and posts the finding when the model fails', async () => {
+            answer('same_occurrence');
+            const same = await run();
+            runSpy.mockRejectedValue(
+                Object.assign(new Error('aborted'), { name: 'AbortError' }),
+            );
+            const failed = await run();
+            expect(same.repeats).toEqual([]);
+            expect(same.kept).toEqual([revert]);
+            expect(failed.model).toBe('failed');
+            expect(failed.withheld).toEqual([]);
+            expect(failed.kept).toEqual([revert]);
+        });
     });
 
     it('shows the comparison which comments were applied or answered, and the link the finder set', () => {
@@ -1022,7 +1486,10 @@ describe('checkRepeats', () => {
             expect(result.withheld).toEqual([a, b]);
         });
 
-        it('keeps another violation, another claim, or a file the comment did not fold', async () => {
+        // QA retest on #2420 (Failed 4): the same claim on a file the comment
+        // did not fold was posted as a second comment with the same text. It
+        // is held now; another claim on a new file still posts.
+        it('keeps another violation or another claim, also on a file the comment did not fold', async () => {
             const suffix = finding(
                 'src/A.cs',
                 'A.cs lacks the _report suffix.',
@@ -1030,10 +1497,14 @@ describe('checkRepeats', () => {
             const otherClaim = finding('src/B.cs', 'B.cs is not PascalCase.');
             const newFile = finding(
                 'src/E.cs',
+                'E.cs lacks the qa2420_ prefix.',
+            );
+            const sameClaimNewFile = finding(
+                'src/E.cs',
                 'B.cs lacks the qa2420_ prefix.',
             );
             const result = await check(
-                [suffix, otherClaim, newFile],
+                [suffix, otherClaim, newFile, sameClaimNewFile],
                 [
                     record([
                         {
@@ -1049,16 +1520,159 @@ describe('checkRepeats', () => {
             );
 
             expect(result.kept).toEqual([suffix, otherClaim, newFile]);
-            expect(result.withheld).toEqual([]);
+            expect(result.withheld).toEqual([sameClaimNewFile]);
         });
 
-        it('treats a record with only its own claim as before', async () => {
+        it('holds the claim of a record with only its own claim on any file', async () => {
             const a = finding('src/A.cs', title);
             const b = finding('src/B.cs', title);
-            const result = await check([a, b], [record(undefined)]);
+            const other = finding('src/B.cs', 'The title names no ticket.');
+            const result = await check([a, b, other], [record(undefined)]);
 
-            expect(result.withheld).toEqual([a]);
-            expect(result.kept).toEqual([b]);
+            expect(result.withheld).toEqual([a, b]);
+            expect(result.kept).toEqual([other]);
+        });
+
+        // The bot's shape: round 1 folded the title rule across two files, the
+        // push adds qa2420/MembershipBilling.cs with the same claim.
+        it('holds the same title claim on a file the push added', async () => {
+            const claim =
+                'The PR title "update" does not start with the required [qa2420-file] prefix.';
+            const known = ['qa2420/CheckinReport.cs', 'qa2420/AverageDues.cs'];
+            const again = [...known, 'qa2420/MembershipBilling.cs'].map((f) =>
+                finding(f, claim),
+            );
+            const result = await check(again, [
+                record(known.map((file) => ({ file, claim }))),
+            ]);
+
+            expect(result.withheld).toEqual(again);
+            expect(result.kept).toEqual([]);
+        });
+    });
+
+    // QA retest on #2420 (Failed 3 and the first observation): the texts are
+    // the bot's round 1 on qa2420/*. The comments were stored with the rule
+    // link the stage appends after this check, and a PR-level comment saved
+    // before #2751 kept no file and no claim apart from its text. With the
+    // model failing, the push reposted all of them.
+    describe('comments stored with their rule link, or before the claim was kept', () => {
+        const link = (rule: string, title: string) =>
+            `\n\nKody rule violation: [${title}](/settings/code-review/global/kody-rules/${rule}?teamId=11111111-1111-4111-8111-aaaaaaaaaaaa)`;
+        const prLevel = (
+            rule: string,
+            suggestionContent: string,
+            over: Partial<PrDecisionRecord> = {},
+        ) =>
+            earlier({
+                suggestionId: `pr-comment-${rule}`,
+                relevantFile: undefined,
+                relevantLinesStart: undefined,
+                relevantLinesEnd: undefined,
+                label: 'kody_rules',
+                brokenKodyRulesIds: [rule],
+                suggestionContent,
+                ...over,
+            });
+        const finding = (
+            rule: string,
+            suggestionContent: string,
+            over: Partial<RepeatCheckFinding> = {},
+        ) => ({
+            label: 'kody_rules',
+            brokenKodyRulesIds: [rule],
+            suggestionContent,
+            ...over,
+        });
+        const title = 'The PR title must start with [qa2420]; it is "update".';
+        const prefix =
+            'Every file added under qa2420/ must have a file name starting with qa2420_. CheckinReport.cs lacks the prefix; rename it to qa2420_CheckinReport.cs.';
+        const fileTitle =
+            'The PR title "update" does not start with the required [qa2420-file] prefix.';
+        const check = (
+            findings: RepeatCheckFinding[],
+            history: PrDecisionRecord[],
+        ) => {
+            runSpy.mockRejectedValue(new Error('provider 500'));
+            return checkRepeats(findings, history, {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+        };
+
+        it('holds the same PR-scope claim under its rule link', async () => {
+            const again = finding('qa2420-T', title);
+            const result = await check(
+                [again],
+                [
+                    prLevel(
+                        'qa2420-T',
+                        title + link('qa2420-T', 'QA2420 PR title prefix'),
+                    ),
+                ],
+            );
+            expect(result.withheld).toEqual([again]);
+        });
+
+        it('holds a line-less claim on the files a comment saved before #2751 cited', async () => {
+            const history = [
+                prLevel(
+                    'qa2420-D',
+                    `\`qa2420/CheckinReport.cs\` — ${prefix}` +
+                        link('qa2420-D', 'QA2420 file name prefix'),
+                ),
+                prLevel(
+                    'qa2420-E',
+                    `\`qa2420/CheckinReport.cs\` — ${fileTitle}\n\n**Also found in:**\n- \`qa2420/AverageDues.cs\`` +
+                        link('qa2420-E', 'QA2420 PR title \\(file scope\\)'),
+                ),
+            ];
+            const again = [
+                finding('qa2420-D', prefix, {
+                    relevantFile: 'qa2420/CheckinReport.cs',
+                }),
+                finding('qa2420-E', fileTitle, {
+                    relevantFile: 'qa2420/CheckinReport.cs',
+                }),
+                finding('qa2420-E', fileTitle, {
+                    relevantFile: 'qa2420/AverageDues.cs',
+                }),
+            ];
+            // Another violation of the same rule on a cited file still posts.
+            const suffix = finding(
+                'qa2420-D',
+                'CheckinReport.cs does not end with the _report suffix.',
+                { relevantFile: 'qa2420/CheckinReport.cs' },
+            );
+            const result = await check([...again, suffix], history);
+
+            expect(result.withheld).toEqual(again);
+            expect(result.kept).toEqual([suffix]);
+        });
+
+        it('holds a short lined finding the same on its lines under its rule link', async () => {
+            const old = earlier({
+                suggestionId: 'inline-d',
+                relevantFile: 'qa2420/AverageDues.cs',
+                relevantLinesStart: 1,
+                relevantLinesEnd: 1,
+                label: 'kody_rules',
+                brokenKodyRulesIds: ['qa2420-D'],
+                suggestionContent:
+                    'AverageDues.cs lacks the qa2420_ prefix.' +
+                    link('qa2420-D', 'QA2420 file name prefix'),
+            });
+            const again = finding(
+                'qa2420-D',
+                'AverageDues.cs lacks the qa2420_ prefix.',
+                {
+                    relevantFile: 'qa2420/AverageDues.cs',
+                    relevantLinesStart: 1,
+                    relevantLinesEnd: 1,
+                },
+            );
+            const result = await check([again], [old]);
+            expect(result.withheld).toEqual([again]);
         });
     });
 
@@ -1085,7 +1699,7 @@ describe('checkRepeats', () => {
             byokConfig: slot,
         });
         expect(runSpy.mock.calls.map(([call]) => call.timeoutMs)).toEqual([
-            120_000, 60_000,
+            150_000, 60_000,
         ]);
         expect(result.withheld).toEqual([repeat]);
         expect(result.kept).toEqual([different]);
@@ -1233,6 +1847,32 @@ describe('checkRepeats', () => {
         expect(result.repeats).toEqual([]);
     });
 
+    it.each([
+        new KodusCompletionUnconfirmed('Unconfirmed Kodus completion HTTP 503'),
+        Object.assign(new Error('503'), { name: 'KodusRouteUnavailable' }),
+    ])(
+        'rechecks a failed duplicate verdict once before posting (%s)',
+        async (error) => {
+            const finding = { label: 'bug', relevantFile: 'src/retry.ts' };
+            runSpy.mockRejectedValueOnce(error).mockResolvedValueOnce({
+                verdicts: [
+                    {
+                        finding: 0,
+                        verdict: 'same_occurrence',
+                        earlierId: 'bug-old',
+                    },
+                ],
+            });
+            const result = await checkRepeats([finding], [bugComment], {
+                organizationId: 'org-1',
+                byokConfig: slot,
+            });
+            expect(runSpy).toHaveBeenCalledTimes(2);
+            expect(result.kept).toEqual([]);
+            expect(result.repeats.map((r) => r.finding)).toEqual([finding]);
+        },
+    );
+
     it('does not retry an invalid API key', async () => {
         runSpy.mockRejectedValue(
             Object.assign(new Error('invalid API key'), { status: 401 }),
@@ -1252,7 +1892,7 @@ describe('checkRepeats', () => {
             peak.set(timeoutMs, Math.max(peak.get(timeoutMs) ?? 0, ++active));
             await new Promise((resolve) => setImmediate(resolve));
             active--;
-            if (timeoutMs === 120_000)
+            if (timeoutMs === 150_000)
                 throw new DOMException('timed out', 'TimeoutError');
             return {
                 verdicts: [...user.matchAll(/<Finding n="(\d+)">/g)].map(
@@ -1313,7 +1953,7 @@ describe('checkRepeats', () => {
         expect(runSpy.mock.calls[0][0].byokConfig).toEqual(team);
     });
 
-    it('judges ten findings per call', async () => {
+    it('judges five findings per call', async () => {
         const findings = Array.from({ length: 23 }, (_, i) => ({
             label: 'bug',
             relevantFile: 'src/retry.ts',
@@ -1334,7 +1974,7 @@ describe('checkRepeats', () => {
             byokConfig: slot,
         });
 
-        expect(runSpy).toHaveBeenCalledTimes(3);
+        expect(runSpy).toHaveBeenCalledTimes(5);
         expect(result.kept).toHaveLength(23);
     });
 });

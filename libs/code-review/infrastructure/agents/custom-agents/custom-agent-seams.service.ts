@@ -29,6 +29,10 @@ import {
     type KnowledgeCodeManagementPort,
 } from '@libs/code-review/infrastructure/agents/knowledge/base-branch-reader';
 import { locateSkill } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-resolver';
+import {
+    SPEC_DOCUMENT_FILE,
+    specGlob,
+} from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
 import type { SkillRead } from '@libs/code-review/infrastructure/agents/knowledge/knowledge-tools';
 import { RepositorySkillDetectionService } from '@libs/code-review/infrastructure/agents/knowledge/skill-detection.service';
 import { parseSkillMarkdown } from '@libs/code-review/infrastructure/agents/knowledge/skill-validator';
@@ -138,7 +142,13 @@ export class CustomAgentKnowledgeReaderService implements ICustomAgentKnowledgeR
             params.items.map((item) =>
                 item.kind === 'skill'
                     ? this.resolveSkill(reader, item.path)
-                    : this.resolveDoc(reader, item.path),
+                    : item.kind === 'spec'
+                      ? this.resolveSpec(
+                            reader,
+                            item.path,
+                            params.repository.branch,
+                        )
+                      : this.resolveDoc(reader, item.path),
             ),
         );
     }
@@ -280,6 +290,32 @@ export class CustomAgentKnowledgeReaderService implements ICustomAgentKnowledgeR
             }
         }
         return { ...base, found, issues, tokens };
+    }
+
+    /** A spec is a pattern: count the documents under it, read none. Each
+     *  pull request brings its own spec, so none on the branch is no error. */
+    private async resolveSpec(
+        reader: BaseBranchReader,
+        path: string,
+        branch: string,
+    ): Promise<KnowledgeItemResolution> {
+        const documents = (await reader.matchFiles(specGlob(path))).filter(
+            (file) => SPEC_DOCUMENT_FILE.test(file),
+        ).length;
+        return {
+            path,
+            kind: 'spec',
+            found: true,
+            issues: documents
+                ? []
+                : [
+                      {
+                          severity: 'warning',
+                          message: `No document matches ${path} on ${branch} yet; a spec counts once a pull request adds or names it`,
+                      },
+                  ],
+            documents,
+        };
     }
 }
 
@@ -671,6 +707,7 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
         const platformType =
             await this.codeManagementService.getTypeIntegration(
                 organizationAndTeamData,
+                { id: repository.id, name: repository.name },
             );
         const reviewRepository = {
             ...repository,
@@ -739,6 +776,7 @@ export class CustomAgentTryRunnerService implements ICustomAgentTryRunner {
                 warnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: agent.models?.run || 'unknown',
+                        reason: context.sandboxUnavailableReason,
                         cause: context.sandboxUnavailableDetail,
                     }),
                 );

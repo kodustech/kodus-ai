@@ -190,6 +190,43 @@ describe('ObservabilityService.runAiSdkLLMInSpan', () => {
             expect(usageAttrs()[0].tu).toMatchObject({ total: 990 });
         });
 
+        it.each(['direct', 'wrapped', 'independent'])(
+            'prices only this call when cancellation carries another call’s usage (%s)',
+            async (kind) => {
+                const { service, usageAttrs } = buildService();
+                const stop = new AbortController();
+                const sibling = Object.assign(new Error('generalist'), {
+                    usage,
+                });
+                const error =
+                    kind === 'direct'
+                        ? sibling
+                        : kind === 'wrapped'
+                          ? new Error('cancelled', { cause: sibling })
+                          : Object.assign(new Error('own failure'), { usage });
+                await expect(
+                    service.runAiSdkLLMInSpan({
+                        spanName: 'heavy-lens',
+                        model: 'kodus:fireworks/accounts/fireworks/models/deepseek-v4p1-flash',
+                        signal: stop.signal,
+                        exec: async () => {
+                            stop.abort(sibling);
+                            throw error;
+                        },
+                        usageOnError: () => steps,
+                    }),
+                ).rejects.toBe(error);
+                expect(usageAttrs()).toHaveLength(1);
+                const attrs = usageAttrs()[0];
+                expect(attrs['gen_ai.usage.total_tokens']).toBe(
+                    kind === 'independent' ? 3269 : 990,
+                );
+                expect(attrs.kodusAmountUsd).toBe(
+                    kind === 'independent' ? 0.003233 : 0.000378,
+                );
+            },
+        );
+
         it("wins over an output error that carries only the last step's usage", async () => {
             const { service, usageAttrs } = buildService();
             const lastStep = Object.assign(new Error('No object generated'), {

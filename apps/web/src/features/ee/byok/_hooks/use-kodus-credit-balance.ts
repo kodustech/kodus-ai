@@ -16,7 +16,7 @@ import { routesThroughKodus } from "../_utils";
  *  service's creditPricing config; only used to render, never to charge). */
 const FALLBACK = {
     packsUsd: [20, 50, 100, 500],
-    markupPct: 7,
+    markupPct: 10,
     lowThresholdUsd: 5,
     minPurchaseUsd: 15,
     maxPurchaseUsd: 5000,
@@ -129,4 +129,4 @@ export const useKodusCreditBalance = (): KodusCreditBalanceView => {
 };
 
 /** The wallet's home: the Kodus provider card on the BYOK page. */
-export const KODUS_CREDITS_PATH = "/byok#kodus";
+export const KODUS_CREDITS_PATH = "/settings/subscription#balance";

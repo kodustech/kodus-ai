@@ -1,4 +1,5 @@
 import * as os from 'os';
+import { GraphWorkerShutdownError } from '@libs/code-review/domain/graph-job-attempt';
 import {
     activitySnapshot,
     runActivity,
@@ -32,6 +33,7 @@ import {
 } from '@libs/core/workflow/domain/contracts/inbox-message.repository.contract';
 import { InboxStatus } from './repositories/schemas/inbox-message.model';
 import { createRabbitMQErrorHandlerWithFallback } from '@libs/core/infrastructure/queue/rabbitmq-error.handler';
+import { RecordedJobFailure } from '../domain/errors/recorded-job-failure.error';
 import { isClaimConflictError } from '@libs/core/workflow/domain/errors/claim-conflict.error';
 import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from './workflow-queue-arguments';
 import { runWithBoundedTimeout } from './run-with-bounded-timeout';
@@ -69,7 +71,7 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
 
     constructor(
         @Inject(JOB_PROCESSOR_SERVICE_TOKEN)
-        private readonly jobProcessor: IJobProcessorService,
+        protected readonly jobProcessor: IJobProcessorService,
         @Inject(INBOX_MESSAGE_REPOSITORY_TOKEN)
         protected readonly inboxRepository: IInboxMessageRepository,
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
@@ -99,7 +101,10 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
     }
 
     protected shouldMarkJobFailed(error: unknown): boolean {
-        return !isClaimConflictError(error);
+        return (
+            !isClaimConflictError(error) &&
+            !(error instanceof RecordedJobFailure)
+        );
     }
 
     protected abortInFlightWork(): void {
@@ -305,7 +310,7 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
                     this.logger.error({
                         message: this.shouldMarkJobFailed(error)
                             ? 'Failed to process workflow job'
-                            : 'Held or preempted job; requeueing without failing it',
+                            : 'Requeueing workflow job with its existing status',
                         context: CONSUMER_CONTEXT,
                         error,
                         metadata: {
@@ -525,9 +530,31 @@ export abstract class WorkflowJobConsumerBase implements BeforeApplicationShutdo
 /** The code-review worker's queues. */
 @Injectable()
 export class WorkflowJobConsumer extends WorkflowJobConsumerBase {
+    private readonly graphShutdown = new AbortController();
+
+    protected abortInFlightWork(): void {
+        this.graphShutdown.abort(new GraphWorkerShutdownError());
+    }
+
+    protected async executeJob(
+        jobId: string,
+        queueName: string,
+        messageId: string,
+        consumerId: string,
+    ): Promise<void> {
+        if (
+            queueName === 'workflow.jobs.ast_graph_build.queue' ||
+            queueName === 'workflow.jobs.ast_graph_incremental.queue'
+        ) {
+            this.graphShutdown.signal.throwIfAborted();
+            return this.jobProcessor.process(jobId, this.graphShutdown.signal);
+        }
+        return super.executeJob(jobId, queueName, messageId, consumerId);
+    }
+
     /**
      * Webhook-processing jobs
-     * Delayed exchange bindings are created by RabbitMQDLQInitializer.
+     * Retries return through the wait queues RabbitMQDLQInitializer declares.
      */
     @RabbitSubscribe({
         exchange: 'workflow.exchange',
@@ -557,7 +584,7 @@ export class WorkflowJobConsumer extends WorkflowJobConsumerBase {
 
     /**
      * Code-review jobs
-     * Delayed exchange bindings are created by RabbitMQDLQInitializer.
+     * Retries return through the wait queues RabbitMQDLQInitializer declares.
      */
     @RabbitSubscribe({
         exchange: 'workflow.exchange',
@@ -620,7 +647,7 @@ export class WorkflowJobConsumer extends WorkflowJobConsumerBase {
 
     /**
      * Implementation Check jobs
-     * Delayed exchange bindings are created by RabbitMQDLQInitializer.
+     * Retries return through the wait queues RabbitMQDLQInitializer declares.
      */
     @RabbitSubscribe({
         exchange: 'workflow.exchange',
@@ -652,7 +679,7 @@ export class WorkflowJobConsumer extends WorkflowJobConsumerBase {
 
     /**
      * AST Graph Build jobs
-     * Delayed exchange bindings are created by RabbitMQDLQInitializer.
+     * Retries return through the wait queues RabbitMQDLQInitializer declares.
      *
      * Uses Single Active Consumer so only ONE worker at a time pulls from
      * this queue (up to prefetchCount in-flight). Combined with
@@ -702,7 +729,7 @@ export class WorkflowJobConsumer extends WorkflowJobConsumerBase {
 
     /**
      * AST Graph Incremental Update jobs
-     * Delayed exchange bindings are created by RabbitMQDLQInitializer.
+     * Retries return through the wait queues RabbitMQDLQInitializer declares.
      *
      * Single Active Consumer + prefetchCount=5 caps global concurrency
      * at 5 — see handleAstGraphBuildJob for rationale.

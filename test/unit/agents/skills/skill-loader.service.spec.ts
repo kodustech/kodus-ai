@@ -26,7 +26,7 @@ describe('SkillLoaderService', () => {
         expect(meta.version).toBe('1.0.0');
         // The runtime reads only these; nothing else is declared.
         expect(meta.executionPolicy).toEqual({
-            analyzerTimeoutMs: 120000,
+            analyzerTimeoutMs: 300000,
             analyzerMaxIterations: 1,
         });
         expect(meta.requiredMcps).toBeUndefined();
@@ -75,9 +75,10 @@ contracts:
         fs.writeFileSync(overlayPath, 'TEAM OVERLAY', 'utf-8');
 
         jest.spyOn(service, 'loadFromFilesystem').mockReturnValue('BASE');
+        // (skillName, fileName)
         jest.spyOn(service, 'resolveSkillFilePath').mockImplementation(
-            (_skillName: string, fileName: string) =>
-                fileName === path.join('overrides', 'teams', 'team-1.md')
+            (...args: unknown[]) =>
+                args[1] === path.join('overrides', 'teams', 'team-1.md')
                     ? overlayPath
                     : null,
         );

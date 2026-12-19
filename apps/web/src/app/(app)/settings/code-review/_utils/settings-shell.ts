@@ -19,16 +19,6 @@ export const shouldResetCodeReviewFormForScopeChange = (
     nextScopeKey: string,
 ) => previousScopeKey !== undefined && previousScopeKey !== nextScopeKey;
 
-export const buildCodeReviewSettingsHydrationKey = (
-    scopeKey: string,
-    language: string,
-) => `${scopeKey}::${language}`;
-
-export const shouldHydrateCodeReviewForm = (
-    previousHydrationKey: string | undefined,
-    nextHydrationKey: string,
-) => previousHydrationKey !== nextHydrationKey;
-
 export const mergeFormattedCodeReviewConfigForScope = (
     currentConfig: FormattedGlobalCodeReviewConfig | undefined,
     scope: CodeReviewSettingsScope,

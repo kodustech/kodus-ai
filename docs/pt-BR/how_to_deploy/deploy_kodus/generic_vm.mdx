@@ -126,7 +126,7 @@ API_RABBITMQ_URI=amqp://kodus:kodus@rabbitmq:5672/kodus-ai # RabbitMQ connection
 API_RABBITMQ_ENABLED=true                    # RabbitMQ is required
 ```
 
-O virtual host precisa ser `kodus-ai`. Com seu próprio broker, defina `USE_LOCAL_RABBITMQ=false`, habilite o plugin `rabbitmq_delayed_message_exchange`, crie os virtual hosts `kodus-ai` e `kodus-ast` e defina `consumer_timeout = 7200000` no `rabbitmq.conf`. O padrão de 30 minutos fecha o canal dos reviews que demoram mais.
+O virtual host precisa ser `kodus-ai`. Com seu próprio broker, defina `USE_LOCAL_RABBITMQ=false`, crie os virtual hosts `kodus-ai` e `kodus-ast` e defina `consumer_timeout = 7200000` no `rabbitmq.conf`. O padrão de 30 minutos fecha o canal dos reviews que demoram mais. Nenhum plugin é necessário no broker; o Kodus 2.2.19 e anteriores também precisam do plugin `rabbitmq_delayed_message_exchange`.
 
 ### Configuração do Worker
 

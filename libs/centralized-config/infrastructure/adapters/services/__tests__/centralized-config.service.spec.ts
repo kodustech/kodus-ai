@@ -51,13 +51,21 @@ describe('CentralizedConfigService', () => {
         mockParametersService = {
             findByKey: jest.fn(),
             findOne: jest.fn(),
+            findActiveByKeyInOrganization: jest.fn().mockResolvedValue([]),
         };
+        mockParametersService.findByKey.mockResolvedValue({
+            configValue: {
+                enabled: true,
+                repository: { name: 'central-repo', id: 'central-repo-id' },
+            },
+        });
 
         mockIntegrationConfigService = {
             findIntegrationConfigFormatted: jest.fn(),
         };
 
         mockCodeManagementService = {
+            connectionServerKey: jest.fn(),
             getRepositoryTree: jest.fn(),
             getRepositoryContentFile: jest.fn(),
             getDefaultBranch: jest.fn(),
@@ -1821,6 +1829,7 @@ describe('CentralizedConfigService', () => {
                     centralizedConfig: {
                         path: '.kody-rules/memories/logging.yml',
                         status: 'synced',
+                        sourceRepositoryId: 'central-repo-id',
                     },
                 }),
                 'org-1',
@@ -1907,6 +1916,7 @@ describe('CentralizedConfigService', () => {
                     centralizedConfig: {
                         path: '.kody-rules/review/security.yml',
                         status: 'synced',
+                        sourceRepositoryId: 'central-repo-id',
                     },
                     status: 'pending',
                     origin: 'past_reviews',
@@ -2069,6 +2079,7 @@ describe('CentralizedConfigService', () => {
                     centralizedConfig: {
                         path: '.kody-rules/review/style.yml',
                         status: 'synced',
+                        sourceRepositoryId: 'central-repo-id',
                     },
                     status: 'active',
                 }),
@@ -2158,6 +2169,7 @@ describe('CentralizedConfigService', () => {
                     centralizedConfig: {
                         path: '.kody-rules/review/docs.yml',
                         status: 'synced',
+                        sourceRepositoryId: 'central-repo-id',
                     },
                 }),
                 'org-1',
@@ -2545,11 +2557,14 @@ describe('CentralizedConfigService.synchronizeKodyRules — rejected rule files'
     function makeService(ruleContent: Record<string, unknown>) {
         const createOrUpdateKodyRulesUseCase = { execute: jest.fn() };
         const service = new CentralizedConfigService(
-            {} as any, // parametersService
+            {
+                findByKey: jest.fn(),
+                findActiveByKeyInOrganization: jest.fn().mockResolvedValue([]),
+            } as any, // parametersService
             {
                 findIntegrationConfigFormatted: jest.fn().mockResolvedValue([]),
             } as any,
-            {} as any, // codeManagementService
+            { connectionServerKey: jest.fn() } as any, // codeManagementService
             { execute: jest.fn() } as any, // updateOrCreateCodeReviewParameterUseCase
             {} as any,
             {} as any,
@@ -2612,6 +2627,50 @@ describe('CentralizedConfigService.synchronizeKodyRules — rejected rule files'
         expect(error).toContain('inheritance.inheritable: ');
         expect(error).toContain('severity: ');
         expect(error).toContain('; ');
+    });
+
+    it.each(['Low', 'Medium', 'High', 'CRITICAL'])(
+        'syncs a rule whose severity is written %s',
+        async (severity) => {
+            const { service, createOrUpdateKodyRulesUseCase } = makeService({
+                title: 'Add tests',
+                rule: 'Every defensive branch needs a test',
+                severity,
+            });
+
+            const result = await service.synchronizeKodyRules({
+                organizationAndTeamData,
+                ruleFiles: [ruleFile],
+                actor,
+            });
+
+            expect(result.failureDetails).toBeUndefined();
+            expect(
+                createOrUpdateKodyRulesUseCase.execute,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                createOrUpdateKodyRulesUseCase.execute.mock.calls[0][0]
+                    .severity,
+            ).toBe(severity.toLowerCase());
+        },
+    );
+
+    it('defaults a rule without severity to medium', async () => {
+        const { service, createOrUpdateKodyRulesUseCase } = makeService({
+            title: 'Add tests',
+            rule: 'Every defensive branch needs a test',
+        });
+
+        const result = await service.synchronizeKodyRules({
+            organizationAndTeamData,
+            ruleFiles: [ruleFile],
+            actor,
+        });
+
+        expect(result.failureDetails).toBeUndefined();
+        expect(
+            createOrUpdateKodyRulesUseCase.execute.mock.calls[0][0].severity,
+        ).toBe('medium');
     });
 
     it('still syncs a rule that passes the schema', async () => {

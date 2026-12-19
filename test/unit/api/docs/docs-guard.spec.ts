@@ -42,20 +42,25 @@ describe('docs guard', () => {
                 headers: auth ? { authorization: auth } : {},
             }) as unknown as Request;
 
-        const makeRes = () => {
-            const res = {
+        // The part of an express Response the middleware writes, recorded.
+        type RecordedResponse = Response & {
+            statusCode: number;
+            headers: Record<string, string>;
+        };
+        const makeRes = (): RecordedResponse => {
+            const recorded = {
                 statusCode: 200,
                 headers: {} as Record<string, string>,
                 setHeader(key: string, value: string) {
-                    this.headers[key] = value;
+                    recorded.headers[key] = value;
                 },
                 status(code: number) {
-                    this.statusCode = code;
-                    return this;
+                    recorded.statusCode = code;
+                    return recorded;
                 },
                 end: jest.fn(),
-            } as unknown as Response;
-            return res;
+            };
+            return recorded as unknown as RecordedResponse;
         };
 
         it('returns 401 without auth header', () => {
