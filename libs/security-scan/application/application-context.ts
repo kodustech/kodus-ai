@@ -74,6 +74,10 @@ export async function readContext(
     let terraformIncomplete = false;
     let revision = '',
         partial = false;
+    // Agent files in scope, and whether any of them went unread: an unread
+    // file must never look like a removed agent.
+    const agentsInScope = !analyses || analyses.includes('infrastructure');
+    let agentsUnread = false;
     try {
         const dir = shSingleQuote(sandbox.repoDir);
         const git = (args: string) =>
@@ -88,6 +92,7 @@ export async function readContext(
         const entries = tree.stdout.split('\0');
         partial = entries.pop() !== '';
         terraformIncomplete = partial;
+        agentsUnread = partial;
         let remaining = 4000000;
         const candidates: {
             hash: string;
@@ -183,6 +188,7 @@ export async function readContext(
                 candidate.size > agentBytes
             ) {
                 partial = true;
+                agentsUnread = true;
                 continue;
             }
             agentBytes -= candidate.size;
@@ -216,6 +222,7 @@ export async function readContext(
                     } catch {
                         readSignal.throwIfAborted();
                         partial = true;
+                        if (isAgentFile(file.path)) agentsUnread = true;
                         if (file.path.endsWith('.tf'))
                             terraformIncomplete = true;
                     }
@@ -226,8 +233,13 @@ export async function readContext(
         signal?.throwIfAborted();
         terraformIncomplete = true;
         partial = true;
+        agentsUnread = true;
     }
     const source = inventory({ ...repo, revision }, files, catalog());
+    if (agentsInScope) {
+        source.agents ??= [];
+        if (agentsUnread) source.agentsIncomplete = true;
+    }
     if (terraformIncomplete) source.terraformIncomplete = true;
     source.partial ||= partial;
     return source;

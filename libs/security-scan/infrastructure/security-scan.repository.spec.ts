@@ -339,3 +339,77 @@ describe('SecurityScanRepository.recordUnit', () => {
         });
     });
 });
+
+describe('SecurityScanRepository.findPreviousAgents', () => {
+    const repo = { platform: 'github', host: 'github.com', id: '42' };
+    const source = (agents?: unknown[], id = '42') => ({
+        repository: { id, host: 'github.com' },
+        ...(agents && { agents }),
+    });
+    const query = (docs: unknown[]) => {
+        const chain: any = {};
+        for (const m of ['find', 'select', 'sort', 'limit', 'lean'])
+            chain[m] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => docs);
+        return chain;
+    };
+
+    it("returns the newest earlier scan that recorded this repository's agents", async () => {
+        const chain = query([
+            { _id: 'current', createdAt: new Date('2026-12-19T00:00:00Z') },
+            {
+                _id: 'old-no-agents',
+                createdAt: new Date('2026-12-18T00:00:00Z'),
+                applicationReport: { sources: [source()] },
+            },
+            {
+                _id: 'linked-only',
+                createdAt: new Date('2026-12-17T00:00:00Z'),
+                applicationReport: {
+                    sources: [source([{ kind: 'skill' }], '7')],
+                },
+            },
+            {
+                _id: 'with-agents',
+                createdAt: new Date('2026-12-16T00:00:00Z'),
+                applicationReport: {
+                    sources: [source([{ kind: 'mcp', path: '.mcp.json' }])],
+                },
+            },
+        ]);
+        const repository = new SecurityScanRepository(chain);
+
+        await expect(
+            repository.findPreviousAgents(
+                'org-1',
+                repo,
+                '2026-12-19T10:00:00Z',
+                'current',
+            ),
+        ).resolves.toEqual({
+            scanId: 'with-agents',
+            at: '2026-12-16T00:00:00.000Z',
+            agents: [{ kind: 'mcp', path: '.mcp.json' }],
+            incomplete: false,
+        });
+        const [filter] = chain.find.mock.calls[0];
+        expect(filter).toMatchObject({
+            'organizationId': 'org-1',
+            'repository.id': '42',
+            'createdAt': { $lt: new Date('2026-12-19T10:00:00Z') },
+        });
+        expect(chain.limit).toHaveBeenCalledWith(20);
+    });
+
+    it('returns null when no earlier scan recorded agents', async () => {
+        const repository = new SecurityScanRepository(query([]));
+        await expect(
+            repository.findPreviousAgents(
+                'org-1',
+                repo,
+                '2026-12-19T10:00:00Z',
+                'x',
+            ),
+        ).resolves.toBeNull();
+    });
+});

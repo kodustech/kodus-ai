@@ -54,6 +54,10 @@ it('only reads regular Git blobs and propagates cancellation', async () => {
     ]);
     expect(run).toHaveBeenCalledTimes(3);
     expect(output.partial).toBe(true);
+    // No agent files, all of them read: an empty list, so a first .mcp.json
+    // later reads as added.
+    expect(output.agents).toEqual([]);
+    expect(output.agentsIncomplete).toBeUndefined();
     await expect(
         buildReport(
             { ...scan, contextProfile: 'repository' },
@@ -220,6 +224,8 @@ it('reads the MCP config before a long list of skills', async () => {
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
     // 41 files fit the agent budget of 40 only by leaving skills out.
     expect(output.partial).toBe(true);
+    // Skills left out must not read as removed agents.
+    expect(output.agentsIncomplete).toBe(true);
 });
 it.each(['bun.lockb', 'gradle.lockfile', 'chart/templates/helper.tpl'])(
     'marks uncovered input %s partial',

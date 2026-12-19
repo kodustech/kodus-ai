@@ -102,6 +102,7 @@ import {
 import { LLM } from '@libs/llm/llm';
 import { runWithUsageMeter } from '@libs/llm/usage-meter';
 import { ScanOwnerResolver } from './scan-owner-resolver';
+import { compareAgents } from './agent-changes';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
     SCAN_HEAD_UNREADABLE_MESSAGE,
@@ -731,6 +732,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       inventory && (await this.osvAllowed(scan)),
                   )
                 : undefined;
+        // What changed in the repository's agents since the last scan that
+        // recorded them. A failed lookup only leaves the list without it.
+        if (applicationReport)
+            await compareAgents(this.scans, scan, applicationReport).catch(() =>
+                signal?.throwIfAborted(),
+            );
         // Where the repository's code names the resources the account read
         // found: read here, while the checkout is at hand.
         if (applicationReport?.accounts?.length)

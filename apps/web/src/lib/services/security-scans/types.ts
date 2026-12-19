@@ -212,6 +212,15 @@ export type SecurityScan = {
                 name?: string;
                 facts?: string[];
             }[];
+            /** The agents, skills and MCP servers the repository declares. */
+            agents?: AgentEntry[];
+            /** It declared more than the inventory keeps. */
+            agentsMore?: true;
+            /** What changed since the scan named in agentsSince. */
+            agentChanges?: AgentChange[];
+            agentsSince?: { scanId: string; at: string; incomplete?: true };
+            /** An agent file was not read or did not parse. */
+            agentsIncomplete?: true;
             /** How the repository runs its containers. */
             containerRisks?: {
                 rule: string;
@@ -357,4 +366,39 @@ export type AdvisoryMonitoring = {
     runtimes?: RuntimeAlert[];
     /** The upgrade prompt for what needs action, built by the API. */
     prompt?: string;
+};
+
+export type AgentKind =
+    | "instructions"
+    | "skill"
+    | "command"
+    | "subagent"
+    | "mcp"
+    | "settings"
+    | "workflow";
+
+/** One declared agent piece: names, counts and digests only, never values. */
+export type AgentEntry = {
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    digest?: string;
+    mcp?: {
+        command?: string;
+        package?: string;
+        version?: string;
+        url?: string;
+        env?: string[];
+        headers?: string[];
+    };
+    settings?: { hooks: string[]; allow: number; bypass?: true };
+    workflow?: { jobs: string[] };
+};
+
+export type AgentChange = {
+    change: "added" | "removed" | "changed";
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    details?: { field: string; before?: string; after?: string }[];
 };

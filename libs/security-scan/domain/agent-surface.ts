@@ -37,11 +37,12 @@ export type AgentRisk = {
     facts?: string[];
 };
 
-const MCP = /(^|\/)(\.mcp\.json|\.cursor\/mcp\.json|\.vscode\/mcp\.json)$/;
-const SETTINGS = /(^|\/)\.claude\/settings(\.local)?\.json$/;
-const INSTRUCTIONS =
+export const MCP =
+    /(^|\/)(\.mcp\.json|\.cursor\/mcp\.json|\.vscode\/mcp\.json)$/;
+export const SETTINGS = /(^|\/)\.claude\/settings(\.local)?\.json$/;
+export const INSTRUCTIONS =
     /(^|\/)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.github\/copilot-instructions\.md|\.github\/instructions\/[^/]+\.md|\.cursor\/rules\/[^/]+\.mdc?)$/;
-const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+export const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 // Skills, commands and subagents: instructions an agent follows, often with
 // tools, loaded by name. Only the markdown; scripts a skill ships are code.
 export const SKILL =
@@ -54,7 +55,7 @@ export const isAgentFile = (path: string) =>
     SKILL.test(path) ||
     WORKFLOW.test(path);
 
-const named = (s: unknown): string | undefined =>
+export const named = (s: unknown): string | undefined =>
     typeof s === 'string' && /^[\w@./:+-]{1,100}$/.test(s) ? s : undefined;
 
 /** The 1-based line of the first match, so the fix names where to look. */
@@ -108,9 +109,9 @@ const UNTRUSTED = new Set([
     'discussion_comment',
 ]);
 // Actions that hand the event's text to a model with tools.
-const AGENT_ACTION =
+export const AGENT_ACTION =
     /^(anthropics\/claude-code(-base)?-action|google-github-actions\/run-gemini-cli|openai\/codex-action)@/i;
-const AGENT_RUN =
+export const AGENT_RUN =
     /\b(claude\s+(-p|--print)|codex\s+exec|gemini\s+(-p|--prompt)|@anthropic-ai\/claude-code)\b/;
 
 function triggers(doc: any): string[] {
@@ -178,7 +179,7 @@ function workflowRisks(path: string, body: string): AgentRisk[] {
     return risks;
 }
 
-const RUNNERS = /^(npx|bunx|pnpx|uvx)$/;
+export const RUNNERS = /^(npx|bunx|pnpx|uvx)$/;
 function unpinned(command: string, args: string[]): string | undefined {
     let rest = args;
     if (/^(pnpm|yarn)$/.test(command) && args[0] === 'dlx')

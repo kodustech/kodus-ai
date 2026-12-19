@@ -5,6 +5,12 @@ import type { ContractRepository } from './rabbit-contract';
 import type { PackageReach } from './advisory-details';
 import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 import {
+    agentEntries,
+    MAX_AGENT_ENTRIES,
+    type AgentChange,
+    type AgentEntry,
+} from './agent-inventory';
+import {
     containerRisks,
     DOCKERFILE,
     type ContainerRisk,
@@ -48,6 +54,16 @@ export type Source = {
     terraformIncomplete?: boolean;
     /** What the repository lets its AI agents do; see agent-surface.ts. */
     agentRisks?: AgentRisk[];
+    /** The agents, skills and MCP servers it declares; see agent-inventory.ts. */
+    agents?: AgentEntry[];
+    /** It declared more than the inventory keeps. */
+    agentsMore?: true;
+    /** An agent file was not read or did not parse: absent is not removed. */
+    agentsIncomplete?: true;
+    /** What changed since the last scan of this repository that recorded agents. */
+    agentChanges?: AgentChange[];
+    /** That scan's id, so the change list says what it compares against. */
+    agentsSince?: { scanId: string; at: string; incomplete?: true };
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
     /** How the repository's Terraform sets up its cloud. */
@@ -270,6 +286,16 @@ export function inventory(
     let yamlEntries = 10000;
     for (const [path, body] of files) {
         if (isAgentFile(path)) {
+            source.agents ??= [];
+            const entries = agentEntries(path, body);
+            if (!entries) source.agentsIncomplete = true;
+            for (const entry of entries ?? []) {
+                if (source.agents.length >= MAX_AGENT_ENTRIES) {
+                    source.agentsMore = true;
+                    break;
+                }
+                source.agents.push(entry);
+            }
             const risks = agentRisks(path, body);
             if (risks.length) {
                 source.agentRisks ??= [];

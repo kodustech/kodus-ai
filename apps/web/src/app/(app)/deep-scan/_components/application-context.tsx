@@ -1,6 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import {
+    AGENT_KIND_LABEL,
+    agentDetails,
+} from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import { READ_GAP_TEXT, readGaps } from "@services/security-scans/read-gaps";
@@ -26,6 +30,7 @@ import {
     Sparkles,
 } from "lucide-react";
 
+import { AgentChanges } from "./agent-changes";
 import { AttackChains } from "./attack-chains";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
@@ -670,6 +675,30 @@ export function ScanReport({
                                             r.versioning || "—",
                                         ])}
                                     />
+                                )}
+                                {infrastructure && s.agents && (
+                                    <>
+                                        <AgentChanges source={s} />
+                                        <EvidenceTable
+                                            title={
+                                                s.agents.length +
+                                                (s.agentsMore ? "+" : "") +
+                                                " AI agents, skills and MCP servers"
+                                            }
+                                            headers={[
+                                                "Name",
+                                                "Type",
+                                                "File",
+                                                "Declares",
+                                            ]}
+                                            rows={s.agents.map((a) => [
+                                                a.name ?? "—",
+                                                AGENT_KIND_LABEL[a.kind],
+                                                a.path,
+                                                agentDetails(a),
+                                            ])}
+                                        />
+                                    </>
                                 )}
                                 {supply && (
                                     <EvidenceTable

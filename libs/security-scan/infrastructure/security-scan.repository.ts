@@ -1,3 +1,4 @@
+import type { AgentEntry } from '../domain/agent-inventory';
 import { ScanNotifications } from '../application/scan-notifications';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -88,6 +89,21 @@ export interface ISecurityScanRepository {
         organizationId: string,
         repository: ScanRepositoryKey,
     ): Promise<SecurityScanRecord | null>;
+    /**
+     * The agents the last earlier scan of this repository recorded for it,
+     * among its 20 scans before `before`; null when none recorded any.
+     */
+    findPreviousAgents(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ): Promise<{
+        scanId: string;
+        at: string;
+        agents: AgentEntry[];
+        incomplete: boolean;
+    } | null>;
     /** How many scans of the organization are queued or running. */
     countActive(organizationId: string): Promise<number>;
     /** The organization's oldest queued or running scans, at most `limit`. */
@@ -497,6 +513,54 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             .sort({ createdAt: -1 })
             .exec();
         return doc ? toRecord(doc) : null;
+    }
+
+    async findPreviousAgents(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ): Promise<{
+        scanId: string;
+        at: string;
+        agents: AgentEntry[];
+        incomplete: boolean;
+    } | null> {
+        const docs = await this.model
+            .find({
+                organizationId,
+                ...sameRepository(repository),
+                createdAt: { $lt: new Date(before) },
+            })
+            .select({
+                'createdAt': 1,
+                'applicationReport.sources.repository': 1,
+                'applicationReport.sources.agents': 1,
+                'applicationReport.sources.agentsMore': 1,
+                'applicationReport.sources.agentsIncomplete': 1,
+            })
+            .sort({ createdAt: -1 })
+            .limit(20)
+            .lean()
+            .exec();
+        for (const doc of docs as any[]) {
+            if (String(doc._id) === excludeId) continue;
+            const source = doc.applicationReport?.sources?.find(
+                (s: any) =>
+                    s?.repository?.id === repository.id &&
+                    s?.repository?.host === repository.host,
+            );
+            if (Array.isArray(source?.agents))
+                return {
+                    scanId: String(doc._id),
+                    at: new Date(doc.createdAt).toISOString(),
+                    agents: source.agents,
+                    incomplete: !!(
+                        source.agentsMore || source.agentsIncomplete
+                    ),
+                };
+        }
+        return null;
     }
 
     async countActive(organizationId: string): Promise<number> {
