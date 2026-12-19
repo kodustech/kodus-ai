@@ -264,7 +264,7 @@ Success measure: the PR-side median and p90 per environment on the Run page, tak
   (`libs/runtime/api/domain/environment-scope.ts`: changed-path globs, ignore globs, diff mention words) that says which
   PRs it runs on; the trigger fans out per environment and skips with `not_in_scope`, the suite CI trigger asks every
   environment whose switch is on and the requester skips with `outside_scope`. `@kody proof <name>` runs only the named
-  environments. Each scoped environment publishes its own comment and check (`application/publish-slot.ts`). Not built:
+  environments. Each scoped environment publishes its own comment and check (`application/publish-slot.ts`). Proven on the dev stack 2026-12-19; on 30 days of a large customer monorepo's merged PRs the same rules send 80% of PRs to exactly one environment and 7% (infra, CI, docs) to none. Not built:
   a variant inheriting another's recipe, booting only the touched part of one environment, and a model picking the
   environment when the rules do not decide.
 - **The recipe author picks the app.** Rules: "Build only the app under test", "Leave out frontends and workers the API

@@ -123,6 +123,16 @@ describe('the CI trigger', () => {
         expect(await world({ all: [env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')] }).trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'no_environment' });
     });
 
+    it('one environment that fails to ask never keeps the next one of the repository from its suite', async () => {
+        const env = (id: string, createdAt: string) => ({ ...environment, environmentId: id, createdAt, suiteCi: true });
+        const all = [env('first', '2026-12-06T00:00:00.000Z'), env('second', '2026-12-07T00:00:00.000Z')];
+        const w = world({ all });
+        w.requester.requestCi.mockRejectedValueOnce(new Error('git down'));
+        expect(await w.trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
+        expect(w.requester.requestCi.mock.calls.map(([i]) => (i as { environment: { environmentId: string } }).environment.environmentId)).toEqual(['first', 'second']);
+        expect(w.asked).toHaveLength(1);
+    });
+
     it('never throws: a suite that cannot be asked for is logged, and the Run trigger goes on', async () => {
         const w = world();
         w.requester.requestCi.mockRejectedValueOnce(new Error('git down'));

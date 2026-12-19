@@ -41,8 +41,23 @@ export class RuntimeSuiteCiTrigger {
                 : recovery
                   ? [await this.recoveryEnvironmentOf(ev, recovery.environmentId)]
                   : await this.ciEnvironmentsOf(ev);
-            const outcomes = [];
-            for (const environment of environments) outcomes.push(await this.requestFor(ev, environment, asked, recovery));
+            const outcomes: Array<Awaited<ReturnType<RuntimeSuiteCiTrigger['onPullRequest']>>> = [];
+            for (const environment of environments) {
+                // One environment that fails to ask never keeps the others of the repository from theirs.
+                const outcome = await this.requestFor(ev, environment, asked, recovery).catch((error: unknown) => {
+                    this.logger.warn({ message: 'Runtime suite CI trigger failed', context: RuntimeSuiteCiTrigger.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, environmentId: environment?.environmentId } });
+                    return { status: 'skipped', reason: 'failed' } as const;
+                });
+                outcomes.push(outcome);
+            }
+            if (environments.length > 1) {
+                // Several environments of one repository: what each did, so "why did mine not run" has an answer.
+                this.logger.log({
+                    message: 'Runtime suite CI trigger: per environment',
+                    context: RuntimeSuiteCiTrigger.name,
+                    metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber, outcomes: outcomes.map((o, i) => ({ environmentId: environments[i]?.environmentId, ...o })) },
+                });
+            }
             return outcomes.find((o) => o.status === 'requested') ?? outcomes[0] ?? { status: 'skipped', reason: 'no_environment' };
         } catch (error) {
             this.logger.warn({ message: 'Runtime suite CI trigger failed', context: RuntimeSuiteCiTrigger.name, error: error instanceof Error ? error : undefined, metadata: { organizationId: ev.organizationId, repositoryId: ev.repository.id, prNumber: ev.prNumber } });

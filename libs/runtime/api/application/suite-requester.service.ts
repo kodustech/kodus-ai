@@ -109,6 +109,12 @@ export class RuntimeSuiteRequester {
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         const mergeSha = policy?.merge ? head.mergeSha : undefined;
         if (policy?.merge && !mergeSha && head.mergePending) return { status: 'skipped', reason: 'merge_pending' };
+        const readDiff = () => this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
+        // Several environments of one repository: a PR's own events run the suites of the environments it needs
+        // (environment-scope.ts), checked before any read of this environment's setup or recipe. Someone who asked
+        // (`@kody proof --all`) gets the suite of the environment the Proof ran in.
+        const scopedDiff = !input.askedBy && env.scope ? await readDiff() : undefined;
+        if (env.scope && scopedDiff && !decideScope(env.scope, scopedDiff).inScope) return { status: 'skipped', reason: 'outside_scope' };
         const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, bench ? `benchmark:${input.askedBy}:${sha256(JSON.stringify(bench))}` : input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
@@ -130,10 +136,7 @@ export class RuntimeSuiteRequester {
         const platform = await this.platforms.findTypeIntegration(orgTeam, repositoryHintOf({ id: repo.repositoryId, fullName: repo.repositoryName }));
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
-        const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
-        // Several environments of one repository: a PR's own events run the suites of the environments it needs
-        // (environment-scope.ts). Someone who asked (`@kody proof --all`) gets the suite of the environment the Proof ran in.
-        if (!input.askedBy && env.scope && !decideScope(env.scope, diff).inScope) return { status: 'skipped', reason: 'outside_scope' };
+        const diff = scopedDiff ?? (await readDiff());
         if (!input.askedBy && policy) {
             let paths = policy.paths;
             if (policy.workflow) {

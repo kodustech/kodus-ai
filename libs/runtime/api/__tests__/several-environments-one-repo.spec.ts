@@ -75,7 +75,7 @@ const primary = (environmentId: string) => ({
 
 const automatic: RuntimeRepositorySettingsRecord = { repositoryId: REPO, pilot: true, whoCanAsk: 'writers', mode: 'rules', rules: [{ conditions: [{ field: 'changed_paths', matches: '**' }] }] };
 
-async function world(files: Array<{ path: string; patch?: string }>, envs?: ProductEnvironment[]) {
+async function world(files: Array<{ path: string; patch?: string }>, envs?: ProductEnvironment[], settingUp: string[] = []) {
     const environments = new Environments(
         envs ?? [
             env('env-legacy', 'legacy', { paths: ['legacy/app/**'], ignore: ['**/*.md'] }),
@@ -102,6 +102,8 @@ async function world(files: Array<{ path: string; patch?: string }>, envs?: Prod
     const tokens = { issue: jest.fn(async () => 'ghs_token') };
     const images = { get: async (_org: string, id: string) => ({ environmentId: id, organizationId: ORG, teamId: TEAM, repositoryId: REPO, imageId: `img-${id}`, expose: [] }) };
     const builder = new RuntimeRunRequestBuilder(git as unknown as RuntimeGitPort, tokens, images, config({ runTokenSecret: SECRET }), clock, members);
+    const pool = { onPullRequest: jest.fn(async () => undefined) };
+    const replies = { answer: jest.fn(async (_r: { reason: string }) => ({ outcome: 'silent' as const })) };
     const useCase = new RuntimePullRequestTriggerUseCase(
         { listRepositories: async () => [automatic] },
         environments,
@@ -109,19 +111,20 @@ async function world(files: Array<{ path: string; patch?: string }>, envs?: Prod
         git as unknown as RuntimeGitPort,
         builder,
         enqueuer,
-        { get: async () => ({ state: 'active', organizationId: ORG }) as any },
-        undefined,
+        { get: async (_org: string, id: string) => ({ state: settingUp.includes(id) ? 'setting_up' : 'active', organizationId: ORG }) as any },
+        pool,
         members,
-        undefined,
+        replies,
         runtimeReleaseGate(),
     );
     const strip = ({ workflowType: _t, ...rest }: any) => rest;
+
     const requested = () =>
         outbox.rows
             .filter((r) => r.payload.event_name === 'runtime.run.requested')
             .map((r) => RuntimeRunRequestedSchema.parse(strip(r.payload.payload)))
             .map((r) => r.environment.environmentId);
-    return { useCase, requested, targets, git };
+    return { useCase, requested, targets, git, pool, replies };
 }
 
 const event = (patch: Partial<RuntimePullRequestObserved> = {}): RuntimePullRequestObserved => ({
@@ -171,6 +174,27 @@ describe('several environments of one repository', () => {
         const w = await world([{ path: 'legacy/app/README.md' }]);
         expect(await w.useCase.execute(event())).toMatchObject({ action: 'per_environment', outcomes: [{ reason: 'not_in_scope' }, { reason: 'not_in_scope' }, { reason: 'not_in_scope' }] });
         expect(w.requested()).toEqual([]);
+    });
+
+    it('an environment a PR is outside of says so before its setup: not "not ready", and its machines stay cold', async () => {
+        const w = await world([{ path: 'legacy/app/a.ts' }], undefined, ['env-mobile']);
+        expect(await w.useCase.execute(event())).toMatchObject({
+            outcomes: [{ environmentId: 'env-legacy', action: 'enqueued' }, { environmentId: 'env-mobile', reason: 'not_in_scope' }, { environmentId: 'env-self', reason: 'not_in_scope' }],
+        });
+        expect((w.pool.onPullRequest.mock.calls as unknown as Array<[ProductEnvironment]>).map(([e]) => e.environmentId)).toEqual(['env-legacy']);
+        // Named, it is the setup that answers.
+        expect(await w.useCase.execute(comment({ environments: ['mobile-apps'] }))).toMatchObject({
+            outcomes: [{ reason: 'environment_not_named' }, { environmentId: 'env-mobile', reason: 'environment_not_ready' }, { reason: 'environment_not_named' }],
+        });
+    });
+
+    it('a comment nothing ran for is answered about the environment the PR needs, not the scope of the others', async () => {
+        const w = await world([{ path: 'apps/mobile/waiter/a.tsx' }], undefined, ['env-mobile']);
+        await w.useCase.execute(comment());
+        expect(w.replies.answer.mock.calls.map(([r]) => r.reason)).toEqual(['environment_not_ready']);
+        const none = await world([{ path: 'infra/main.tf' }]);
+        await none.useCase.execute(comment());
+        expect(none.replies.answer.mock.calls.map(([r]) => r.reason)).toEqual(['not_in_scope']);
     });
 
     it('`@kody proof mobile-apps` runs the named environment whatever its scope, and only it', async () => {
