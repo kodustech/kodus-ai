@@ -20,6 +20,7 @@ import {
     type Issue,
     type Kind,
 } from "@services/security-scans/cloud-issues";
+import { SIGN_IN_TEXT } from "@services/security-scans/cloud-sign-in";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
@@ -219,10 +220,11 @@ export function AccountCheckPanel({
             )}
             {report?.signIn && (
                 <Notice>
-                    AWS refused Kodus’s sign-in ({report.signIn.error}), so
-                    nothing was read. Use Test connection. If the Kodus address
-                    changed after the stack was created, the stack no longer
-                    trusts it: disconnect and connect again with a new stack.
+                    Nothing was read:{" "}
+                    {SIGN_IN_TEXT[report.signIn.cause ?? "unknown"]}{" "}
+                    <span className="text-text-tertiary">
+                        ({report.signIn.error})
+                    </span>
                 </Notice>
             )}
             {denied.length > 0 && (

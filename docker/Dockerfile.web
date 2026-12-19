@@ -63,8 +63,8 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     are type-only (erased, and the build skips type checks), so only the file
 #     is copied.
 #   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts,
-#     read-gaps.ts and report-changes.ts — the deep-scan fix queue, repository
-#     checks, partly-read notice and since-last-scan changes use the same rules
+#     read-gaps.ts, report-changes.ts and cloud-sign-in.ts — the deep-scan fix queue, repository
+#     checks, partly-read notice, since-last-scan changes and cloud sign-in causes use the same rules
 #     as the scan. Their imports are type-only, so
 #     only the files are copied.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
@@ -98,6 +98,7 @@ COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan
 COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
 COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
 COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
+COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
 COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
 COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts

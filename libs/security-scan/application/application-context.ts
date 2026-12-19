@@ -508,7 +508,13 @@ function accountSummary(
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
     // A refused sign-in read nothing: failed, never partly read.
     if (report.signIn)
-        return { ...base, status: 'failed', total: 0, findings: [] };
+        return {
+            ...base,
+            status: 'failed',
+            signIn: report.signIn.cause ?? 'unknown',
+            total: 0,
+            findings: [],
+        };
     const refused = Object.values(report.modules).some((m) => m === 'denied');
     return {
         ...base,

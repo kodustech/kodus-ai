@@ -25,6 +25,7 @@ import {
     type CloudModule,
 } from '../domain/cloud-connection';
 import { awsCredentials, type Aws } from './cloud-read';
+import { signInCause, type SignInCause } from '../domain/cloud-sign-in';
 import { keysGranted } from './leaked-keys';
 import { governance } from './cloud-governance';
 import { gcpGovernance } from './gcp-governance';
@@ -73,7 +74,7 @@ export type AccountReport = {
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
      */
-    signIn?: { error: string };
+    signIn?: { error: string; cause?: SignInCause };
     /**
      * The connection's Terraform, when it names one: files read, findings
      * traced to a declaration, and whether some file could not be read.
@@ -125,6 +126,10 @@ export async function readAccount(
         sts.destroy();
         report.signIn = {
             error: untrusted((error as Error)?.name || 'Error').slice(0, 80),
+            cause: signInCause(
+                String((error as Error)?.name ?? ''),
+                String((error as Error)?.message ?? ''),
+            ),
         };
         return report;
     }

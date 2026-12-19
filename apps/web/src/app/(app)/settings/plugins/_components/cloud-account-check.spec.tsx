@@ -251,10 +251,12 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
         checkedAt: new Date().toISOString(),
         modules: {},
         findings: [],
-        signIn: { error: "InvalidIdentityToken" },
+        signIn: { error: "InvalidIdentityToken", cause: "issuer-changed" },
     };
     renderPanel();
-    await screen.findByText(/refused Kodus’s sign-in \(InvalidIdentityToken\)/);
+    // One cause and one action, not an error name to look up.
+    await screen.findByText(/stack trusts an older Kodus address/);
+    screen.getByText("(InvalidIdentityToken)");
     expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
 });
 

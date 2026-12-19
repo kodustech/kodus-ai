@@ -119,6 +119,8 @@ export type AccountSummary = {
     name: string;
     /** read: every module answered; partial: the cloud refused some; failed: nothing read. */
     status: 'read' | 'partial' | 'failed';
+    /** Why the cloud refused the sign-in, when that is why nothing was read. */
+    signIn?: import('./cloud-sign-in').SignInCause;
     total: number;
     findings: {
         severity: 'critical' | 'high' | 'medium' | 'low';

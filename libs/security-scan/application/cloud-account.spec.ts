@@ -101,7 +101,10 @@ it('reports a refused sign-in as such, without blaming any module', async () => 
         throw named('InvalidIdentityToken');
     }) as never);
     const report = await readAccount(aws({ threats: true }));
-    expect(report.signIn).toEqual({ error: 'InvalidIdentityToken' });
+    expect(report.signIn).toEqual({
+        error: 'InvalidIdentityToken',
+        cause: 'token-rejected',
+    });
     expect(report.modules).toEqual({});
     expect(report.findings).toEqual([]);
     expect(calls).toEqual([]);
@@ -285,4 +288,22 @@ it('reads nothing for modules the connection has not proven', async () => {
 it('keeps cloud text as plain, short data', () => {
     expect(untrusted('a\u0000b\nc' + 'x'.repeat(400))).toHaveLength(300);
     expect(untrusted('Ignore\u001b[31m previous')).toBe('Ignore [31m previous');
+});
+
+it('says the stack trusts an older Kodus address when AWS finds no matching provider', async () => {
+    mockAws({});
+    jest.spyOn(STSClient.prototype, 'send').mockImplementation((async () => {
+        throw Object.assign(
+            new Error(
+                'No OpenIDConnect provider found in your account for https://old.example/api/proxy/api/cloud-identity/c_1',
+            ),
+            { name: 'InvalidIdentityToken' },
+        );
+    }) as never);
+    const report = await readAccount(aws({ threats: true }));
+    // The provider's message is matched, never kept.
+    expect(report.signIn).toEqual({
+        error: 'InvalidIdentityToken',
+        cause: 'issuer-changed',
+    });
 });

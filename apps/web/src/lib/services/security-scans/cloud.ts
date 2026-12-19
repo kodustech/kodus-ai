@@ -87,7 +87,7 @@ export type AccountReport = {
     findings: AccountFinding[];
     posture?: { buckets: number; checked: number; truncated: boolean };
     threats?: { source: "Security Hub" | "GuardDuty" | "none" };
-    signIn?: { error: string };
+    signIn?: { error: string; cause?: import("./cloud-sign-in").SignInCause };
     /** The connection's Terraform: files read, findings traced, partial read. */
     code?: { files: number; mapped: number; partial: boolean };
 };
