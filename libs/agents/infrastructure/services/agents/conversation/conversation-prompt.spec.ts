@@ -60,15 +60,21 @@ describe('buildSystemPrompt', () => {
         expect(prompt).toContain(
             "In Kody's own thread, mention Kody unless implicit replies are on and the thread is under its reply cap",
         );
-        expect(prompt).toContain('on Forgejo, always mention Kody');
+        expect(prompt).toContain('On Forgejo, always mention Kody');
         expect(prompt).not.toContain('does not need to mention Kody');
     });
 
-    it('does not promise that the review resolves threads on Forgejo', () => {
+    it('says a push changes nothing in a Forgejo thread', () => {
         const prompt = buildSystemPrompt('en-US');
 
         expect(prompt).toContain(
-            'except on Forgejo, where Kody never resolves threads and the developer resolves them',
+            'On Forgejo, a push changes nothing in the thread: Kody neither resolves it nor replies in it.',
+        );
+        expect(prompt).toContain(
+            'To have a fix checked, the developer mentions Kody in the thread; the developer resolves the thread.',
+        );
+        expect(prompt).toContain(
+            'Never promise a resolution, a reply or a re-check after a push on Forgejo.',
         );
     });
 
