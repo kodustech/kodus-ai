@@ -169,7 +169,7 @@ function precisionOf(cases) {
 function rescore(file) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const c of saved.cases) {
-        const known = DATA.cases.find((k) => k.id === c.id);
+        const known = [...DATA.cases, ...require('./llm-cases.json').cases].find((k) => k.id === c.id);
         if (known) {
             const asFinding = (f) => ({ vulnerabilityClass: f.class, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1] });
             const { assignments, consumed } = assignAdvisories(c.findings.map(asFinding), known.advisories);

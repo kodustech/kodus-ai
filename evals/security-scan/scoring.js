@@ -1,5 +1,5 @@
 const norm = (f) => String(f || '').replace(/\\/g, '/').replace(/^\.?\/+/, '');
-const SCORING_VERSION = 5;
+const SCORING_VERSION = 6;
 
 function findingKey(caseId, f) {
     return `${caseId}|${f.vulnerabilityClass}|${norm(f.filePath)}|${f.symbol || ''}|${f.startLine}`;
@@ -12,7 +12,10 @@ function lineRange(line) {
 
 function matches(finding, advisory) {
     // An unmapped advisory is not evidence for any of the measured classes.
-    if (!advisory.class || finding.vulnerabilityClass !== advisory.class) return false;
+    // `alsoClasses`: other lenses whose finding names the same bug (a model
+    // tool that refunds any order is also missing access control).
+    if (!advisory.class) return false;
+    if (finding.vulnerabilityClass !== advisory.class && !(advisory.alsoClasses ?? []).includes(finding.vulnerabilityClass)) return false;
     return advisory.locations.some((l) => {
         const [from, to] = lineRange(l.line);
         return norm(l.file) === norm(finding.filePath) &&
