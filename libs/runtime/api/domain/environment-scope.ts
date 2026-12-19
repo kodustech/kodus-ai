@@ -73,8 +73,9 @@ export function parseEnvironmentScope(value: unknown): EnvironmentScope | null {
 export function scopeOf(stored: unknown): EnvironmentScope | null {
     try {
         return stored === null || stored === undefined ? null : parseEnvironmentScope(stored);
-    } catch {
-        return null;
+    } catch (e) {
+        if (e instanceof InvalidEnvironmentScopeError) return null;
+        throw e;
     }
 }
 
