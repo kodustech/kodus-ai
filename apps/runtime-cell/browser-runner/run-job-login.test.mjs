@@ -31,6 +31,7 @@ function fake({ failSubmit = false } = {}) {
         }) });
         context.clock = { setFixedTime: async () => {} };
         context.routeWebSocket = async () => {};
+        context.addInitScript = async (_fn, arg) => { (context.inits ??= []).push(arg); };
         context.route = async () => {};
         context.storageState = async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] });
         context.tracing = { start: async () => calls.push([rec.id, 'trace.start']), stop: async ({ path }) => { calls.push([rec.id, 'trace.stop']); await writeFile(path, 'trace'); } };
@@ -125,4 +126,14 @@ test('a job from an open session starts from its storage state, records no trace
     assert.deepEqual(checkJob({ ...base, storageState: state }).storageState, state);
     assert.throws(() => checkJob({ ...base, storageState: { cookies: 'x' } }), JobError);
     assert.throws(() => checkJob({ ...base, storageState: state, login: { path: '/login', emailSelector: '#e', passwordSelector: '#p', submitSelector: 'b', signedInSelector: '#m', email: 'qa@example.test', password: 'synthetic-pass-0001' } }), JobError);
+});
+
+test('the recorded context hides the account email and its local part, from the login or the cell\'s mask list', async () => {
+    const f = fake();
+    await run(f);
+    const recorded = f.contexts[f.contexts.length - 1];
+    assert.deepEqual(recorded.context.inits[0].values, [EMAIL]);
+    const g = fake();
+    await run(g, job({ login: undefined, storageState: { cookies: [], origins: [] }, privacyMask: ['owner@example.test'] }));
+    assert.deepEqual(g.contexts[0].context.inits[0].values, ['owner@example.test']);
 });

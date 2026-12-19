@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
+import { maskInit, maskValuesOf } from './privacy-mask.mjs';
 import { LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
@@ -173,6 +174,9 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             ...(storageState ? { storageState } : {}),
             ...(full ? { recordVideo: { dir: join(work, 'video'), size: job.viewport }, recordHar: { path: join(work, 'har.json'), content: 'embed', mode: 'full' } } : {}),
         });
+        // The account's email never shows in a recorded page: the init script runs in every frame before the page's own code, on base and PR alike.
+        const init = maskInit([...new Set([...(job.privacyMask ?? []), ...maskValuesOf(job.login?.email)])]);
+        if (init) { await context.addInitScript(init.script, init.arg); active(); }
         if (ended) { await context.close(); context = undefined; active(); }
         active();
         const observed = observeNetwork(context, now, job.origin, (request) => networkGuard?.unmeasured(request) ?? false);

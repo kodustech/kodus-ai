@@ -259,14 +259,17 @@ type job struct {
 	Login *protocol.BrowserProbeLogin `json:"login,omitempty"`
 	// StorageState is an open session's (agent login_session.go): the recorded context starts from it. Never logged.
 	StorageState json.RawMessage `json:"storageState,omitempty"`
+	// PrivacyMask is what no recorded page may show: the open session's account email (the claim's known "login"
+	// values). The runner replaces it in text, attributes and inputs before paint, on base and PR alike. Never logged.
+	PrivacyMask []string `json:"privacyMask,omitempty"`
 }
 
 // Job is the runner's stdin for a probe whose app listens on port.
 func Job(p protocol.BrowserProbe, port int) ([]byte, error) {
-	return jobFor(p, port, protocol.EvidenceLevelFull, nil, nil)
+	return jobFor(p, port, protocol.EvidenceLevelFull, nil, nil, nil)
 }
 
-func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network, state json.RawMessage) ([]byte, error) {
+func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, network *Network, state json.RawMessage, mask []string) ([]byte, error) {
 	return json.Marshal(job{
 		Evidence:     evidence,
 		Steps:        p.Steps,
@@ -277,5 +280,6 @@ func jobFor(p protocol.BrowserProbe, port int, evidence protocol.EvidenceLevel, 
 		Network:      network,
 		Login:        p.Login,
 		StorageState: state,
+		PrivacyMask:  mask,
 	})
 }

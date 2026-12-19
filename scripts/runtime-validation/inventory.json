@@ -912,6 +912,7 @@
             "apps/runtime-cell/browser-runner/login-job.test.mjs",
             "apps/runtime-cell/browser-runner/login.test.mjs",
             "apps/runtime-cell/browser-runner/network-guard.test.mjs",
+            "apps/runtime-cell/browser-runner/privacy-mask.test.mjs",
             "apps/runtime-cell/browser-runner/run-job-isolation.test.mjs",
             "apps/runtime-cell/browser-runner/run-job-login-wall.test.mjs",
             "apps/runtime-cell/browser-runner/run-job-login.test.mjs",

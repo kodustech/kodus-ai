@@ -124,6 +124,7 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		Baseline:     b.Evidence.Baseline,
 		T0:           t0,
 		StorageState: state,
+		PrivacyMask:  c.KnownOf("login"),
 	})
 	t1 := a.clock.Now()
 	if a.stepCancelled(ctx, c, "probe.run", b.StepID, err) {
