@@ -2,7 +2,13 @@
 import "@testing-library/jest-dom";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+    cleanup,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+} from "@testing-library/react";
 
 import { CreditsWalletStrip } from "./credits-wallet";
 
@@ -204,6 +210,30 @@ describe("top-up quote", () => {
         expect(screen.queryByText(/\d+% fee/)).not.toBeInTheDocument();
         expect(screen.queryByText(/\d+% platform fee/)).not.toBeInTheDocument();
         client.clear();
+    });
+
+    it("shows the 'Kodus model is set up' banner only to orgs with one", () => {
+        Object.assign(credits, {
+            markupPct: 10,
+            quoteLoading: false,
+            neverFunded: true,
+            exhausted: true,
+            balanceUsd: 0,
+            usesKodusProvider: false,
+        });
+        const client = wallet();
+        expect(
+            screen.queryByTestId("kodus-credits-never-funded"),
+        ).not.toBeInTheDocument();
+        client.clear();
+        cleanup();
+
+        Object.assign(credits, { usesKodusProvider: true });
+        const again = wallet();
+        expect(
+            screen.getByTestId("kodus-credits-never-funded"),
+        ).toBeInTheDocument();
+        again.clear();
     });
 
     it("says the price is unavailable when billing answered without a fee", () => {

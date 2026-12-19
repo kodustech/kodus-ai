@@ -241,7 +241,10 @@ export const CreditsWalletStrip = () => {
             id="kodus-credits"
             data-testid="kodus-credits-wallet"
             className="flex flex-col gap-3">
-            {credits.neverFunded && (
+            {/* The wallet now loads for orgs with no Kodus model too (it
+                quotes the fee and funds Runtime), and this banner claims one
+                is set up. */}
+            {credits.neverFunded && credits.usesKodusProvider && (
                 <div
                     className="bg-primary-light/10 text-text-primary flex items-start gap-2 rounded-md px-3 py-2 text-sm"
                     data-testid="kodus-credits-never-funded">

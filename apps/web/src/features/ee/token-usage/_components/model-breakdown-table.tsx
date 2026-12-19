@@ -116,11 +116,13 @@ function PricingTooltip({
                         <InfoIcon className="size-3.5" />
                     </span>
                 </TooltipTrigger>
-                {/* Label/value rows, like the own-key table below: the rates
-                    on one line overflowed a 390 px viewport (#3022). */}
+                {/* Fits a 390 px viewport (#3022): label/value rows instead of
+                    one long line, width capped to the screen, and `top`, where
+                    Radix shifts sideways to stay on screen; on `right` it only
+                    flips, and the flip ran off the left edge. */}
                 <TooltipContent
-                    side="right"
-                    className="max-w-[min(24rem,calc(100vw-1rem))] p-3 text-xs">
+                    side="top"
+                    className="max-w-[min(20rem,calc(100vw-1rem))] p-3 text-xs">
                     {ownKeyCostUsd !== undefined && (
                         <p className="text-pretty">
                             Total includes {formatUsd(ownKeyCostUsd)} on your
