@@ -32,24 +32,28 @@ export const KNOWN_KEY_FORMAT = CREDENTIAL_SHAPES.map(
 
 /**
  * Documentation placeholders (AKIAIOSFODNN7EXAMPLE, ghp_xxxx…, a password
- * of "password") are not credentials, and neither is a database URL that
- * only opens a database on the same machine: a developer's local password.
+ * of "password") are not credentials.
  */
 export function isPlaceholder(value: string): boolean {
-    return (
-        /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@/i.test(
-            value,
-        ) || LOCAL_HOST.test(value)
+    return /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@/i.test(
+        value,
     );
 }
 
-/** The host of a database URL when it is this machine. */
+/**
+ * A database URL that only opens a database on the same machine: a
+ * developer's local password, not reported as a leak. It is still masked
+ * wherever text is shown: the same password is often used elsewhere.
+ */
 const LOCAL_HOST =
     /:[/][/][^\s]*@(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?![\w.-])/i;
 
+const notReported = (value: string) =>
+    isPlaceholder(value) || LOCAL_HOST.test(value);
+
 /** The kind of a matched value, or nothing when it is a placeholder. */
 export function credentialKind(value: string): string | undefined {
-    if (isPlaceholder(value)) return undefined;
+    if (notReported(value)) return undefined;
     return CREDENTIAL_SHAPES.find(([, re]) => re.test(value))?.[0];
 }
 
@@ -61,7 +65,7 @@ export function firstCredential(
         const match = new RegExp(re.source, 'g');
         let m: RegExpExecArray | null;
         while ((m = match.exec(body)))
-            if (!isPlaceholder(m[0]))
+            if (!notReported(m[0]))
                 return {
                     kind,
                     line: body.slice(0, m.index).split('\n').length,

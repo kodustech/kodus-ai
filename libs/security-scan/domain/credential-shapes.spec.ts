@@ -75,3 +75,11 @@ it('masks a quoted credential by its kind, leaving placeholders and prose alone'
         maskCredentials(`const k = "${live}"; // AKIAIOSFODNN7EXAMPLE`),
     ).toBe('const k = "[AWS access key removed]"; // AKIAIOSFODNN7EXAMPLE');
 });
+
+it('still masks a local database password wherever text is shown, though it is not reported', () => {
+    const local = key('postgres://runtime:', 'Rt7kq2Lm9w', '@localhost:5442/db');
+    expect(credentialKind(local)).toBeUndefined();
+    expect(maskCredentials(`url = "${local}"`)).toBe(
+        'url = "[database URL with a password removed]:5442/db"',
+    );
+});
