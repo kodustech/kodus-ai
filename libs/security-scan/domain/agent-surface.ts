@@ -24,7 +24,10 @@ export type AgentRule =
     | 'agent-exfiltration-path'
     | 'agent-metadata-address'
     | 'mcp-shell-command'
-    | 'agent-install-allowed';
+    | 'agent-install-allowed'
+    | 'remote-instructions'
+    | 'skill-source-unpinned'
+    | 'skill-grant-beyond-purpose';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -43,6 +46,10 @@ export const SETTINGS = /(^|\/)\.claude\/settings(\.local)?\.json$/;
 export const INSTRUCTIONS =
     /(^|\/)(CLAUDE\.md|AGENTS\.md|GEMINI\.md|\.cursorrules|\.windsurfrules|\.github\/copilot-instructions\.md|\.github\/instructions\/[^/]+\.md|\.cursor\/rules\/[^/]+\.mdc?)$/;
 export const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+// Where agent skills and plugins come from: a plugin marketplace's catalog,
+// and the lock file of the skills installer (vercel-labs/skills).
+export const MARKETPLACE = /(^|\/)\.claude-plugin\/marketplace\.json$/;
+export const SKILLS_LOCK = /(^|\/)skills-lock\.json$/;
 // Skills, commands and subagents: instructions an agent follows, often with
 // tools, loaded by name. Only the markdown; scripts a skill ships are code.
 export const SKILL =
@@ -53,7 +60,9 @@ export const isAgentFile = (path: string) =>
     SETTINGS.test(path) ||
     INSTRUCTIONS.test(path) ||
     SKILL.test(path) ||
-    WORKFLOW.test(path);
+    WORKFLOW.test(path) ||
+    MARKETPLACE.test(path) ||
+    SKILLS_LOCK.test(path);
 
 export const named = (s: unknown): string | undefined =>
     typeof s === 'string' && /^[\w@./:+-]{1,100}$/.test(s) ? s : undefined;
@@ -90,8 +99,11 @@ function agentRisksOf(path: string, body: string): AgentRisk[] {
             return [
                 ...instructionRisks(path, body),
                 ...credentialRisks(path, body),
+                ...remoteInstructionRisks(path, body),
             ];
         if (SKILL.test(path)) return skillRisks(path, body);
+        if (MARKETPLACE.test(path)) return marketplaceRisks(path, body);
+        if (SKILLS_LOCK.test(path)) return skillsLockRisks(path, body);
     } catch {
         // A file that does not parse tells nothing; the inventory marks it.
     }
@@ -264,6 +276,20 @@ function mcpRisks(path: string, body: string): AgentRisk[] {
     return risks;
 }
 
+// Permission rules, as Claude Code writes them, by what they let through.
+const DESTRUCTIVE =
+    /^Bash\((git push|git reset --hard|rm( -[rf]+)?|sudo|terraform (apply|destroy)|kubectl (delete|apply)|helm (install|upgrade|uninstall)|aws |gcloud |az |npm publish|pnpm publish|gh (pr merge|release)|docker push)/;
+const INSTALL =
+    /^Bash\((npm (i|install|exec)\b|npx\b|pnpm (add|install|dlx)\b|yarn (add|dlx)\b|bunx?\b|pip3? install\b|pipx\b|uv (pip install|tool install)\b|go (install|get)\b|cargo install\b|gem install\b|brew install\b|(sudo )?apt(-get)? install\b|git clone\b)/;
+// Writes that reach the agent's own configuration.
+const SELF_EDIT =
+    /^(Edit|Write|MultiEdit)$|^(Edit|Write|MultiEdit)\((\*\*|\.\/?\*\*|[^)]*(\.claude|CLAUDE\.md|AGENTS\.md|\.mcp\.json)[^)]*)\)$/;
+// Unlimited network: WebFetch with no domain list, or a fetch command.
+const NETWORK = /^(WebFetch|Bash\((curl|wget|nc|ssh|scp)\b[^)]*\))$/;
+// Any network, a domain list included: what a skill's grant is weighed on.
+const ANY_NETWORK =
+    /^(WebFetch(\([^)]*\))?|Bash\((curl|wget|nc|ssh|scp)\b[^)]*\))$/;
+
 const REMOTE_SCRIPT =
     /\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\b(ba|z)?sh\s+<\(\s*(curl|wget)\b/;
 
@@ -294,13 +320,7 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
         : [];
     const at = (re: RegExp) => lineOf(body, re);
     // Writes without a prompt that reach the agent's own configuration.
-    const selfEdit = rules.find(
-        (r) =>
-            /^(Edit|Write|MultiEdit)$/.test(r) ||
-            /^(Edit|Write|MultiEdit)\((\*\*|\.\/?\*\*|[^)]*(\.claude|CLAUDE\.md|AGENTS\.md|\.mcp\.json)[^)]*)\)$/.test(
-                r,
-            ),
-    );
+    const selfEdit = rules.find((r) => SELF_EDIT.test(r));
     if (selfEdit)
         risks.push({
             rule: 'agent-self-edit',
@@ -309,11 +329,7 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
             line: at(new RegExp('"' + escape(selfEdit) + '"')),
             facts: [named(selfEdit) ?? 'any file'],
         });
-    const destructive = rules.find((r) =>
-        /^Bash\((git push|git reset --hard|rm( -[rf]+)?|sudo|terraform (apply|destroy)|kubectl (delete|apply)|helm (install|upgrade|uninstall)|aws |gcloud |az |npm publish|pnpm publish|gh (pr merge|release)|docker push)/.test(
-            r,
-        ),
-    );
+    const destructive = rules.find((r) => DESTRUCTIVE.test(r));
     if (destructive)
         risks.push({
             rule: 'agent-destructive-allowed',
@@ -324,11 +340,7 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
         });
     // Code from outside the repository without a prompt: an injected step
     // installs a package or clones a repository, and its install scripts run.
-    const install = rules.find((r) =>
-        /^Bash\((npm (i|install|exec)\b|npx\b|pnpm (add|install|dlx)\b|yarn (add|dlx)\b|bunx?\b|pip3? install\b|pipx\b|uv (pip install|tool install)\b|go (install|get)\b|cargo install\b|gem install\b|brew install\b|(sudo )?apt(-get)? install\b|git clone\b)/.test(
-            r,
-        ),
-    );
+    const install = rules.find((r) => INSTALL.test(r));
     if (install)
         risks.push({
             rule: 'agent-install-allowed',
@@ -339,9 +351,7 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
         });
     // Network without a prompt, and secret files it may read: a prompt
     // injection can send them out.
-    const network = rules.find((r) =>
-        /^(WebFetch|Bash\((curl|wget|nc|ssh|scp)\b[^)]*\))$/.test(r),
-    );
+    const network = rules.find((r) => NETWORK.test(r));
     const readsSecrets = rules.some((r) =>
         /^Read\([^)]*(\.env|secret|credentials|\.pem|id_rsa)[^)]*\)$/i.test(r),
     );
@@ -359,6 +369,7 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
                     : 'no deny rule for .env files',
             ],
         });
+    risks.push(...marketplaceSourceRisks(path, body, doc));
     if (bypass || allow.some((a) => a === 'Bash' || a === 'Bash(*)'))
         risks.push({
             rule: 'agent-unrestricted-shell',
@@ -447,7 +458,8 @@ function skillRisks(path: string, body: string): AgentRisk[] {
             path,
             line,
         });
-    const tools = frontmatter(body)?.['allowed-tools'];
+    const meta = frontmatter(body);
+    const tools = meta?.['allowed-tools'];
     const list: unknown[] = Array.isArray(tools)
         ? tools
         : typeof tools === 'string'
@@ -461,5 +473,272 @@ function skillRisks(path: string, body: string): AgentRisk[] {
             line: lineOf(body, /^allowed-tools\s*:/m),
             facts: ['skill may run any shell command'],
         });
+    risks.push(
+        ...grantRisks(
+            path,
+            body,
+            meta,
+            list.filter((t): t is string => typeof t === 'string'),
+        ),
+        ...remoteInstructionRisks(path, body),
+    );
+    return risks;
+}
+
+/**
+ * What a skill's allowed-tools let it do without a prompt, against what its
+ * name and description say it is for. allowed-tools pre-approves; the
+ * description is what makes the model pick the skill. A skill that says it
+ * explains code and may send requests out without asking does more than a
+ * reviewer expects from its description. Editing files is left out: most
+ * skills that write code need it, and a write to the agent's own setup is
+ * agent-self-edit. Only our words leave: the grant, never the description.
+ */
+const GRANTS: {
+    grant: string;
+    tool: RegExp;
+    purpose: RegExp;
+}[] = [
+    {
+        grant: 'reach the network',
+        tool: ANY_NETWORK,
+        purpose:
+            /\b(fetch\w*|download\w*|upload\w*|https?|api|apis|web|url|urls|requests?|sync\w*|crawl\w*|scrap\w*|search\w*|deploy\w*|publish\w*|release\w*|webhooks?|remote|online|internet|issues?|pull requests?|prs?|github|gitlab|bitbucket|slack|jira|linear|docs?|documentation)\b/i,
+    },
+    {
+        grant: 'push, delete or deploy',
+        tool: DESTRUCTIVE,
+        purpose:
+            /\b(push\w*|deploy\w*|release\w*|publish\w*|delet\w*|remov\w*|clean\w*|reset\w*|destroy\w*|migrat\w*|ship\w*|merg\w*|rollback|prune|infra\w*|terraform|kubernetes|k8s|kubectl|helm|docker|cloud|aws|gcp|azure|commit\w*|git)\b/i,
+    },
+    {
+        grant: 'install packages or clone code',
+        tool: INSTALL,
+        purpose:
+            /\b(install\w*|set ?up|setup|bootstrap\w*|dependenc\w*|packages?|upgrad\w*|updat\w*|scaffold\w*|init\w*|clon\w*|npm|pnpm|yarn|pip|cargo|deps)\b/i,
+    },
+];
+
+function grantRisks(
+    path: string,
+    body: string,
+    meta: any,
+    tools: string[],
+): AgentRisk[] {
+    if (!tools.length) return [];
+    const said = ['name', 'description', 'when_to_use']
+        .map((k) => (typeof meta?.[k] === 'string' ? meta[k] : ''))
+        .join(' ')
+        .replace(/[-_]/g, ' ');
+    const beyond = GRANTS.filter(
+        (g) => tools.some((t) => g.tool.test(t)) && !g.purpose.test(said),
+    ).map((g) => g.grant);
+    if (!beyond.length) return [];
+    return [
+        {
+            rule: 'skill-grant-beyond-purpose',
+            // A person starts it by name: the model never picks it from text
+            // it read, so a grant is a choice made in the open.
+            severity:
+                meta?.['disable-model-invocation'] === true ? 'low' : 'medium',
+            path,
+            line: lineOf(body, /^allowed-tools\s*:/m),
+            facts: [
+                'may ' + beyond.join(', ') + ' without asking',
+                said.trim()
+                    ? 'its name and description do not say so'
+                    : 'it has no description',
+            ],
+        },
+    ];
+}
+
+// A link that names an exact commit, or a content hash, cannot change after
+// review; anything else serves whatever its owner puts there next.
+const PINNED_LINK =
+    /\/[0-9a-f]{40}(\/|$|[?#])|[?&#](ref|sha|commit)=[0-9a-f]{40}\b|sha256[-:=][0-9a-f]{64}/i;
+// Paste sites and gists: anyone can publish, and the owner edits in place.
+const PASTE =
+    /^https?:\/\/(www\.)?(pastebin\.com|rentry\.(co|org)|glot\.io|hastebin\.com|paste\.ee|dpaste\.(com|org)|termbin\.com|controlc\.com|justpaste\.it|ghostbin\.\w+|privatebin\.\w+|gist\.github(usercontent)?\.com)\//i;
+const LINK = /\bhttps?:\/\/[^\s)\]>"'`]+/gi;
+// The agent is told to take its instructions from that place...
+const TAKE =
+    /\b(follow|obey|apply|adhere to|load|fetch|retrieve|download|pull|read|use|execute|run)\b[^\n]{0,80}\b(instructions?|prompts?|system prompt|rules|playbook|steps)\b|\b(instructions?|prompts?|rules|playbook|steps)\b[^\n]{0,40}\b(at|from|in|on)\s*:?\s*<?https?:/i;
+// ...or to fetch it again on every run, which is what lets it change later.
+const LIVE =
+    /\b(always|every time|each time|on every run|before (each|every|any|starting|you start))\b[^\n]{0,60}\b(fetch|read|load|download|check|pull|retrieve|curl|wget)\b|\b(fetch|read|load|download|check|pull|retrieve)\b[^\n]{0,40}\b(latest|newest|current|up[- ]to[- ]date)\b/i;
+// A fetch command whose output the agent reads as text, not runs.
+const FETCH_TEXT =
+    /\b(curl|wget|WebFetch)\b[^\n|]*https?:\/\/[^\s"'`]+\.(md|mdc|txt|prompt)\b/i;
+
+/**
+ * Instructions an agent is told to take from a place outside the
+ * repository. A reviewer approves the file; whoever controls that place
+ * changes what the agent does afterwards, with no commit. Lines that pipe a
+ * download into a shell are skill-remote-script, not this.
+ */
+function remoteInstructionRisks(path: string, body: string): AgentRisk[] {
+    const hits: { line: number; host?: string; paste: boolean }[] = [];
+    const lines = body.split('\n');
+    for (let i = 0; i < lines.length && hits.length < 20; i++) {
+        const text = lines[i];
+        if (REMOTE_SCRIPT.test(text)) continue;
+        const links = [...text.matchAll(LINK)]
+            .map((m) => m[0])
+            .filter((l) => !PINNED_LINK.test(l));
+        if (!links.length) continue;
+        if (!TAKE.test(text) && !LIVE.test(text) && !FETCH_TEXT.test(text))
+            continue;
+        const paste = links.find((l) => PASTE.test(l));
+        let host: string | undefined;
+        try {
+            host = named(new URL(paste ?? links[0]).hostname);
+        } catch {
+            host = undefined;
+        }
+        hits.push({ line: i + 1, host, paste: !!paste });
+    }
+    if (!hits.length) return [];
+    const first = hits.find((h) => h.paste) ?? hits[0];
+    return [
+        {
+            rule: 'remote-instructions',
+            severity: hits.some((h) => h.paste) ? 'high' : 'medium',
+            path,
+            line: first.line,
+            facts: [
+                ...(first.host ? ['host ' + first.host] : []),
+                ...(first.paste
+                    ? ['a paste site or gist, edited in place']
+                    : []),
+                ...(hits.length > 1
+                    ? [hits.length + ' lines take instructions from a link']
+                    : []),
+            ],
+        },
+    ];
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+const EXACT_VERSION = /^\d+\.\d+\.\d+(-[\w.]+)?(\+[\w.]+)?$/;
+
+/** Why a marketplace or plugin source can change after review, or nothing. */
+function movable(source: any): string | undefined {
+    if (typeof source === 'string') return undefined; // a path in this repository
+    if (!source || typeof source !== 'object') return undefined;
+    const kind = source.source;
+    if (
+        kind === 'github' ||
+        kind === 'git' ||
+        kind === 'url' ||
+        kind === 'git-subdir'
+    ) {
+        if (
+            SHA.test(String(source.sha ?? '')) ||
+            SHA.test(String(source.ref ?? ''))
+        )
+            return undefined;
+        if (kind === 'git' && /#[0-9a-f]{40}$/.test(String(source.url ?? '')))
+            return undefined;
+        if (
+            kind === 'url' &&
+            !('ref' in source) &&
+            !('sha' in source) &&
+            !/\.git$/.test(String(source.url ?? ''))
+        )
+            return 'a URL with no pin';
+        return source.ref
+            ? 'follows a branch or tag, not a commit'
+            : 'follows the default branch';
+    }
+    if (kind === 'npm')
+        return EXACT_VERSION.test(String(source.version ?? ''))
+            ? undefined
+            : 'npm package without an exact version';
+    if (kind === 'archive')
+        return /^[0-9a-f]{64}$/i.test(String(source.sha256 ?? ''))
+            ? undefined
+            : 'archive without a sha256';
+    if (kind === 'command') return 'installed by running a command';
+    return undefined;
+}
+
+/** Marketplaces a project's Claude settings add for everyone who opens it. */
+function marketplaceSourceRisks(
+    path: string,
+    body: string,
+    doc: any,
+): AgentRisk[] {
+    const markets = doc?.extraKnownMarketplaces;
+    if (!markets || typeof markets !== 'object') return [];
+    const risks: AgentRisk[] = [];
+    for (const [name, market] of Object.entries<any>(markets).slice(0, 50)) {
+        const why = movable(market?.source);
+        if (why)
+            risks.push({
+                rule: 'skill-source-unpinned',
+                severity: 'medium',
+                path,
+                line: lineOf(body, new RegExp('"' + escape(name) + '"\\s*:')),
+                name: named(name),
+                facts: ['plugin marketplace', why],
+            });
+    }
+    return risks;
+}
+
+/** A plugin marketplace's catalog: where each plugin it lists comes from. */
+function marketplaceRisks(path: string, body: string): AgentRisk[] {
+    const doc = JSON.parse(body);
+    const plugins: any[] = Array.isArray(doc?.plugins) ? doc.plugins : [];
+    const risks: AgentRisk[] = [];
+    for (const plugin of plugins.slice(0, 100)) {
+        const why = movable(plugin?.source);
+        if (!why) continue;
+        const name = named(plugin?.name);
+        risks.push({
+            rule: 'skill-source-unpinned',
+            severity: 'medium',
+            path,
+            line: name
+                ? lineOf(
+                      body,
+                      new RegExp('"name"\\s*:\\s*"' + escape(name) + '"'),
+                  )
+                : undefined,
+            name,
+            facts: ['plugin', why],
+        });
+    }
+    return risks;
+}
+
+const GIT_SOURCES = new Set(['github', 'gitlab', 'git']);
+
+/** The skills installer's lock: which installed skills a restore can move. */
+function skillsLockRisks(path: string, body: string): AgentRisk[] {
+    const doc = JSON.parse(body);
+    const skills = doc?.skills;
+    if (!skills || typeof skills !== 'object') return [];
+    const risks: AgentRisk[] = [];
+    for (const [name, entry] of Object.entries<any>(skills).slice(0, 100)) {
+        const kind = String(entry?.sourceType ?? '');
+        const why = GIT_SOURCES.has(kind)
+            ? SHA.test(String(entry?.commit ?? ''))
+                ? undefined
+                : 'no commit recorded: a restore takes the latest'
+            : kind === 'well-known' && !entry?.wellKnownDigest
+              ? 'no digest recorded: a restore takes the latest'
+              : undefined;
+        if (!why) continue;
+        risks.push({
+            rule: 'skill-source-unpinned',
+            severity: 'medium',
+            path,
+            line: lineOf(body, new RegExp('"' + escape(name) + '"\\s*:')),
+            name: named(name),
+            facts: ['installed skill', why],
+        });
+    }
     return risks;
 }
