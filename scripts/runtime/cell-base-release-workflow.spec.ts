@@ -28,7 +28,14 @@ const git = (cwd: string, ...args: string[]) => {
 };
 
 /** Runs the gate's "Compare the applied image" script against a repository whose applied image packs `applied`. */
-function runCheck(opts: { event: string; target: 'same' | 'changed' | 'older' | 'diverged'; inputCommit?: boolean }) {
+function runCheck(opts: {
+    event: string;
+    target: 'same' | 'changed' | 'older' | 'diverged';
+    inputCommit?: boolean;
+    /** a release tag on the applied image's commit */
+    appliedTag?: string;
+    refName?: string;
+}) {
     const dir = mkdtempSync(join(tmpdir(), 'cell-release-wf-'));
     dirs.push(dir);
     const repo = join(dir, 'repo');
@@ -58,6 +65,8 @@ function runCheck(opts: { event: string; target: 'same' | 'changed' | 'older' | 
               : opts.target === 'older'
                 ? [second, first]
                 : [second, side];
+
+    if (opts.appliedTag) git(repo, 'tag', opts.appliedTag, applied);
 
     mkdirSync(join(repo, 'infra/envs/aws/prod'), { recursive: true });
     writeFileSync(
@@ -93,7 +102,7 @@ function runCheck(opts: { event: string; target: 'same' | 'changed' | 'older' | 
             INPUT_NAME: '',
             CELL_PATHS: 'apps/runtime-cell',
             GITHUB_EVENT_NAME: opts.event,
-            GITHUB_REF_NAME: '9.9.9',
+            GITHUB_REF_NAME: opts.refName ?? '9.9.9',
             GITHUB_SHA: opts.inputCommit ? second : target,
             TARGET_SHA: target,
             GITHUB_OUTPUT: out,
@@ -118,6 +127,20 @@ describe('runtime-cell-base-release.yml: a release whose cell has no applied ima
         expect(r.output).toContain('image=diverged');
         expect(r.output).not.toContain('image=needed');
         expect(r.summary).toContain('a person decides');
+    });
+
+    it('builds the image of a later release cut from main, which never descends from the applied hotfix tag', () => {
+        const r = runCheck({ event: 'release', target: 'diverged', appliedTag: '2.2.26', refName: '2.3.0' });
+        expect(r.status).toBe(0);
+        expect(r.output).toContain('image=needed');
+        expect(r.summary).toContain('a later release than `2.2.26`');
+    });
+
+    it('builds nothing for an earlier release from another line than the applied release image', () => {
+        const r = runCheck({ event: 'release', target: 'diverged', appliedTag: '2.3.0', refName: '2.2.27' });
+        expect(r.status).toBe(0);
+        expect(r.output).toContain('image=diverged');
+        expect(r.output).not.toContain('image=needed');
     });
 
     it('asks for nothing when the applied image is ahead of the release', () => {
