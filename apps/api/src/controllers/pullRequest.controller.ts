@@ -89,6 +89,7 @@ import {
     ApiTags,
     ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { isUUID } from 'class-validator';
 import {
     ITeamCliKeyService,
     TEAM_CLI_KEY_SERVICE_TOKEN,
@@ -819,15 +820,16 @@ export class PullRequestController implements OnApplicationShutdown {
         }),
     )
     @ApiOperation({
-        summary: 'Get the approval decision of the latest review run',
+        summary: 'Get the approval decision of a review run',
         description:
-            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. It reads the stored result and never runs a new assessment.',
+            'Returns what the latest code review run stored for this PR: the approval decision, the result of each approval policy and the risk assessment. With `executionId`, returns what that run of this PR stored instead, or null when the id is not a run of this PR or the run has not decided. It reads the stored result and never runs a new assessment.',
     })
     public async getPullRequestDecision(
         @Query('repositoryId') repositoryId: string,
         @Query('prNumber') prNumber: string,
         @Query('teamId') teamId: string,
         @Query('repositoryName') repositoryName?: string,
+        @Query('executionId') executionId?: string,
     ) {
         const organizationId = this.request.user?.organization?.uuid;
         const number = Number.parseInt(prNumber, 10);
@@ -841,6 +843,11 @@ export class PullRequestController implements OnApplicationShutdown {
         ) {
             throw new NotFoundException('Missing required parameters');
         }
+        // Run ids are UUIDs; anything else is answered here instead of
+        // failing as a query.
+        if (executionId && !isUUID(executionId)) {
+            throw new BadRequestException('executionId must be a UUID');
+        }
 
         return this.getPrDecisionUseCase.execute({
             organizationId,
@@ -848,6 +855,7 @@ export class PullRequestController implements OnApplicationShutdown {
             repositoryId,
             repositoryName,
             prNumber: number,
+            executionId: executionId || undefined,
         });
     }
 

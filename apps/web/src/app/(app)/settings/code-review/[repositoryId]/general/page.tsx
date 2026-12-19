@@ -25,6 +25,7 @@ import GeneratingConfig from "../../_components/generating-config";
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import { FormattedConfigLevel, type CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import {
     useCodeReviewRouteParams,
     useCurrentConfigLevel,
@@ -132,6 +133,7 @@ export default function General() {
             toast({
                 title: "Error",
                 description:
+                    reviewSettingsSaveErrorMessage(error) ??
                     "An error occurred while saving the settings. Please try again.",
                 variant: "danger",
             });

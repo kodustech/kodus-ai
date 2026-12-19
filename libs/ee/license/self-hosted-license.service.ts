@@ -91,9 +91,24 @@ export class SelfHostedLicenseService implements ILicenseService {
             return cached.result;
         }
 
+        let token: string | null;
         try {
-            const token = await this.getLicenseKey(organizationAndTeamData);
+            token = await this.getLicenseKey(organizationAndTeamData);
+        } catch (error) {
+            this.logger.error({
+                message: 'Could not read the self-hosted license key',
+                context: SelfHostedLicenseService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                },
+            });
+            // A key that was not read says nothing about the license.
+            return { valid: false, unavailable: true };
+        }
 
+        try {
             if (!token) {
                 return { valid: false };
             }
@@ -567,6 +582,7 @@ export class SelfHostedLicenseService implements ILicenseService {
     private async getLicenseKey(
         organizationAndTeamData: OrganizationAndTeamData,
     ): Promise<string | null> {
+        let readError: unknown;
         // Try DB first
         try {
             const param = await this.organizationParametersService.findByKey(
@@ -581,14 +597,17 @@ export class SelfHostedLicenseService implements ILicenseService {
                         : param.configValue.key;
                 return raw ? raw.replace(/\s+/g, '') : null;
             }
-        } catch {
+        } catch (error) {
             // DB lookup failed, fall through to env var
+            readError = error;
         }
 
         // Fallback to env var. KODUS_LICENSE_KEY is the customer-facing
         // name self-hosted installs use — do NOT rename it (our test
         // provisioning must set this exact var).
-        return process.env.KODUS_LICENSE_KEY || null;
+        if (process.env.KODUS_LICENSE_KEY) return process.env.KODUS_LICENSE_KEY;
+        if (readError) throw readError;
+        return null;
     }
 
     private verifyAndDecode(token: string): SelfHostedLicensePayload | null {

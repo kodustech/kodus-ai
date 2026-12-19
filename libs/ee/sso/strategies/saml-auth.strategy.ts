@@ -83,12 +83,14 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                                     issuer:
                                         samlConfig.issuer ||
                                         'kodus-orchestrator',
-                                    callbackUrl:
-                                        buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                                    callbackUrl: buildApiUrl(
+                                        `/auth/sso/saml/callback/${organizationId}`,
+                                    ),
                                     wantAssertionsSigned: false,
                                     identifierFormat:
                                         samlConfig.identifierFormat || null,
                                     signatureAlgorithm: 'sha256',
+                                    disableRequestedAuthnContext: true,
                                 });
                             }
                         }
@@ -113,12 +115,15 @@ export class SamlStrategy extends PassportStrategy(MultiSamlStrategy, 'saml') {
                             issuer:
                                 ssoConfig.providerConfig.issuer ||
                                 'kodus-orchestrator',
-                            callbackUrl: buildApiUrl(`/auth/sso/saml/callback/${organizationId}`),
+                            callbackUrl: buildApiUrl(
+                                `/auth/sso/saml/callback/${organizationId}`,
+                            ),
                             wantAssertionsSigned: false,
                             identifierFormat:
                                 ssoConfig.providerConfig.identifierFormat ||
                                 null,
                             signatureAlgorithm: 'sha256',
+                            disableRequestedAuthnContext: true,
                         });
                     } catch (error) {
                         return done(error, null);

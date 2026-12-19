@@ -33,6 +33,7 @@ import { environment } from '@libs/ee/configs/environment';
 import type { ReviewWarning } from '@libs/code-review/infrastructure/agents/engine/review-warnings';
 import type { CustomAgentCliProvisioning } from '@libs/code-review/infrastructure/agents/custom-agent-cli/custom-agent-cli.provisioner';
 import type { LinkedRepositoriesReviewMetadata } from '@libs/ee/linked-repositories';
+import type { RepoLookupCause } from '@libs/code-review/infrastructure/agents/collaborators/repo-lookup';
 import { PlatformType } from '@libs/core/domain/enums';
 import type {
     ApprovalDecision,
@@ -341,6 +342,10 @@ export interface CodeReviewPipelineContext extends PipelineContext {
     rebasedHumanReview?: { headSha: string; baseSha: string; reason: string };
     unresolvedHumanReview?: { commentIds: string[]; metadataKey: string };
     approvalDecision?: ApprovalDecision;
+    /** This run's own approval landed on the host, on this snapshot: the
+     *  approval check gives it back if the host takes it away on a push that
+     *  leaves this code as it is (#3101). */
+    kodyApproved?: { headSha: string; baseSha: string };
     approvalPolicyEligibility?: import('../services/approval-policies.service').ApprovalEligibilityCache;
     approvalReviewSummary?: {
         lineFindings: number;
@@ -442,6 +447,14 @@ export interface CodeReviewPipelineContext extends PipelineContext {
      * unavailable" warning carries it instead of the generic text.
      */
     sandboxUnavailableDetail?: string;
+    /**
+     * The category of why the review has no sandbox, when it is one the team
+     * acts on: the Git host refused Kodus's network, or refused the
+     * integration's credentials. Kody Rules that needed the repository name it
+     * when they say why they were not judged (#2947). Absent means "no sandbox"
+     * with no cause of the team's.
+     */
+    sandboxUnavailableCause?: RepoLookupCause;
 
     /**
      * Team CLIs installed and fenced in the E2B sandbox for the custom agents

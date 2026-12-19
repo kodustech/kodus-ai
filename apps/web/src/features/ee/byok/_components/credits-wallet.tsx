@@ -752,6 +752,7 @@ type RunRow = {
     prNumber?: number;
     startedAt: string;
     models: string[];
+    rates: string[];
     tokens: number;
     cost: number;
     pending: boolean;
@@ -794,23 +795,32 @@ export const CreditsLedgerDrawer = ({
         for (const c of chargesQuery.data ?? []) {
             const key = c.correlationId ?? c.spanId;
             const existing = byRun.get(key);
+            const served = c.upstream ? `${c.model} (${c.upstream})` : c.model;
+            const p = c.pricing;
+            const rates = p
+                ? [
+                      `${served} · $${c.amountUsd.toFixed(6)} · tokens × USD per 1M · input ${Math.max(0, c.tokens.input - c.tokens.cacheRead - c.tokens.cacheWrite)} × ${p.inputPerMillion} · cache read ${c.tokens.cacheRead} × ${p.cacheReadPerMillion ?? p.inputPerMillion} · cache write ${c.tokens.cacheWrite} × ${p.cacheWritePerMillion ?? p.inputPerMillion} · output ${c.tokens.output} × ${p.outputPerMillion}`,
+                  ]
+                : [];
             const tokens = c.tokens.input + c.tokens.output;
             if (!existing) {
                 byRun.set(key, {
                     key,
                     prNumber: c.prNumber,
                     startedAt: c.spanAt,
-                    models: [c.model],
+                    models: [served],
+                    rates,
                     tokens,
                     cost: c.amountUsd,
                     pending: c.status === "pending",
                 });
             } else {
+                existing.rates.push(...rates);
                 existing.tokens += tokens;
                 existing.cost += c.amountUsd;
                 existing.pending = existing.pending || c.status === "pending";
-                if (!existing.models.includes(c.model))
-                    existing.models.push(c.model);
+                if (!existing.models.includes(served))
+                    existing.models.push(served);
                 if (c.spanAt < existing.startedAt)
                     existing.startedAt = c.spanAt;
             }
@@ -842,7 +852,7 @@ export const CreditsLedgerDrawer = ({
                                 : "—"}
                         </span>
                         . Debits are per token at the provider&apos;s list
-                        price; top-ups include the {credits.markupPct}% platform
+                        price. Top-ups include the {credits.markupPct}% platform
                         fee.
                     </SheetDescription>
                 </SheetHeader>
@@ -965,6 +975,14 @@ export const CreditsLedgerDrawer = ({
                                                 </td>
                                                 <td className="text-text-secondary max-w-48 truncate py-2 pr-4">
                                                     {run.models.join(", ")}
+                                                    {run.rates.length > 0 && (
+                                                        <details className="text-xs whitespace-normal">
+                                                            <summary className="cursor-pointer">Rates</summary>
+                                                            {run.rates.map((rate, i) => (
+                                                                <div key={i}>{rate}</div>
+                                                            ))}
+                                                        </details>
+                                                    )}
                                                 </td>
                                                 <td className="text-text-primary py-2 pr-4 text-right font-mono">
                                                     {formatTokens(run.tokens)}

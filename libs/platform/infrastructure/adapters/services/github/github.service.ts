@@ -3,6 +3,10 @@ import type {
     RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import {
+    githubOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -41,6 +45,7 @@ import {
     devPatDownloadAllowed,
     COMMIT_SHA_PATTERN,
 } from './repository-download-token';
+import { hunkNewRanges, keepHunksWithin } from './pr-owned-hunks';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -3387,6 +3392,9 @@ export class GithubService
                 config: {
                     hasRepositories: hasRepositories,
                     status: githubInstallation?.installationStatus,
+                    // The settings card offers a credential update only on a
+                    // token connection: the App has no credential to update.
+                    authMode,
                 },
                 category: IntegrationCategory.CODE_MANAGEMENT,
             };
@@ -5668,6 +5676,7 @@ export class GithubService
             prNumber,
             lastCommit,
             keepRemovedFiles,
+            includeAllCompareHunks,
         } = params;
 
         const githubAuthDetail = await this.getGithubAuthDetails(
@@ -5736,25 +5745,63 @@ export class GithubService
         });
 
         const prFileNames = new Set(prFiles.map((f) => f.filename));
+        const prFilesByName = new Map(prFiles.map((f) => [f.filename, f]));
 
         // 5. Keep only files that exist in both compare AND PR file list.
         // A file the PR added and a later push deleted is in neither the base
         // nor the head, so the PR list no longer names it; a caller that asks
         // for removed files gets it too.
-        return compareFiles
-            .filter(
-                (file) =>
-                    prFileNames.has(file.filename) ||
-                    (keepRemovedFiles && file.status === 'removed'),
-            )
-            .map((file) => ({
+        //
+        // 6. A file in both lists keeps only its own hunks. The compare from
+        // the last reviewed commit also carries what a merge of the base
+        // branch brought in, and a line comment there is rejected with 422;
+        // `pulls.listFiles` holds the PR's diff against the current base, so
+        // its hunks are the lines a comment can sit on (#2838).
+        //
+        // Implementation tracking reads the compare as it is: a push can
+        // revert a reviewed change back to base, and that hunk is no longer
+        // in the current PR diff (#2838).
+        const files: Array<{
+            filename: string;
+            status: string;
+            additions: number;
+            deletions: number;
+            changes: number;
+            patch: string | undefined;
+        }> = [];
+
+        for (const file of compareFiles) {
+            const inPr = prFileNames.has(file.filename);
+            if (!inPr && !(keepRemovedFiles && file.status === 'removed')) {
+                continue;
+            }
+
+            let patch = patchOf(file);
+            if (inPr && patch && !includeAllCompareHunks) {
+                const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
+                const ranges = hunkNewRanges(prPatch);
+                if (ranges.length) {
+                    const restricted = keepHunksWithin(patch, ranges);
+                    if (restricted === null) {
+                        // Every hunk this compare reported came from the
+                        // merge, so the file has no line the PR changed.
+                        continue;
+                    }
+                    patch = restricted;
+                }
+            }
+
+            files.push({
                 filename: file.filename,
                 status: file.status,
                 additions: file.additions,
                 deletions: file.deletions,
                 changes: file.changes,
-                patch: patchOf(file),
-            }));
+                patch,
+            });
+        }
+
+        return files;
     }
 
     async getPullRequestFilesAtCommit(
@@ -8665,6 +8712,59 @@ This is an experimental feature that generates committable changes. Review the d
                 return PullRequestReviewState.PENDING;
             default:
                 return null;
+        }
+    }
+
+    /** Whether GitHub took Kody's approval away on its own (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.name || !repository.id || !prNumber) return null;
+        try {
+            const githubAuth = await this.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+            const octokit = await this.instanceOctokit(
+                organizationAndTeamData,
+                githubAuth,
+            );
+            const viewer = await this.getViewer(
+                organizationAndTeamData,
+                githubAuth,
+            );
+            const target = {
+                owner: this.ownerOf(repository, githubAuth),
+                repo: repository.name,
+            };
+            const reviews = await octokit.paginate(
+                octokit.rest.pulls.listReviews,
+                { ...target, pull_number: prNumber, per_page: 100 },
+            );
+            return await githubOwnApprovalState({
+                ownReviews: reviews.filter((review) =>
+                    this.isViewer(viewer, review.user),
+                ),
+                loadDismissals: () =>
+                    octokit.paginate(
+                        octokit.rest.issues.listEventsForTimeline,
+                        { ...target, issue_number: prNumber, per_page: 100 },
+                    ) as Promise<any[]>,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on PR#${prNumber}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
+            });
+            return null;
         }
     }
 

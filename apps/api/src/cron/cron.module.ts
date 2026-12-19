@@ -31,6 +31,7 @@ import { CodeReviewFeedbackCronProvider } from './codeReviewFeedback.cron';
 import { KodyLearningCronProvider } from './kodyLearning.cron';
 import { KodusCreditsSweepCronProvider } from './kodusCreditsSweep.cron';
 import { PruneLicenseSeatsCronProvider } from './pruneLicenseSeats.cron';
+import { PullRequestStateReconciliationCronProvider } from './pullRequestStateReconciliation.cron';
 import { SpendLimitAlertCronProvider } from './spendLimitAlert.cron';
 import { SSOTestSessionCleanupCronProvider } from './ssoTestSessionCleanup.cron';
 import { StaleReviewWatchdogCronProvider } from './staleReviewWatchdog.cron';
@@ -85,6 +86,7 @@ import { OrganizationParametersModule } from '@libs/organization/modules/organiz
         CodeReviewFeedbackCronProvider,
         KodyLearningCronProvider,
         PruneLicenseSeatsCronProvider,
+        PullRequestStateReconciliationCronProvider,
         SSOTestSessionCleanupCronProvider,
         SpendLimitAlertCronProvider,
         KodusCreditsSweepCronProvider,

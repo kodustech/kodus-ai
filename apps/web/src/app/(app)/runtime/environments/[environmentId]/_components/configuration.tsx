@@ -30,6 +30,10 @@ import type {
 } from "@libs/runtime/contracts/views/environment-configuration";
 import { useEnvironmentConfiguration } from "@services/runtime/configuration.query";
 import { FileTextIcon, KeyRoundIcon, PlusIcon, UserCheckIcon } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 type Variable = VariableFields & Partial<BindingMetadata>;
 type Account = AccountFields & Partial<BindingMetadata>;
@@ -804,12 +808,13 @@ export function EnvironmentConfigurationPanels({
                                 variant: "success",
                                 title: "Configuration saved",
                             });
-                        } catch {
+                        } catch (error) {
                             toast({
                                 variant: "danger",
                                 title: "Couldn’t save configuration",
-                                description:
-                                    "Check the fields and reload if the binding has changed.",
+                                description: isBlockedBeforeApi(error)
+                                    ? BLOCKED_BEFORE_API_MESSAGE
+                                    : "Check the fields and reload if the binding has changed.",
                             });
                         }
                     }}
@@ -1302,6 +1307,7 @@ function BulkEnvDialog({
         if (!canSubmit) return;
         const total = parsed.entries.length;
         const failed: string[] = [];
+        let blocked = false;
         setSaving({ done: 0, total });
         for (let i = 0; i < total; i++) {
             const entry = parsed.entries[i];
@@ -1313,8 +1319,9 @@ function BulkEnvDialog({
                     scope,
                     existingRow: byName.get(entry.name),
                 });
-            } catch {
+            } catch (error) {
                 failed.push(entry.name);
+                blocked ||= isBlockedBeforeApi(error);
             }
             setSaving({ done: i + 1, total });
         }
@@ -1330,7 +1337,7 @@ function BulkEnvDialog({
         toast({
             variant: "danger",
             title: `Saved ${total - failed.length} of ${total} variables`,
-            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}${blocked ? `. ${BLOCKED_BEFORE_API_MESSAGE}` : ""}`,
         });
     };
 
@@ -1497,13 +1504,15 @@ function BulkAccountsDialog({
         if (!canSubmit) return;
         const total = parsed.entries.length;
         const failed: string[] = [];
+        let blocked = false;
         setSaving({ done: 0, total });
         for (let i = 0; i < total; i++) {
             const entry = parsed.entries[i];
             try {
                 await saveEntry(entry, byRole.get(entry.role));
-            } catch {
+            } catch (error) {
                 failed.push(entry.role);
+                blocked ||= isBlockedBeforeApi(error);
             }
             setSaving({ done: i + 1, total });
         }
@@ -1519,7 +1528,7 @@ function BulkAccountsDialog({
         toast({
             variant: "danger",
             title: `Saved ${total - failed.length} of ${total} accounts`,
-            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}`,
+            description: `Failed: ${failed.slice(0, 5).join(", ")}${failed.length > 5 ? "…" : ""}${blocked ? `. ${BLOCKED_BEFORE_API_MESSAGE}` : ""}`,
         });
     };
 

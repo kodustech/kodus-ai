@@ -11,6 +11,10 @@ import {
 } from "@services/business-logic/hooks";
 import type { TryReadResult } from "@services/business-logic/types";
 import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
+import {
+    BLOCKED_BEFORE_API_MESSAGE,
+    isBlockedBeforeApi,
+} from "src/core/utils/blocked-before-api";
 
 import { errorMessage, TestResult } from "./test-result";
 import { useScreenSettings } from "./use-screen-settings";
@@ -131,7 +135,9 @@ export const TryIt = ({
             )}
             {tryRead.isError && (
                 <p className="text-danger text-sm">
-                    Couldn&apos;t reach Kodus to read the task. Try again.
+                    {isBlockedBeforeApi(tryRead.error)
+                        ? BLOCKED_BEFORE_API_MESSAGE
+                        : "Couldn't reach Kodus to read the task. Try again."}
                 </p>
             )}
 

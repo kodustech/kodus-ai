@@ -748,6 +748,17 @@
     }
   },
   {
+    "key": "codeReviewSettingLog.controller.ts#searchCodeReviewSettingsLogs",
+    "httpMethod": "POST",
+    "urlPath": "/user-log/code-review-settings/search",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
     "key": "customAgents.controller.ts#resolve",
     "httpMethod": "POST",
     "urlPath": "/code-review/custom-agents/resolve",
@@ -1163,6 +1174,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "kodyRules.controller.ts#getAutoPauseHistory",
+    "httpMethod": "GET",
+    "urlPath": "/kody-rules/auto-pause-history",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "allow",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {

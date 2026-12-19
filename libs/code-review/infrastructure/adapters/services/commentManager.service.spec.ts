@@ -68,7 +68,6 @@ import { estimateTextTokens } from '@libs/llm/token-estimate';
 import { CommentManagerService } from './commentManager.service';
 import { LLMResponseProcessor } from '@libs/ai-engine/infrastructure/adapters/services/llmResponseProcessor.transform';
 
-
 // Lets one test load the dictionaries without the primaryAgentDidNotRun key.
 let mockStripPrimaryAgentSentence = false;
 jest.mock('@libs/common/utils/transforms/file', () => {
@@ -958,6 +957,176 @@ describe('CommentManagerService GitLab status note reuse (#1721)', () => {
     });
 });
 
+describe('CommentManagerService.updateOverallComment — no start comment', () => {
+    const createIssueComment = jest.fn();
+    const updateIssueComment = jest.fn();
+    const minimizeComment = jest.fn();
+    const service = new CommentManagerService(
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        { createIssueComment, updateIssueComment, minimizeComment } as any,
+        {} as any,
+    );
+    const finish = (
+        commentId?: number,
+        threadId?: number,
+        platformType = PlatformType.GITHUB,
+        hideNewComment?: boolean,
+        extraLine?: string,
+    ) =>
+        service.updateOverallComment(
+            { organizationId: 'org', teamId: 'team' } as any,
+            13,
+            { id: 'repo-1', name: 'repo' },
+            commentId,
+            undefined,
+            platformType,
+            [],
+            { languageResultPrompt: LanguageValue.ENGLISH } as any,
+            threadId,
+            'Review done',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            extraLine,
+            undefined,
+            undefined,
+            hideNewComment,
+        );
+    const request = {
+        organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
+        prNumber: 13,
+        repository: { id: 'repo-1', name: 'repo' },
+        body: 'Review done',
+    };
+
+    beforeEach(() => {
+        createIssueComment.mockReset();
+        updateIssueComment.mockReset();
+        minimizeComment.mockReset();
+    });
+
+    it.each([
+        [
+            PlatformType.GITHUB,
+            { id: 1 },
+            { commentId: 1, noteId: null, threadId: null },
+        ],
+        [
+            PlatformType.GITLAB,
+            { id: 2 },
+            { commentId: 2, noteId: 2, threadId: null },
+        ],
+        [
+            PlatformType.AZURE_REPOS,
+            { id: 3, threadId: 4 },
+            { commentId: 3, noteId: null, threadId: 4 },
+        ],
+    ])(
+        'returns where the new comment is on %s',
+        async (platform, comment, ids) => {
+            createIssueComment.mockResolvedValue(comment);
+
+            expect(await finish(undefined, undefined, platform)).toEqual(ids);
+        },
+    );
+
+    it('hides the new comment only when the setting and the host do', async () => {
+        createIssueComment.mockResolvedValue({ id: 1, node_id: 'n1' });
+
+        await finish(undefined, undefined, PlatformType.GITHUB, false);
+        await finish(undefined, undefined, PlatformType.GITLAB, true);
+        expect(minimizeComment).not.toHaveBeenCalled();
+
+        await finish(undefined, undefined, PlatformType.GITHUB, true);
+        expect(minimizeComment.mock.calls).toEqual([
+            [
+                {
+                    organizationAndTeamData: {
+                        organizationId: 'org',
+                        teamId: 'team',
+                    },
+                    commentId: 'n1',
+                    reason: 'OUTDATED',
+                },
+                undefined,
+            ],
+        ]);
+
+        // The result is on the PR: failing to hide it is not a failure.
+        minimizeComment.mockRejectedValue(new Error('refused'));
+        expect(
+            await finish(undefined, undefined, PlatformType.GITHUB, true),
+        ).toEqual({ commentId: 1, noteId: null, threadId: null });
+    });
+
+    it('posts the result in a new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
+
+        await finish();
+
+        expect(createIssueComment).toHaveBeenCalledWith(request, undefined);
+        expect(updateIssueComment).not.toHaveBeenCalled();
+    });
+
+    it('writes the notice of the review in the new comment', async () => {
+        createIssueComment.mockResolvedValue({ id: 1 });
+        const notice =
+            '> Risk assessment did not run: it is not available for this organization.';
+
+        await finish(undefined, undefined, undefined, undefined, notice);
+
+        expect(createIssueComment).toHaveBeenCalledWith(
+            { ...request, body: `Review done\n\n${notice}` },
+            undefined,
+        );
+    });
+
+    it('fails, and logs a failed create, when the host takes that one neither', async () => {
+        createIssueComment.mockResolvedValue(null);
+        const error = jest
+            .spyOn((service as any).logger, 'error')
+            .mockImplementation(() => undefined);
+
+        await expect(finish()).rejects.toEqual(
+            new Error('Could not post the review result for PR#13'),
+        );
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to create overall comment for PR#13',
+        ]);
+
+        error.mockClear();
+        updateIssueComment.mockRejectedValue(new Error('gone'));
+        await expect(finish(7)).rejects.toEqual(new Error('gone'));
+        expect(error.mock.calls.map(([entry]: any) => entry.message)).toEqual([
+            'Failed to update overall comment for PR#13',
+        ]);
+        error.mockRestore();
+    });
+
+    it.each([
+        [7, undefined],
+        [undefined, 9],
+    ])('edits the start comment when there is one', async (id, threadId) => {
+        expect(await finish(id, threadId)).toBeUndefined();
+
+        expect(updateIssueComment.mock.calls).toEqual([
+            [
+                { ...request, commentId: id, noteId: undefined, threadId },
+                undefined,
+            ],
+        ]);
+        expect(createIssueComment).not.toHaveBeenCalled();
+    });
+});
+
 /**
  * QA M11 on #2671: a rename-only PR got two findings posted at PR level and
  * no line comment, then the end-of-review comment was edited to "No issues
@@ -1242,6 +1411,173 @@ describe('CommentManagerService — pure helpers', () => {
             );
             expect(out).toContain('2 Kody Rule(s)');
             expect(out.match(/- Same/g)).toHaveLength(1);
+        });
+
+        const causedWarning = (reason: string, titles: string[]) => ({
+            ...skipWarning(titles),
+            reason: reason as any,
+        });
+
+        it('groups the rules under why they were skipped, so the team knows whose move it is (#2947)', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Hooks stay pure']),
+                    causedWarning('repository_access', [
+                        'No god objects',
+                        'Repository per aggregate',
+                    ]),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('3 Kody Rule(s)');
+            const access = out.indexOf("refused Kodus's credentials");
+            const failed = out.indexOf('Reading the repository failed');
+            expect(access).toBeGreaterThan(-1);
+            expect(failed).toBeGreaterThan(access);
+            expect(out.slice(access, failed)).toContain('- No god objects');
+            expect(out.slice(access, failed)).toContain(
+                '- Repository per aggregate',
+            );
+            expect(out.slice(failed)).toContain('- Hooks stay pure');
+        });
+
+        it.each([
+            ['git_host_blocked', 'Fixed outbound IP'],
+            ['repository_access', "read the repository's contents"],
+            [
+                'sandbox_unavailable',
+                'could not prepare a copy of the repository',
+            ],
+            ['lookup_failed', 'Reading the repository failed'],
+        ])('says in words what %s means', (reason, words) => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning(reason, ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(words);
+            expect(out).toContain('- Only rule');
+        });
+
+        it('does not promise that a retry fixes a failed read, since some failures repeat', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [causedWarning('lookup_failed', ['Only rule'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                'If the same rules are skipped again, contact Kodus support.',
+            );
+        });
+
+        it('lists a rule once, under the cause the team can act on', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    causedWarning('lookup_failed', ['Same']),
+                    causedWarning('repository_access', ['Same']),
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('1 Kody Rule(s)');
+            expect(out.match(/- Same/g)).toHaveLength(1);
+            expect(out).not.toContain('Reading the repository failed');
+        });
+
+        it('gives the file count for a rule judged on some files only, never the files', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            'No god objects',
+                            'Hooks stay pure',
+                        ]),
+                        ruleSkippedFiles: {
+                            'Hooks stay pure': {
+                                skipped: 2,
+                                of: 10,
+                                files: ['src/secret-path.ts', 'src/b.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                '- Hooks stay pure (not evaluated on 2 of 10 files)',
+            );
+            expect(out).toContain('- No god objects\n');
+            expect(out).not.toContain('secret-path');
+            // A counted rule WAS judged elsewhere; the notice must not say
+            // otherwise.
+            expect(out).toContain(
+                'a rule shown with a file count was judged on its other files',
+            );
+        });
+
+        it('lists a rule named like an Object property as not evaluated, with no count', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', ['constructor', 'B']),
+                        ruleSkippedFiles: {
+                            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('- constructor\n');
+            expect(out).not.toContain('undefined');
+        });
+
+        it('prints a title with replacement patterns such as $& as written', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [
+                    {
+                        ...causedWarning('lookup_failed', [
+                            "Keep $& and $' out of templates",
+                            'Price $1 stays $$',
+                        ]),
+                        ruleSkippedFiles: {
+                            "Keep $& and $' out of templates": {
+                                skipped: 1,
+                                of: 2,
+                                files: ['src/a.ts'],
+                            },
+                        },
+                    },
+                ],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain(
+                "- Keep $& and $' out of templates (not evaluated on 1 of 2 files)\n",
+            );
+            expect(out).toContain('- Price $1 stays $$\n');
+        });
+
+        it('never puts a rule judged on the diff alone on the PR', () => {
+            expect(
+                svc().resolveSkippedRulesNotice(
+                    [
+                        {
+                            kind: 'RULE_JUDGED_ON_DIFF',
+                            reason: 'no_symbol_to_search',
+                            contextWindowTokens: 0,
+                            modelName: 'gemini',
+                            ruleTitles: ['Hooks stay pure'],
+                        } as any,
+                    ],
+                    LanguageValue.ENGLISH,
+                ),
+            ).toBeUndefined();
+        });
+
+        it('renders a warning stored before causes were recorded as it always did', () => {
+            const out = svc().resolveSkippedRulesNotice(
+                [skipWarning(['No god objects'])],
+                LanguageValue.ENGLISH,
+            );
+            expect(out).toContain('could not retrieve it');
+            expect(out).toContain('\n- No god objects');
+            expect(out).not.toContain('**');
         });
     });
 
@@ -1589,21 +1925,22 @@ describe('partial primary-agent failures name the reviewer that did not run', ()
     });
 
     it('names the security review in the configured review language', async () => {
-        const body = await summaryService().generatePullRequestFinishSummaryMarkdown(
-            org,
-            7,
-            [],
-            { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
-            [],
-            false,
-            securityOutOfCredits,
-            true,
-            undefined,
-            undefined,
-            undefined,
-            false,
-            'security',
-        );
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
+                [],
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                'security',
+            );
 
         expect(body).toContain(
             `A revisão de security não foi executada: ${securityOutOfCredits}`,
@@ -1637,21 +1974,22 @@ describe('partial primary-agent failures name the reviewer that did not run', ()
     });
 
     it('joins the reviewers in the review language', async () => {
-        const body = await summaryService().generatePullRequestFinishSummaryMarkdown(
-            org,
-            7,
-            [],
-            { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
-            [],
-            false,
-            securityOutOfCredits,
-            true,
-            undefined,
-            undefined,
-            undefined,
-            false,
-            ['security', 'performance'],
-        );
+        const body =
+            await summaryService().generatePullRequestFinishSummaryMarkdown(
+                org,
+                7,
+                [],
+                { languageResultPrompt: LanguageValue.PORTUGUESE_BR },
+                [],
+                false,
+                securityOutOfCredits,
+                true,
+                undefined,
+                undefined,
+                undefined,
+                false,
+                ['security', 'performance'],
+            );
 
         expect(body).toContain(
             `As revisões de security e performance não foram executadas: ${securityOutOfCredits}`,

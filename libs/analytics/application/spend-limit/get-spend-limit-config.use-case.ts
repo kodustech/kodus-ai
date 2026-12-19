@@ -46,12 +46,22 @@ export class GetSpendLimitConfigUseCase {
         const config = await this.configService.getConfig(
             organizationAndTeamData,
         );
-        const models = await this.getOrgByokModels.execute(
-            organizationAndTeamData,
-        );
+        const {
+            editable: models,
+            kodus,
+            gatewayOnly,
+        } = await this.getOrgByokModels.pricingScope(organizationAndTeamData);
+        const overrides = !gatewayOnly.size
+            ? config?.modelPricing
+            : config?.modelPricing &&
+              Object.fromEntries(
+                  Object.entries(config.modelPricing).filter(
+                      ([id]) => !gatewayOnly.has(id),
+                  ),
+              );
         const resolved = await this.pricingResolver.resolveMany(
             models,
-            config?.modelPricing,
+            overrides,
         );
         // Resolve again against the catalog only, so each model carries its
         // catalog rates even when a manual override is currently active —
@@ -72,9 +82,9 @@ export class GetSpendLimitConfigUseCase {
         return {
             enabled: config?.enabled ?? false,
             monthlyLimitUsd: config?.monthlyLimitUsd ?? 0,
-            modelPricing: config?.modelPricing ?? {},
-            models: modelsWithCatalog,
-            priceable: resolved.every((r) => r.priced),
+            modelPricing: overrides ?? {},
+            models: [...modelsWithCatalog, ...kodus],
+            priceable: [...resolved, ...kodus].every((r) => r.priced),
             scope: config?.scope ?? 'total',
         };
     }

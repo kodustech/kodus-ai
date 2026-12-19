@@ -355,7 +355,8 @@ export const REVIEW_SETTINGS: readonly ReviewSettingDefinition[] = [
         key: 'kodyRulesAutoPauseEnabled',
         type: 'boolean',
         section: 'kody-rules',
-        description: 'Pause rules whose findings keep getting rejected.',
+        description:
+            'Pause rules whose findings keep getting rejected, and learned rules that flag nothing for 30 days.',
     },
     {
         key: 'kodyLearningExcludedReviewers',

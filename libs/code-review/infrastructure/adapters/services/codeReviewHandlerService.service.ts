@@ -400,6 +400,7 @@ export class CodeReviewHandlerService {
                     classifiedStatus.status === AutomationStatus.SKIPPED &&
                     result.unchangedReviewedHead === true,
                 approvalDecision: result?.approvalDecision,
+                kodyApproved: result?.kodyApproved,
                 approvalRisk: result?.approvalRisk,
                 riskAssessment: result?.riskAssessment,
                 reviewRoutingReason: result?.reviewRoutingReason,

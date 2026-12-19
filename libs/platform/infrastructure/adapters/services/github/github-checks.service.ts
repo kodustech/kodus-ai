@@ -7,6 +7,7 @@ import {
     CreateCheckRunParams,
     CreateCommitStatusParams,
     FindCheckRunParams,
+    GetCheckRunParams,
     IChecksAdapter,
     UnknownCheckConclusionError,
     UpdateCheckRunParams,
@@ -398,6 +399,40 @@ export class GithubChecksService implements IChecksAdapter {
                     headSha,
                     name,
                 },
+            });
+            return null;
+        }
+    }
+
+    async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
+        const { organizationAndTeamData, repository, checkRunId } = params;
+
+        try {
+            const authDetails = await this.gitHubService.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+
+            if (authDetails.authMode === AuthMode.TOKEN) {
+                return null;
+            }
+
+            const octokit = await this.gitHubService.getAuthenticatedOctokit(
+                organizationAndTeamData,
+            );
+
+            const response = await octokit.checks.get({
+                owner: repository.owner,
+                repo: repository.name,
+                check_run_id: Number(checkRunId),
+            });
+
+            return response.data.status !== GithubCheckStatus.COMPLETED;
+        } catch (error) {
+            this.logger.warn({
+                message: 'Failed to read a GitHub Check Run',
+                context: GithubChecksService.name,
+                error,
+                metadata: { repository: repository.name, checkRunId },
             });
             return null;
         }

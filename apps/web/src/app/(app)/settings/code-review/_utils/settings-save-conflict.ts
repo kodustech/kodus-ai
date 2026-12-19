@@ -1,3 +1,5 @@
+import { BLOCKED_BEFORE_API_MESSAGE } from "src/core/utils/blocked-before-api";
+
 /**
  * The custom agents and knowledge are saved as whole lists, so a save made
  * from a copy someone else replaced since would drop their changes. The
@@ -22,6 +24,14 @@ export class CodeReviewSettingsValidationError extends Error {
     }
 }
 
+/** A firewall refused the save before the API; nothing was written. */
+export class CodeReviewSettingsBlockedError extends Error {
+    constructor() {
+        super(BLOCKED_BEFORE_API_MESSAGE);
+        this.name = "CodeReviewSettingsBlockedError";
+    }
+}
+
 export const STALE_CUSTOM_AGENTS_MESSAGE =
     "Someone else changed these agents since you opened them. Reload the page to see their changes; your edits stay here until you leave, so copy what you need first.";
 
@@ -34,6 +44,9 @@ export const customAgentsSaveErrorMessage = (
 ) => {
     if (error instanceof CodeReviewSettingsConflictError) {
         return STALE_CUSTOM_AGENTS_MESSAGE;
+    }
+    if (error instanceof CodeReviewSettingsBlockedError) {
+        return BLOCKED_BEFORE_API_MESSAGE;
     }
     // "configValue.customAgents.5.tools.astGrepConfig allows at most …": one
     // agent the server refuses fails the whole save, so the toast says which.
@@ -75,8 +88,9 @@ export const customAgentsSaveErrorToast = (
 });
 
 /**
- * Logs a failed save. A refused stale save is an outcome the toast explains,
- * not an error: logged as one, the dev overlay counted it as an issue.
+ * Logs a failed save. A refused stale save, or one a firewall refused before
+ * the API, is an outcome the toast explains, not an error: logged as one, the
+ * dev overlay counted it as an issue.
  */
 export const logCustomAgentsSaveError = (
     message: string,
@@ -85,7 +99,8 @@ export const logCustomAgentsSaveError = (
     context?: object,
 ) => {
     const log =
-        error instanceof CodeReviewSettingsConflictError
+        error instanceof CodeReviewSettingsConflictError ||
+        error instanceof CodeReviewSettingsBlockedError
             ? console.warn
             : console.error;
     log(message, context ? { ...context, error } : error);
@@ -156,6 +171,8 @@ export function reviewSettingsSaveErrorMessage(
 ): string | undefined {
     if (error instanceof CodeReviewSettingsConflictError)
         return "These settings changed. Reload the page before saving again.";
+    if (error instanceof CodeReviewSettingsBlockedError)
+        return BLOCKED_BEFORE_API_MESSAGE;
     if (error instanceof CodeReviewSettingsValidationError) {
         // The Ultra refusals are the API's own copy, never upstream input.
         const ultra = error.messages.find((m) => m.startsWith("Ultra review"));

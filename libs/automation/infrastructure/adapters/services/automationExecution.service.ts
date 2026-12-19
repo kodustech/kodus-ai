@@ -12,6 +12,10 @@ import { IAutomationExecutionService } from '@libs/automation/domain/automationE
 import { AutomationExecutionEntity } from '@libs/automation/domain/automationExecution/entities/automation-execution.entity';
 import { IAutomationExecution } from '@libs/automation/domain/automationExecution/interfaces/automation-execution.interface';
 import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '@libs/automation/domain/automationExecution/interfaces/check-run-record.interface';
+import {
     CODE_REVIEW_EXECUTION_SERVICE,
     ICodeReviewExecutionService,
 } from '@libs/automation/domain/codeReviewExecutions/contracts/codeReviewExecution.service.contract';
@@ -152,6 +156,23 @@ export class AutomationExecutionService implements IAutomationExecutionService {
         );
     }
 
+    findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]> {
+        return this.automationExecutionRepository.findUnconcludedChecks(filter);
+    }
+
+    isCheckRunSuperseded(uuid: string): Promise<boolean> {
+        return this.automationExecutionRepository.isCheckRunSuperseded(uuid);
+    }
+
+    mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean> {
+        return this.automationExecutionRepository.mergeCheckRun(uuid, patch);
+    }
+
     findById(uuid: string): Promise<AutomationExecutionEntity> {
         return this.automationExecutionRepository.findById(uuid);
     }
@@ -263,6 +284,8 @@ export class AutomationExecutionService implements IAutomationExecutionService {
             repositoryId: string;
             pullRequestNumber: number;
             mayAllowNoComments: boolean;
+            /** A run in the window recorded an approval of Kody's own (#3101). */
+            kodyApproved: boolean;
         }>
     > {
         return this.automationExecutionRepository.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId(

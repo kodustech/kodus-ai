@@ -65,16 +65,14 @@ export class CommentAnalysisService {
     ) {}
 
     /**
-     * Runs a structured-output LLM call, resolving the model the SAME way the
-     * code-review agents do (see `resolveReviewAgentModel` / model-factory):
-     * `resolveTaskModel(v2Config, LLM_TASK.codeReview, …)` over the org's raw config
-     * — BYOK wins; self-hosted resolves the env model; cloud trial forces the
-     * managed model (DeepSeek V4 Flash on Fireworks) via `modelOverride` (the
-     * default-model override); cloud without BYOK is already skipped upstream by
-     * the model policy. `wrapByokModel` adds the shared concurrency limiter +
-     * error classification. Non-strict structured output so schemas with optional
-     * fields work across providers. LLM failures propagate — callers must not
-     * treat them as "no result".
+     * Runs a structured-output LLM call on the org's `ruleGeneration` slot — the
+     * same task `resolveKodyRulesModelPolicy` gates learning on — so the call
+     * runs on the model the policy checked and its usage is reported as Rule
+     * Generation. BYOK wins; self-hosted resolves the env model; cloud trial
+     * forces the managed model (DeepSeek V4 Flash on Fireworks) via
+     * `modelOverride`; cloud without BYOK is already skipped upstream by the
+     * model policy. LLM failures propagate — callers must not treat them as
+     * "no result".
      */
     private async runStructuredLLM<S extends z.ZodType>(args: {
         organizationAndTeamData: OrganizationAndTeamData;
@@ -95,16 +93,14 @@ export class CommentAnalysisService {
             attrs,
         } = args;
 
-        // Resolve the routed codeReview slot (org-aware), then run it through the
-        // shared STRUCTURED executor — the same path every other structured review
-        // call uses: BYOK limiter, the slot's tuning + reasoning, the span, the
-        // central strict-wire-schema conversion and the D-00c latency re-issue.
-        // Replaces the hand-rolled resolveTaskModel + wrapByokModel +
-        // tracedGenerateText copy. `modelOverride` (trial default) only applies
-        // when there is no BYOK; off-BYOK yields the env/managed default.
+        // Resolve the routed ruleGeneration slot (org-aware), then run it through
+        // the shared STRUCTURED executor: BYOK limiter, the slot's tuning +
+        // reasoning, the span, the central strict-wire-schema conversion and the
+        // latency re-issue. `modelOverride` (trial default) only applies when
+        // there is no BYOK; off-BYOK yields the env/managed default.
         const slot = await this.permissionValidationService.resolveTaskSlot(
             organizationAndTeamData,
-            LLM_TASK.codeReview,
+            LLM_TASK.ruleGeneration,
         );
 
         // Cast: LLM.run's return is a conditional over `z.ZodType | Schema`;
@@ -148,7 +144,7 @@ export class CommentAnalysisService {
                 return [];
             }
 
-            // The codeReview slot is resolved inside runStructuredLLM from the
+            // The ruleGeneration slot is resolved inside runStructuredLLM from the
             // raw config (native); no legacy byokConfig needed here.
             const categorizedCommentsRes = await this.runStructuredLLM({
                 organizationAndTeamData,
@@ -234,8 +230,9 @@ export class CommentAnalysisService {
         } = params;
 
         // The use-case/cron pass the policy-resolved selection (its
-        // `modelOverride` still honored). When called without one, the codeReview
-        // slot is resolved inside runStructuredLLM from the raw config.
+        // `modelOverride` still honored). When called without one, the
+        // ruleGeneration slot is resolved inside runStructuredLLM from the raw
+        // config.
         const modelConfig: KodyRulesModelSelection = params.modelConfig ?? {};
 
         // NOTE: no swallowing try/catch here — an LLM failure must propagate so

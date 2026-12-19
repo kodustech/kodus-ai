@@ -32,9 +32,16 @@ export class ConditionalApprovalAccessService implements IConditionalApprovalAcc
         private readonly licenseService: ILicenseService,
     ) {}
 
-    async isEnabled(org: OrganizationAndTeamData): Promise<boolean> {
-        if (!org?.organizationId || !org?.teamId) return false;
+    async isEnabled(
+        org: OrganizationAndTeamData,
+        options: { throwOnLookupFailure?: boolean } = {},
+    ): Promise<boolean> {
         try {
+            if (!org?.organizationId || !org?.teamId) {
+                throw new Error('No organization or team to look up.');
+            }
+            // A failed read of the track answers the default one, which allows
+            // this beta: it never reads as no access.
             const releaseTrack = await this.organizationService.getReleaseTrack(
                 org.organizationId,
             );
@@ -49,14 +56,22 @@ export class ConditionalApprovalAccessService implements IConditionalApprovalAcc
             if (!betaEnabled) return false;
             const license =
                 await this.licenseService.validateOrganizationLicense(org);
+            // The license could not be read: that is not "no paid plan".
+            if (license?.unavailable) {
+                throw new Error('The license service did not answer.');
+            }
             return isTeamsOrEnterpriseTierAllowed(license);
         } catch (error) {
+            if (options.throwOnLookupFailure) throw error;
             this.logger.warn({
                 message:
                     'Could not resolve conditional approval access; treating it as off',
                 context: ConditionalApprovalAccessService.name,
                 error,
-                metadata: { organizationId: org.organizationId },
+                metadata: {
+                    organizationId: org?.organizationId,
+                    teamId: org?.teamId,
+                },
             });
             return false;
         }
