@@ -49,6 +49,13 @@ measured and its real/false reports retained separately, including in any
 aggregate precision report. Inspect every finding before assuming a control
 is clean; adding this case does not replace any historical measurement.
 
+`--set=llm` scans the repositories written for the AI features lens
+(`llm-cases.json`): four vulnerable cases (a model tool that refunds any
+order, an outside email that steers a mail-sending tool, a secret in a system
+prompt, an MCP server that serves any caller) and a twin of each that fixes
+it. Run `--set=llm-vulnerable` for recall and `--set=llm-twins --gate` for the
+twins, which must come back clean on every lens.
+
 `--set=all --cases=<ids>` puts vulnerable cases and clean controls in one
 bounded queue (default two repositories at a time); avoid parallel runner
 processes sharing a provider key. Each completed case is saved immediately to
@@ -69,6 +76,6 @@ Scoring hashes are captured when the runner starts, not after a long run.
 
 The dataset is a production scan's stored issues with a judged verdict, expected severity and duplicate clusters. It describes real vulnerabilities of the scanned repository, possibly unfixed, so it never lives in this public repository: Kodus keeps its own in the private `kodustech/kodus-eval-runs` (`gold/deep-scan-<repo>-<version>.json`, with the judges and dates). The verify stage calls `SecurityScanEngine.verifyReported`, the check a scan runs on each finding before it ships, over production's sandbox at the scanned commit; the consolidate stage calls `consolidateOpenIssues`, what the end of a scan runs over a repository's open issues. Folds outside a labelled cluster are listed for a person to read: a cluster the first-pass labels missed, or a wrong fold.
 
-## Linked RabbitMQ contracts
+## Linked repositories
 
-Run `node evals/security-scan/rabbit-contracts.js` for the static NestJS contract check. The same production reader compares each producer and subscriber in isolation, then as a linked pair. The four cases cover omitted scope, supplied scope, a subscriber that rejects a missing field, and equal routing keys on different exchanges. A case passes only with the expected count, complete fixture coverage and both source citations on every finding. The runner exits nonzero on a failed case.
+`MODEL=deepseek-v4.1-flash@litellm node evals/security-scan/linked.js [alone|vuln|safe]` scans `linked/orders`, a service that trusts the identity headers its gateway sets, three times: alone, linked to `linked/gateway` (keeps a client-sent `X-Tenant-Id` and `X-User-Role`) and linked to `linked/gateway-safe` (drops them). The gateways are cloned from local mirrors through production's linked-repository access, the way a scan with "Read linked repositories while auditing" clones them. It passes when the vulnerable gateway ships the header spoof at high or above, citing the gateway's middleware, in at most two issues, and the safe gateway ships no header spoof above low. `OUT=<file>` keeps the full result. `scanRepository({ linked: [{ repo, ref, url?, token?, instructions }] })` in `scan-repo.js` does the same for any repository.

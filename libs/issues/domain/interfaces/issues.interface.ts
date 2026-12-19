@@ -49,6 +49,11 @@ export interface IIssueEvidence {
      * scan's verifier could not read it in the code.
      */
     assumption?: string;
+    /**
+     * Whether the scan's independent check judged the finding: false when it
+     * could not, and the finding was kept as first reported.
+     */
+    verified?: boolean;
 }
 
 export interface IIssue {
@@ -91,6 +96,8 @@ export interface IIssue {
      * link point there, whatever branch was scanned.
      */
     lastSeenCommitSha?: string;
+    candidateFixes?: { number: number; url: string }[];
+    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
     lastSeenAt?: string;
     resolvedAt?: string;
     consecutiveScanMisses?: number;

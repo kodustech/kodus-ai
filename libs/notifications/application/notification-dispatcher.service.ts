@@ -184,23 +184,40 @@ export class NotificationDispatcherService {
         //
         // A user present in both keeps the directed entry (listed first, so
         // dedup wins) and is never gated off for not being a default role.
-        const directed = message.recipients?.length
-            ? (await this.resolveRecipients(message, organizationId)).map(
-                  (r) => ({ ...r, directed: true }),
+        // Scan initiators still need active membership and current repo access.
+        // Fold them into the same permission lookup as the configured audience.
+        const readerIds = defaults.directedReadersOnly
+            ? new Set(
+                  (message.recipients ?? []).flatMap((r) =>
+                      r.kind === 'user' ? [r.userId] : [],
+                  ),
               )
-            : [];
+            : undefined;
+        const directed =
+            !readerIds && message.recipients?.length
+                ? (await this.resolveRecipients(message, organizationId)).map(
+                      (r) => ({ ...r, directed: true }),
+                  )
+                : [];
         // Only members of a role the event reaches are checked for access.
         const audience = defaults.defaultRoles
             ? await this.readersOf(
-                  (await this.resolveAllOrgMembers(organizationId)).filter(
-                      (member) =>
-                          this.resolveEnabledChannels(
-                              ruleByKey,
-                              event,
-                              member.role,
-                              defaults,
-                          ).length > 0,
-                  ),
+                  (await this.resolveAllOrgMembers(organizationId))
+                      .map((member) =>
+                          readerIds?.has(member.userId)
+                              ? { ...member, directed: true }
+                              : member,
+                      )
+                      .filter(
+                          (member) =>
+                              member.directed ||
+                              this.resolveEnabledChannels(
+                                  ruleByKey,
+                                  event,
+                                  member.role,
+                                  defaults,
+                              ).length > 0,
+                      ),
                   organizationId,
                   message.repository
                       ? [message.repository]

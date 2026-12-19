@@ -1,0 +1,587 @@
+import * as yaml from 'js-yaml';
+import { parseToObject } from 'hcl2-parser';
+import { terraformRisks, type TerraformRisk } from './terraform-surface';
+import type { ContractRepository } from './service-contracts';
+import type { PackageReach } from './advisory-details';
+import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
+import {
+    agentEntries,
+    MAX_AGENT_ENTRIES,
+    type AgentChange,
+    type AgentEntry,
+} from './agent-inventory';
+import {
+    containerRisks,
+    DOCKERFILE,
+    type ContainerRisk,
+} from './container-surface';
+import {
+    imageRuntime,
+    lockfileEcosystem,
+    lockfilePackages,
+    RUNTIME_FILE,
+    runtimeOf,
+    type Ecosystem,
+    type Runtime,
+} from './lockfiles';
+
+type Component = {
+    name: string;
+    version: string;
+    path: string;
+    parent: string;
+    advisories: string[];
+    /** Only a development dependency where the lockfile says so. */
+    dev?: true;
+    /** OSV ecosystem; absent means npm, as reports before it were. */
+    ecosystem?: Ecosystem;
+    /** Where the code uses it, for a package with advisories; see package-reach.ts. */
+    reach?: PackageReach;
+};
+type Declaration = {
+    path: string;
+    kind: string;
+    name: string;
+    /** Dockerfile FROM and image: lines, so the fix names the line to change. */
+    line?: number;
+    versioning?: string;
+};
+export type Source = {
+    repository: ContractRepository;
+    packages: Component[];
+    resources: Declaration[];
+    partial: boolean;
+    terraformIncomplete?: boolean;
+    /** What the repository lets its AI agents do; see agent-surface.ts. */
+    agentRisks?: AgentRisk[];
+    /** The agents, skills and MCP servers it declares; see agent-inventory.ts. */
+    agents?: AgentEntry[];
+    /** It declared more than the inventory keeps. */
+    agentsMore?: true;
+    /** An agent file was not read or did not parse: absent is not removed. */
+    agentsIncomplete?: true;
+    /** What changed since the last scan of this repository that recorded agents. */
+    agentChanges?: AgentChange[];
+    /** That scan's id, so the change list says what it compares against. */
+    agentsSince?: { scanId: string; at: string; incomplete?: true };
+    /** How the repository runs its containers; see container-surface.ts. */
+    containerRisks?: ContainerRisk[];
+    /** How the repository's Terraform sets up its cloud. */
+    terraformRisks?: TerraformRisk[];
+    /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
+    secretRisks?: {
+        rule: string;
+        severity: 'high' | 'medium';
+        path: string;
+        line: number;
+        facts: string[];
+        /** An AWS key ID's first and last four characters; never the whole ID. */
+        hint?: string;
+        /** What a connected account said about that key; see leaked-keys.ts. */
+        key?: KeyCheck;
+    }[];
+    /** The checkout had more credential places than the sweep keeps. */
+    secretsMore?: true;
+    /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
+    uncheckedDeps?: number;
+    /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
+    advisoriesChecked?: true;
+    /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
+    runtimes?: Runtime[];
+};
+/**
+ * What the connected account says about a key found in a repository:
+ * - active / inactive: one of its users' keys, by that state.
+ * - gone: owned by the account, but no user has it any more (deleted).
+ * - elsewhere: owned by another account, so this one cannot say more.
+ * - unknown: the cloud refused or failed to answer.
+ * Account data: shown only to who manages plugin settings.
+ */
+export type KeyState = 'active' | 'inactive' | 'gone' | 'elsewhere' | 'unknown';
+export type KeyCheck = {
+    connectionId: string;
+    environment: string;
+    state: KeyState;
+    /** The IAM user that owns it. */
+    owner?: string;
+    /** Day it was last used, and on which service; absent when never used. */
+    lastUsed?: string;
+    service?: string;
+};
+/**
+ * One cloud account the scan read, as the account check reads it, capped.
+ * Account data: shown only to who manages plugin settings.
+ */
+export type AccountSummary = {
+    connectionId: string;
+    name: string;
+    /** read: every module answered; partial: the cloud refused some; failed: nothing read. */
+    status: 'read' | 'partial' | 'failed';
+    total: number;
+    findings: {
+        severity: 'critical' | 'high' | 'medium' | 'low';
+        kind?: string;
+        /** The module that read it: posture, threats. */
+        module?: string;
+        title: string;
+        resource: string;
+        source: string;
+        /** Provider text, untrusted: what kind of finding it is. */
+        detail?: string;
+        /** Provider text, untrusted: its recommendation, no link or command. */
+        fixText?: string;
+        package?: string;
+        /** The version of `package` that fixes it. */
+        fixedIn?: string;
+        code?: {
+            repository: string;
+            file: string;
+            line: number;
+            address: string;
+        };
+        /** Where the repository's code names the resource; see resource-usage.ts. */
+        usedIn?: { file: string; line: number; text: string }[];
+    }[];
+};
+/** One thing to act on first in the cloud, as the review ranks it. */
+export type CloudPriority = {
+    title: string;
+    why: string;
+    impact: string;
+    fix: string;
+    /** The account findings it covers: always ones the read found. */
+    findings: (AccountSummary['findings'][number] & { account: string })[];
+};
+/** One observation an attack chain is built from, in Kodus's words. */
+export type ChainEvidence = {
+    id: string;
+    kind: 'cloud' | 'code' | 'secret' | 'agent';
+    label: string;
+    /** file:line in the repository, when the observation has one. */
+    place?: string;
+    /** The cloud account, for cloud observations: account data. */
+    account?: string;
+};
+/**
+ * How observations of different kinds combine into one attack, proposed by
+ * the review and kept only when an independent agent confirmed every link
+ * in the code.
+ */
+export type AttackChain = {
+    title: string;
+    story: string;
+    impact: string;
+    /** The one change that breaks the chain. */
+    breakingFix: string;
+    fixFile?: string;
+    severity: 'critical' | 'high' | 'medium' | 'low';
+    /** What the verifier read, with files and lines. */
+    rationale: string;
+    assumption?: string;
+    evidence: ChainEvidence[];
+};
+export type ApplicationReport = {
+    review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
+    sources: Source[];
+    partial: boolean;
+    catalog: boolean;
+    accounts?: AccountSummary[];
+    /** The cloud review's ranking of the account findings; account data too. */
+    cloudPriorities?: CloudPriority[];
+    /** Attacks that combine code, cloud, credentials and agent files. */
+    attackChains?: AttackChain[];
+    buckets: {
+        name: string;
+        provider?: string;
+        environment?: string;
+        kind?: string;
+        observed: string;
+        status: 'unknown' | 'match' | 'drift' | 'observed';
+    }[];
+};
+export type Catalog = Map<string, string[]>;
+const valid = (s: unknown): s is string =>
+    typeof s === 'string' && /^[\w@./:+-]{1,160}$/.test(s);
+
+export function inventory(
+    repository: ContractRepository,
+    files: Map<string, string>,
+    catalog: Catalog,
+): Source {
+    const source: Source = {
+        repository,
+        packages: [],
+        resources: [],
+        partial: false,
+    };
+    // Reserve space for direct dependencies from later workspace lockfiles.
+    const indirect: Component[] = [];
+    function add(
+        path: string,
+        parent: string,
+        name: string,
+        version: string,
+        dev?: boolean,
+        ecosystem?: Ecosystem,
+    ) {
+        if (
+            !valid(name) ||
+            !valid(version) ||
+            !valid(parent) ||
+            (parent === 'root' ? source.packages : indirect).length >= 1500
+        ) {
+            source.partial = true;
+            return;
+        }
+        (parent === 'root' ? source.packages : indirect).push({
+            path,
+            parent,
+            name,
+            version,
+            advisories: catalog.get(name + '@' + version) ?? [],
+            ...(dev ? { dev: true as const } : {}),
+            ...(ecosystem && ecosystem !== 'npm' ? { ecosystem } : {}),
+        });
+    }
+    function pinRuntime(runtime: Runtime | undefined) {
+        if (!runtime) return;
+        source.runtimes ??= [];
+        if (
+            source.runtimes.length < 20 &&
+            !source.runtimes.some(
+                (r) =>
+                    r.name === runtime.name &&
+                    r.version === runtime.version &&
+                    r.path === runtime.path,
+            )
+        )
+            source.runtimes.push(runtime);
+    }
+    // The repository owner's path, so its own Go modules never leave.
+    const owner = repository.fullName.includes('/')
+        ? repository.host + '/' + repository.fullName.split('/')[0]
+        : undefined;
+    function declare(
+        path: string,
+        kind: string,
+        name: string,
+        versioning?: string,
+        line?: number,
+    ) {
+        if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
+            if (path.endsWith('.tf')) source.terraformIncomplete = true;
+            source.partial = true;
+            return;
+        }
+        source.resources.push({
+            path,
+            kind,
+            name,
+            versioning,
+            ...(line ? { line } : {}),
+        });
+    }
+    // Bound work even if a YAML alias repeats the same dependency map.
+    let remaining = 10000;
+    let yamlEntries = 10000;
+    for (const [path, body] of files) {
+        if (isAgentFile(path)) {
+            source.agents ??= [];
+            const entries = agentEntries(path, body);
+            if (!entries) source.agentsIncomplete = true;
+            for (const entry of entries ?? []) {
+                if (source.agents.length >= MAX_AGENT_ENTRIES) {
+                    source.agentsMore = true;
+                    break;
+                }
+                source.agents.push(entry);
+            }
+            const risks = agentRisks(path, body);
+            if (risks.length) {
+                source.agentRisks ??= [];
+                source.agentRisks.push(
+                    ...risks.slice(0, 100 - source.agentRisks.length),
+                );
+            }
+            if (!/\.ya?ml$/.test(path)) continue;
+        } else if (
+            DOCKERFILE.test(path) ||
+            (/\.ya?ml$/.test(path) && !/(^|\/)pnpm-lock\.yaml$/.test(path))
+        ) {
+            const { risks, images } = containerRisks(path, body);
+            if (risks.length) {
+                source.containerRisks ??= [];
+                source.containerRisks.push(
+                    ...risks.slice(0, 200 - source.containerRisks.length),
+                );
+            }
+            // Dockerfile FROM lines are declared below, with their stages.
+            for (const image of images) {
+                declare(path, 'image', image.name, undefined, image.line);
+                pinRuntime(imageRuntime(image.name, path, image.line));
+            }
+        }
+        if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
+            source.partial = true;
+            continue;
+        }
+        if (RUNTIME_FILE.test(path)) {
+            for (const r of runtimeOf(path, body)) pinRuntime(r);
+            continue;
+        }
+        try {
+            const ecosystem = lockfileEcosystem(path);
+            if (ecosystem) {
+                const lock = lockfilePackages(path, body, owner)!;
+                if (path.endsWith('go.mod'))
+                    for (const r of runtimeOf(path, body)) pinRuntime(r);
+                // Left out on purpose (private) or unpinned: counted, not a
+                // read failure, so a clean report can still be clean.
+                if (lock.skipped)
+                    source.uncheckedDeps =
+                        (source.uncheckedDeps ?? 0) + lock.skipped;
+                for (const p of lock.packages) {
+                    if (--remaining <= 0) throw Error();
+                    add(
+                        path,
+                        p.direct ? 'root' : 'lockfile',
+                        p.name,
+                        p.version,
+                        p.dev,
+                        ecosystem,
+                    );
+                }
+            } else if (path.endsWith('package-lock.json')) {
+                const packages = JSON.parse(body).packages;
+                if (!packages?.['']) throw Error();
+                for (const [location, pkg] of Object.entries<any>(packages)) {
+                    const importer = !location
+                        .split('/')
+                        .includes('node_modules');
+                    const deps = {
+                        ...pkg.dependencies,
+                        ...pkg.optionalDependencies,
+                        ...(importer && pkg.devDependencies),
+                    };
+                    for (const name of Object.keys(deps)) {
+                        if (--remaining <= 0 || location.length > 512)
+                            throw Error();
+                        let dir = location;
+                        let entry;
+                        while (true) {
+                            const key =
+                                (dir ? dir + '/' : '') + 'node_modules/' + name;
+                            if (Object.hasOwn(packages, key)) {
+                                entry = packages[key];
+                                break;
+                            }
+                            if (!dir) break;
+                            dir = dir
+                                .split('/node_modules/')
+                                .slice(0, -1)
+                                .join('/node_modules/');
+                        }
+                        if (!entry) {
+                            source.partial = true;
+                            continue;
+                        }
+                        const parent = !importer
+                            ? (pkg.name ??
+                                  location.split('node_modules/').pop()) +
+                              '@' +
+                              pkg.version
+                            : 'root';
+                        add(
+                            path,
+                            parent,
+                            entry.name ?? name,
+                            entry.version,
+                            entry.dev === true,
+                        );
+                    }
+                }
+            } else if (path.endsWith('pnpm-lock.yaml')) {
+                const lock = yaml.load(body) as any;
+                if (!lock.importers || !lock.snapshots) throw Error();
+                for (const [key, pkg] of [
+                    ...Object.entries<any>(lock.importers),
+                    ...Object.entries<any>(lock.snapshots),
+                ]) {
+                    if (--remaining <= 0) throw Error();
+                    const parent = Object.hasOwn(lock.importers, key)
+                        ? 'root'
+                        : key.split('(')[0];
+                    for (const [name, ref] of Object.entries<any>({
+                        ...pkg.dependencies,
+                        ...pkg.devDependencies,
+                        ...pkg.optionalDependencies,
+                    })) {
+                        if (--remaining <= 0) throw Error();
+                        const version = String(ref?.version ?? ref).split(
+                            '(',
+                        )[0];
+                        if (!/^\d+\.\d+\.\d+/.test(version)) {
+                            source.partial = true;
+                            continue;
+                        }
+                        // A direct devDependency; pnpm does not mark
+                        // transitive ones, so they count as shipped.
+                        const dev =
+                            parent === 'root' &&
+                            !!pkg.devDependencies?.[name] &&
+                            !pkg.dependencies?.[name] &&
+                            !pkg.optionalDependencies?.[name];
+                        add(path, parent, name, version, dev);
+                    }
+                }
+            } else if (path.endsWith('.tf')) {
+                const [doc, error] = parseToObject(body);
+                if (error || !doc) throw Error();
+                const tfRisks = terraformRisks(path, body, doc);
+                if (tfRisks.length) {
+                    source.terraformRisks ??= [];
+                    source.terraformRisks.push(
+                        ...tfRisks.slice(0, 200 - source.terraformRisks.length),
+                    );
+                }
+                for (const [kind, blocks] of Object.entries<any>(
+                    doc.resource ?? {},
+                )) {
+                    for (const [label, values] of Object.entries<any>(blocks)) {
+                        for (const value of values) {
+                            const name = value.bucket;
+                            if (
+                                kind === 'google_storage_bucket' ||
+                                kind === 'azurerm_storage_account'
+                            ) {
+                                const enabled =
+                                    kind === 'google_storage_bucket'
+                                        ? value.versioning?.[0]?.enabled
+                                        : value.blob_properties?.[0]
+                                              ?.versioning_enabled;
+                                declare(
+                                    path,
+                                    kind,
+                                    value.name,
+                                    typeof enabled === 'boolean'
+                                        ? enabled
+                                            ? 'Enabled'
+                                            : 'Disabled'
+                                        : undefined,
+                                );
+                            } else if (kind === 'aws_s3_bucket_versioning') {
+                                const ref =
+                                    /^\$\{aws_s3_bucket\.([\w-]+)\.(?:id|bucket)\}$/.exec(
+                                        name,
+                                    );
+                                const bucket = ref
+                                    ? doc.resource.aws_s3_bucket?.[ref[1]]?.[0]
+                                          ?.bucket
+                                    : name;
+                                const status =
+                                    value.versioning_configuration?.[0]?.status;
+                                if (
+                                    !['Enabled', 'Suspended'].includes(status)
+                                ) {
+                                    source.terraformIncomplete = true;
+                                    source.partial = true;
+                                    continue;
+                                }
+                                declare(path, kind, bucket, status);
+                            } else
+                                declare(
+                                    path,
+                                    kind,
+                                    kind === 'aws_s3_bucket' ? name : label,
+                                );
+                        }
+                    }
+                }
+            } else if (/(^|\/)Dockerfile(\.|$)/.test(path)) {
+                const stages = new Set<string>();
+                for (const m of body.matchAll(
+                    /^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim,
+                )) {
+                    if (!stages.has(m[1].toLowerCase())) {
+                        const line = body.slice(0, m.index).split('\n').length;
+                        declare(path, 'image', m[1], undefined, line);
+                        pinRuntime(imageRuntime(m[1], path, line));
+                    }
+                    if (m[2]) stages.add(m[2].toLowerCase());
+                }
+            } else {
+                // Bound nested lists, including cyclic or repeated YAML aliases.
+                const visit = (doc: any, depth: number) => {
+                    if (--yamlEntries < 0 || depth > 16) throw Error();
+                    if (doc?.apiVersion === 'v1' && doc.kind === 'List') {
+                        if (!Array.isArray(doc.items)) {
+                            source.partial = true;
+                            return;
+                        }
+                        for (const item of doc.items) visit(item, depth + 1);
+                    } else if (doc?.apiVersion && doc.kind)
+                        declare(path, doc.kind, doc.metadata?.name);
+                    else if (depth) source.partial = true;
+                    else if (path.endsWith('Chart.yaml'))
+                        declare(path, 'Helm', doc?.name);
+                };
+                for (const doc of yaml.loadAll(body)) visit(doc, 0);
+            }
+        } catch {
+            if (path.endsWith('.tf')) source.terraformIncomplete = true;
+            source.partial = true;
+        }
+    }
+    if (source.packages.length + indirect.length > 1500) source.partial = true;
+    source.packages.push(...indirect.slice(0, 1500 - source.packages.length));
+    return source;
+}
+
+/**
+ * The storage names a connection without a list reads: what the repository
+ * declares with literal, valid names, versioned declarations first, up to 20.
+ */
+export function declaredStorage(
+    sources: Source[],
+    kinds: readonly string[],
+    valid: RegExp,
+    limit = 20,
+) {
+    const versioned = new Set<string>();
+    const other = new Set<string>();
+    for (const source of sources)
+        for (const r of source.resources)
+            if (kinds.includes(r.kind) && valid.test(r.name))
+                (r.versioning ? versioned : other).add(r.name);
+    return [...new Set([...versioned, ...other])].slice(0, limit);
+}
+
+export function compareBuckets(
+    sources: Source[],
+    observations: Map<string, string>,
+    kind?: string,
+): ApplicationReport['buckets'] {
+    const declarations = new Map<string, Set<string>>();
+    const incomplete = sources.some((s) => s.terraformIncomplete);
+    for (const source of sources)
+        for (const resource of source.resources) {
+            if (!resource.versioning || (kind && resource.kind !== kind))
+                continue;
+            const values = declarations.get(resource.name) ?? new Set<string>();
+            values.add(resource.versioning);
+            declarations.set(resource.name, values);
+        }
+    return [...observations].map(([name, observed]) => {
+        const expected = declarations.get(name);
+        return {
+            name,
+            observed,
+            status:
+                observed === 'unknown' || expected?.size !== 1 || incomplete
+                    ? 'unknown'
+                    : expected.has(observed)
+                      ? 'match'
+                      : 'drift',
+        };
+    });
+}

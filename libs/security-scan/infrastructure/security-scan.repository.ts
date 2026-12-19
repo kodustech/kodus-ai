@@ -1,3 +1,5 @@
+import type { AgentEntry } from '../domain/agent-inventory';
+import { ScanNotifications } from '../application/scan-notifications';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -13,6 +15,7 @@ import {
 import { SecurityScanModel } from './security-scan.model';
 import { SecurityScanCoverageModel } from './security-scan-coverage.model';
 import type { CoverageEntry } from '../domain/coverage-ledger';
+import { readGaps } from '../domain/read-gaps';
 import type { VulnClass } from '../domain/surface/surface.types';
 
 export const SECURITY_SCAN_REPOSITORY_TOKEN = Symbol.for(
@@ -86,6 +89,21 @@ export interface ISecurityScanRepository {
         organizationId: string,
         repository: ScanRepositoryKey,
     ): Promise<SecurityScanRecord | null>;
+    /**
+     * The agents the last earlier scan of this repository recorded for it,
+     * among its 20 scans before `before`; null when none recorded any.
+     */
+    findPreviousAgents(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ): Promise<{
+        scanId: string;
+        at: string;
+        agents: AgentEntry[];
+        incomplete: boolean;
+    } | null>;
     /** How many scans of the organization are queued or running. */
     countActive(organizationId: string): Promise<number>;
     /** The organization's oldest queued or running scans, at most `limit`. */
@@ -176,6 +194,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         private readonly model: Model<SecurityScanModel>,
         @InjectModel(SecurityScanCoverageModel.name)
         private readonly coverageModel?: Model<SecurityScanCoverageModel>,
+        private readonly notifications?: ScanNotifications,
     ) {}
 
     async findCoverage(
@@ -284,9 +303,20 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             !!changes.status && changes.status !== SecurityScanStatus.RUNNING;
         const doc = await this.model
             .findOneAndUpdate(
-                { _id: uuid, ...guardFilter(guard) },
                 {
-                    $set: changes,
+                    _id: uuid,
+                    ...(ended ? { status: { $in: ACTIVE } } : {}),
+                    ...guardFilter(guard),
+                },
+                {
+                    // The list leaves the report out: what it could not
+                    // read is kept beside it, so no list shows it as clean.
+                    $set: changes.applicationReport
+                        ? {
+                              ...changes,
+                              readGaps: readGaps(changes.applicationReport),
+                          }
+                        : changes,
                     ...(ended || released
                         ? {
                               $unset: {
@@ -312,7 +342,10 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 { returnDocument: 'after' },
             )
             .exec();
-        return doc ? toRecord(doc) : null;
+        if (!doc) return null;
+        const record = toRecord(doc);
+        if (ended) await this.notifications?.ended(record);
+        return record;
     }
 
     async claim(
@@ -443,7 +476,13 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             })
             // The plan and the per-unit progress can be large; the list does
             // not show them.
-            .select({ units: 0, progress: 0, reported: 0 })
+            .select({
+                units: 0,
+                progress: 0,
+                reported: 0,
+                applicationReport: 0,
+                refutedFindings: 0,
+            })
             .sort({ createdAt: -1 })
             .limit(limit)
             .exec();
@@ -460,7 +499,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 ...sameRepository(repository),
                 status: { $in: ACTIVE },
             })
-            .select({ units: 0, progress: 0, reported: 0 })
+            .select({ units: 0, progress: 0, reported: 0, refutedFindings: 0 })
             .exec();
         return doc ? toRecord(doc) : null;
     }
@@ -474,6 +513,54 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             .sort({ createdAt: -1 })
             .exec();
         return doc ? toRecord(doc) : null;
+    }
+
+    async findPreviousAgents(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ): Promise<{
+        scanId: string;
+        at: string;
+        agents: AgentEntry[];
+        incomplete: boolean;
+    } | null> {
+        const docs = await this.model
+            .find({
+                organizationId,
+                ...sameRepository(repository),
+                createdAt: { $lt: new Date(before) },
+            })
+            .select({
+                'createdAt': 1,
+                'applicationReport.sources.repository': 1,
+                'applicationReport.sources.agents': 1,
+                'applicationReport.sources.agentsMore': 1,
+                'applicationReport.sources.agentsIncomplete': 1,
+            })
+            .sort({ createdAt: -1 })
+            .limit(20)
+            .lean()
+            .exec();
+        for (const doc of docs as any[]) {
+            if (String(doc._id) === excludeId) continue;
+            const source = doc.applicationReport?.sources?.find(
+                (s: any) =>
+                    s?.repository?.id === repository.id &&
+                    s?.repository?.host === repository.host,
+            );
+            if (Array.isArray(source?.agents))
+                return {
+                    scanId: String(doc._id),
+                    at: new Date(doc.createdAt).toISOString(),
+                    agents: source.agents,
+                    incomplete: !!(
+                        source.agentsMore || source.agentsIncomplete
+                    ),
+                };
+        }
+        return null;
     }
 
     async countActive(organizationId: string): Promise<number> {
@@ -502,30 +589,53 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         const silentFor = (ms: number) => ({
             $lt: new Date(Date.now() - ms),
         });
-        const result = await this.model.updateMany(
-            {
-                organizationId,
-                $or: [
-                    {
-                        status: SecurityScanStatus.RUNNING,
-                        updatedAt: silentFor(after.runningMs),
-                    },
-                    {
-                        status: SecurityScanStatus.QUEUED,
-                        updatedAt: silentFor(after.queuedMs),
-                    },
-                ],
-            },
-            {
-                $set: {
-                    status: SecurityScanStatus.FAILED,
-                    error: STALE_SCAN_ERROR,
-                    finishedAt: new Date().toISOString(),
+        // Only the process that atomically ended a stale scan owns its notification.
+        const filter = {
+            organizationId,
+            $or: [
+                {
+                    status: SecurityScanStatus.RUNNING,
+                    updatedAt: silentFor(after.runningMs),
                 },
-                $unset: { activeKey: '', runningJobId: '', leaseExpiresAt: '' },
-            },
-        );
-        return result.modifiedCount;
+                {
+                    status: SecurityScanStatus.QUEUED,
+                    updatedAt: silentFor(after.queuedMs),
+                },
+            ],
+        };
+        let count = 0;
+        for (;;) {
+            const doc = await this.model
+                .findOneAndUpdate(
+                    filter,
+                    {
+                        $set: {
+                            status: SecurityScanStatus.FAILED,
+                            error: STALE_SCAN_ERROR,
+                            finishedAt: new Date().toISOString(),
+                        },
+                        $unset: {
+                            activeKey: '',
+                            runningJobId: '',
+                            leaseExpiresAt: '',
+                        },
+                    },
+                    {
+                        returnDocument: 'after',
+                        projection: {
+                            organizationId: 1,
+                            repository: 1,
+                            requestedBy: 1,
+                            scheduleId: 1,
+                            status: 1,
+                        },
+                    },
+                )
+                .exec();
+            if (!doc) return count;
+            count++;
+            await this.notifications?.ended(toRecord(doc));
+        }
     }
 }
 
@@ -549,11 +659,25 @@ function toRecord(doc: any): SecurityScanRecord {
         reported: o.reported ?? [],
         coverage: o.coverage,
         outcome: o.outcome,
+        ...(o.refutedFindings?.length && {
+            refutedFindings: o.refutedFindings,
+        }),
+        ...(o.readGaps?.length && { readGaps: o.readGaps }),
         modelName: o.modelName,
         ...(o.modelId ? { modelId: o.modelId } : {}),
         ...(o.mode ? { mode: o.mode } : {}),
         ...(o.scheduleId ? { scheduleId: o.scheduleId } : {}),
         ...(o.includeLinkedRepositories && { includeLinkedRepositories: true }),
+        ...(o.analyses?.length && { analyses: o.analyses }),
+        ...(o.businessPolicies?.length && {
+            businessPolicies: o.businessPolicies,
+        }),
+        ...(o.customInstructions && {
+            customInstructions: o.customInstructions,
+        }),
+        ...(o.instructionReview && { instructionReview: o.instructionReview }),
+        ...(o.contextProfile && { contextProfile: o.contextProfile }),
+        ...(o.applicationReport && { applicationReport: o.applicationReport }),
         ...(o.contractReport && { contractReport: o.contractReport }),
         requestedBy: o.requestedBy,
         error: o.error,

@@ -1,0 +1,223 @@
+import {
+    STSClient,
+    AssumeRoleCommand,
+    AssumeRoleWithWebIdentityCommand,
+} from '@aws-sdk/client-sts';
+import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
+import type { CloudConnection } from '../domain/cloud-connection';
+export async function readStorage(
+    profile: CloudConnection,
+    signal?: AbortSignal,
+) {
+    const timeout = AbortSignal.timeout(20000);
+    const abortSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    abortSignal.throwIfAborted();
+    const observations = new Map<string, string>(
+        profile.buckets.map((b) => [b, 'unknown']),
+    );
+    if (!profile.buckets.length) return observations;
+    if (profile.provider === 'aws') {
+        const { region, roleArn, buckets } = profile;
+
+        const sts = new STSClient({ region, maxAttempts: 2 });
+        let s3: S3Client | undefined;
+        try {
+            const c = await awsCredentials(profile, sts, abortSignal);
+            s3 = new S3Client({
+                region,
+                // A bucket outside the connection's region answers 301 with its own region: retry there.
+                followRegionRedirects: true,
+                maxAttempts: 2,
+                credentials: {
+                    accessKeyId: c.AccessKeyId,
+                    secretAccessKey: c.SecretAccessKey,
+                    sessionToken: c.SessionToken,
+                },
+            });
+            for (const Bucket of buckets) {
+                if (abortSignal.aborted) break;
+                const result = await s3
+                    .send(
+                        new GetBucketVersioningCommand({
+                            Bucket,
+                            ExpectedBucketOwner: roleArn.split(':')[4],
+                        }),
+                        { abortSignal },
+                    )
+                    .catch(() => undefined);
+                if (result)
+                    observations.set(Bucket, result.Status ?? 'Disabled');
+            }
+        } catch {
+            /* Unread resources remain unknown. */
+        } finally {
+            sts.destroy();
+            s3?.destroy();
+        }
+    } else {
+        try {
+            const access = await federate(profile, abortSignal);
+            for (const name of observations.keys()) {
+                if (abortSignal.aborted) break;
+                const state = await readVersion(
+                    profile,
+                    name,
+                    access,
+                    abortSignal,
+                ).catch(() => undefined);
+                if (typeof state === 'boolean')
+                    observations.set(name, state ? 'Enabled' : 'Disabled');
+            }
+        } catch {
+            /* Retain unknown on identity or provider failure. */
+        }
+    }
+    signal?.throwIfAborted();
+    return observations;
+}
+
+export type Aws = Extract<CloudConnection, { provider: 'aws' }>;
+export async function awsCredentials(
+    profile: Aws,
+    sts: STSClient,
+    abortSignal: AbortSignal,
+) {
+    const params = {
+        RoleArn: profile.roleArn,
+        RoleSessionName: 'deep-scan',
+        DurationSeconds: 900,
+    };
+    const { Credentials: c } = profile.issueAssertion
+        ? await sts.send(
+              new AssumeRoleWithWebIdentityCommand({
+                  ...params,
+                  WebIdentityToken: await profile.issueAssertion(),
+              }),
+              { abortSignal },
+          )
+        : profile.externalId
+          ? await sts.send(
+                new AssumeRoleCommand({
+                    ...params,
+                    ExternalId: profile.externalId,
+                }),
+                { abortSignal },
+            )
+          : { Credentials: undefined };
+    if (!c?.AccessKeyId || !c.SecretAccessKey || !c.SessionToken) throw Error();
+    return c;
+}
+
+/** Whether the provider accepts this connection's identity: the deployment exists and trusts Kodus. */
+export async function authenticate(profile: CloudConnection) {
+    const abortSignal = AbortSignal.timeout(20000);
+    try {
+        if (profile.provider === 'aws') {
+            const sts = new STSClient({
+                region: profile.region,
+                maxAttempts: 2,
+            });
+            try {
+                await awsCredentials(profile, sts, abortSignal);
+            } finally {
+                sts.destroy();
+            }
+        } else await federate(profile, abortSignal);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+type Federated = Exclude<CloudConnection, { provider: 'aws' }>;
+/** Storage reads ask for storage only; governance needs cloud-platform (the IAM API takes no narrower scope), and the role still grants reads only. */
+export async function federate(
+    p: Federated,
+    signal: AbortSignal,
+    scope = 'https://www.googleapis.com/auth/devstorage.read_only',
+) {
+    // Each connection signs its own short assertion in OpenBao. Never accept tokens from clients.
+    if (!/^c_[0-9a-f]{32}$/.test(p.id) || !p.issueAssertion) throw Error();
+    const assertion = await p.issueAssertion();
+    signal.throwIfAborted();
+    if (!assertion) throw Error();
+    const google = p.provider === 'gcp';
+    const response = await fetch(
+        google
+            ? 'https://sts.googleapis.com/v1/token'
+            : 'https://login.microsoftonline.com/' +
+                  p.tenantId +
+                  '/oauth2/v2.0/token',
+        {
+            method: 'POST',
+            redirect: 'error',
+            signal,
+            headers: {
+                'Content-Type': google
+                    ? 'application/json'
+                    : 'application/x-www-form-urlencoded',
+            },
+            body: google
+                ? JSON.stringify({
+                      grantType:
+                          'urn:ietf:params:oauth:grant-type:token-exchange',
+                      audience: p.audience,
+                      scope,
+                      requestedTokenType:
+                          'urn:ietf:params:oauth:token-type:access_token',
+                      subjectTokenType: 'urn:ietf:params:oauth:token-type:jwt',
+                      subjectToken: assertion,
+                  })
+                : new URLSearchParams({
+                      client_id: p.clientId,
+                      scope: 'https://management.azure.com/.default',
+                      grant_type: 'client_credentials',
+                      client_assertion_type:
+                          'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
+                      client_assertion: assertion,
+                  }),
+        },
+    );
+    if (!response.ok) throw Error();
+    const { access_token } = (await response.json()) as {
+        access_token?: string;
+    };
+    if (typeof access_token !== 'string' || !access_token) throw Error();
+    return access_token;
+}
+
+async function readVersion(
+    p: Federated,
+    name: string,
+    token: string,
+    signal: AbortSignal,
+) {
+    const url =
+        p.provider === 'gcp'
+            ? 'https://storage.googleapis.com/storage/v1/b/' +
+              name +
+              '?fields=projectNumber,versioning'
+            : 'https://management.azure.com/subscriptions/' +
+              p.subscriptionId +
+              '/resourceGroups/' +
+              p.resourceGroup +
+              '/providers/Microsoft.Storage/storageAccounts/' +
+              name +
+              '/blobServices/default?api-version=2024-01-01';
+    const response = await fetch(url, {
+        signal,
+        redirect: 'error',
+        headers: { Authorization: 'Bearer ' + token },
+    });
+    if (!response.ok) return;
+    const data = (await response.json()) as {
+        projectNumber?: string;
+        versioning?: { enabled?: boolean };
+        properties?: { isVersioningEnabled?: boolean };
+    };
+    if (p.provider === 'gcp') {
+        if (data.projectNumber !== p.projectNumber) return;
+        return data.versioning === undefined ? false : data.versioning?.enabled;
+    }
+    return data.properties?.isVersioningEnabled;
+}

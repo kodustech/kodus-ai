@@ -5,7 +5,12 @@ jest.mock('./scan-model', () => ({
             modelName: 'fireworks:deepseek',
             slot: { provider: 'openai_compatible', model: 'deepseek' },
         },
-        rates: { input: { default: 1e-6 }, output: { default: 2e-6 } },
+        rates: {
+            input: { default: 1e-6 },
+            output: { default: 2e-6 },
+            cacheRead: { default: 0 },
+            cacheWrite: { default: 0 },
+        },
     })),
 }));
 
@@ -36,6 +41,7 @@ function useCaseWith(
     repositoryOverrides: Record<string, unknown> = {},
 ) {
     const scans = {
+        findCoverage: jest.fn(async () => []),
         failStale: jest.fn(async () => 0),
         findActive: jest.fn(async () => null),
         countActive: jest.fn(async () => 0),
@@ -64,6 +70,9 @@ function useCaseWith(
         } as any,
         {} as any,
         {
+            getRepositoryTree: jest.fn(async () => [
+                { path: 'src/main.ts', type: 'file', size: 1024 },
+            ]),
             findTypeIntegration: jest.fn(async () => {
                 if (platform instanceof Error) throw platform;
                 return platform;
@@ -86,6 +95,7 @@ function useCaseWith(
         } as any);
     return {
         scans,
+        useCase,
         start,
         jobQueue,
         queueProbe,

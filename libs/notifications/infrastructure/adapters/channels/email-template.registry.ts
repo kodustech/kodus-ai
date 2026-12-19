@@ -1,3 +1,7 @@
+import { scanNotice } from '../../../domain/catalog/deep-scan';
+import DeepScanEmail, {
+    deepScanEmailMeta,
+} from '@libs/common/email/templates/deep-scan';
 import * as React from 'react';
 
 import { EmailFrom } from '@libs/common/email/from';
@@ -284,6 +288,46 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
         };
     },
 
+    [NotificationEvent.DEEP_SCAN_ADVISORIES]: (metadata, { webUrl }) => {
+        const notice = scanNotice('advisories', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
+    [NotificationEvent.DEEP_SCAN_COMPLETED]: (metadata, { webUrl }) => {
+        const notice = scanNotice('completed', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
+    [NotificationEvent.DEEP_SCAN_FAILED]: (metadata, { webUrl }) => {
+        const notice = scanNotice('failed', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
+    [NotificationEvent.DEEP_SCAN_BUDGET_REACHED]: (metadata, { webUrl }) => {
+        const notice = scanNotice('budget_reached', metadata);
+        return {
+            ...deepScanEmailMeta(notice),
+            react: DeepScanEmail({
+                ...notice,
+                ctaUrl: webUrl.replace(/\/$/, '') + notice.ctaUrl,
+            }),
+        };
+    },
     [NotificationEvent.REVIEW_FAILED]: (metadata) => {
         const prUrl = metadata.prUrl as string;
         const repoName = metadata.repoName as string;

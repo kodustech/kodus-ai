@@ -1,3 +1,6 @@
+import { CloudConnections, resolveCloud } from './cloud-connections';
+import { selection } from '../domain/scan-analyses';
+
 /**
  * A repository's deep scan on a clock: daily or weekly, within a spend limit,
  * incremental by default, so each run pays only for what changed since the
@@ -71,6 +74,10 @@ export interface SaveScheduleInput {
     /** Omitted: the schedule keeps its state (a new one starts enabled). */
     enabled?: boolean;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
     requestedBy?: { userId?: string; email?: string };
 }
 
@@ -80,6 +87,14 @@ const repositoryIdentity = (repository: {
     id: string;
 }) => `${repository.platform}|${repository.host}|${repository.id}`;
 
+function requireScheduleBudget(budget: SecurityScanBudget) {
+    if (budget?.maxUsd === undefined && budget?.maxTokens === undefined) {
+        throw new BadRequestException(
+            'A scheduled scan needs a spend limit: each run stops there.',
+        );
+    }
+}
+
 @Injectable()
 export class SecurityScanSchedulesUseCase {
     constructor(
@@ -88,6 +103,7 @@ export class SecurityScanSchedulesUseCase {
         private readonly startSecurityScan: StartSecurityScanUseCase,
         private readonly deepScanGate: DeepScanGate,
         private readonly scans: GetSecurityScansUseCase,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /**
@@ -117,15 +133,8 @@ export class SecurityScanSchedulesUseCase {
                 `cadence must be one of ${SCAN_CADENCES.join(', ')}.`,
             );
         }
-        // A scheduled scan runs with nobody watching: it needs a limit.
-        if (
-            input.budget.maxUsd === undefined &&
-            input.budget.maxTokens === undefined
-        ) {
-            throw new BadRequestException(
-                'A scheduled scan needs a spend limit: each run stops there.',
-            );
-        }
+        const { contextProfile } = selection(input);
+        requireScheduleBudget(input.budget);
         // Refused now, as a run would refuse it: a limit the model cannot be
         // held to, or a picked model that is gone.
         await this.startSecurityScan.scanModelFor(
@@ -162,6 +171,17 @@ export class SecurityScanSchedulesUseCase {
                 'Only the schedule owner can opt in to linked repository review.',
             );
         }
+        if (contextProfile && otherOwner)
+            throw new ForbiddenException(
+                'Only the schedule owner can enable application context.',
+            );
+        await resolveCloud(
+            contextProfile,
+            input.organizationAndTeamData,
+            repositoryKey,
+            input.requestedBy?.userId,
+            this.cloudConnections,
+        );
         const next =
             existing && existing.cadence === input.cadence
                 ? undefined
@@ -181,6 +201,18 @@ export class SecurityScanSchedulesUseCase {
                 budget: input.budget,
                 mode: input.mode ?? 'incremental',
                 modelId: input.modelId,
+                ...(input.analyses && { analyses: input.analyses }),
+                ...(input.businessPolicies && {
+                    businessPolicies: input.businessPolicies.map((p) =>
+                        p.trim(),
+                    ),
+                }),
+                ...(input.customInstructions !== undefined && {
+                    customInstructions: input.customInstructions.trim(),
+                }),
+                contextProfile: input.analyses
+                    ? (contextProfile ?? '')
+                    : (input.contextProfile ?? undefined),
                 // Another editor saving the current opt-in must not re-enable
                 // a schedule whose owner switched it off after the read.
                 includeLinkedRepositories:
@@ -198,7 +230,10 @@ export class SecurityScanSchedulesUseCase {
                 // under an identity that did not authorize it.
                 createdBy:
                     existing?.createdBy?.userId &&
-                    !(input.includeLinkedRepositories && !otherOwner)
+                    !(
+                        (input.includeLinkedRepositories || contextProfile) &&
+                        !otherOwner
+                    )
                         ? undefined
                         : input.requestedBy,
             },
@@ -289,6 +324,12 @@ export class SecurityScanSchedulesUseCase {
                         DEEP_SCAN_NOT_ENABLED_MESSAGE,
                     );
                 }
+                // Earlier inventory schedules could be saved without a model budget.
+                requireScheduleBudget(schedule.budget);
+                if (schedule.contextProfile && !schedule.createdBy?.userId)
+                    throw new BadRequestException(
+                        'Application scans require an owner.',
+                    );
                 const scan = await this.startSecurityScan.execute({
                     organizationAndTeamData: {
                         organizationId: schedule.organizationId,
@@ -299,12 +340,20 @@ export class SecurityScanSchedulesUseCase {
                     mode: schedule.mode,
                     modelId: schedule.modelId,
                     scheduleId: schedule.uuid,
+                    ...(schedule.businessPolicies?.length && {
+                        businessPolicies: schedule.businessPolicies,
+                    }),
+                    ...(schedule.customInstructions && {
+                        customInstructions: schedule.customInstructions,
+                    }),
+                    ...(schedule.analyses && { analyses: schedule.analyses }),
                     ...(schedule.includeLinkedRepositories && {
                         includeLinkedRepositories: true,
                     }),
-                    requestedBy: schedule.includeLinkedRepositories
-                        ? schedule.createdBy
-                        : { email: 'schedule' },
+                    ...(schedule.contextProfile && {
+                        contextProfile: schedule.contextProfile,
+                    }),
+                    requestedBy: schedule.createdBy ?? { email: 'schedule' },
                 });
                 await this.schedules.recordRun(schedule.uuid, {
                     lastRunAt,
@@ -353,6 +402,9 @@ export class SecurityScanSchedulesUseCase {
                         organizationId: schedule.organizationId,
                         repositoryId: schedule.repository.id,
                         scheduleId: schedule.uuid,
+                        ...(schedule.analyses && {
+                            analyses: schedule.analyses,
+                        }),
                     },
                 });
             }

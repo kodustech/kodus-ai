@@ -24,24 +24,46 @@ describe('SecurityScanRepository', () => {
 
 describe('SecurityScanRepository.failStale', () => {
     it("fails a running or queued scan silent for longer than its state's window", async () => {
-        const updateMany = jest.fn(async () => ({ modifiedCount: 2 }));
-        const repository = new SecurityScanRepository({ updateMany } as any);
+        const findOneAndUpdate = jest
+            .fn()
+            .mockReturnValue({ exec: async () => null })
+            .mockReturnValueOnce({
+                exec: async () => ({ _id: 'stale-0', status: 'failed' }),
+            })
+            .mockReturnValueOnce({
+                exec: async () => ({ _id: 'stale-1', status: 'failed' }),
+            });
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
         const before = Date.now();
 
         await expect(
-            repository.failStale('org-1', { runningMs: 60_000, queuedMs: 600_000 }),
+            repository.failStale('org-1', {
+                runningMs: 60_000,
+                queuedMs: 600_000,
+            }),
         ).resolves.toBe(2);
 
-        const [filter, update] = updateMany.mock.calls[0] as unknown as [any, any];
+        const [filter, update] = findOneAndUpdate.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
         expect(filter.organizationId).toBe('org-1');
         const [running, queued] = filter.$or;
         expect(running.status).toBe('running');
-        expect(running.updatedAt.$lt.getTime()).toBeLessThanOrEqual(before - 60_000 + 50);
+        expect(running.updatedAt.$lt.getTime()).toBeLessThanOrEqual(
+            before - 60_000 + 50,
+        );
         // A queued scan waits for a worker as long as the backlog: it has the
         // longer window.
         expect(queued.status).toBe('queued');
-        expect(queued.updatedAt.$lt.getTime()).toBeLessThanOrEqual(before - 600_000 + 50);
-        expect(queued.updatedAt.$lt.getTime()).toBeGreaterThan(before - 600_000 - 1_000);
+        expect(queued.updatedAt.$lt.getTime()).toBeLessThanOrEqual(
+            before - 600_000 + 50,
+        );
+        expect(queued.updatedAt.$lt.getTime()).toBeGreaterThan(
+            before - 600_000 - 1_000,
+        );
         expect(update.$set.status).toBe('failed');
         expect(update.$set.error).toMatch(/Interrupted/);
     });
@@ -102,6 +124,26 @@ describe('SecurityScanRepository: one active scan per repository', () => {
             );
         }
         expect(findOne).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps what an application report could not read beside it, for the list that leaves the report out', async () => {
+        const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
+        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const applicationReport = {
+            partial: false,
+            catalog: false,
+            sources: [{ packages: [{}], partial: false }],
+            accounts: [{ status: 'failed' }],
+            buckets: [],
+        } as any;
+
+        await repository.update('id-1', { applicationReport } as any);
+
+        const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        expect(write.$set).toEqual({
+            applicationReport,
+            readGaps: ['cloud', 'advisories'],
+        });
     });
 
     it('frees the key when the scan ends and appends what it reported in the same write', async () => {
@@ -187,13 +229,30 @@ describe('SecurityScanRepository: one active scan per repository', () => {
     });
 
     it('frees the key of a scan it fails as stale', async () => {
-        const updateMany = jest.fn(async () => ({ modifiedCount: 1 }));
-        const repository = new SecurityScanRepository({ updateMany } as any);
+        const findOneAndUpdate = jest
+            .fn()
+            .mockReturnValue({ exec: async () => null })
+            .mockReturnValueOnce({
+                exec: async () => ({ _id: 'stale-0', status: 'failed' }),
+            });
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
 
-        await repository.failStale('org-1', { runningMs: 60_000, queuedMs: 60_000 });
+        await repository.failStale('org-1', {
+            runningMs: 60_000,
+            queuedMs: 60_000,
+        });
 
-        const [, update] = updateMany.mock.calls[0] as unknown as [any, any];
-        expect(update.$unset).toEqual({ activeKey: '', runningJobId: '', leaseExpiresAt: '' });
+        const [, update] = findOneAndUpdate.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
+        expect(update.$unset).toEqual({
+            activeKey: '',
+            runningJobId: '',
+            leaseExpiresAt: '',
+        });
     });
 });
 
@@ -278,5 +337,79 @@ describe('SecurityScanRepository.recordUnit', () => {
                 'committedSpend.requests': 3,
             },
         });
+    });
+});
+
+describe('SecurityScanRepository.findPreviousAgents', () => {
+    const repo = { platform: 'github', host: 'github.com', id: '42' };
+    const source = (agents?: unknown[], id = '42') => ({
+        repository: { id, host: 'github.com' },
+        ...(agents && { agents }),
+    });
+    const query = (docs: unknown[]) => {
+        const chain: any = {};
+        for (const m of ['find', 'select', 'sort', 'limit', 'lean'])
+            chain[m] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => docs);
+        return chain;
+    };
+
+    it("returns the newest earlier scan that recorded this repository's agents", async () => {
+        const chain = query([
+            { _id: 'current', createdAt: new Date('2026-12-19T00:00:00Z') },
+            {
+                _id: 'old-no-agents',
+                createdAt: new Date('2026-12-18T00:00:00Z'),
+                applicationReport: { sources: [source()] },
+            },
+            {
+                _id: 'linked-only',
+                createdAt: new Date('2026-12-17T00:00:00Z'),
+                applicationReport: {
+                    sources: [source([{ kind: 'skill' }], '7')],
+                },
+            },
+            {
+                _id: 'with-agents',
+                createdAt: new Date('2026-12-16T00:00:00Z'),
+                applicationReport: {
+                    sources: [source([{ kind: 'mcp', path: '.mcp.json' }])],
+                },
+            },
+        ]);
+        const repository = new SecurityScanRepository(chain);
+
+        await expect(
+            repository.findPreviousAgents(
+                'org-1',
+                repo,
+                '2026-12-19T10:00:00Z',
+                'current',
+            ),
+        ).resolves.toEqual({
+            scanId: 'with-agents',
+            at: '2026-12-16T00:00:00.000Z',
+            agents: [{ kind: 'mcp', path: '.mcp.json' }],
+            incomplete: false,
+        });
+        const [filter] = chain.find.mock.calls[0];
+        expect(filter).toMatchObject({
+            'organizationId': 'org-1',
+            'repository.id': '42',
+            'createdAt': { $lt: new Date('2026-12-19T10:00:00Z') },
+        });
+        expect(chain.limit).toHaveBeenCalledWith(20);
+    });
+
+    it('returns null when no earlier scan recorded agents', async () => {
+        const repository = new SecurityScanRepository(query([]));
+        await expect(
+            repository.findPreviousAgents(
+                'org-1',
+                repo,
+                '2026-12-19T10:00:00Z',
+                'x',
+            ),
+        ).resolves.toBeNull();
     });
 });

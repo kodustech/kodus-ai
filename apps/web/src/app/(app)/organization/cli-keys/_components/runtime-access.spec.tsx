@@ -180,3 +180,29 @@ describe("RuntimeAccess external finding capability", () => {
         ).toBeInTheDocument();
     });
 });
+
+describe("RuntimeAccess release gate capability", () => {
+    it("turns on the release gate alone, and asks which repositories it reads", () => {
+        const onChange = setup({ runsRead: false, repositoryIds: [] });
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Read the deep scan release gate",
+            }),
+        );
+        expect(onChange).toHaveBeenLastCalledWith({
+            runsRead: false,
+            securityGate: true,
+            repositoryIds: [],
+        });
+    });
+
+    it("warns that a gate key with no repository reads nothing", () => {
+        setup({ runsRead: false, securityGate: true, repositoryIds: [] });
+        expect(
+            screen.getByLabelText("Repositories the key reaches"),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText(/the key reads no release gate/),
+        ).toBeInTheDocument();
+    });
+});

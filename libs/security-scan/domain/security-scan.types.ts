@@ -124,6 +124,12 @@ export interface SecurityScanCoverage {
      * scan concluded about them still holds (nothing they read changed).
      */
     unchangedFiles?: number;
+    /**
+     * Areas of the plan this scan did not read to the end, by name (at most
+     * MAX_NOT_EXAMINED) and in all: what a clean result does not cover.
+     */
+    notExamined?: import('./coverage-gaps').ScanNotExamined[];
+    notExaminedTotal?: number;
 }
 
 export interface SecurityScanRecord {
@@ -165,6 +171,10 @@ export interface SecurityScanRecord {
     reported?: ScanReportedFinding[];
     coverage?: SecurityScanCoverage;
     outcome?: SecurityScanOutcomeCounts;
+    /** What the independent check set aside, and why: shown, never read back. */
+    refutedFindings?: import('./refuted-findings').RefutedRecord[];
+    /** What its application report could not read; kept beside it for lists. */
+    readGaps?: import('./read-gaps').ReadGap[];
     /** Model the scan ran on, as `provider:model`. */
     modelName?: string;
     /**
@@ -180,7 +190,26 @@ export interface SecurityScanRecord {
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
-    contractReport?: import('./rabbit-contract').RabbitContractReport;
+    instructionReview?:
+        | {
+              summary: string;
+              limitations: string;
+              policies?: {
+                  index: number;
+                  summary: string;
+                  limitations: string;
+                  evidence: { label: string; source: string }[];
+              }[];
+              sources?: string[];
+              partial?: boolean;
+          }
+        | { skipped: 'budget' | 'unavailable' };
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
+    applicationReport?: import('../domain/application-report').ApplicationReport;
+    contractReport?: import('./service-contracts').ContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
     startedAt?: string;
@@ -226,6 +255,12 @@ export interface ScanFinding {
      * verifier could not read it in the code.
      */
     assumption?: string;
+    /**
+     * Whether the independent check judged it: false when its run failed or
+     * ended without a verdict and the finding was kept as the lens reported
+     * it. Unset on findings from before it was recorded.
+     */
+    verified?: boolean;
     reproduction?: {
         path: string;
         content: string;

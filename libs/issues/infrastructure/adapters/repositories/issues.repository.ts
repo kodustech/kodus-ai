@@ -13,6 +13,7 @@ import {
     IIssuesRepository,
     MarkScanFindingsSeenParams,
     OpenScanFinding,
+    OpenScanFindingVerdict,
     OpenScanFindingArea,
     ResolveUnseenScanFindingsParams,
     ScanRepositoryScope,
@@ -67,17 +68,45 @@ export class IssuesRepository implements IIssuesRepository {
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
 
+    async resolveOpenReviewIssues(
+        organizationId: string,
+        repositoryId: string,
+        ids: string[],
+    ): Promise<void> {
+        if (!ids.length) return;
+        await this.issuesModel.updateMany(
+            {
+                '_id': { $in: ids },
+                organizationId,
+                'repository.id': repositoryId,
+                'status': IssueStatus.OPEN,
+                'source': { $ne: IssueSource.SECURITY_SCAN },
+            },
+            {
+                $set: {
+                    status: IssueStatus.RESOLVED,
+                    resolvedAt: new Date().toISOString(),
+                },
+            },
+        );
+    }
+
     async findByFileAndStatus(
         organizationId: string,
         repositoryId: string,
-        filePath: string,
+        filePath: string | string[],
         status?: IssueStatus,
     ): Promise<IssuesEntity[] | null> {
         // A scan issue stores its path normalized; a review issue stores it as
         // the PR spelled it. Either spelling finds both.
-        const raw = String(filePath ?? '');
+        const paths = Array.isArray(filePath) ? filePath : [filePath];
         const spellings = [
-            ...new Set([raw, raw ? normalizeScanPath(raw) : raw]),
+            ...new Set(
+                paths.flatMap((path) => {
+                    const raw = String(path ?? '');
+                    return [raw, normalizeScanPath(raw)];
+                }),
+            ),
         ];
         const issues = await this.issuesModel.find({
             'organizationId': organizationId,
@@ -695,6 +724,50 @@ export class IssuesRepository implements IIssuesRepository {
             });
         }
         return [...areas.values()];
+    }
+
+    async findOpenScanFindingVerdicts(
+        params: ScanRepositoryScope,
+    ): Promise<OpenScanFindingVerdict[]> {
+        const docs = await this.issuesModel
+            .find(
+                { ...scanScope(params), status: IssueStatus.OPEN },
+                {
+                    '_id': 1,
+                    'title': 1,
+                    'severity': 1,
+                    'filePath': 1,
+                    'startLine': 1,
+                    'evidence.verified': 1,
+                    'evidence.reproduction.executed': 1,
+                    'evidence.reproduction.reproduced': 1,
+                },
+            )
+            .lean()
+            .exec();
+        // The issue's id is its document id, as findById reads it.
+        return (docs as Array<Partial<IIssue> & { _id?: unknown }>).flatMap(
+            (d) =>
+                d._id
+                    ? [
+                          {
+                              uuid: String(d._id),
+                              title: d.title ?? '',
+                              severity: String(d.severity ?? ''),
+                              ...(d.filePath ? { filePath: d.filePath } : {}),
+                              ...(d.startLine
+                                  ? { startLine: d.startLine }
+                                  : {}),
+                              ...(d.evidence?.verified !== undefined
+                                  ? { verified: d.evidence.verified === true }
+                                  : {}),
+                              reproduced:
+                                  d.evidence?.reproduction?.executed === true &&
+                                  d.evidence?.reproduction?.reproduced === true,
+                          },
+                      ]
+                    : [],
+        );
     }
 
     async findOpenScanFindings(

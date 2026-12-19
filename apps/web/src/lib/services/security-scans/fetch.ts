@@ -2,6 +2,7 @@ import { axiosAuthorized } from "src/core/utils/axios";
 import { pathToApiUrl } from "src/core/utils/helpers";
 
 import type {
+    AdvisoryMonitoring,
     SaveScanSchedulePayload,
     SecurityScan,
     SecurityScanSchedule,
@@ -80,3 +81,11 @@ export const removeSecurityScanSchedule = async (
         { params: { teamId } },
     );
 };
+
+export async function configureAdvisories(id: string, enabled: boolean) {
+    const response = await axiosAuthorized.post<{ data: AdvisoryMonitoring }>(
+        `${securityScansPath()}/${encodeURIComponent(id)}/advisories`,
+        { enabled },
+    );
+    return response.data;
+}

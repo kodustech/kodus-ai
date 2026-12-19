@@ -1,5 +1,31 @@
+import { CloudConnections } from './cloud-connections';
+import { reviewInventory } from './inventory-review';
+import { triageCloud } from './cloud-triage';
+import {
+    buildChainVerifyPrompt,
+    chainFiles,
+    CHAIN_VERIFY_SYSTEM_PROMPT,
+    keptChain,
+    proposeChains,
+} from './attack-chains';
+import { notExaminedAreas } from '../domain/coverage-gaps';
+import { mergeRefuted } from '../domain/refuted-findings';
+import type { AttackChain } from '../domain/application-report';
+import { resourceUsage } from './resource-usage';
+import { sweepSecrets, withSecrets, type Sweep } from './secret-sweep';
+import { cloudFactsByFile } from '../domain/cloud-facts';
+import { maskCredentials } from '../domain/credential-shapes';
+import { reviewInstructions, sampleForReport } from './instruction-review';
+import { selected, selection } from '../domain/scan-analyses';
+import { buildReport, readContext } from './application-context';
+import { packageReach } from './package-reach';
+import { ThreatModels } from './threat-models';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
+import { monitorKey } from '../domain/advisory-monitor-key';
 
 import { createLogger } from '@libs/core/log/logger';
 import { PlatformType } from '@libs/core/domain/enums';
@@ -59,13 +85,12 @@ import {
 } from '../infrastructure/security-scan.repository';
 import {
     SecurityScanEngine,
+    type SecurityScanEngineParams,
     type SecurityScanModel,
 } from './security-scan-engine';
-import {
-    LinkedRabbitContracts,
-    sameContractRepo,
-} from './linked-rabbit-contracts';
-import { boundedEnvInt } from '../domain/env-limits';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import { LinkedRepositories, sameContractRepo } from './linked-repositories';
+import { boundedEnvInt, SCAN_MAX_UNITS } from '../domain/env-limits';
 import {
     consolidateOpenIssues,
     occurrenceOf,
@@ -74,6 +99,7 @@ import {
 import { LLM } from '@libs/llm/llm';
 import { runWithUsageMeter } from '@libs/llm/usage-meter';
 import { ScanOwnerResolver } from './scan-owner-resolver';
+import { compareAgents } from './agent-changes';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
     SCAN_HEAD_UNREADABLE_MESSAGE,
@@ -99,11 +125,7 @@ export const SCAN_SLICE_MS = 20 * 60 * 1000;
  */
 const SCAN_JOB_LEASE_MS = 40 * 60 * 1000;
 const LEASE_TTL_MS = 34 * 60 * 1000;
-/**
- * The most areas one plan holds. It bounds the stored plan, not the scan's
- * length: a plan runs across as many slices as it needs.
- */
-export const SCAN_MAX_UNITS = 2000;
+export { SCAN_MAX_UNITS };
 
 /**
  * The most units one job starts. A job is a bounded piece of a scan: a
@@ -140,8 +162,26 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly issuesService: IIssuesService,
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
-        private readonly linkedContracts?: LinkedRabbitContracts,
+        private readonly linkedRepositories?: LinkedRepositories,
+        private readonly cloudConnections?: CloudConnections,
+        @Optional()
+        @InjectModel(AdvisoryMonitorModel.name)
+        private readonly advisoryMonitors?: Model<AdvisoryMonitorModel>,
+        @Optional()
+        private readonly threatModels?: ThreatModels,
     ) {}
+
+    /** Dependency alerts are on for this repository: its owner agreed to OSV. */
+    private async osvAllowed(scan: SecurityScanRecord) {
+        if (scan.analyses && !scan.analyses.includes('supply')) return false;
+        try {
+            return !!(await this.advisoryMonitors?.exists({
+                _id: monitorKey(scan),
+            }));
+        } catch {
+            return false;
+        }
+    }
 
     async process(jobId: string, signal?: AbortSignal): Promise<void> {
         const job = await this.jobRepository.findOne(jobId);
@@ -296,6 +336,73 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
      * lost it (timed out, failed, its claim taken) changes nothing, and is
      * told so.
      */
+    private async attackChains(
+        engine: SecurityScanEngine,
+        scan: SecurityScanRecord,
+        report: NonNullable<SecurityScanRecord['applicationReport']>,
+        findings: ScanReportedFinding[],
+        run: {
+            sandbox: SandboxInstance;
+            model: SecurityScanModel;
+            meter: ScanBudgetMeter;
+            signal?: AbortSignal;
+        },
+    ): Promise<AttackChain[]> {
+        const seen = new Set<string>();
+        const unique = findings.filter((f) => {
+            const key =
+                f.fingerprint ?? `${f.filePath}:${f.startLine}:${f.title}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+        const scope = {
+            organizationId: scan.organizationId,
+            teamId: scan.teamId,
+            repositoryId: scan.repository.id,
+        };
+        const proposed = await runWithUsageMeter(
+            run.meter,
+            () =>
+                proposeChains({
+                    report,
+                    findings: unique,
+                    repositoryId: scan.repository.id,
+                    policies: scan.businessPolicies,
+                    slot: run.model.slot!,
+                    organizationId: scan.organizationId,
+                    signal: run.signal,
+                }),
+            scope,
+        );
+        const params = {
+            ...scope,
+            repositoryFullName: scan.repository.fullName,
+            sandbox: run.sandbox,
+            model: run.model,
+            meter: run.meter,
+            signal: run.signal,
+            maxUnits: 0,
+            reproduce: false,
+        } as SecurityScanEngineParams;
+        const kept: AttackChain[] = [];
+        for (const chain of proposed) {
+            if (run.meter.isExhausted()) break;
+            run.signal?.throwIfAborted();
+            const verdict = await engine
+                .verifyChain(
+                    params,
+                    chainFiles(chain),
+                    CHAIN_VERIFY_SYSTEM_PROMPT,
+                    buildChainVerifyPrompt(chain),
+                )
+                .catch(() => undefined);
+            const chainKept = verdict && keptChain(chain, verdict);
+            if (chainKept) kept.push(chainKept);
+        }
+        return kept;
+    }
+
     private async ownedUpdate(
         scan: SecurityScanRecord,
         jobId: string,
@@ -322,47 +429,161 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
     ): Promise<Record<string, unknown>> {
         const sliceStartedAt = Date.now();
 
-        const { model, rates } = await resolveScanModel({
-            organizationAndTeamData: orgTeam,
-            permissionValidationService: this.permissionValidationService,
-            pricingResolver: this.pricingResolver,
-            pricingOverrides: (await this.spendLimitConfig.getConfig(orgTeam))
-                ?.modelPricing,
-            modelId: scan.modelId,
-        });
+        const { code, inventory } = selection(scan);
+        const prepareModel = async () => {
+            const { model, rates } = await resolveScanModel({
+                organizationAndTeamData: orgTeam,
+                permissionValidationService: this.permissionValidationService,
+                pricingResolver: this.pricingResolver,
+                pricingOverrides: (
+                    await this.spendLimitConfig.getConfig(orgTeam)
+                )?.modelPricing,
+                modelId: scan.modelId,
+            });
 
-        // The organization's model may have been disconnected since the start.
-        if (!model.slot) {
-            throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
-        }
-        // Priced at start, the model may have lost its price since: a USD cap
-        // it cannot compute would never stop the scan.
-        const budgetError = validateBudget(scan.budget, !!rates);
-        if (budgetError) {
-            throw new ScanFailure(budgetError);
-        }
-        // The lenses stop short of the limit by a small reserve: the end of
-        // the scan folds duplicate issues within the rest of it, so a scan
-        // stopped by its limit still folds them, and the limit still holds.
-        const meter = new ScanBudgetMeter(
-            withFoldingReserve(scan.budget),
-            rates,
-            carriedSpend(scan),
-            model.contextWindowTokens,
-        );
-        // On record before each request leaves: a worker that dies with
-        // requests in flight leaves them charged to the next slice.
-        meter.beforeEachRequest((committed) =>
-            this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
-        );
-        onMeter(meter);
+            // The organization's model may have been disconnected since the start.
+            if (!model.slot) {
+                throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
+            }
+            // Priced at start, the model may have lost its price since: a USD cap
+            // it cannot compute would never stop the scan.
+            const budgetError = validateBudget(scan.budget, !!rates);
+            if (budgetError) {
+                throw new ScanFailure(budgetError);
+            }
+            // The lenses stop short of the limit by a small reserve: the end of
+            // the scan folds duplicate issues within the rest of it, so a scan
+            // stopped by its limit still folds them, and the limit still holds.
+            const meter = new ScanBudgetMeter(
+                code ? withFoldingReserve(scan.budget) : scan.budget,
+                rates,
+                carriedSpend(scan),
+                model.contextWindowTokens,
+            );
+            // On record before each request leaves: a worker that dies with
+            // requests in flight leaves them charged to the next slice.
+            meter.beforeEachRequest((committed) =>
+                this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
+            );
+            onMeter(meter);
 
+            return { model, rates, meter };
+        };
+        type Report = NonNullable<SecurityScanRecord['applicationReport']>;
+        // The report as this job last stored it: what a later write builds on.
+        let storedReport: Report | undefined;
+        const analyze = async (
+            report: Report | undefined,
+            model: SecurityScanModel,
+            meter: ScanBudgetMeter,
+        ) => {
+            if (!report || report.review) return true;
+            if (!model.slot) throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
+            const slot = model.slot;
+            let review: Report['review'];
+            const failuresBefore = meter.providerFailures;
+            try {
+                review = await runWithUsageMeter(
+                    meter,
+                    () =>
+                        reviewInventory(
+                            report,
+                            selected(scan),
+                            slot,
+                            scan.organizationId,
+                            signal,
+                        ),
+                    {
+                        organizationId: scan.organizationId,
+                        teamId: scan.teamId,
+                        repositoryId: scan.repository.id,
+                    },
+                );
+            } catch (error) {
+                signal?.throwIfAborted();
+                if (meter.providerFailures > failuresBefore) {
+                    throw new ScanFailure(
+                        'The AI provider was unavailable or rate-limited during inventory review. The collected inventory is saved. Try again later.',
+                    );
+                }
+                if (!meter.isExhausted()) throw error;
+                await this.ownedUpdate(scan, jobId, {
+                    status: SecurityScanStatus.STOPPED_BY_BUDGET,
+                    finishedAt: new Date().toISOString(),
+                    spend: meter.committedSpend(),
+                });
+                return false;
+            }
+            // The cloud ranking is a bonus: a failure leaves the review and
+            // the account findings as they are.
+            let cloudPriorities: Report['cloudPriorities'];
+            if (report.accounts?.some((a) => a.findings.length)) {
+                cloudPriorities = await runWithUsageMeter(
+                    meter,
+                    () =>
+                        triageCloud(
+                            report.accounts!,
+                            scan.businessPolicies,
+                            slot,
+                            scan.organizationId,
+                            signal,
+                        ),
+                    {
+                        organizationId: scan.organizationId,
+                        teamId: scan.teamId,
+                        repositoryId: scan.repository.id,
+                    },
+                ).catch(() => {
+                    signal?.throwIfAborted();
+                    return undefined;
+                });
+            }
+            storedReport = {
+                ...report,
+                review,
+                ...(cloudPriorities?.length && { cloudPriorities }),
+            };
+            await this.ownedUpdate(scan, jobId, {
+                applicationReport: storedReport,
+                spend: meter.committedSpend(),
+            });
+            return true;
+        };
+        const finishInventory = async (report: Report, commitSha?: string) => {
+            signal?.throwIfAborted();
+            if (!scan.applicationReport)
+                await this.ownedUpdate(scan, jobId, {
+                    applicationReport: report,
+                    ...(commitSha && { commitSha }),
+                });
+            const { model, meter } = await prepareModel();
+            if (!(await analyze(report, model, meter)))
+                return { stoppedByBudget: true };
+            signal?.throwIfAborted();
+            const instructionReview = await reviewInstructions({
+                scan,
+                slot: model.slot,
+                meter,
+                report,
+                signal,
+            });
+            await this.ownedUpdate(scan, jobId, {
+                status: SecurityScanStatus.COMPLETED,
+                ...(instructionReview && { instructionReview }),
+                finishedAt: new Date().toISOString(),
+                spend: meter.committedSpend(),
+            });
+            return { inventory: true, partial: report.partial };
+        };
         let linked:
-            Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
-        if (scan.includeLinkedRepositories) {
-            if (!this.linkedContracts)
-                throw new ScanFailure('Linked contract review is unavailable.');
-            const scope = await this.linkedContracts.scope(scan);
+            Awaited<ReturnType<LinkedRepositories['prepare']>> | undefined;
+        let scope: Awaited<ReturnType<LinkedRepositories['scope']>> | undefined;
+        if (scan.includeLinkedRepositories || scan.contextProfile) {
+            if (!this.linkedRepositories)
+                throw new ScanFailure(
+                    'Linked repository access is unavailable.',
+                );
+            scope = await this.linkedRepositories.scope(scan);
             if (
                 scope &&
                 !scope.some((key) => sameContractRepo(key, scan.repository))
@@ -371,8 +592,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     'The scan owner no longer has access to the selected repository.',
                 );
             }
-            if (!scan.contractReport) {
-                linked = await this.linkedContracts.prepare(
+            if (scan.includeLinkedRepositories && !scan.contractReport) {
+                linked = await this.linkedRepositories.prepare(
                     scan,
                     scope,
                     signal,
@@ -380,6 +601,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             }
         }
 
+        if (!code && !inventory)
+            return finishInventory(
+                scan.applicationReport ??
+                    (await buildReport(
+                        scan,
+                        [],
+                        false,
+                        signal,
+                        this.cloudConnections,
+                    )),
+            );
         const cloneParams = await this.codeManagementService.getCloneParams(
             {
                 repository: {
@@ -463,16 +695,86 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 };
             }
         }
+        // Every file of the checkout, once per job: the inventory shows what
+        // it found and the secrets lens judges each place.
+        let swept: Promise<Sweep> | undefined;
+        const sweep = () => (swept ??= sweepSecrets(sandbox, signal));
+        const applicationReport =
+            scan.contextProfile && !scan.applicationReport
+                ? await buildReport(
+                      scan,
+                      [
+                          ...(!inventory
+                              ? []
+                              : [
+                                    withSecrets(
+                                        await readContext(
+                                            sandbox,
+                                            {
+                                                id: scan.repository.id,
+                                                platform:
+                                                    scan.repository.platform,
+                                                host: scan.repository.host,
+                                                fullName:
+                                                    scan.repository.fullName,
+                                            },
+                                            signal,
+                                            scan.analyses,
+                                        ),
+                                        await sweep(),
+                                    ),
+                                ]),
+                          ...(linked?.sources ?? []),
+                      ],
+                      linked?.partial ?? false,
+                      signal,
+                      this.cloudConnections,
+                      inventory && (await this.osvAllowed(scan)),
+                  )
+                : undefined;
+        // What changed in the repository's agents since the last scan that
+        // recorded them. A failed lookup only leaves the list without it.
+        if (applicationReport)
+            await compareAgents(this.scans, scan, applicationReport).catch(() =>
+                signal?.throwIfAborted(),
+            );
+        // Where the repository's code names the resources the account read
+        // found: read here, while the checkout is at hand.
+        if (applicationReport?.accounts?.length)
+            await resourceUsage(sandbox, applicationReport.accounts, signal);
+        // Where the code uses each package with advisories, the same way.
+        if (applicationReport)
+            await packageReach(
+                sandbox,
+                applicationReport.sources.find(
+                    (s) =>
+                        s.repository.id === scan.repository.id &&
+                        s.repository.host === scan.repository.host,
+                ),
+                signal,
+            );
+        if (!code)
+            return finishInventory(
+                applicationReport ?? scan.applicationReport,
+                commitSha,
+            );
         const contractReport =
             linked &&
-            (await this.linkedContracts.compare(scan, sandbox, linked, signal));
+            (await this.linkedRepositories.compare(
+                scan,
+                sandbox,
+                linked,
+                signal,
+            ));
         if (
             (commitSha && commitSha !== scan.commitSha) ||
             stalePlan ||
+            applicationReport ||
             contractReport
         ) {
             await this.ownedUpdate(scan, jobId, {
                 ...(commitSha ? { commitSha } : {}),
+                ...(applicationReport && { applicationReport }),
                 ...(contractReport && { contractReport }),
                 ...(stalePlan
                     ? {
@@ -485,6 +787,15 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             });
         }
 
+        const { model, rates, meter } = await prepareModel();
+        if (
+            !(await analyze(
+                applicationReport ?? scan.applicationReport,
+                model,
+                meter,
+            ))
+        )
+            return { stoppedByBudget: true };
         const repositoryKey = {
             platform: scan.repository.platform,
             host: scan.repository.host ?? '',
@@ -527,6 +838,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // Whether this slice made (or grew) the plan: progress of its own.
         let planned = false;
         // Fingerprints already in the scan's reported list.
+        let sampledFindings = sampleForReport(scan, scan.reported ?? []);
         const onRecord = new Set(
             (scan.reported ?? [])
                 .map((r) => r.fingerprint)
@@ -543,13 +855,27 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 );
             }
         };
+        // The auditors may read the linked repositories the owner can: the
+        // other side of this code's boundaries, in whatever stack it is.
+        const linkedRepoAccess =
+            scan.includeLinkedRepositories && this.linkedRepositories
+                ? await this.linkedRepositories.access(
+                      scan,
+                      scope,
+                      sandbox,
+                      signal,
+                  )
+                : undefined;
         const engine = new SecurityScanEngine();
+        // What this job reported, beside what earlier jobs of the scan did.
+        const jobReported: ScanReportedFinding[] = [];
         const result = await engine.run({
             organizationId: scan.organizationId,
             teamId: scan.teamId,
             repositoryId: scan.repository.id,
             repositoryFullName: scan.repository.fullName,
             sandbox,
+            linkedRepoAccess,
             model,
             meter,
             signal,
@@ -590,13 +916,37 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             revisit:
                 !firstJob && scan.units?.length
                     ? []
-                    : await this.issuesService.findOpenScanFindingAreas({
-                          organizationId: scan.organizationId,
-                          repositoryPlatform: scan.repository
-                              .platform as PlatformType,
-                          repositoryHost: scan.repository.host ?? '',
-                          repositoryId: scan.repository.id,
-                      }),
+                    : [
+                          ...(await this.issuesService.findOpenScanFindingAreas(
+                              {
+                                  organizationId: scan.organizationId,
+                                  repositoryPlatform: scan.repository
+                                      .platform as PlatformType,
+                                  repositoryHost: scan.repository.host ?? '',
+                                  repositoryId: scan.repository.id,
+                              },
+                          )),
+                          // Every credential the sweep found is judged by the
+                          // secrets lens, wherever the plan would have looked.
+                          ...(await sweep()).map((r) => ({
+                              filePath: r.path,
+                              vulnerabilityClass: 'secret_identity',
+                          })),
+                      ],
+            cloud: cloudFactsByFile(
+                (applicationReport ?? scan.applicationReport)?.accounts,
+            ),
+            // The team's marks; a failed read scans as if there were none.
+            threatModel: await this.threatModels
+                ?.list(scan.organizationId, scan.repository)
+                .catch(() => []),
+            onMapped: async (areas, complete) =>
+                this.threatModels?.recordSeen(
+                    scan.organizationId,
+                    scan.repository,
+                    areas,
+                    complete,
+                ),
             reproduce: true,
             onPlanned: async (units, languages) => {
                 planned = true;
@@ -717,6 +1067,20 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         ],
                     };
                 }
+                const reported = [
+                    ...findings.map((f) =>
+                        toReported(f, fingerprintOf(scan, f)),
+                    ),
+                    // Seen by this scan as much as what it stored: a scan
+                    // that carries on this one's plan holds them too,
+                    // instead of resolving them in an area it inherits.
+                    ...(sighted ?? []).filter((s) => {
+                        if (onRecord.has(s.fingerprint!)) return false;
+                        onRecord.add(s.fingerprint!);
+                        return true;
+                    }),
+                ];
+                jobReported.push(...reported);
                 const recorded = await this.scans.recordUnit(
                     scan.uuid,
                     progress,
@@ -725,19 +1089,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         outcome: counts,
                         ...(liveCoverage && { coverage: liveCoverage }),
                     },
-                    [
-                        ...findings.map((f) =>
-                            toReported(f, fingerprintOf(scan, f)),
-                        ),
-                        // Seen by this scan as much as what it stored: a scan
-                        // that carries on this one's plan holds them too,
-                        // instead of resolving them in an area it inherits.
-                        ...(sighted ?? []).filter((s) => {
-                            if (onRecord.has(s.fingerprint!)) return false;
-                            onRecord.add(s.fingerprint!);
-                            return true;
-                        }),
-                    ],
+                    reported,
                     jobId,
                 );
                 // Cancelled, or lost to another job, since the unit began.
@@ -746,6 +1098,11 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         `Security scan ${scan.uuid} is no longer run by job ${jobId}`,
                     );
                 }
+                if (scan.customInstructions || scan.businessPolicies?.length)
+                    sampledFindings = sampleForReport(scan, [
+                        ...sampledFindings,
+                        ...reported,
+                    ]);
             },
         });
 
@@ -767,6 +1124,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             inheritedExaminedByClass:
                 scan.coverage?.inheritedExaminedByClass ?? [],
             unitsTotal: result.units.length,
+            ...(() => {
+                const gaps = notExaminedAreas(result.units, result.progress);
+                return gaps.total
+                    ? { notExamined: gaps.areas, notExaminedTotal: gaps.total }
+                    : {};
+            })(),
             unitsDone: result.progress.filter((p) => p.state === 'done').length,
             unitsFailed: result.progress.filter((p) => p.state === 'failed')
                 .length,
@@ -791,6 +1154,14 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 : {}),
         };
 
+        // What the independent check set aside, and why: shown to the team,
+        // never read back to suppress a later finding.
+        const refutedFindings = mergeRefuted(
+            scan.refutedFindings,
+            result.refuted ?? [],
+        );
+        const refutedWrite = refutedFindings.length ? { refutedFindings } : {};
+
         // The provider stopped answering (quota, key, or every call failing):
         // what was read is kept, nothing is resolved, and no continuation is
         // queued to fail the same way on the rest of the plan.
@@ -800,6 +1171,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 spend: meter.snapshot(),
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             throw new ScanFailure(
@@ -824,6 +1196,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 // still be billed: its reservation passes to the next slice.
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             await this.enqueueContinuation(scan, orgTeam);
@@ -866,6 +1239,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 spend: meter.snapshot(),
                 committedSpend: meter.committedSpend(),
                 coverage,
+                ...refutedWrite,
                 outcome: counts,
             });
             throw new ScanFailure(SCAN_MOSTLY_FAILED_MESSAGE);
@@ -943,13 +1317,48 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             .clearIssuesCache(scan.organizationId)
             .catch(() => undefined);
 
+        // Attacks that combine what the scan saw: proposed, then each one
+        // tested in the code by an independent agent. A bonus: a failure
+        // or the limit leaves the findings as they are.
+        const chainBase =
+            storedReport ?? scan.applicationReport ?? applicationReport;
+        const attackChains =
+            result.stoppedByBudget || !chainBase || !model.slot
+                ? undefined
+                : await this.attackChains(
+                      engine,
+                      scan,
+                      chainBase,
+                      [...(scan.reported ?? []), ...jobReported],
+                      { sandbox, model, meter: foldingMeter, signal },
+                  ).catch(() => {
+                      signal?.throwIfAborted();
+                      return undefined;
+                  });
+        const instructionReview = result.stoppedByBudget
+            ? undefined
+            : await reviewInstructions({
+                  scan,
+                  slot: model.slot,
+                  meter: foldingMeter,
+                  report: applicationReport ?? scan.applicationReport,
+                  findings: sampledFindings,
+                  contracts: contractReport ?? scan.contractReport,
+                  signal,
+              });
         await this.ownedUpdate(scan, jobId, {
+            ...(instructionReview && { instructionReview }),
+            ...(chainBase &&
+                attackChains?.length && {
+                    applicationReport: { ...chainBase, attackChains },
+                }),
             status: result.stoppedByBudget
                 ? SecurityScanStatus.STOPPED_BY_BUDGET
                 : SecurityScanStatus.COMPLETED,
             progress: result.progress,
             spend: foldingMeter.committedSpend(),
             coverage,
+            ...refutedWrite,
             outcome: counts,
             finishedAt: new Date().toISOString(),
         });
@@ -1093,8 +1502,11 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         try {
             const owner = await owners.ownerOf(finding.filePath);
             const { outcome } = await this.issuesService.upsertScanFinding({
-                title: finding.title,
-                description: buildIssueDescription(finding, commitSha),
+                // A credential the lens quoted is named by its kind only.
+                title: maskCredentials(finding.title),
+                description: maskCredentials(
+                    buildIssueDescription(finding, commitSha),
+                ),
                 filePath: finding.filePath,
                 language: finding.language,
                 label: LabelType.SECURITY,
@@ -1116,12 +1528,18 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 startLine: finding.startLine,
                 endLine: finding.endLine,
                 evidence: {
-                    attackPath: finding.attackPath,
+                    attackPath: finding.attackPath.map((step) => ({
+                        ...step,
+                        note: maskCredentials(step.note),
+                    })),
                     ...(finding.reproduction
                         ? { reproduction: finding.reproduction }
                         : {}),
                     ...(finding.assumption
                         ? { assumption: finding.assumption }
+                        : {}),
+                    ...(finding.verified !== undefined
+                        ? { verified: finding.verified }
                         : {}),
                 },
                 lastSeenScanId: scan.uuid,

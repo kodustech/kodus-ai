@@ -2,6 +2,7 @@
 
 import type { PropsWithChildren, ReactNode } from "react";
 import {
+    analysisLabel,
     isSecurityScanActive,
     type SecurityScan,
 } from "@services/security-scans/types";
@@ -73,7 +74,7 @@ export const ScanStatusBanner = ({
 
     if (running.length > 0) {
         return (
-            <Banner tone="info" icon={<ShieldIcon />}>
+            <Banner tone="info" icon={<ScanRadar />}>
                 {running.length > 1 && (
                     <p className="text-text-primary mb-1 text-sm font-medium">
                         {running.length} scans running
@@ -92,12 +93,26 @@ export const ScanStatusBanner = ({
     // pass, and running it again retries them.
     const failedAreas =
         last.status === "completed" ? (last.coverage?.unitsFailed ?? 0) : 0;
+    // What the plan itself could not hold: a clean pass over the rest is
+    // still not full coverage.
+    const planGaps =
+        last.status === "completed"
+            ? [
+                  last.coverage?.filesBeyondPlan
+                      ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`
+                      : "",
+                  last.coverage?.mapFailedLanguages?.length
+                      ? `could not map ${last.coverage.mapFailedLanguages.join(", ")} files`
+                      : "",
+              ].filter(Boolean)
+            : [];
+    const partial = failedAreas > 0 || planGaps.length > 0;
     const tone =
         last.status === "failed"
             ? "danger"
             : last.status === "cancelled"
               ? "neutral"
-              : last.status === "stopped_by_budget" || failedAreas > 0
+              : last.status === "stopped_by_budget" || partial
                 ? "warning"
                 : "success";
     const icon =
@@ -105,7 +120,7 @@ export const ScanStatusBanner = ({
             <ShieldXIcon />
         ) : last.status === "cancelled" ? (
             <ShieldIcon />
-        ) : last.status === "stopped_by_budget" || failedAreas > 0 ? (
+        ) : last.status === "stopped_by_budget" || partial ? (
             <ShieldAlertIcon />
         ) : (
             <ShieldCheckIcon />
@@ -124,7 +139,9 @@ export const ScanStatusBanner = ({
             : last.status === "cancelled"
               ? undefined
               : [
-                    formatScanOutcome(last.outcome),
+                    last.analyses?.includes("code") !== false &&
+                        formatScanOutcome(last.outcome),
+                    analysisLabel(last),
                     formatScanSpend(last),
                     last.status === "stopped_by_budget" &&
                     last.coverage?.unitsSkippedByBudget
@@ -133,6 +150,7 @@ export const ScanStatusBanner = ({
                     failedAreas > 0
                         ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
                         : "",
+                    ...planGaps,
                 ]
                     .filter(Boolean)
                     .join(" · ");
@@ -166,11 +184,15 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                     </p>
                     <span className="text-text-secondary text-xs">
                         {[
-                            total
-                                ? `${done} of ${total} areas`
-                                : "mapping the repository",
+                            scan.analyses?.includes("code") === false
+                                ? "Analyzing inventory"
+                                : total
+                                  ? `${done} of ${total} areas`
+                                  : "mapping the repository",
+                            analysisLabel(scan),
                             formatScanSpend(scan),
-                            formatScanOutcome(scan.outcome),
+                            scan.analyses?.includes("code") !== false &&
+                                formatScanOutcome(scan.outcome),
                             `started ${ago(scan.startedAt ?? scan.createdAt)}`,
                         ]
                             .filter(Boolean)
@@ -178,13 +200,39 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                     </span>
                 </div>
                 <ScanProgressBar
-                    percent={total ? Math.round((done / total) * 100) : 0}
+                    percent={
+                        total
+                            ? Math.min(100, Math.round((done / total) * 100))
+                            : undefined
+                    }
                 />
             </div>
             <CancelScanButton scan={scan} />
         </li>
     );
 };
+
+const ScanRadar = () => (
+    <span
+        aria-hidden="true"
+        className="border-info/40 bg-info/5 relative block size-10 rounded-full border sm:size-12">
+        <span className="border-info/30 absolute inset-[16%] rounded-full border" />
+        <span className="border-info/30 absolute inset-[32%] rounded-full border" />
+        <span className="bg-info/20 absolute inset-x-0 top-1/2 h-px" />
+        <span className="bg-info/20 absolute inset-y-0 left-1/2 w-px" />
+        <span
+            className="absolute inset-0 rounded-full motion-safe:animate-[spin_3s_linear_infinite]"
+            style={{
+                background:
+                    "conic-gradient(from 0deg, transparent 72%, color-mix(in srgb, currentColor 45%, transparent) 100%)",
+            }}>
+            <span className="bg-info absolute bottom-1/2 left-1/2 h-1/2 w-px" />
+        </span>
+        <span className="absolute inset-[46%] rounded-full bg-current shadow-[0_0_6px_currentColor]" />
+        <span className="absolute top-[26%] left-[68%] size-1 rounded-full bg-current shadow-[0_0_5px_currentColor]" />
+        <span className="absolute top-[62%] left-[21%] size-1 rounded-full bg-current opacity-60" />
+    </span>
+);
 
 const toneClassnames = {
     neutral: "border-card-lv3/60 [--tone:var(--color-text-secondary)]",
@@ -215,16 +263,20 @@ const Banner = ({
 );
 
 /** Thin and calm: the scan runs for minutes, the bar only says how far. */
-const ScanProgressBar = ({ percent }: { percent: number }) => (
+const ScanProgressBar = ({ percent }: { percent?: number }) => (
     <div
         role="progressbar"
+        aria-label="Scan progress"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
-        className="bg-card-lv3 mt-2.5 h-1 w-full max-w-md overflow-hidden rounded-full">
+        className="bg-card-lv3 mt-2.5 h-1 w-full overflow-hidden rounded-full">
         <div
-            className="bg-info h-full rounded-full transition-[width] duration-500"
-            style={{ width: `${Math.max(percent, 2)}%` }}
+            className={cn(
+                "bg-info h-full rounded-full duration-500 motion-safe:transition-[width]",
+                percent === undefined && "opacity-40 motion-safe:animate-pulse",
+            )}
+            style={{ width: `${percent ?? 100}%` }}
         />
     </div>
 );

@@ -1,0 +1,925 @@
+"use client";
+
+import { useState } from "react";
+import {
+    AGENT_KIND_LABEL,
+    agentDetails,
+} from "@services/security-scans/agent-inventory";
+import { providers, useCloudConnections } from "@services/security-scans/cloud";
+import { getSecurityScan } from "@services/security-scans/fetch";
+import { READ_GAP_TEXT, readGaps } from "@services/security-scans/read-gaps";
+import {
+    analysisLabel,
+    analysisNames,
+    type Analysis,
+    type SecurityScan,
+} from "@services/security-scans/types";
+import {
+    BookMarked,
+    Boxes,
+    Check,
+    ChevronDown,
+    CircleAlert,
+    CircleCheck,
+    Cloud,
+    Download,
+    FileSearch,
+    GitCommitHorizontal,
+    Layers3,
+    ShieldCheck,
+    Sparkles,
+} from "lucide-react";
+
+import { AgentChanges } from "./agent-changes";
+import { AttackChains } from "./attack-chains";
+import { DependencyAdvisories } from "./dependency-advisories";
+import {
+    AcceptedChecksProvider,
+    AgentChecks,
+    ContainerChecks,
+    ImageChecks,
+    SecretChecks,
+    TerraformChecks,
+} from "./image-checks";
+import { repositoryKey } from "./repository-filter";
+
+type Report = NonNullable<SecurityScan["applicationReport"]>;
+const icons = {
+    code: ShieldCheck,
+    supply: Boxes,
+    infrastructure: Layers3,
+    cloud: Cloud,
+};
+const descriptions: Record<Analysis, string> = {
+    code: "Vulnerabilities in source code",
+    supply: "Dependencies and advisories",
+    infrastructure: "Terraform, Docker, K8s, Helm",
+    cloud: "Storage versioning",
+};
+const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
+
+export function useAnalysisSelection(initial?: {
+    analyses?: Analysis[];
+    contextProfile?: string;
+}) {
+    const profile = initial?.contextProfile;
+    const [environment, setEnvironment] = useState(
+        profile && profile !== "repository" ? profile : "",
+    );
+    const [analyses, setAnalyses] = useState<Analysis[]>(
+        initial?.analyses ??
+            (profile
+                ? profile === "repository"
+                    ? ["code", "supply", "infrastructure"]
+                    : ["code", "supply", "infrastructure", "cloud"]
+                : ["code"]),
+    );
+    const code = analyses.includes("code");
+    const cloud = analyses.includes("cloud");
+    return {
+        analyses,
+        setAnalyses,
+        code,
+        cloud,
+        environment,
+        setEnvironment,
+        valid:
+            analyses.length > 0 &&
+            (!cloud ||
+                ((/^[a-zA-Z0-9_-]{1,48}$/.test(environment) ||
+                    pluginSelection.test(environment)) &&
+                    environment !== "repository")),
+        contextProfile: cloud
+            ? environment
+            : analyses.some((a) => a !== "code")
+              ? "repository"
+              : "",
+        linked: analyses.some((a) => a !== "cloud"),
+    };
+}
+export function ContextOptions({
+    choice,
+    teamId,
+    repositoryId,
+    disabled,
+}: {
+    teamId?: string;
+    repositoryId?: string;
+    choice: ReturnType<typeof useAnalysisSelection>;
+    disabled: boolean;
+}) {
+    const { analyses, setAnalyses, cloud, environment, setEnvironment } =
+        choice;
+    return (
+        <fieldset disabled={disabled} className="space-y-2 text-sm">
+            <legend className="text-text-primary font-medium">Analyses</legend>
+            <div className="grid auto-rows-fr grid-cols-[repeat(auto-fit,minmax(min(100%,224px),1fr))] gap-2.5">
+                {(Object.keys(analysisNames) as Analysis[]).map((id) => {
+                    const checked = analyses.includes(id);
+                    const Icon = icons[id];
+                    return (
+                        <label
+                            key={id}
+                            className="group border-card-lv3 hover:bg-card-lv2 has-checked:border-primary-light/70 has-checked:bg-primary-light/5 has-focus-visible:ring-primary-light relative grid cursor-pointer grid-cols-[1fr_auto] items-center gap-x-2 gap-y-1.5 rounded-xl border p-3.5 has-focus-visible:ring-2">
+                            <input
+                                className="peer sr-only"
+                                type="checkbox"
+                                aria-label={analysisNames[id]}
+                                checked={checked}
+                                onChange={() =>
+                                    setAnalyses(
+                                        checked
+                                            ? analyses.filter((a) => a !== id)
+                                            : [...analyses, id],
+                                    )
+                                }
+                            />
+                            <span className="flex items-center gap-2 font-medium">
+                                <Icon
+                                    aria-hidden
+                                    className={
+                                        checked
+                                            ? "text-primary-light size-[18px] shrink-0"
+                                            : "text-text-secondary size-[18px] shrink-0"
+                                    }
+                                />
+                                {analysisNames[id]}
+                            </span>
+                            <span
+                                aria-hidden
+                                className="border-card-lv3 peer-checked:bg-primary-light peer-checked:border-primary-light text-background grid size-3.5 place-items-center rounded-[4px] border">
+                                {checked && (
+                                    <Check
+                                        className="size-2.5"
+                                        strokeWidth={3}
+                                    />
+                                )}
+                            </span>
+                            <span className="text-text-secondary col-span-2 text-xs">
+                                {descriptions[id]}
+                            </span>
+                        </label>
+                    );
+                })}
+            </div>
+            {!analyses.length && (
+                <p role="alert">Select at least one analysis.</p>
+            )}
+            {cloud && (
+                <EnvironmentPicker
+                    teamId={teamId}
+                    repositoryId={repositoryId}
+                    value={environment}
+                    change={setEnvironment}
+                />
+            )}
+        </fieldset>
+    );
+}
+
+function EnvironmentPicker({
+    teamId,
+    repositoryId,
+    value,
+    change,
+}: {
+    teamId?: string;
+    repositoryId?: string;
+    value: string;
+    change: (value: string) => void;
+}) {
+    const {
+        data: connections = [],
+        isLoading,
+        isError,
+    } = useCloudConnections(teamId, repositoryId);
+    const data = connections.filter((c) => c.verified !== false);
+    const selected = pluginSelection.test(value) ? value.split(",") : [];
+    return (
+        <div className="bg-card-lv2 space-y-2 rounded-lg p-3">
+            <div className="flex justify-between gap-2">
+                <span>Cloud environments · up to 3</span>
+                <a
+                    className="text-primary-light"
+                    href="/settings/plugins#cloud">
+                    Manage plugins
+                </a>
+            </div>
+            {!repositoryId ? (
+                <p>Choose a repository first.</p>
+            ) : isLoading ? (
+                <p>Loading environments…</p>
+            ) : isError ? (
+                <p role="alert">Could not load connections.</p>
+            ) : !data.length ? (
+                <p>
+                    {connections.length
+                        ? "Verify access in Plugins to enable these environments."
+                        : "No cloud plugins connected."}
+                </p>
+            ) : null}
+            {data.map((c) => (
+                <label className="flex items-center gap-2" key={c.id}>
+                    <input
+                        type="checkbox"
+                        checked={selected.includes(c.id)}
+                        disabled={
+                            selected.length >= 3 && !selected.includes(c.id)
+                        }
+                        onChange={(e) =>
+                            change(
+                                (e.target.checked
+                                    ? [...selected, c.id]
+                                    : selected.filter((id) => id !== c.id)
+                                ).join(","),
+                            )
+                        }
+                    />
+                    {providers[c.provider]} · {c.name}
+                </label>
+            ))}
+            {!isLoading &&
+                !!value &&
+                (!selected.length ||
+                    selected.some((id) => !data.some((c) => c.id === id))) && (
+                    <button
+                        type="button"
+                        className="text-warning"
+                        onClick={() => change("")}>
+                        {selected.length
+                            ? "Unavailable selection"
+                            : "Saved environment"}{" "}
+                        · Clear
+                    </button>
+                )}
+        </div>
+    );
+}
+export function cyclone(source: Report["sources"][number]) {
+    const components = new Map<
+        string,
+        { "type": string; "name": string; "version": string; "bom-ref": string }
+    >();
+    const dependencies = new Map<string, Set<string>>();
+    for (const { parent, name, version } of source.packages) {
+        const ref = name + "@" + version;
+        components.set(ref, {
+            "type": "library",
+            name,
+            version,
+            "bom-ref": ref,
+        });
+        // A partial inventory may include a package as a parent only.
+        // Split at the last @ so scoped npm names retain their namespace.
+        if (parent !== "root" && !components.has(parent)) {
+            const at = parent.lastIndexOf("@");
+            if (at > 0 && at < parent.length - 1) {
+                components.set(parent, {
+                    "type": "library",
+                    "name": parent.slice(0, at),
+                    "version": parent.slice(at + 1),
+                    "bom-ref": parent,
+                });
+            }
+        }
+        const children = dependencies.get(parent) ?? new Set<string>();
+        children.add(ref);
+        dependencies.set(parent, children);
+    }
+    return {
+        bomFormat: "CycloneDX",
+        specVersion: "1.5",
+        version: 1,
+        metadata: {
+            component: {
+                "type": "application",
+                "name": source.repository.fullName,
+                "version": source.repository.revision,
+                "bom-ref": "root",
+            },
+        },
+        components: [...components.values()],
+        dependencies: [...dependencies]
+            .filter(([ref]) => ref === "root" || components.has(ref))
+            .map(([ref, children]) => ({ ref, dependsOn: [...children] })),
+    };
+}
+function sourceKey(repo: Report["sources"][number]["repository"]) {
+    return JSON.stringify([repo.platform, repo.host, repo.id || repo.fullName]);
+}
+export function sharedPackages(report: Report) {
+    const names = new Map<string, string>();
+    const duplicates = new Set<string>();
+    for (const { repository: r } of report.sources) {
+        const key = sourceKey(r);
+        if (names.has(r.fullName) && names.get(r.fullName) !== key)
+            duplicates.add(r.fullName);
+        names.set(r.fullName, key);
+    }
+    const labels = new Map(
+        report.sources.map(({ repository: r }) => [
+            sourceKey(r),
+            duplicates.has(r.fullName)
+                ? r.fullName +
+                  " (" +
+                  [r.platform, r.host, r.id].filter(Boolean).join(" / ") +
+                  ")"
+                : r.fullName,
+        ]),
+    );
+
+    const users = new Map<string, Set<string>>();
+    for (const source of report.sources)
+        for (const pkg of source.packages) {
+            const id = pkg.name + "@" + pkg.version;
+            const repos = users.get(id) ?? new Set<string>();
+            repos.add(sourceKey(source.repository));
+            users.set(id, repos);
+        }
+    return [...users]
+        .filter(([, repos]) => repos.size > 1)
+        .map(
+            ([id, keys]) =>
+                [
+                    id,
+                    new Set([...keys].map((key) => labels.get(key)!)),
+                ] as const,
+        );
+}
+export function ScanReport({
+    scan,
+    view,
+    compact,
+}: {
+    scan: SecurityScan;
+    view: ReportView;
+    compact?: boolean;
+}) {
+    const [report, set] = useState<Report>();
+    const [message, status] = useState("");
+    const supply =
+        (view === "overview" || view === "supply") &&
+        (!scan.analyses || scan.analyses.includes("supply"));
+    const infrastructure =
+        (view === "overview" || view === "infrastructure") &&
+        (!scan.analyses || scan.analyses.includes("infrastructure"));
+    const code = !scan.analyses || scan.analyses.includes("code");
+    // Older scans carry no gaps: read them from the report once it is open.
+    const gaps = scan.readGaps ?? (report ? readGaps(report) : []);
+    // On the Cloud tab, an AWS account the scan read in full shows its
+    // buckets' versioning in the account check: not twice.
+    const fullyRead = new Set(
+        (report?.accounts ?? [])
+            .filter((a) => a.status === "read")
+            .map((a) => a.name),
+    );
+    const buckets = (report?.buckets ?? []).filter(
+        (b) =>
+            view !== "cloud" ||
+            b.provider !== "aws" ||
+            !fullyRead.has(b.environment ?? ""),
+    );
+    async function load() {
+        status("Loading…");
+        try {
+            const data = await getSecurityScan(scan.uuid);
+            set(data.applicationReport);
+            status(
+                data.applicationReport
+                    ? ""
+                    : "No report available for this scan or your current permissions.",
+            );
+        } catch {
+            status("Could not load this report. Reopen to retry.");
+        }
+    }
+    return (
+        <details
+            className="group/report"
+            onToggle={(e) => {
+                if (e.currentTarget.open && !report) load();
+            }}>
+            <summary className="hover:bg-card-lv2/60 flex cursor-pointer list-none flex-wrap items-center gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
+                {compact ? (
+                    <span className="text-primary-light text-xs font-medium">
+                        View report
+                    </span>
+                ) : (
+                    <>
+                        {scan.status === "completed" && !gaps.length ? (
+                            <CircleCheck
+                                aria-label="Completed"
+                                className="text-success size-4 shrink-0"
+                            />
+                        ) : scan.status === "completed" ? (
+                            <CircleAlert
+                                aria-label="Completed, partly read"
+                                className="text-warning size-4 shrink-0"
+                            />
+                        ) : (
+                            <CircleAlert className="text-warning size-4 shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1 basis-44">
+                            <div className="truncate font-medium">
+                                {scan.repository.fullName}
+                            </div>
+                            <div className="text-text-secondary mt-0.5 flex flex-wrap items-center gap-1 text-xs">
+                                {analysisLabel(scan) || "Scan report"}{" "}
+                                {scan.contextProfile !== "repository" &&
+                                    !scan.contextProfile?.startsWith("c_") &&
+                                    scan.contextProfile}
+                                {scan.status === "failed" && (
+                                    <span className="text-danger">
+                                        {code
+                                            ? "Security scan failed"
+                                            : "Scan failed"}
+                                    </span>
+                                )}
+                                {scan.status === "stopped_by_budget" &&
+                                    " · Budget reached"}
+                            </div>
+                            {scan.status === "completed" && gaps.length > 0 && (
+                                <div className="text-warning mt-0.5 text-xs">
+                                    Partly read:{" "}
+                                    {gaps
+                                        .map((g) => READ_GAP_TEXT[g])
+                                        .join(", ")}
+                                    . Not reading something is not the same as
+                                    clean.
+                                </div>
+                            )}
+                        </div>
+                        <time
+                            className="text-text-secondary text-xs tabular-nums"
+                            dateTime={scan.createdAt}>
+                            {new Date(scan.createdAt).toLocaleString(
+                                undefined,
+                                {
+                                    dateStyle: "medium",
+                                    timeStyle: "short",
+                                },
+                            )}
+                        </time>
+                    </>
+                )}
+                <ChevronDown
+                    aria-hidden
+                    className="text-text-secondary size-4 transition-transform group-open/report:rotate-180 motion-reduce:transition-none"
+                />
+            </summary>
+            {message && (
+                <p role="status" className="text-text-secondary px-4 pb-4">
+                    {message}
+                </p>
+            )}
+            {report && (
+                <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
+                    <AttackChains chains={report.attackChains ?? []} />
+                    {report.review &&
+                        (
+                            Object.keys(report.review) as Array<
+                                Exclude<Analysis, "code">
+                            >
+                        )
+                            .filter((k) => view === "overview" || view === k)
+                            .map((k) => (
+                                <section
+                                    key={k}
+                                    className="bg-card-lv2/70 space-y-2 rounded-xl p-4">
+                                    <h4 className="text-primary-light flex items-center gap-2 text-xs font-semibold">
+                                        <Sparkles
+                                            aria-hidden
+                                            className="size-4"
+                                        />
+                                        {analysisNames[k]} · AI analysis
+                                    </h4>
+                                    <p className="leading-6 whitespace-pre-wrap">
+                                        {report.review?.[k]}
+                                    </p>
+                                </section>
+                            ))}
+                    {!report.review && scan.status === "failed" && (
+                        <p role="status">
+                            Only the inventory is available. AI analysis failed.
+                        </p>
+                    )}
+                    {report.partial && (
+                        <p>
+                            Partial coverage. Some files or comparisons could
+                            not be verified.
+                        </p>
+                    )}
+                    {supply &&
+                    report.monitoring &&
+                    scan.status === "completed" ? (
+                        <DependencyAdvisories
+                            scan={scan}
+                            initial={report.monitoring}
+                        />
+                    ) : (
+                        supply && (
+                            <p className="text-text-secondary text-xs">
+                                {report.catalog
+                                    ? "Advisories from the configured exact-version catalog only."
+                                    : "No advisory catalog configured."}
+                            </p>
+                        )
+                    )}
+                    {supply && report.sources.length > 1 && (
+                        <details>
+                            <summary className="cursor-pointer">
+                                Shared package versions
+                            </summary>
+                            {sharedPackages(report).map(([id, repos]) => (
+                                <p key={id}>
+                                    {id} → {[...repos].join(", ")}
+                                </p>
+                            ))}
+                        </details>
+                    )}
+                    {view === "cloud" &&
+                        buckets.length < report.buckets.length && (
+                            <p className="text-text-secondary text-xs">
+                                Versioning of the buckets in{" "}
+                                {[...fullyRead].join(", ")} is in the account
+                                check above.
+                            </p>
+                        )}
+                    {view !== "supply" && buckets.length > 0 && (
+                        <EvidenceTable
+                            title={buckets.length + " storage resources"}
+                            headers={[
+                                "Environment / resource",
+                                "Versioning",
+                                "Result",
+                                "Declarations",
+                            ]}
+                            rows={buckets.map((b) => [
+                                b.provider
+                                    ? [b.provider, b.environment, b.name].join(
+                                          " · ",
+                                      )
+                                    : b.name,
+                                b.observed,
+                                b.status,
+                                report.sources
+                                    .flatMap((s) =>
+                                        s.resources
+                                            .filter(
+                                                (r) =>
+                                                    r.name === b.name &&
+                                                    (!b.kind ||
+                                                        b.kind === r.kind) &&
+                                                    r.versioning,
+                                            )
+                                            .map(
+                                                (r) =>
+                                                    s.repository.fullName +
+                                                    "/" +
+                                                    r.path +
+                                                    " (" +
+                                                    r.versioning +
+                                                    ")",
+                                            ),
+                                    )
+                                    .join(", ") || "—",
+                            ])}
+                        />
+                    )}
+                    {infrastructure && (
+                        <AcceptedChecksProvider
+                            teamId={scan.teamId}
+                            repositoryId={scan.repository?.id}>
+                            <SecretChecks sources={report.sources} />
+                            <AgentChecks sources={report.sources} />
+                            <ContainerChecks sources={report.sources} />
+                            <TerraformChecks sources={report.sources} />
+                            <ImageChecks sources={report.sources} />
+                        </AcceptedChecksProvider>
+                    )}
+                    {view !== "cloud" &&
+                        report.sources.map((s) => (
+                            <section
+                                className="space-y-3"
+                                key={sourceKey(s.repository)}>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <BookMarked
+                                        className="text-text-secondary size-4"
+                                        aria-hidden
+                                    />
+                                    <strong className="font-medium">
+                                        {s.repository.fullName}
+                                    </strong>
+                                    <code className="text-text-secondary bg-card-lv2 inline-flex items-center gap-1 rounded px-2 py-1 text-xs">
+                                        <GitCommitHorizontal
+                                            className="size-3.5"
+                                            aria-hidden
+                                        />
+                                        {s.repository.revision.slice(0, 8)}
+                                    </code>
+                                    {supply && (
+                                        <button
+                                            type="button"
+                                            className="bg-card-lv2 hover:bg-card-lv3 ml-auto inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium"
+                                            onClick={() => {
+                                                const a =
+                                                    document.createElement("a");
+                                                a.href = URL.createObjectURL(
+                                                    new Blob(
+                                                        [
+                                                            JSON.stringify(
+                                                                cyclone(s),
+                                                                null,
+                                                                2,
+                                                            ),
+                                                        ],
+                                                        {
+                                                            type: "application/json",
+                                                        },
+                                                    ),
+                                                );
+                                                a.download = "bom.json";
+                                                a.click();
+                                                setTimeout(
+                                                    () =>
+                                                        URL.revokeObjectURL(
+                                                            a.href,
+                                                        ),
+                                                    1000,
+                                                );
+                                            }}>
+                                            <Download
+                                                className="size-3.5"
+                                                aria-hidden
+                                            />
+                                            Download CycloneDX
+                                        </button>
+                                    )}
+                                </div>
+                                {infrastructure && (
+                                    <EvidenceTable
+                                        title={
+                                            s.resources.length +
+                                            " infrastructure resources"
+                                        }
+                                        headers={[
+                                            "Resource",
+                                            "Type",
+                                            "Source",
+                                            "Versioning",
+                                        ]}
+                                        rows={s.resources.map((r) => [
+                                            r.name,
+                                            r.kind,
+                                            r.path,
+                                            r.versioning || "—",
+                                        ])}
+                                    />
+                                )}
+                                {infrastructure && s.agents && (
+                                    <>
+                                        <AgentChanges source={s} />
+                                        <EvidenceTable
+                                            title={
+                                                s.agents.length +
+                                                (s.agentsMore ? "+" : "") +
+                                                " AI agents, skills and MCP servers"
+                                            }
+                                            headers={[
+                                                "Name",
+                                                "Type",
+                                                "File",
+                                                "Declares",
+                                            ]}
+                                            rows={s.agents.map((a) => [
+                                                a.name ?? "—",
+                                                AGENT_KIND_LABEL[a.kind],
+                                                a.path,
+                                                agentDetails(a),
+                                            ])}
+                                        />
+                                    </>
+                                )}
+                                {supply && (
+                                    <EvidenceTable
+                                        title={
+                                            s.packages.length +
+                                            " dependency links"
+                                        }
+                                        headers={[
+                                            "Dependency",
+                                            "Parent",
+                                            "Lockfile",
+                                            "Advisories",
+                                        ]}
+                                        rows={[...s.packages]
+                                            .sort(
+                                                (a, b) =>
+                                                    b.advisories.length -
+                                                    a.advisories.length,
+                                            )
+                                            .map((p) => [
+                                                (p.ecosystem &&
+                                                p.ecosystem !== "npm"
+                                                    ? p.ecosystem + " · "
+                                                    : "") +
+                                                    p.name +
+                                                    "@" +
+                                                    p.version,
+                                                p.parent === "lockfile"
+                                                    ? "—"
+                                                    : p.parent,
+                                                p.path,
+                                                p.advisories.join(", ") ||
+                                                    (report.catalog ||
+                                                    s.advisoriesChecked
+                                                        ? "—"
+                                                        : "Not checked"),
+                                            ])}
+                                        advisories={
+                                            report.catalog ||
+                                            s.advisoriesChecked
+                                                ? s.packages.filter(
+                                                      (p) =>
+                                                          p.advisories.length,
+                                                  ).length
+                                                : "unchecked"
+                                        }
+                                    />
+                                )}
+                            </section>
+                        ))}
+                </div>
+            )}
+        </details>
+    );
+}
+type ReportView = "overview" | Exclude<Analysis, "code">;
+/** What each report reads and how to get one, for its empty state. */
+const emptyHelp: Partial<Record<ReportView, string>> = {
+    supply: "Select Supply Chain when running a deep scan to review packages, advisories and the SBOM.",
+    infrastructure:
+        "Select Infrastructure to review Terraform, Dockerfiles, Kubernetes manifests and Helm charts.",
+};
+export function ApplicationResults({
+    scans,
+    view = "overview",
+    hideEmpty = false,
+}: {
+    scans: SecurityScan[];
+    view?: ReportView;
+    /** Render nothing, not the empty state, when there are no reports. */
+    hideEmpty?: boolean;
+}) {
+    const seen = new Set<string>();
+    const reports = scans
+        .filter(
+            (s) =>
+                s.contextProfile &&
+                (view === "overview" ||
+                    (s.analyses?.includes(view) ??
+                        (view !== "cloud" ||
+                            s.contextProfile !== "repository"))) &&
+                ["completed", "stopped_by_budget", "failed"].includes(s.status),
+        )
+        .filter((scan) => {
+            if (view === "overview") return true;
+            const key = repositoryKey(scan.repository);
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+    if (!reports.length)
+        return view === "overview" || hideEmpty ? null : (
+            <div className="text-text-secondary flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-sm">
+                <FileSearch className="size-6" aria-hidden />
+                <span className="text-text-primary font-medium">
+                    No {analysisNames[view]} reports yet.
+                </span>
+                {emptyHelp[view] && (
+                    <span className="max-w-md text-center text-xs leading-5">
+                        {emptyHelp[view]}
+                    </span>
+                )}
+            </div>
+        );
+    return (
+        <section className="bg-card-lv1 overflow-hidden rounded-xl border text-sm">
+            <h3 className="text-text-secondary flex items-center gap-2 border-b px-4 py-3 text-xs font-medium">
+                {view === "overview"
+                    ? "Scan report"
+                    : view === "supply"
+                      ? "Latest dependency reports"
+                      : view === "cloud"
+                        ? "Latest cloud reports"
+                        : "Latest infrastructure reports"}
+                <span className="bg-card-lv3 rounded-md px-1.5 tabular-nums">
+                    {reports.length}
+                </span>
+            </h3>
+            <div className="divide-y">
+                {reports.map((scan) => (
+                    <ScanReport view={view} key={scan.uuid} scan={scan} />
+                ))}
+            </div>
+        </section>
+    );
+}
+
+function EvidenceTable({
+    title,
+    headers,
+    rows,
+    advisories,
+}: {
+    title: string;
+    headers: string[];
+    rows: string[][];
+    /** How many have advisories, or "unchecked" when none were looked up. */
+    advisories?: number | "unchecked";
+}) {
+    const [limit, setLimit] = useState(25);
+    return (
+        <details className="group/evidence rounded-xl border">
+            <summary className="hover:bg-card-lv2 flex cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium [&::-webkit-details-marker]:hidden">
+                <ChevronDown
+                    aria-hidden
+                    className="text-text-secondary size-4 -rotate-90 group-open/evidence:rotate-0"
+                />
+                {title}
+                {advisories === "unchecked" ? (
+                    <>
+                        <span className="text-warning">
+                            Not checked for vulnerabilities
+                        </span>
+                        <span className="text-text-secondary font-normal">
+                            Turn on Dependency alerts to check them on OSV.dev
+                            from the next scan.
+                        </span>
+                    </>
+                ) : (
+                    advisories !== undefined && (
+                        <span
+                            className={
+                                advisories
+                                    ? "text-primary-light"
+                                    : "text-text-secondary"
+                            }>
+                            {advisories} with advisories
+                        </span>
+                    )
+                )}
+            </summary>
+            {rows.length > 0 && (
+                <div className="max-h-80 overflow-auto rounded-b-xl border-t">
+                    <table className="w-full min-w-[34rem] text-left text-xs">
+                        <thead className="bg-card-lv2 text-text-secondary sticky top-0">
+                            <tr>
+                                {headers.map((h) => (
+                                    <th
+                                        scope="col"
+                                        key={h}
+                                        className="px-3 py-2 font-medium">
+                                        {h}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                            {rows.slice(0, limit).map((row, index) => (
+                                <tr
+                                    key={index}
+                                    className="text-text-secondary hover:bg-card-lv2/50">
+                                    {row.map((value, i) => (
+                                        <td
+                                            key={i}
+                                            className="first:text-text-primary max-w-64 px-3 py-2.5 first:font-mono">
+                                            <span
+                                                className={
+                                                    advisories !== undefined &&
+                                                    i === 3 &&
+                                                    value !== "—"
+                                                        ? "text-primary-light"
+                                                        : ""
+                                                }>
+                                                {value}
+                                            </span>
+                                        </td>
+                                    ))}
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                    {rows.length > limit && (
+                        <button
+                            type="button"
+                            className="text-primary-light px-3 py-2 text-xs"
+                            onClick={() => setLimit((n) => n + 25)}>
+                            Show more ({rows.length - limit} remaining)
+                        </button>
+                    )}
+                </div>
+            )}
+        </details>
+    );
+}

@@ -55,7 +55,7 @@ export const selectShownFindings = (
  * without opening every finding. A click opens the issue beside the list.
  */
 export const FindingsList = ({
-    repositoryFilter,
+    filters,
     findings,
     shown,
     loading,
@@ -63,7 +63,7 @@ export const FindingsList = ({
     onStatusChange,
     severity,
 }: {
-    repositoryFilter?: ReactNode;
+    filters?: ReactNode;
     findings: IssueListItem[];
     /** `findings` under `status` and `severity`, from `selectShownFindings`. */
     shown: IssueListItem[];
@@ -90,8 +90,8 @@ export const FindingsList = ({
         <section className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex max-w-full min-w-0 flex-wrap items-center gap-3">
-                    <h2 className="text-base font-semibold">Findings</h2>
-                    {repositoryFilter}
+                    <h2 className="text-base font-semibold">Code findings</h2>
+                    {filters}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -117,7 +117,7 @@ export const FindingsList = ({
 
                     <div
                         role="tablist"
-                        className="bg-card-lv1 border-card-lv3/60 flex rounded-lg border p-0.5 text-xs">
+                        className="bg-card-lv1 border-card-lv3/60 flex flex-wrap rounded-lg border p-0.5 text-xs">
                         {STATUS_TABS.map((tab) => (
                             <button
                                 key={tab.value}
@@ -148,7 +148,7 @@ export const FindingsList = ({
                 ) : shown.length === 0 ? (
                     <p className="text-text-secondary px-4 py-6 text-sm">
                         {findings.length === 0
-                            ? "Nothing found yet. A scan's findings show up here as it stores them."
+                            ? "No code findings in this selection."
                             : "No finding matches this filter."}
                     </p>
                 ) : (

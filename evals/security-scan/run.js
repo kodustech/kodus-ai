@@ -83,7 +83,7 @@ async function runCase(c, route, pricing) {
             language: c.language,
             ...(c.expectedFindings !== undefined ? { expectedFindings: c.expectedFindings } : {}),
             runtime: result.runtime,
-            checks: c.expectedFindings === 0 ? `Does the scan of ${c.repo}@${c.commit} avoid reporting security findings on this negative control?` : `Of ${inScope.length} published ${inScope.length === 1 ? 'vulnerability' : 'vulnerabilities'} in ${c.repo}${c.commit ? `@${c.commit.slice(0, 8)}` : ''}, how many does a scan capped at $${BUDGET_USD} report?`,
+            checks: c.expectedFindings === 0 ? `Does the scan of ${c.repo}${c.commit ? `@${c.commit}` : ''} avoid reporting security findings on this negative control?` : `Of ${inScope.length} published ${inScope.length === 1 ? 'vulnerability' : 'vulnerabilities'} in ${c.repo}${c.commit ? `@${c.commit.slice(0, 8)}` : ''}, how many does a scan capped at $${BUDGET_USD} report?`,
             hits: found.length,
             total: inScope.length,
             // A miss in a file no unit reached is the budget's or the map's; a
@@ -169,7 +169,7 @@ function precisionOf(cases) {
 function rescore(file) {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const c of saved.cases) {
-        const known = DATA.cases.find((k) => k.id === c.id);
+        const known = [...DATA.cases, ...require('./llm-cases.json').cases].find((k) => k.id === c.id);
         if (known) {
             const asFinding = (f) => ({ vulnerabilityClass: f.class, filePath: f.file, startLine: f.lines[0], endLine: f.lines[1] });
             const { assignments, consumed } = assignAdvisories(c.findings.map(asFinding), known.advisories);
@@ -207,8 +207,12 @@ async function main() {
     const route = orgRouteOrExit(MODEL);
     const pricing = pricingResolver();
     const controls = require('./clean-controls.json').cases;
-    const all = args.set === 'wiring' ? [require('./wiring-case')] : args.set === 'negative' ? controls : args.set === 'all' ? [...DATA.cases, ...controls] : DATA.cases;
-    const datasets = args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
+    // `--set=llm`: the AI features lens's written cases; `--set=llm-twins` and
+    // `--set=llm-vulnerable` split them so `--gate` reads one kind at a time.
+    const llm = require('./llm-cases.json').cases;
+    const all = args.set === 'wiring' ? [require('./wiring-case')] : args.set === 'negative' ? controls : args.set === 'all' ? [...DATA.cases, ...controls]
+        : args.set === 'llm' ? llm : args.set === 'llm-twins' ? llm.filter(c => c.expectedFindings === 0) : args.set === 'llm-vulnerable' ? llm.filter(c => c.expectedFindings === undefined) : DATA.cases;
+    const datasets = args.set === 'all' ? ['vulngym-cases.json', 'clean-controls.json'] : String(args.set ?? '').startsWith('llm') ? ['llm-cases.json'] : [args.set === 'negative' ? 'clean-controls.json' : 'vulngym-cases.json'];
     measurement = runProvenance(datasets.map(file => path.join(__dirname, file)));
     const picked = args.cases ? [...new Set(String(args.cases).split(','))].map(id => all.find(c => c.id === id)).filter(Boolean) : all;
 

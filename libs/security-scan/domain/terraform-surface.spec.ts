@@ -1,0 +1,137 @@
+import { parseToObject } from 'hcl2-parser';
+import { terraformRisks } from './terraform-surface';
+import { STANDARDS, terraformIssues } from './repository-checks';
+
+const risks = (body: string) => {
+    const [doc] = parseToObject(body);
+    return terraformRisks('infra/main.tf', body, doc);
+};
+const rules = (body: string) => risks(body).map((r) => r.rule);
+
+it('flags SSH or RDP open to anyone on AWS, Google Cloud and Azure, with the line', () => {
+    const found = risks(`
+resource "aws_security_group" "web" {
+  ingress {
+    from_port   = 0
+    to_port     = 3389
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+resource "google_compute_firewall" "ssh" {
+  source_ranges = ["0.0.0.0/0"]
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+}
+resource "azurerm_network_security_rule" "rdp" {
+  direction                  = "Inbound"
+  access                     = "Allow"
+  source_address_prefix      = "*"
+  destination_port_range     = "3389"
+}`);
+    expect(found.map((r) => [r.rule, r.line, r.name])).toEqual([
+        ['tf-admin-port-open', 2, 'aws_security_group.web'],
+        ['tf-admin-port-open', 10, 'google_compute_firewall.ssh'],
+        ['tf-admin-port-open', 17, 'azurerm_network_security_rule.rdp'],
+    ]);
+    expect(found[0].facts).toEqual(['port 22 and 3389 from 0.0.0.0/0']);
+});
+
+it('leaves admin ports open only to a private range, and a web port, alone', () => {
+    expect(
+        rules(`
+resource "aws_security_group" "web" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}`),
+    ).toEqual([]);
+});
+
+it('flags public storage, public and unencrypted databases, and wide-open policies', () => {
+    expect(
+        rules(`
+resource "aws_s3_bucket_public_access_block" "b" {
+  block_public_acls = false
+}
+resource "google_storage_bucket_iam_member" "m" {
+  member = "allUsers"
+  role   = "roles/storage.objectViewer"
+}
+resource "aws_db_instance" "db" {
+  publicly_accessible = true
+}
+resource "aws_iam_policy" "p" {
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }] })
+}
+data "aws_iam_policy_document" "d" {
+  statement {
+    actions   = ["*"]
+    resources = ["*"]
+  }
+}
+resource "aws_cloudtrail" "t" {
+  name = "main"
+}`),
+    ).toEqual([
+        'tf-storage-public',
+        'tf-storage-public',
+        'tf-database-public',
+        'tf-database-unencrypted',
+        'tf-admin-policy',
+        'tf-admin-policy',
+        'tf-trail-single-region',
+    ]);
+});
+
+it('keeps a scoped policy and an encrypted private database out', () => {
+    expect(
+        rules(`
+resource "aws_db_instance" "db" {
+  publicly_accessible = false
+  storage_encrypted   = true
+}
+resource "aws_iam_policy" "p" {
+  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "*" }] })
+}`),
+    ).toEqual([]);
+});
+
+it('reports each rule once with every place, and maps only to allowed CWEs and CIS numbers', () => {
+    const issues = terraformIssues([
+        {
+            repository: { fullName: 'acme/infra' },
+            resources: [],
+            terraformRisks: risks(`
+resource "aws_db_instance" "a" {
+  publicly_accessible = true
+  storage_encrypted   = true
+}
+resource "aws_db_instance" "b" {
+  publicly_accessible = true
+  storage_encrypted   = true
+}`),
+        },
+    ]);
+    expect(issues.map((i) => [i.title, i.resources.length])).toEqual([
+        ['Database reachable from the internet', 2],
+    ]);
+    expect(issues[0].standards).toEqual(['CWE-732', 'CIS AWS 2.3.3']);
+    const cwes = Object.entries(STANDARDS)
+        .filter(([rule]) => rule.startsWith('tf-'))
+        .flatMap(([, ids]) => ids.filter((id) => id.startsWith('CWE-')));
+    // Pillars and categories MITRE discourages or prohibits for mapping.
+    for (const banned of ['CWE-16', 'CWE-284', 'CWE-285', 'CWE-311', 'CWE-200'])
+        expect(cwes).not.toContain(banned);
+});

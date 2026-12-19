@@ -59,7 +59,7 @@ function setup() {
     const start = {
         repositoryKeyOf: jest.fn(async () => repositoryKey),
         scanModelFor: jest.fn(async () => ({ model: {}, rates: {} })),
-        execute: jest.fn(async () => ({ uuid: 'scan-9' })),
+        execute: jest.fn(async (_input: unknown) => ({ uuid: 'scan-9' })),
     };
     const gate = { isEnabledFor: jest.fn(async () => true) };
     // The visible repositories, as the scans listing resolves them.
@@ -82,17 +82,36 @@ function setup() {
 const now = new Date('2026-11-24T03:01:00Z');
 
 describe('SecurityScanSchedulesUseCase', () => {
+    it('never starts an older inventory schedule with an uncapped model', async () => {
+        const { useCase, schedules, start } = setup();
+        schedules.findDue.mockResolvedValue([
+            schedule({
+                analyses: ['supply'],
+                contextProfile: 'repository',
+                budget: {},
+            }),
+        ]);
+        expect(await useCase.runDue(now)).toBe(0);
+        expect(start.execute).not.toHaveBeenCalled();
+    });
     it('uses the schedule owner for opt-in contract review when the cron fires', async () => {
         const { useCase, schedules, start } = setup();
         const createdBy = { userId: 'owner' };
         schedules.findDue.mockResolvedValue([
-            schedule({ includeLinkedRepositories: true, createdBy }),
+            schedule({
+                includeLinkedRepositories: true,
+                createdBy,
+                customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
+            }),
         ]);
         expect(await useCase.runDue(now)).toBe(1);
         expect(start.execute).toHaveBeenCalledWith(
             expect.objectContaining({
                 includeLinkedRepositories: true,
                 requestedBy: createdBy,
+                customInstructions: 'Summarize orders',
+                businessPolicies: ['Retention'],
             }),
         );
     });
@@ -494,4 +513,47 @@ describe('SecurityScanSchedulesUseCase', () => {
 
         expect(got.map((s) => s.uuid)).toEqual(['sch-1', 'sch-2']);
     });
+});
+
+it('starts application context only for an opted-in schedule with its owner', async () => {
+    const { useCase, schedules, start } = setup();
+    const createdBy = { userId: 'owner' };
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev', createdBy }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            contextProfile: 'dev',
+            requestedBy: createdBy,
+        }),
+    );
+});
+
+it('skips an ownerless context schedule and keeps ordinary scans out of context', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ contextProfile: 'dev' }),
+        schedule({ uuid: 'ordinary' }),
+    ]);
+    expect(await useCase.runDue(now)).toBe(1);
+    expect(start.execute).toHaveBeenCalledTimes(1);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+            scheduleId: 'ordinary',
+            requestedBy: { email: 'schedule' },
+        }),
+    );
+    expect(start.execute.mock.calls[0][0]).not.toHaveProperty('contextProfile');
+});
+
+it('keeps the creator for ordinary scheduled scan notifications', async () => {
+    const { useCase, schedules, start } = setup();
+    schedules.findDue.mockResolvedValue([
+        schedule({ createdBy: { userId: 'creator' } }),
+    ]);
+    await useCase.runDue(now);
+    expect(start.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ requestedBy: { userId: 'creator' } }),
+    );
 });

@@ -1,3 +1,5 @@
+import { getModelToken } from '@nestjs/mongoose';
+import { ScanFixJob } from '@libs/platformData/infrastructure/adapters/repositories/schemas/scan-fix-job.model';
 import { Test, TestingModule } from '@nestjs/testing';
 import { SavePullRequestUseCase } from '@libs/platformData/application/use-cases/pullRequests/save.use-case';
 import { INTEGRATION_CONFIG_SERVICE_TOKEN } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
@@ -117,6 +119,10 @@ describe('SavePullRequestUseCase', () => {
         const module: TestingModule = await Test.createTestingModule({
             providers: [
                 SavePullRequestUseCase,
+                {
+                    provide: getModelToken(ScanFixJob.name),
+                    useValue: { updateOne: jest.fn().mockResolvedValue({}) },
+                },
                 {
                     provide: INTEGRATION_CONFIG_SERVICE_TOKEN,
                     useValue: mockIntegrationConfigService,

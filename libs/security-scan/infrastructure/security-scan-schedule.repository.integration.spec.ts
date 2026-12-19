@@ -87,6 +87,38 @@ const TEST_DB = 'security_scan_schedules_it';
             expect(await model.countDocuments({})).toBe(1);
         });
 
+        it('preserves omitted business policies and clears an explicit empty list', async () => {
+            await schedules.save('org-1', repository, {
+                ...settings,
+                businessPolicies: ['Retention'],
+            });
+            await schedules.save('org-1', repository, settings);
+            expect(
+                (await schedules.find('org-1', repository))?.businessPolicies,
+            ).toEqual(['Retention']);
+            await schedules.save('org-1', repository, {
+                ...settings,
+                businessPolicies: [],
+            });
+            expect(
+                (await schedules.find('org-1', repository))?.businessPolicies,
+            ).toBeUndefined();
+        });
+
+        it('keeps omitted instructions and clears them on explicit removal', async () => {
+            await schedules.save('org-1', repository, {
+                ...settings,
+                customInstructions: 'Review storage',
+            });
+            await schedules.save('org-1', repository, settings);
+            expect((await schedules.find('org-1', repository))?.customInstructions).toBe('Review storage');
+            await schedules.save('org-1', repository, {
+                ...settings,
+                customInstructions: '',
+            });
+            expect((await schedules.find('org-1', repository))?.customInstructions).toBeUndefined();
+        });
+
         it('stores the linked opt-in and keeps its owner across edits and competing first saves', async () => {
             const results = await Promise.allSettled(['one', 'two'].map((userId) =>
                 schedules.save('org-1', repository, {

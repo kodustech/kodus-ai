@@ -233,6 +233,22 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
             'CWE-1004',
             String.raw`\bhttpOnly\s*:\s*false|\bsecure\s*:\s*false|\bsameSite\s*:\s*['"]?none\b`,
         ),
+        // Where the product talks to a model or serves tools to one: the
+        // AI lens runs only on files these see.
+        sink(
+            'ts.llm.model-call',
+            'llm',
+            'CWE-1427',
+            // `client.messages.create` is also how Twilio sends an SMS: the
+            // Anthropic SDK is told apart by its import.
+            String.raw`\.(?:chat\.completions|responses)\.(?:create|stream|parse)\(|\bfrom\s+['"](?:@anthropic-ai/sdk|openai|@ai-sdk/[\w-]+|ai|@langchain/[\w-]+|@modelcontextprotocol/sdk[\w/.-]*)['"]|\b(?:generateText|streamText|generateObject|streamObject)\(|\bnew\s+Chat(?:OpenAI|Anthropic|GoogleGenerativeAI|VertexAI|BedrockConverse|Ollama|MistralAI|Groq)\(|\bChatPromptTemplate\.from\w*\(`,
+        ),
+        sink(
+            'ts.llm.tool-server',
+            'llm',
+            'CWE-862',
+            String.raw`\bnew\s+McpServer\(|\.registerTool\(|\.setRequestHandler\(\s*CallToolRequestSchema\b|(?:^|[^.\w])tool\(\s*\{|\bnew\s+DynamicStructuredTool\(`,
+        ),
         ...commonSinks('ts', { nosql: true }),
     ],
 };

@@ -42,6 +42,15 @@ initialize "runtime" {
     }
   }
 
+  request "mount-deep-scan-transit" {
+    operation = "update"
+    path      = "sys/mounts/deep-scan-transit"
+    data = {
+      type        = "transit"
+      description = "Deep Scan cloud connection signing keys"
+    }
+  }
+
   request "policy-api" {
     operation = "update"
     path      = "sys/policies/acl/kodus-runtime-api"
@@ -153,6 +162,56 @@ initialize "runtime" {
         eval_source = "file"
         eval_type   = "string"
         path        = "/openbao/secrets/ops-admin-secret-id"
+      }
+    }
+  }
+
+  # Deep Scan (API and worker): signs cloud connections' assertions with
+  # transit keys, and nothing else (docker/openbao/policies/kodus-deep-scan.hcl).
+  request "policy-deep-scan" {
+    operation = "update"
+    path      = "sys/policies/acl/kodus-deep-scan"
+    data = {
+      policy = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/policies/kodus-deep-scan.hcl"
+      }
+    }
+  }
+
+  request "role-deep-scan" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-deep-scan"
+    data = {
+      token_policies          = ["kodus-deep-scan"]
+      token_no_default_policy = true
+      token_ttl               = "1h"
+      token_max_ttl           = "4h"
+      secret_id_ttl           = "0"
+    }
+  }
+
+  request "role-deep-scan-id" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-deep-scan/role-id"
+    data = {
+      role_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/deep-scan-role-id"
+      }
+    }
+  }
+
+  request "role-deep-scan-secret" {
+    operation = "update"
+    path      = "auth/approle/role/kodus-deep-scan/custom-secret-id"
+    data = {
+      secret_id = {
+        eval_source = "file"
+        eval_type   = "string"
+        path        = "/openbao/secrets/deep-scan-secret-id"
       }
     }
   }

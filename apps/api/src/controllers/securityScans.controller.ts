@@ -1,3 +1,11 @@
+import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
+import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
+import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
+import { ThreatModels } from '@libs/security-scan/application/threat-models';
+import {
+    ANALYSES,
+    type Analysis,
+} from '@libs/security-scan/domain/scan-analyses';
 import {
     BadRequestException,
     Body,
@@ -23,11 +31,17 @@ import {
 } from '@nestjs/swagger';
 import {
     IsBoolean,
+    IsObject,
     IsIn,
     IsNumber,
     IsOptional,
     IsPositive,
     IsString,
+    Matches,
+    ArrayMaxSize,
+    IsArray,
+    ArrayNotEmpty,
+    ArrayUnique,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
@@ -106,11 +120,50 @@ export class StartSecurityScanDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()
     includeLinkedRepositories?: boolean;
+    @IsOptional()
+    @Matches(/^(?:[a-zA-Z0-9_-]{0,48}|c_[a-f0-9]{32}(?:,c_[a-f0-9]{32}){1,2})$/)
+    contextProfile?: string;
+    @IsOptional()
+    @IsArray()
+    @ArrayNotEmpty()
+    @ArrayUnique()
+    @IsIn(ANALYSES, { each: true })
+    analyses?: Analysis[];
+
+    @ApiPropertyOptional({
+        description: 'Optional guidance for the final scan report.',
+    })
+    @IsOptional()
+    @IsString()
+    @Matches(/^[\s\S]{0,2000}$/, {
+        message: 'Custom instructions must fit within 2,000 characters.',
+    })
+    customInstructions?: string;
+
+    @ApiPropertyOptional({
+        type: [String],
+        maxItems: 3,
+        description:
+            'Business policies to compare with recorded evidence. Send [] to clear a schedule.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(3)
+    @ArrayUnique((p: unknown) =>
+        typeof p === 'string' ? p.trim().toLowerCase() : p,
+    )
+    @IsString({ each: true })
+    @Matches(/^(?=.*\S)[^\r\n]{1,400}$/, {
+        each: true,
+        message:
+            'Each policy must be a single nonblank line of at most 400 characters.',
+    })
+    businessPolicies?: string[];
 }
 
 export class SaveSecurityScanScheduleDto {
@@ -158,11 +211,50 @@ export class SaveSecurityScanScheduleDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()
     includeLinkedRepositories?: boolean;
+    @IsOptional()
+    @Matches(/^(?:[a-zA-Z0-9_-]{0,48}|c_[a-f0-9]{32}(?:,c_[a-f0-9]{32}){1,2})$/)
+    contextProfile?: string;
+    @IsOptional()
+    @IsArray()
+    @ArrayNotEmpty()
+    @ArrayUnique()
+    @IsIn(ANALYSES, { each: true })
+    analyses?: Analysis[];
+
+    @ApiPropertyOptional({
+        description: 'Optional guidance for the final scan report.',
+    })
+    @IsOptional()
+    @IsString()
+    @Matches(/^[\s\S]{0,2000}$/, {
+        message: 'Custom instructions must fit within 2,000 characters.',
+    })
+    customInstructions?: string;
+
+    @ApiPropertyOptional({
+        type: [String],
+        maxItems: 3,
+        description:
+            'Business policies to compare with recorded evidence. Send [] to clear a schedule.',
+    })
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(3)
+    @ArrayUnique((p: unknown) =>
+        typeof p === 'string' ? p.trim().toLowerCase() : p,
+    )
+    @IsString({ each: true })
+    @Matches(/^(?=.*\S)[^\r\n]{1,400}$/, {
+        each: true,
+        message:
+            'Each policy must be a single nonblank line of at most 400 characters.',
+    })
+    businessPolicies?: string[];
 
     @ApiPropertyOptional({
         description:
@@ -171,6 +263,53 @@ export class SaveSecurityScanScheduleDto {
     @IsOptional()
     @IsBoolean()
     enabled?: boolean;
+}
+
+export class CloudPluginDto {
+    @IsString() teamId: string;
+    /** Only when a scan lists the connections it can use; Plugins manages them per team. */
+    @IsOptional() @IsString() repositoryId?: string;
+    @IsIn([
+        'list',
+        'test',
+        'disconnect',
+        'setup',
+        'prepare',
+        'update',
+        'report',
+        'ignore',
+    ])
+    operation:
+        | 'list'
+        | 'test'
+        | 'disconnect'
+        | 'setup'
+        | 'prepare'
+        | 'update'
+        | 'report'
+        | 'ignore';
+    @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
+    @IsOptional() @IsString() clientId?: string;
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
+export class AcceptedRiskDto {
+    @IsString() teamId: string;
+    @IsString() repositoryId: string;
+    @IsIn(['list', 'accept', 'undo'])
+    operation: 'list' | 'accept' | 'undo';
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
+export class ThreatModelDto {
+    @IsString() teamId: string;
+    @IsString() repositoryId: string;
+    @IsIn(['list', 'mark', 'clear'])
+    operation: 'list' | 'mark' | 'clear';
+    @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
+export class MonitorAdvisoriesDto {
+    @ApiProperty()
+    @IsBoolean()
+    enabled: boolean;
 }
 
 export class SetScheduleEnabledDto {
@@ -228,6 +367,10 @@ export class SecurityScansController {
         private readonly authorizationService: AuthorizationService,
         private readonly deepScanGate: DeepScanGate,
         private readonly schedules: SecurityScanSchedulesUseCase,
+        private readonly cloudConnections?: CloudConnections,
+        private readonly advisoryMonitor?: AdvisoryMonitor,
+        private readonly acceptedRisk?: AcceptedRisks,
+        private readonly threatModels?: ThreatModels,
     ) {}
 
     /** The caller's organization, once the deep scan is enabled for it. */
@@ -250,12 +393,164 @@ export class SecurityScansController {
         });
     }
 
+    /** Cloud account findings, and what is written from them: the account check's grant. */
+    private managesPlugins(): Promise<boolean> {
+        return this.authorizationService.check({
+            user: this.request.user,
+            action: Action.Manage,
+            resource: ResourceType.PluginSettings,
+        });
+    }
+
     private issueRepositories() {
         return this.authorizationService.getRepositoryScope({
             user: this.request.user,
             action: Action.Read,
             resource: ResourceType.Issues,
         });
+    }
+
+    /** Terraform repositories must be the team's own: each resolves through its integration. */
+    private async ensureTerraformSource(
+        scope: { organizationId: string; teamId: string },
+        config: unknown,
+    ) {
+        const iac = (config as { iac?: { repositories?: unknown } })?.iac;
+        if (!Array.isArray(iac?.repositories)) return;
+        for (const repository of iac.repositories.slice(0, 5)) {
+            const id = (repository as { id?: unknown })?.id;
+            if (typeof id !== 'string')
+                throw new BadRequestException(
+                    'Choose repositories for the Terraform source.',
+                );
+            await this.startSecurityScan.repositoryKeyOf(scope, id);
+        }
+    }
+
+    @Post('cloud-connections')
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async cloudPlugins(@Body() body: CloudPluginDto) {
+        const scope = {
+            organizationId: await this.organizationId(),
+            teamId: body.teamId,
+        };
+        // A connection is the team's cloud account. Changing one manages plugin
+        // settings; listing is open to who manages them, or to who can start a
+        // scan on the repository that will use it.
+        if (body.repositoryId)
+            await this.authorizationService.ensure({
+                user: this.request.user,
+                action: Action.Create,
+                resource: ResourceType.SecurityScan,
+                repoIds: [body.repositoryId],
+            });
+        if (body.operation !== 'list' || !body.repositoryId)
+            await this.authorizationService.ensure({
+                user: this.request.user,
+                action: body.operation === 'list' ? Action.Read : Action.Manage,
+                resource: ResourceType.PluginSettings,
+            });
+        if (body.repositoryId)
+            await this.startSecurityScan.repositoryKeyOf(
+                scope,
+                body.repositoryId,
+            );
+        if (body.operation === 'list') return this.cloudConnections.list(scope);
+        if (body.operation === 'prepare') {
+            await this.ensureTerraformSource(scope, body.config);
+            return this.cloudConnections.prepare(scope, body.config);
+        }
+        if (!body.id)
+            throw new BadRequestException('Choose a cloud connection.');
+        if (body.operation === 'update') {
+            if (body.config?.discard === true)
+                return this.cloudConnections.discard(scope, body.id);
+            await this.ensureTerraformSource(scope, body.config);
+            return this.cloudConnections.update(scope, body.id, body.config);
+        }
+        if (body.operation === 'setup')
+            return this.cloudConnections.setup(scope, body.id);
+        if (body.operation === 'test')
+            return this.cloudConnections.test(scope, body.id, body.clientId);
+        if (body.operation === 'disconnect')
+            return this.cloudConnections.disconnect(scope, body.id);
+        if (body.operation === 'report')
+            return this.cloudConnections.report(scope, body.id);
+        if (body.operation === 'ignore')
+            return this.cloudConnections.ignore(
+                scope,
+                body.id,
+                body.config,
+                this.request.user?.email,
+            );
+        throw new BadRequestException();
+    }
+
+    @Post('accepted-risks')
+    @ApiOperation({
+        summary: 'Accepted repository checks',
+        description:
+            "Repository checks the team decided not to act on, with why and a review date within the year. Listing needs read access to the repository's scans; accepting or undoing, the right to scan it.",
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async acceptedRisks(@Body() body: AcceptedRiskDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (!this.acceptedRisk) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const repository = await this.startSecurityScan.repositoryKeyOf(
+            { organizationId, teamId: body.teamId },
+            body.repositoryId,
+        );
+        if (body.operation === 'list')
+            return this.acceptedRisk.list(organizationId, repository);
+        return this.acceptedRisk.decide(
+            organizationId,
+            repository,
+            body.operation === 'undo'
+                ? { ...(body.config ?? {}), undo: true }
+                : (body.config ?? {}),
+            this.request.user?.email,
+        );
+    }
+
+    @Post('threat-model')
+    @ApiOperation({
+        summary: "A repository's threat model",
+        description:
+            "The areas the last scan's pattern map found, and the team's marks on them (exposure, data at stake, criticality, a note for people). Marks raise where scans look first; they never lower a severity or drop a finding. Listing needs read access to the repository's scans; marking, the right to scan it.",
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async threatModel(@Body() body: ThreatModelDto) {
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Create,
+            resource: ResourceType.SecurityScan,
+            repoIds: [body.repositoryId],
+        });
+        if (!this.threatModels) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const repository = await this.startSecurityScan.repositoryKeyOf(
+            { organizationId, teamId: body.teamId },
+            body.repositoryId,
+        );
+        if (body.operation === 'list')
+            return this.threatModels.list(organizationId, repository);
+        return this.threatModels.mark(
+            organizationId,
+            repository,
+            body.operation === 'clear'
+                ? { ...(body.config ?? {}), clear: true }
+                : (body.config ?? {}),
+            this.request.user?.email,
+        );
     }
 
     @Post()
@@ -293,6 +588,14 @@ export class SecurityScansController {
             mode: body.mode,
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
+            contextProfile: body.contextProfile,
+            analyses: body.analyses,
+            ...(body.businessPolicies && {
+                businessPolicies: body.businessPolicies,
+            }),
+            ...(body.customInstructions != null && {
+                customInstructions: body.customInstructions,
+            }),
         });
     }
 
@@ -313,6 +616,39 @@ export class SecurityScansController {
             (await this.visibleRepositories()) ?? undefined,
             Number.isInteger(asked) && asked > 0 ? asked : undefined,
             await this.issueRepositories(),
+            { cloudAccounts: await this.managesPlugins() },
+        );
+    }
+
+    @Get('checks')
+    @ApiOperation({
+        summary: 'Repository checks',
+        description:
+            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys).",
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canReadScans)
+    async checks(
+        @Query('repository') repositoryParam?: unknown,
+        @Query('keys') keysParam?: unknown,
+    ) {
+        // A repeated query parameter arrives as an array; only a string is read.
+        const repository =
+            typeof repositoryParam === 'string' ? repositoryParam : undefined;
+        const keys = typeof keysParam === 'string' ? keysParam : undefined;
+        return this.getSecurityScans.checks(
+            await this.organizationId(),
+            (await this.visibleRepositories()) ?? undefined,
+            await this.issueRepositories(),
+            {
+                repository: repository?.slice(0, 200),
+                keys: keys
+                    ?.split(',')
+                    .map((k) => k.trim())
+                    .filter(Boolean)
+                    .slice(0, 100),
+            },
         );
     }
 
@@ -363,6 +699,14 @@ export class SecurityScansController {
             mode: body.mode,
             modelId: body.modelId,
             includeLinkedRepositories: body.includeLinkedRepositories,
+            contextProfile: body.contextProfile,
+            analyses: body.analyses,
+            ...(body.businessPolicies && {
+                businessPolicies: body.businessPolicies,
+            }),
+            ...(body.customInstructions != null && {
+                customInstructions: body.customInstructions,
+            }),
             enabled: body.enabled,
             requestedBy: {
                 userId: this.request.user?.uuid,
@@ -426,6 +770,38 @@ export class SecurityScansController {
         };
     }
 
+    @Post(':id/advisories')
+    @ApiOperation({
+        summary: 'Enable or stop npm advisory monitoring for the repository',
+    })
+    @UseGuards(PolicyGuard)
+    @AppliesConnectionScope()
+    @CheckPolicies(canCancelScan)
+    async advisories(
+        @Param('id') id: string,
+        @Body() body: MonitorAdvisoriesDto,
+    ) {
+        const organizationId = await this.organizationId();
+        const scan = await this.getSecurityScans.get(
+            organizationId,
+            id,
+            (await this.visibleRepositories()) ?? undefined,
+            await this.issueRepositories(),
+        );
+        const writable = await this.authorizationService.getRepositoryScope({
+            user: this.request.user,
+            action: Action.Create,
+            resource: ResourceType.SecurityScan,
+        });
+        if (writable !== null)
+            await this.getSecurityScans.get(organizationId, id, writable);
+        return this.advisoryMonitor!.configure(
+            scan,
+            this.request.user.uuid,
+            body.enabled,
+        );
+    }
+
     @Post(':id/cancel')
     @ApiOperation({
         summary: 'Cancel a security scan',
@@ -453,7 +829,11 @@ export class SecurityScansController {
             scanId: id,
         });
         // A mutation response must not reveal joint evidence under a write grant.
-        const { contractReport: _contractReport, ...record } = cancelled;
+        const {
+            applicationReport: _applicationReport,
+            contractReport: _contractReport,
+            ...record
+        } = cancelled;
         return record;
     }
 
@@ -466,11 +846,25 @@ export class SecurityScansController {
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async get(@Param('id') id: string) {
-        return this.getSecurityScans.get(
+        const scan = await this.getSecurityScans.get(
             await this.organizationId(),
             id,
             (await this.visibleRepositories()) ?? undefined,
             await this.issueRepositories(),
+            { cloudAccounts: await this.managesPlugins() },
         );
+        if (
+            scan.applicationReport &&
+            scan.analyses?.includes('supply') &&
+            this.advisoryMonitor
+        )
+            return {
+                ...scan,
+                applicationReport: {
+                    ...scan.applicationReport,
+                    monitoring: await this.advisoryMonitor.status(scan),
+                },
+            };
+        return scan;
     }
 }

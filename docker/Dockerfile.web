@@ -62,6 +62,10 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     shows the next run with the same nextRunAt the scheduler uses. Its imports
 #     are type-only (erased, and the build skips type checks), so only the file
 #     is copied.
+#   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts and
+#     read-gaps.ts — the deep-scan fix queue, repository checks and partly-read
+#     notice use the same rules as the scan. Their imports are type-only, so
+#     only the files are copied.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
 #     page explains why it stopped with the same diagnosis the hub records. Their
 #     other imports are type-only or copied files, so only those files are copied.
@@ -90,6 +94,9 @@ COPY libs/common/utils/glob-pattern-validation.ts ./libs/common/utils/glob-patte
 COPY libs/common/utils/csv.ts ./libs/common/utils/csv.ts
 COPY libs/core/infrastructure/config/types/general/risk-rule-ids.ts ./libs/core/infrastructure/config/types/general/risk-rule-ids.ts
 COPY libs/security-scan/domain/scan-schedule.ts ./libs/security-scan/domain/scan-schedule.ts
+COPY libs/security-scan/domain/fix-queue.ts ./libs/security-scan/domain/fix-queue.ts
+COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/repository-checks.ts
+COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
 COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts

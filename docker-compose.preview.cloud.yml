@@ -1,22 +1,78 @@
 # Cloud shape of a preview: what kodus.io runs — billing, analytics, cloud
 # mode on every backend process. Layered on top of docker-compose.preview.yml
 # by .kodus/workspace.preview.yaml (runo --profile cloud).
+# Preview VMs keep the seal key and AppRole IDs across code syncs, outside
+# the checkout mounted by development containers. Only the signing role
+# is shared with the API and Deep Scan worker.
+volumes:
+    preview-bao-server:
+    preview-bao-signer:
+
+x-signer: &signer
+    depends_on:
+        runtime-openbao:
+            condition: service_healthy
+    volumes:
+        - preview-bao-signer:/preview-signer:ro
+    environment: &signer-env
+        API_CLOUD_MODE: 'true'
+        API_USER_INVITE_BASE_URL: ${RUNO_PUBLIC_URL}
+        API_DEEP_SCAN_OPENBAO_ADDR: https://runtime-openbao:8200
+        API_DEEP_SCAN_OPENBAO_TRANSIT_MOUNT: deep-scan-transit
+        API_DEEP_SCAN_OPENBAO_CA_FILE: /preview-signer/ca.pem
+        API_DEEP_SCAN_OPENBAO_ROLE_ID_FILE: /preview-signer/deep-scan-role-id
+        API_DEEP_SCAN_OPENBAO_SECRET_ID_FILE: /preview-signer/deep-scan-secret-id
+        API_DEEP_SCAN_OPENBAO_CLIENT_CERT_FILE: /preview-signer/deep-scan-client.pem
+        API_DEEP_SCAN_OPENBAO_CLIENT_KEY_FILE: /preview-signer/deep-scan-client.key
+
 services:
-    kodus-api:
+    preview-bao-init:
+        image: docker.io/pgvector/pgvector:pg16
+        network_mode: none
+        volumes:
+            - ./scripts/runtime/dev-openbao.sh:/init.sh:ro
+            - preview-bao-server:/server
+            - preview-bao-signer:/clients/openbao-deep-scan
         environment:
-            - API_CLOUD_MODE=true
+            RUNTIME_OPENBAO_DIR: /server
+        entrypoint: [bash, -ec]
+        command:
+            - |
+              bash /init.sh /clients
+              chown -R ${RUNTIME_OPENBAO_UID:-1000}:${RUNTIME_OPENBAO_GID:-0} /server
+
+    # Always on in this overlay, including on VMs using an older recipe.
+    runtime-openbao-db:
+        profiles: !reset []
+        depends_on:
+            preview-bao-init:
+                condition: service_completed_successfully
+        volumes:
+            - preview-bao-server:/openbao/secrets:ro
+
+    runtime-openbao:
+        profiles: !reset []
+        volumes:
+            - preview-bao-server:/openbao/secrets:ro
+        ports: !reset []
+
+    kodus-api:
+        <<: *signer
+        environment:
+            <<: *signer-env
             # The deep scan is in private alpha: a preview opens it to its
             # seeded organization, so a reviewer can run one.
-            - API_DEEP_SCAN_ALPHA_ORGS=*
+            API_DEEP_SCAN_ALPHA_ORGS: '*'
     worker:
         environment:
             - API_CLOUD_MODE=true
+            - API_USER_INVITE_BASE_URL=${RUNO_PUBLIC_URL}
     worker-analytics:
         environment:
             - API_CLOUD_MODE=true
+            - API_USER_INVITE_BASE_URL=${RUNO_PUBLIC_URL}
     worker-security-scan:
-        environment:
-            - API_CLOUD_MODE=true
+        <<: *signer
     webhooks:
         environment:
             - API_CLOUD_MODE=true

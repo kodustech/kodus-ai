@@ -1,0 +1,406 @@
+/** @jest-environment jsdom */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+
+import { AccountCheckPanel } from "./cloud-account-check";
+
+const mockRequest = jest.fn();
+jest.mock("@services/security-scans/cloud", () => ({
+    cloudRequest: (...args: unknown[]) => mockRequest(...args),
+}));
+const mockCopy = jest.fn();
+jest.mock("src/core/utils/clipboard", () => ({
+    ClipboardHelpers: { copyTextToClipboard: (t: string) => mockCopy(t) },
+}));
+
+const id = "c_" + "d".repeat(32);
+const publicBucket = (bucket: string) => ({
+    module: "posture",
+    severity: "critical",
+    title: "Bucket is public",
+    resource: bucket,
+    source: "S3",
+    kind: "exposure",
+    fix: {
+        text: "Turn on Block Public Access.",
+        url: "https://s3.console.aws.amazon.com/s3/buckets/" + bucket,
+        command: "aws s3api put-public-access-block --bucket " + bucket,
+    },
+});
+const cve = (n: number, resource: string) => ({
+    module: "threats",
+    severity: "critical",
+    title: `CVE-2026-${n} - zlib`,
+    resource,
+    source: "Security Hub",
+    detail: "Inspector",
+    kind: "vulnerability",
+    package: "zlib",
+    fixedIn: "1.3.2",
+    fix: { text: "Upgrade zlib to 1.3.2 or later, then rebuild and redeploy." },
+});
+let report: Record<string, unknown>;
+beforeEach(() => {
+    mockRequest.mockReset();
+    report = {
+        status: "done",
+        startedAt: new Date().toISOString(),
+        report: {
+            checkedAt: new Date().toISOString(),
+            modules: { posture: "read", threats: "read" },
+            posture: { buckets: 2, checked: 2, truncated: false },
+            threats: { source: "Security Hub" },
+            findings: [
+                publicBucket("assets"),
+                publicBucket("uploads"),
+                cve(1, "img-a"),
+                cve(1, "img-b"),
+                cve(2, "img-a"),
+                {
+                    module: "posture",
+                    severity: "low",
+                    title: "Access logging is off",
+                    resource: "assets",
+                    source: "S3",
+                    kind: "hygiene",
+                },
+            ],
+        },
+        ignored: [],
+    };
+    mockRequest.mockImplementation(
+        async (_team: string, { operation }: { operation: string }) =>
+            operation === "report" ? report : { ignored: true },
+    );
+});
+const renderPanel = (
+    modules: ("posture" | "threats" | "governance")[] = ["posture", "threats"],
+) =>
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel teamId="team" connection={{ id, modules }} />
+        </QueryClientProvider>,
+    );
+
+it("puts exposure first and groups one problem across resources into one issue", async () => {
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    expect(within(first).getByText("Bucket is public")).toBeTruthy();
+    expect(within(first).getByText("2 resources")).toBeTruthy();
+    // The zlib CVEs are one issue: 2 CVEs on 3 findings, with the fix version.
+    const packages = screen.getByRole("region", {
+        name: "Vulnerable packages",
+    });
+    expect(within(packages).getByText("zlib")).toBeTruthy();
+    expect(within(packages).getByText(/2 CVEs · 3 resources/)).toBeTruthy();
+    expect(within(packages).getByText(/fixed in 1\.3\.2/)).toBeTruthy();
+    // Sections with nothing say so, instead of disappearing.
+    expect(screen.getByText("No failed security controls.")).toBeTruthy();
+});
+
+it("opens how to fix from Fix first, with the console link and each resource's command", async () => {
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    const link = within(exposed).getByRole("link", {
+        name: /Open in the AWS console/,
+    });
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    const copy = within(exposed).getAllByRole("button", {
+        name: /Copy fix command/,
+    });
+    expect(copy).toHaveLength(2);
+    fireEvent.click(copy[1]);
+    expect(mockCopy).toHaveBeenCalledWith(
+        "aws s3api put-public-access-block --bucket uploads",
+    );
+});
+
+it("labels a link as the AWS console only when its host is the console", async () => {
+    const data = report.report as Record<string, any>;
+    for (const finding of data.findings.slice(0, 2)) {
+        finding.fix = {
+            ...finding.fix,
+            url: "https://example.com/?next=console.aws.amazon.com",
+        };
+    }
+    renderPanel();
+    const first = await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    expect(
+        within(exposed).queryByRole("link", {
+            name: /Open in the AWS console/,
+        }),
+    ).toBeNull();
+    expect(
+        within(exposed).getByRole("link", { name: /Read the guidance/ }),
+    ).toBeTruthy();
+});
+
+it("shows where a resource is declared in Terraform and says to fix it there", async () => {
+    const data = report.report as Record<string, any>;
+    data.findings[0] = {
+        ...data.findings[0],
+        code: {
+            repository: "infra",
+            file: "aws/s3.tf",
+            line: 12,
+            address: "aws_s3_bucket.assets",
+        },
+    };
+    data.code = { files: 4, mapped: 1, partial: true };
+    renderPanel();
+    expect(
+        await screen.findByText(/1 finding traced to Terraform/),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            /Some of the connection’s Terraform could not be read/,
+        ),
+    ).toBeTruthy();
+    const first = screen.getByRole("region", { name: "Fix first" });
+    fireEvent.click(within(first).getByRole("button", { name: "How to fix" }));
+    const exposed = screen.getByRole("region", { name: "Exposed to anyone" });
+    expect(
+        within(exposed).getByText(
+            /infra · aws\/s3\.tf:12 · aws_s3_bucket\.assets/,
+        ),
+    ).toBeTruthy();
+    expect(within(exposed).getByText(/undone by the next apply/)).toBeTruthy();
+});
+
+it("asks why before not acting on an issue, and lists it apart with undo", async () => {
+    renderPanel();
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    fireEvent.click(within(exposed).getByText("Bucket is public"));
+    fireEvent.click(
+        within(exposed).getByRole("button", { name: "Don’t act on this" }),
+    );
+    const save = within(exposed).getByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    report = {
+        ...report,
+        ignored: [
+            {
+                key: "exposure:Bucket is public",
+                reason: "serves the website",
+                at: new Date().toISOString(),
+            },
+        ],
+    };
+    fireEvent.change(within(exposed).getByLabelText("Why not act on it"), {
+        target: { value: "serves the website" },
+    });
+    fireEvent.click(save);
+    await screen.findByText("Not acted on (1)");
+    expect(mockRequest).toHaveBeenCalledWith("team", {
+        operation: "ignore",
+        id,
+        config: {
+            key: "exposure:Bucket is public",
+            reason: "serves the website",
+            // Accepted for 90 days by default: then the team decides again.
+            until: new Date(Date.now() + 90 * 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+        },
+    });
+    // Nothing urgent left: Fix first falls back to the critical CVEs.
+    const first = screen.getByRole("region", { name: "Fix first" });
+    expect(within(first).queryByText("Bucket is public")).toBeNull();
+    expect(within(first).getByText("zlib")).toBeTruthy();
+    expect(screen.getByText("Nothing exposed to anyone.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(mockRequest).toHaveBeenLastCalledWith("team", {
+        operation: "ignore",
+        id,
+        config: { key: "exposure:Bucket is public", undo: true },
+    });
+});
+
+it("asks for a deep scan when the account was never read, with nothing to start here", async () => {
+    mockRequest.mockImplementation(async () => ({ status: "none" }));
+    renderPanel();
+    expect(
+        await screen.findByText(/Run a deep scan with Cloud Environment/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Check/ })).toBeNull();
+    expect(mockRequest).not.toHaveBeenCalledWith(
+        "team",
+        expect.objectContaining({ operation: "check" }),
+    );
+});
+
+it("names what the cloud refused, and never a removed module", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", threats: "denied", cost: "denied" };
+    renderPanel();
+    expect(
+        await screen.findByText(/AWS refused the Threats read/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Cost/)).toBeNull();
+    expect(screen.getByText(/Read by the deep scan/)).toBeTruthy();
+});
+
+it("says AWS refused the sign-in instead of blaming each module", async () => {
+    report.report = {
+        checkedAt: new Date().toISOString(),
+        modules: {},
+        findings: [],
+        signIn: { error: "InvalidIdentityToken" },
+    };
+    renderPanel();
+    await screen.findByText(/refused Kodus’s sign-in \(InvalidIdentityToken\)/);
+    expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
+});
+
+it("copies one prompt for the cloud issues picked, and only those", async () => {
+    renderPanel();
+    await screen.findByRole("region", { name: "Fix first" });
+    fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select Bucket is public" }),
+    );
+    fireEvent.click(
+        screen.getByRole("checkbox", { name: "Select Access logging is off" }),
+    );
+    fireEvent.click(
+        screen.getByRole("button", { name: /Copy prompt for 2 selected/ }),
+    );
+    const prompt = mockCopy.mock.calls.at(-1)![0] as string;
+    expect(prompt).toMatch(/^Fix these 2 security issues/);
+    expect(prompt).toContain("Bucket is public");
+    expect(prompt).toContain("Access logging is off");
+    expect(prompt).not.toContain("zlib");
+});
+
+it("shows account governance under account controls even without Security Hub", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "read" };
+    data.threats = undefined;
+    data.findings = [
+        {
+            module: "governance",
+            severity: "critical",
+            title: "Root user has no MFA",
+            resource: "root",
+            source: "IAM",
+            kind: "account",
+            fix: { text: "Sign in as root and add an MFA device." },
+        },
+    ];
+    renderPanel(["posture", "threats", "governance"]);
+    const controls = await screen.findByRole("region", {
+        name: "Account security controls",
+    });
+    expect(within(controls).getByText("Root user has no MFA")).toBeTruthy();
+    // Threats were never read: no section claims there are none.
+    expect(screen.queryByText("No signs of an attack.")).toBeNull();
+});
+
+it("names a refused governance read instead of showing the account as clean", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "denied" };
+    data.threats = undefined;
+    data.findings = [];
+    renderPanel();
+    expect(
+        await screen.findByText(/AWS refused the Account governance read/),
+    ).toBeTruthy();
+    expect(screen.queryByText("No failed security controls.")).toBeNull();
+});
+
+it("says what governance checked, not that every control passed, when Security Hub was not read", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", governance: "read" };
+    data.threats = undefined;
+    data.findings = [];
+    renderPanel(["posture", "threats", "governance"]);
+    expect(
+        await screen.findByText(
+            "Nothing found in Account governance. Threats not read.",
+        ),
+    ).toBeTruthy();
+    expect(screen.queryByText("No failed security controls.")).toBeNull();
+});
+
+it("shows Google Cloud governance, exposure included, and names Google Cloud when it refuses", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { governance: "read" };
+    data.threats = undefined;
+    data.posture = undefined;
+    data.findings = [
+        {
+            module: "governance",
+            severity: "critical",
+            title: "Firewall opens SSH or RDP to the internet",
+            resource: "allow-ssh",
+            source: "Google Cloud",
+            kind: "exposure",
+        },
+    ];
+    const { unmount } = render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel
+                teamId="team"
+                connection={{
+                    id,
+                    provider: "gcp",
+                    modules: ["posture", "governance"],
+                }}
+            />
+        </QueryClientProvider>,
+    );
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    expect(
+        within(exposed).getByText("Firewall opens SSH or RDP to the internet"),
+    ).toBeTruthy();
+    // Storage is not part of this read on Google Cloud: no "not read" for it.
+    expect(screen.queryByText(/Posture not read/)).toBeNull();
+    unmount();
+
+    data.modules = { governance: "denied" };
+    data.findings = [];
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AccountCheckPanel
+                teamId="team"
+                connection={{ id, provider: "gcp", modules: ["governance"] }}
+            />
+        </QueryClientProvider>,
+    );
+    expect(
+        await screen.findByText(
+            /Google Cloud refused the Account governance read/,
+        ),
+    ).toBeTruthy();
+});
+
+it("brings an accepted risk back once its review date passed", async () => {
+    report = {
+        ...report,
+        ignored: [
+            {
+                key: "exposure:Bucket is public",
+                reason: "serves the website",
+                at: new Date().toISOString(),
+                until: "2026-01-31T23:59:59.999Z",
+                expired: true,
+            },
+        ],
+    };
+    renderPanel();
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    expect(within(exposed).getByText("Bucket is public")).toBeTruthy();
+    expect(
+        screen.getByText(/1 accepted risk passed its review date/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Not acted on/)).toBeNull();
+});

@@ -1,6 +1,12 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import { z } from 'zod';
+import {policyReviewSchema} from '@libs/security-scan/application/policy-evidence';
+import { instructionReviewSchema } from '@libs/security-scan/application/instruction-review';
+import { scanFixVerdictSchema } from '@libs/security-scan/application/scan-fix-verdict';
+import { chainSchema } from '@libs/security-scan/application/attack-chains';
+import { cloudTriageSchema } from '@libs/security-scan/application/cloud-triage';
+import { inventoryReviewSchema } from '@libs/security-scan/application/inventory-review';
 import { zodToStrictWireSchema } from '@libs/llm/strict-wire-schema';
 import { kodyRulesIDEGeneratorSchema } from '@libs/common/utils/prompts/kodyRules';
 import { kodyMemoryResolutionSchema } from '@libs/common/utils/prompts/kodyMemoryResolution';
@@ -97,6 +103,30 @@ describe('zodToStrictWireSchema', () => {
     // which degrades to the raw zod schema and 400s OpenAI-strict) fails here
     // BEFORE it 400s a BYOK-OpenAI customer's shards.
     const realSchemas: Array<[string, z.ZodType]> = [
+        ['business policies',policyReviewSchema],
+        ['instruction summary', instructionReviewSchema],
+        ['scan fix verdict', scanFixVerdictSchema],
+        ['attack chains', chainSchema],
+        ['cloud triage', cloudTriageSchema],
+        ['inventory supply', inventoryReviewSchema(['supply'])],
+        ['inventory infrastructure', inventoryReviewSchema(['infrastructure'])],
+        ['inventory cloud', inventoryReviewSchema(['cloud'])],
+        [
+            'inventory supply + infrastructure',
+            inventoryReviewSchema(['supply', 'infrastructure']),
+        ],
+        [
+            'inventory supply + cloud',
+            inventoryReviewSchema(['supply', 'cloud']),
+        ],
+        [
+            'inventory infrastructure + cloud',
+            inventoryReviewSchema(['infrastructure', 'cloud']),
+        ],
+        [
+            'inventory all',
+            inventoryReviewSchema(['supply', 'infrastructure', 'cloud']),
+        ],
         ['approvalRiskOutputSchema', approvalRiskOutputSchema],
         ['prRiskOutputSchema', prRiskOutputSchema],
         ['policyEligibilityOutputSchema', policyEligibilityOutputSchema],
@@ -351,6 +381,11 @@ describe('runStructuredReviewCall — strict-wire contract across ALL call sites
     // covered above. Keep this in lockstep with the schema lists — the scan
     // below fails if a call site appears in a file that isn't listed here.
     const REGISTERED_CALL_SITE_FILES = new Set<string>([
+        'libs/security-scan/application/instruction-review.ts', // instructionReviewSchema
+        'libs/security-scan/application/scan-fix-review.ts', // scanFixVerdictSchema
+        'libs/security-scan/application/attack-chains.ts', // chainSchema
+        'libs/security-scan/application/cloud-triage.ts', // cloudTriageSchema
+        'libs/security-scan/application/inventory-review.ts', // inventoryReviewSchema
         'libs/code-review/domain/risk/assess-change-risk.ts', // approvalRiskOutputSchema (shared evaluator)
         'libs/code-review/domain/approval/assess-policy-eligibility.ts', // policyEligibilityOutputSchema
         'libs/ee/kodyRules/service/kody-rule-detector-compiler.service.ts', // compilerOutputSchema

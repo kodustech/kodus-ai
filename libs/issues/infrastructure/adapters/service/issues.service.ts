@@ -10,6 +10,7 @@ import {
     FoldScanIssueParams,
     MarkScanFindingsSeenParams,
     OpenScanFinding,
+    OpenScanFindingVerdict,
     OpenScanFindingArea,
     ResolveUnseenScanFindingsParams,
     ScanRepositoryScope,
@@ -18,9 +19,7 @@ import {
 } from '@libs/issues/domain/contracts/issues.repository';
 import { IIssuesService } from '@libs/issues/domain/contracts/issues.service.contract';
 import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
-import {
-    IIssue,
-} from '@libs/issues/domain/interfaces/issues.interface';
+import { IIssue } from '@libs/issues/domain/interfaces/issues.interface';
 import { IContributingSuggestion } from '@libs/issues/domain/interfaces/kodyIssuesManagement.interface';
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
@@ -60,10 +59,22 @@ export class IssuesService implements IIssuesService {
     }
 
     //#region Find
+    async resolveOpenReviewIssues(
+        organizationId: string,
+        repositoryId: string,
+        ids: string[],
+    ): Promise<void> {
+        await this.issuesRepository.resolveOpenReviewIssues(
+            organizationId,
+            repositoryId,
+            ids,
+        );
+    }
+
     async findByFileAndStatus(
         organizationId: string,
         repositoryId: string,
-        filePath: string,
+        filePath: string | string[],
         status?: IssueStatus,
     ): Promise<IssuesEntity[] | null> {
         return this.issuesRepository.findByFileAndStatus(
@@ -165,6 +176,12 @@ export class IssuesService implements IIssuesService {
         params: ScanRepositoryScope,
     ): Promise<OpenScanFinding[]> {
         return this.issuesRepository.findOpenScanFindings(params);
+    }
+
+    async findOpenScanFindingVerdicts(
+        params: ScanRepositoryScope,
+    ): Promise<OpenScanFindingVerdict[]> {
+        return this.issuesRepository.findOpenScanFindingVerdicts(params);
     }
 
     async markScanFindingsSeen(

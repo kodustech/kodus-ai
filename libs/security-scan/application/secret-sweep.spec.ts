@@ -1,0 +1,250 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { sweepSecrets, SWEEP_PLACES, withSecrets } from './secret-sweep';
+import { repositoryChecks } from '../domain/repository-checks';
+import type { KeyCheck } from '../domain/application-report';
+
+// Built at run time so no scanner reads a key in this file.
+const AWS = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
+const GH = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
+const DB = 'postgres://app:' + 'Tr0ub4dor-9x' + '@db.internal:5432/app';
+
+const sandboxWith = (stdout: string) => ({
+    repoDir: '/repo',
+    run: jest.fn(async () => ({ exitCode: 0, stdout, stderr: '' })),
+});
+
+it('keeps the kind and the line of each credential, never its value', async () => {
+    const sandbox = sandboxWith(
+        [
+            `/repo/src/config.ts:12:${AWS}`,
+            `/repo/.env:3:${DB}`,
+            `/repo/test/fixtures/keys.json:1:${GH}`,
+            `/repo/docs/setup.md:9:AKIAIOSFODNN7EXAMPLE`,
+        ].join('\n'),
+    );
+    const risks = await sweepSecrets(sandbox as any);
+    expect(risks).toEqual([
+        {
+            rule: 'repository-secret',
+            severity: 'high',
+            path: 'src/config.ts',
+            line: 12,
+            facts: ['AWS access key'],
+            // The public half only, for the account's Keys check.
+            keyId: AWS,
+            hint: 'AKIA…M4PL',
+        },
+        {
+            rule: 'repository-secret',
+            severity: 'high',
+            path: '.env',
+            line: 3,
+            facts: ['database URL with a password'],
+        },
+        {
+            rule: 'repository-secret',
+            severity: 'medium',
+            path: 'test/fixtures/keys.json',
+            line: 1,
+            facts: ['GitHub token'],
+        },
+    ]);
+    const checks = JSON.stringify(
+        repositoryChecks([
+            {
+                repository: { fullName: 'o/r' },
+                resources: [],
+                secretRisks: risks,
+            },
+        ]),
+    );
+    // The AWS key ID is held for the account check only (dropped before the
+    // report is stored); nothing shown carries a value.
+    const held = risks.map(({ keyId: _id, ...kept }) => kept);
+    for (const value of [AWS, GH, 'Tr0ub4dor'])
+        expect(JSON.stringify(held) + checks).not.toContain(value);
+    expect(checks).toContain('Credential written in the repository');
+});
+
+it('reports a place once per kind, capped, and nothing when the search fails', async () => {
+    const rows = Array.from(
+        { length: 50 },
+        (_, i) => `/repo/f${i}.ts:1:${AWS}\n/repo/f${i}.ts:2:${AWS}`,
+    ).join('\n');
+    expect(await sweepSecrets(sandboxWith(rows) as any)).toHaveLength(
+        SWEEP_PLACES,
+    );
+    const failing = {
+        repoDir: '/repo',
+        run: jest.fn(async () => {
+            throw new Error('down');
+        }),
+    };
+    expect(await sweepSecrets(failing as any)).toEqual([]);
+});
+
+let rg = true;
+try {
+    execFileSync('rg', ['--version']);
+} catch {
+    rg = false;
+}
+(rg ? it : it.skip)(
+    'finds them with ripgrep in every file, hidden ones included',
+    async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'sweep-'));
+        try {
+            const files: Record<string, string> = {
+                '.env': `DATABASE_URL=${DB}\n`,
+                'deploy/values.yaml': `token: ${GH}\n`,
+                'src/a.ts': `const k = "${AWS}";\n`,
+                'node_modules/x/index.js': `"${AWS}"`,
+            };
+            for (const [path, body] of Object.entries(files)) {
+                mkdirSync(dirname(join(dir, path)), { recursive: true });
+                writeFileSync(join(dir, path), body);
+            }
+            const sandbox = {
+                repoDir: dir,
+                run: async (command: string) => ({
+                    exitCode: 0,
+                    stdout: execFileSync('sh', ['-c', command], {
+                        encoding: 'utf8',
+                    }),
+                    stderr: '',
+                }),
+            };
+            const risks = await sweepSecrets(sandbox as any);
+            expect(risks.map((r) => r.path + ' ' + r.facts[0]).sort()).toEqual([
+                '.env database URL with a password',
+                'deploy/values.yaml GitHub token',
+                'src/a.ts AWS access key',
+            ]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    },
+);
+
+it('passes out an AWS key ID only: never a temporary key, a secret or any other kind', async () => {
+    const sandbox = sandboxWith(
+        [
+            `/repo/a.ts:1:${'ASIA' + 'Z3K9QW7XTRB2M4PL'}`,
+            `/repo/b.ts:2:${GH}`,
+            `/repo/c.ts:3:${DB}`,
+            `/repo/d.ts:4:${AWS}`,
+        ].join('\n'),
+    );
+    const risks = await sweepSecrets(sandbox as any);
+    expect(risks.flatMap((r) => (r.keyId ? [r.keyId] : []))).toEqual([AWS]);
+    expect(JSON.stringify(risks)).not.toContain(GH);
+    expect(JSON.stringify(risks)).not.toContain('Tr0ub4dor');
+});
+
+it('says what the connected account said about each key, an active one first and critical', () => {
+    const risk = (path: string, key?: KeyCheck) => ({
+        rule: 'repository-secret',
+        severity: 'high' as const,
+        path,
+        line: 1,
+        facts: ['AWS access key'],
+        hint: 'AKIA…M4PL',
+        ...(key ? { key } : {}),
+    });
+    const base = { connectionId: 'c_x', environment: 'Prod' };
+    const issues = repositoryChecks([
+        {
+            repository: { fullName: 'o/r' },
+            resources: [],
+            secretRisks: [
+                risk('old.ts', {
+                    ...base,
+                    state: 'inactive',
+                    owner: 'old-bot',
+                }),
+                risk('live.ts', {
+                    ...base,
+                    state: 'active',
+                    owner: 'deploy-bot',
+                    lastUsed: '2026-12-16',
+                    service: 's3',
+                }),
+                risk('other.ts', { ...base, state: 'elsewhere' }),
+                risk('plain.ts'),
+            ],
+        },
+    ]).filter((i) => i.key.startsWith('secret:'));
+    expect(issues.map((i) => [i.title, i.severity])).toEqual([
+        ['Active AWS key written in the repository', 'critical'],
+        ['Credential written in the repository', 'high'],
+    ]);
+    expect(issues[0].resources[0].note).toBe(
+        'AWS access key · AKIA…M4PL · active in Prod · user deploy-bot · last used 2026-12-16 on s3',
+    );
+    const notes = issues[1].resources.map((r) => r.note);
+    expect(notes).toEqual([
+        'AWS access key · AKIA…M4PL · inactive in Prod · user old-bot · never used',
+        'AWS access key · AKIA…M4PL · not from Prod',
+        'AWS access key · AKIA…M4PL',
+    ]);
+});
+
+it('lists a credential in a test or example file apart and low, unless the account says it works', () => {
+    const risk = (path: string, key?: KeyCheck) => ({
+        rule: 'repository-secret',
+        severity: 'medium' as const,
+        path,
+        line: 1,
+        facts: ['GitHub token'],
+        ...(key ? { key } : {}),
+    });
+    const issues = repositoryChecks([
+        {
+            repository: { fullName: 'o/r' },
+            resources: [],
+            secretRisks: [
+                risk('internal/build/progress_test.go'),
+                risk('apps/runtime/src/e2e/trigger.ts'),
+                risk('pkg/testdata/token.txt'),
+                risk('tests/test_client.py'),
+                {
+                    ...risk('internal/live_test.go', {
+                        connectionId: 'c_x',
+                        environment: 'Prod',
+                        state: 'active',
+                    }),
+                    facts: ['AWS access key'],
+                },
+                { ...risk('src/config.ts'), severity: 'high' as const },
+            ],
+        },
+    ]).filter((i) => i.key.startsWith('secret:'));
+    expect(
+        issues.map((i) => [i.title, i.severity, i.resources.length]),
+    ).toEqual([
+        ['Active AWS key written in the repository', 'critical', 1],
+        ['Credential written in the repository', 'high', 1],
+        ['Credential-shaped value in a test or example file', 'low', 4],
+    ]);
+});
+
+it('keeps real places before test files when there are more than it lists, and says so', async () => {
+    const rows = [
+        ...Array.from(
+            { length: SWEEP_PLACES },
+            (_, i) => `/repo/internal/p${i}_test.go:1:${GH}`,
+        ),
+        `/repo/src/config.ts:4:${GH}`,
+    ].join('\n');
+    const risks = await sweepSecrets(sandboxWith(rows) as any);
+    expect(risks).toHaveLength(SWEEP_PLACES);
+    expect(risks[0]).toMatchObject({ path: 'src/config.ts', severity: 'high' });
+    expect(risks.more).toBe(true);
+    expect(withSecrets({}, risks)).toMatchObject({ secretsMore: true });
+    const few = await sweepSecrets(sandboxWith(`/repo/a.ts:1:${GH}`) as any);
+    expect(few.more).toBeUndefined();
+    expect(withSecrets({}, few)).not.toHaveProperty('secretsMore');
+});

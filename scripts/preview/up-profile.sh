@@ -89,6 +89,15 @@ compose_build="RUNO_PUBLIC_URL=build RUNO_PUBLIC_HOST=build RUNO_URL_WEBHOOKS=bu
     # container logs for 15min. A cold MCP manager runs its seeds under
     # ts-node before it listens, which takes longer than the old 5min.
     runo exec -- "timeout 900 bash -c 'until $READY; do sleep 5; done'"
+    if [ "$PROFILE" = cloud ]; then
+        # Fail if either client lacks its signing role. The integration suite
+        # skips without the address, so check it before running the suite.
+        for client in kodus_api kodus_security_scan_worker; do
+            echo "[$PROFILE] checking OpenBao signing in $client"
+            runo exec -- "docker exec $client printenv API_DEEP_SCAN_OPENBAO_ADDR | grep -qx 'https://runtime-openbao:8200'"
+            runo exec -- "docker exec -w /usr/src/app -e API_NODE_ENV=test -e NODE_OPTIONS=--experimental-vm-modules $client node_modules/.bin/jest --runInBand --runTestsByPath libs/security-scan/infrastructure/cloud-signer.openbao.integration.spec.ts"
+        done
+    fi
     # The recipe seeds as part of `up`'s data step, which runs BEFORE `push`
     # syncs this commit — and on an environment that already exists `up`
     # skips setup entirely, so the seed never sees the code being previewed.

@@ -37,10 +37,11 @@ import {
     setSecurityScanScheduleEnabled,
 } from "@services/security-scans/fetch";
 import { useSecurityScanSchedules } from "@services/security-scans/hooks";
-import type {
-    ScanCadence,
-    SecurityScanMode,
-    SecurityScanSchedule,
+import {
+    analysisLabel,
+    type ScanCadence,
+    type SecurityScanMode,
+    type SecurityScanSchedule,
 } from "@services/security-scans/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
@@ -61,6 +62,12 @@ import {
     isNoKnownPriceMessage,
     parseScanLimit,
 } from "../../issues/_components/security-scan/format";
+import { ContextOptions, useAnalysisSelection } from "./application-context";
+import {
+    BusinessPolicies,
+    policyError,
+    policyLines,
+} from "./custom-instructions";
 import { IncludeLinkedRepositories } from "./include-linked-repositories";
 import { useScanModels } from "./use-scan-models";
 
@@ -108,7 +115,7 @@ export const SchedulesButton = () => {
                 Schedules
             </Button>
             <Sheet open={open} onOpenChange={setOpen}>
-                <SheetContent className="w-full gap-0 py-0 sm:max-w-xl">
+                <SheetContent className="w-full gap-0 py-0 sm:max-w-2xl">
                     {open && <SchedulesPanel />}
                 </SheetContent>
             </Sheet>
@@ -207,9 +214,9 @@ const SchedulesPanel = () => {
                 <div className="space-y-1.5">
                     <SheetTitle>Scheduled scans</SheetTitle>
                     <SheetDescription>
-                        A repository scanned on a clock, at 03:00 UTC. Each run
-                        stops at its limit and, by default, reads only what
-                        changed since the last one.
+                        Each repository has one schedule. Selected analyses run
+                        together at 03:00 UTC. All analyses share one AI
+                        spending limit.
                     </SheetDescription>
                 </div>
                 {!showComposer && (
@@ -330,9 +337,12 @@ const ScheduleRow = ({
                     )}
                 </div>
                 <p className="text-text-secondary text-sm">
-                    Every {labelOf(CADENCE, s.cadence) ?? s.cadence}, reads{" "}
-                    {labelOf(MODE, s.mode) ?? "what changed"}, {limit}
-                    {model && ` on ${model}`}.
+                    Every {labelOf(CADENCE, s.cadence) ?? s.cadence} ·{" "}
+                    {analysisLabel(s) || "Code Security"}·{" "}
+                    {(!s.analyses || s.analyses.includes("code")) &&
+                        (labelOf(MODE, s.mode) ?? "what changed") + ", "}
+                    {limit}
+                    {model && " on " + model}
                 </p>
                 <p className="text-text-tertiary text-xs">
                     {s.enabled
@@ -429,6 +439,11 @@ const Composer = ({
     onCancel: () => void;
     onSaved: () => Promise<void>;
 }) => {
+    const [policies, setPolicies] = useState(
+        schedule?.businessPolicies?.join("\n") ?? "",
+    );
+    const businessPolicies = policyLines(policies);
+    const [clearLegacyNote, setClearLegacyNote] = useState(false);
     const [repositoryId, setRepositoryId] = useState(
         schedule?.repository.id ?? "",
     );
@@ -455,6 +470,7 @@ const Composer = ({
     const [mode, setMode] = useState<SecurityScanMode>(
         schedule?.mode ?? "incremental",
     );
+    const choice = useAnalysisSelection(schedule);
     const [includeLinkedRepositories, setIncludeLinkedRepositories] = useState(
         schedule?.includeLinkedRepositories ?? false,
     );
@@ -477,25 +493,38 @@ const Composer = ({
         limitBy === "tokens"
             ? `${limit?.toLocaleString()} tokens`
             : `$${limit}`;
-    const firstRun = nextRunAt(cadence, new Date());
+    const [openedAt] = useState(() => new Date());
+    const firstRun = nextRunAt(cadence, openedAt);
     const owner = schedule?.teamId ?? teamId;
     const ready =
-        !!owner && !!repositoryId && limit !== undefined && !limitError;
+        !policyError(businessPolicies) &&
+        !!owner &&
+        !!repositoryId &&
+        choice.valid &&
+        limit !== undefined &&
+        !limitError;
 
     const save = async () => {
-        if (!ready || !owner || limit === undefined) return;
+        if (!ready || !owner) return;
         setSaving(true);
         setError(undefined);
         try {
             await saveSecurityScanSchedule({
                 teamId: owner,
+                businessPolicies,
+                ...(clearLegacyNote && { customInstructions: "" }),
                 repositoryId,
                 cadence,
+                analyses: choice.analyses,
+                includeLinkedRepositories:
+                    choice.linked && includeLinkedRepositories,
+                contextProfile: choice.contextProfile,
+
                 ...(limitBy === "tokens"
                     ? { maxTokens: limit }
                     : { maxUsd: limit }),
-                mode,
-                includeLinkedRepositories,
+                ...(choice.code && { mode }),
+
                 ...(modelId === ROUTING_MODEL ? {} : { modelId }),
             });
             await onSaved();
@@ -533,7 +562,11 @@ const Composer = ({
                     value={repositoryId}
                     disabled={saving || !!schedule}
                     placeholder="a repository"
-                    onChange={setRepositoryId}>
+                    onChange={(v) => {
+                        choice.setEnvironment("");
+                        setRepositoryId(v);
+                        setPolicies("");
+                    }}>
                     {repositories.map((repo) => (
                         <SelectItem key={repo.id} value={String(repo.id)}>
                             {repo.name}
@@ -549,23 +582,59 @@ const Composer = ({
                     <SelectItem value="daily">day</SelectItem>
                     <SelectItem value="weekly">week</SelectItem>
                 </Slot>
-                <span>reading</span>
-                <Slot
-                    label="What to read"
-                    value={mode}
-                    disabled={saving}
-                    onChange={(v) => setMode(v as SecurityScanMode)}>
-                    <SelectItem value="incremental">what changed</SelectItem>
-                    <SelectItem value="full">the whole repository</SelectItem>
-                </Slot>
+                {choice.code && (
+                    <>
+                        <span>reading</span>
+                        <Slot
+                            label="What to read"
+                            value={mode}
+                            disabled={saving}
+                            onChange={(v) => setMode(v as SecurityScanMode)}>
+                            <SelectItem value="incremental">
+                                what changed
+                            </SelectItem>
+                            <SelectItem value="full">
+                                the whole repository
+                            </SelectItem>
+                        </Slot>
+                    </>
+                )}
             </div>
 
-            <IncludeLinkedRepositories
-                checked={includeLinkedRepositories}
+            <ContextOptions
+                teamId={owner}
+                repositoryId={repositoryId}
+                choice={choice}
                 disabled={saving}
-                onChange={setIncludeLinkedRepositories}
             />
+            {choice.linked && (
+                <IncludeLinkedRepositories
+                    code={choice.code}
+                    checked={includeLinkedRepositories}
+                    disabled={saving}
+                    onChange={setIncludeLinkedRepositories}
+                />
+            )}
 
+            {schedule?.customInstructions && (
+                <label className="text-text-secondary flex items-start gap-2 text-xs">
+                    <input
+                        type="checkbox"
+                        disabled={saving}
+                        checked={clearLegacyNote}
+                        onChange={(e) => setClearLegacyNote(e.target.checked)}
+                    />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                        Remove saved report note “{schedule.customInstructions}”
+                    </span>
+                </label>
+            )}
+            <BusinessPolicies
+                value={policies}
+                onChange={setPolicies}
+                linked={choice.linked && includeLinkedRepositories}
+                disabled={saving}
+            />
             <div className={line}>
                 <span>Stop each run at</span>
                 <span
@@ -638,9 +707,11 @@ const Composer = ({
                                   ? "Paused: saving keeps it paused until it is turned back on."
                                   : `${schedule ? "Once saved, the next" : "First"} scan is ${whenUtc(firstRun)}.`
                           } Each run stops at ${limitText}${
-                              mode === "incremental"
-                                  ? " and reads only files changed since the last."
-                                  : " and reads the whole repository."
+                              !choice.code
+                                  ? "."
+                                  : mode === "incremental"
+                                    ? " and reads only files changed since the last."
+                                    : " and reads the whole repository."
                           }`}
                 </p>
                 <div className="flex shrink-0 gap-2">

@@ -13,6 +13,7 @@ import type { IssueItem } from "@services/issues/types";
 import {
     BracesIcon,
     FlaskConicalIcon,
+    ShieldCheckIcon,
     ShieldIcon,
     UserIcon,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { cn } from "src/core/utils/components";
 
 import {
     cweUrl,
+    findingProof,
     formatOwner,
     formatSymbolLines,
     OWNER_ORIGIN_NOTE,
@@ -55,6 +57,26 @@ export const IssueSecurityFacts = ({
 
     return (
         <>
+            {security?.candidateFixes?.map((pr) => (
+                <a
+                    className="text-primary-light underline"
+                    target="_blank"
+                    rel="noreferrer"
+                    key={pr.number}
+                    href={pr.url}>
+                    Possible fix · PR #{pr.number}
+                </a>
+            ))}
+            {security?.verifiedFixes?.map((pr) => (
+                <a
+                    className="text-primary-light underline"
+                    target="_blank"
+                    rel="noreferrer"
+                    key={pr.sha}
+                    href={pr.url}>
+                    Fix verified in PR #{pr.number} · {pr.sha.slice(0, 7)}
+                </a>
+            ))}
             {(cwe || vulnerabilityClass) && (
                 <div className="flex gap-3">
                     <ShieldIcon className="text-secondary-light size-4.5 shrink-0" />
@@ -113,8 +135,10 @@ export const IssueSecurityEvidence = ({
     const assumption = evidence?.assumption?.trim();
     const occurrences = issue.security?.occurrences ?? [];
     const duplicateOf = issue.security?.duplicateOf;
+    const proof = findingProof(evidence);
 
     if (
+        !proof &&
         attackPath.length === 0 &&
         !reproduction &&
         !assumption &&
@@ -127,6 +151,17 @@ export const IssueSecurityEvidence = ({
 
     return (
         <div className="mt-10 flex flex-col gap-10 px-6">
+            {proof && (
+                <p
+                    className={cn(
+                        "flex items-center gap-2 text-sm",
+                        toneClassName[proof.tone],
+                    )}>
+                    <ShieldCheckIcon className="size-4 shrink-0" />
+                    {proof.label}
+                </p>
+            )}
+
             {duplicateOf && (
                 <p className="text-text-secondary text-sm">
                     Folded into another issue with the same root cause: fix that

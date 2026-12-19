@@ -5,7 +5,12 @@ import {
     ResourceType,
 } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
-import { SecurityScansController } from '../securityScans.controller';
+import { validateSync } from 'class-validator';
+import {
+    SecurityScansController,
+    StartSecurityScanDto,
+    SaveSecurityScanScheduleDto,
+} from '../securityScans.controller';
 import { SecurityScanSchedulesUseCase } from '@libs/security-scan/application/security-scan-schedules.use-case';
 
 describe('SecurityScansController.start', () => {
@@ -209,5 +214,294 @@ describe('SecurityScansController — reads by a member granted some Git connect
         );
 
         await expect(controller.listSchedules()).resolves.toEqual([stored[0]]);
+    });
+});
+
+it.each([true, false])(
+    'reads a scan with its cloud account findings only for plugin managers (%s)',
+    async (manager) => {
+        const get = jest.fn(async () => ({}));
+        const check = jest.fn(async () => manager);
+        const controller = new SecurityScansController(
+            { user: { uuid: 'u-1', organization: { uuid: 'org-1' } } } as any,
+            {} as any,
+            { get } as any,
+            {} as any,
+            { getRepositoryScope: jest.fn(async () => null), check } as any,
+            { isEnabledFor: jest.fn(async () => true) } as any,
+            {} as any,
+        );
+        await controller.get('scan-1');
+        expect(check).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+        expect(get).toHaveBeenCalledWith('org-1', 'scan-1', undefined, null, {
+            cloudAccounts: manager,
+        });
+    },
+);
+
+it.each(['test', 'disconnect', 'prepare', 'setup'] as const)(
+    'requires plugin management before %s',
+    async (operation) => {
+        const repositoryKeyOf = jest.fn();
+        const ensure = jest
+            .fn()
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new ForbiddenException());
+        const controller = new SecurityScansController(
+            { user: { organization: { uuid: 'org' } } } as never,
+            { repositoryKeyOf } as never,
+            {} as never,
+            {} as never,
+            { ensure } as never,
+            { isEnabledFor: async () => true } as never,
+            {} as never,
+        );
+        await expect(
+            controller.cloudPlugins({
+                operation,
+                teamId: 'team',
+                repositoryId: 'repo',
+            }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(ensure).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                action: Action.Manage,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+        expect(repositoryKeyOf).not.toHaveBeenCalled();
+    },
+);
+
+it.each([
+    ['list', Action.Read],
+    ['prepare', Action.Manage],
+] as const)(
+    'manages team connections from Plugins without a repository: %s needs plugin settings %s',
+    async (operation, action) => {
+        const ensure = jest.fn().mockRejectedValue(new ForbiddenException());
+        const controller = new SecurityScansController(
+            { user: { organization: { uuid: 'org' } } } as never,
+            {} as never,
+            {} as never,
+            {} as never,
+            { ensure } as never,
+            { isEnabledFor: async () => true } as never,
+            {} as never,
+        );
+        await expect(
+            controller.cloudPlugins({ operation, teamId: 'team' }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(ensure).toHaveBeenCalledTimes(1);
+        expect(ensure).toHaveBeenCalledWith(
+            expect.objectContaining({
+                action,
+                resource: ResourceType.PluginSettings,
+            }),
+        );
+    },
+);
+
+it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
+    'validates free text for %p',
+    (Dto) => {
+        const errors = (customInstructions: unknown) =>
+            validateSync(
+                Object.assign(new Dto(), { customInstructions }),
+            ).filter((e) => e.property === 'customInstructions');
+        expect(errors('a'.repeat(2000))).toHaveLength(0);
+        expect(errors('a'.repeat(2001))).toHaveLength(1);
+        expect(errors('😀'.repeat(1001))).toHaveLength(1);
+        expect(errors(['a'])).toHaveLength(1);
+    },
+);
+
+it('accepts only the team’s own repositories as a Terraform source, before saving', async () => {
+    const repositoryKeyOf = jest
+        .fn()
+        .mockResolvedValueOnce({ id: 'mine' })
+        .mockRejectedValueOnce(new ForbiddenException());
+    const prepare = jest.fn();
+    const controller = new SecurityScansController(
+        { user: { organization: { uuid: 'org' } } } as never,
+        { repositoryKeyOf } as never,
+        {} as never,
+        {} as never,
+        { ensure: jest.fn() } as never,
+        { isEnabledFor: async () => true } as never,
+        {} as never,
+        { prepare } as never,
+    );
+    const config = {
+        provider: 'aws',
+        iac: {
+            kind: 'terraform',
+            repositories: [{ id: 'mine' }, { id: 'other-team' }],
+        },
+    };
+    await expect(
+        controller.cloudPlugins({
+            operation: 'prepare',
+            teamId: 'team',
+            config,
+        } as never),
+    ).rejects.toThrow(ForbiddenException);
+    expect(repositoryKeyOf.mock.calls).toEqual([
+        [{ organizationId: 'org', teamId: 'team' }, 'mine'],
+        [{ organizationId: 'org', teamId: 'team' }, 'other-team'],
+    ]);
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(
+        controller.cloudPlugins({
+            operation: 'prepare',
+            teamId: 'team',
+            config: { provider: 'aws', iac: { repositories: [{}] } },
+        } as never),
+    ).rejects.toThrow(/Terraform source/);
+    expect(prepare).not.toHaveBeenCalled();
+});
+
+it('checks the Terraform repositories and plugin permission before editing a connection', async () => {
+    const repositoryKeyOf = jest
+        .fn()
+        .mockRejectedValueOnce(new ForbiddenException());
+    const update = jest.fn().mockResolvedValue({ id: 'c_x' });
+    const ensure = jest.fn();
+    const controller = new SecurityScansController(
+        { user: { organization: { uuid: 'org' } } } as never,
+        { repositoryKeyOf } as never,
+        {} as never,
+        {} as never,
+        { ensure } as never,
+        { isEnabledFor: async () => true } as never,
+        {} as never,
+        { update } as never,
+    );
+    const id = 'c_' + 'a'.repeat(32);
+    await expect(
+        controller.cloudPlugins({
+            operation: 'update',
+            teamId: 'team',
+            id,
+            config: {
+                iac: { kind: 'terraform', repositories: [{ id: 'other' }] },
+            },
+        } as never),
+    ).rejects.toThrow(ForbiddenException);
+    expect(update).not.toHaveBeenCalled();
+    expect(ensure).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'manage' }),
+    );
+    const config = { modules: { posture: true, threats: true } };
+    await controller.cloudPlugins({
+        operation: 'update',
+        teamId: 'team',
+        id,
+        config,
+    } as never);
+    expect(update).toHaveBeenCalledWith(
+        { organizationId: 'org', teamId: 'team' },
+        id,
+        config,
+    );
+});
+
+it.each([StartSecurityScanDto, SaveSecurityScanScheduleDto])(
+    'accepts up to three distinct policies on %p',
+    (Dto) => {
+        const errors = (businessPolicies: unknown) =>
+            validateSync(Object.assign(new Dto(), { businessPolicies })).filter(
+                (e) => e.property === 'businessPolicies',
+            );
+        expect(errors([])).toHaveLength(0);
+        expect(errors(['Retention', 'Release', 'Orders'])).toHaveLength(0);
+        for (const invalid of [
+            [' '],
+            ['a', 'A '],
+            ['a', 'b', 'c', 'd'],
+            ['a'.repeat(401)],
+            [42],
+            ['a\nb'],
+        ])
+            expect(errors(invalid)).toHaveLength(1);
+    },
+);
+
+describe('SecurityScansController.advisories', () => {
+    it('requires a writable scan in addition to report visibility and records the authenticated user', async () => {
+        const scan = {
+            repository: { id: 'repo' },
+            applicationReport: {},
+            analyses: ['supply'],
+        };
+        const get = jest.fn().mockResolvedValue(scan);
+        const configure = jest.fn();
+        const getRepositoryScope = jest.fn(async ({ action, resource }) =>
+            action === Action.Create
+                ? ['writable']
+                : resource === ResourceType.Issues
+                  ? ['issues']
+                  : ['readable'],
+        );
+        const controller = new SecurityScansController(
+            { user: { uuid: 'owner', organization: { uuid: 'org' } } } as any,
+            {} as any,
+            { get } as any,
+            {} as any,
+            { getRepositoryScope } as any,
+            { isEnabledFor: async () => true } as any,
+            {} as any,
+            undefined,
+            { configure } as any,
+        );
+        get.mockResolvedValueOnce(scan).mockRejectedValueOnce(
+            new NotFoundException(),
+        );
+        await expect(
+            controller.advisories('scan', { enabled: true }),
+        ).rejects.toThrow(NotFoundException);
+        expect(configure).not.toHaveBeenCalled();
+        expect(get).toHaveBeenNthCalledWith(
+            1,
+            'org',
+            'scan',
+            ['readable'],
+            ['issues'],
+        );
+        expect(get).toHaveBeenNthCalledWith(2, 'org', 'scan', ['writable']);
+        await controller.advisories('scan', { enabled: false });
+        expect(configure).toHaveBeenCalledWith(scan, 'owner', false);
+    });
+});
+
+describe('SecurityScansController.checks', () => {
+    it('reads repository and keys only when each arrives as a single string', async () => {
+        const checks = jest.fn().mockResolvedValue([]);
+        const controller = new SecurityScansController(
+            { user: { uuid: 'owner', organization: { uuid: 'org' } } } as any,
+            {} as any,
+            { checks } as any,
+            {} as any,
+            { getRepositoryScope: jest.fn(async () => ['readable']) } as any,
+            { isEnabledFor: async () => true } as any,
+            {} as any,
+        );
+        await controller.checks('acme/api', ' K-1 , ,K-2');
+        expect(checks.mock.calls[0][3]).toEqual({
+            repository: 'acme/api',
+            keys: ['K-1', 'K-2'],
+        });
+        await expect(
+            controller.checks(['acme/api', 'acme/web'], ['K-1', 'K-2']),
+        ).resolves.toEqual([]);
+        expect(checks.mock.calls[1][3]).toEqual({
+            repository: undefined,
+            keys: undefined,
+        });
     });
 });

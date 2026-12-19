@@ -3102,6 +3102,28 @@
     }
   },
   {
+    "key": "securityScans.controller.ts#acceptedRisks",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/accepted-risks",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#advisories",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/:id/advisories",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "deny"
+    }
+  },
+  {
     "key": "securityScans.controller.ts#cancel",
     "httpMethod": "POST",
     "urlPath": "/security-scans/:id/cancel",
@@ -3110,6 +3132,28 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#checks",
+    "httpMethod": "GET",
+    "urlPath": "/security-scans/checks",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#cloudPlugins",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/cloud-connections",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {
@@ -3187,6 +3231,17 @@
       "billing_manager": "deny",
       "repo_admin": "allow",
       "contributor": "deny"
+    }
+  },
+  {
+    "key": "securityScans.controller.ts#threatModel",
+    "httpMethod": "POST",
+    "urlPath": "/security-scans/threat-model",
+    "expected": {
+      "owner": "allow",
+      "billing_manager": "deny",
+      "repo_admin": "allow",
+      "contributor": "allow"
     }
   },
   {

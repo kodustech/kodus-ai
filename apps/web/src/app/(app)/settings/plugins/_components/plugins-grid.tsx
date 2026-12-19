@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
+import { GateCtaLink } from "@components/system/gate-cta-link";
 import { planCtaTarget } from "@components/system/plan-cta-target";
 import { Avatar, AvatarImage } from "@components/ui/avatar";
 import { Badge } from "@components/ui/badge";
@@ -11,7 +12,6 @@ import {
     CardHeader,
     CardTitle,
 } from "@components/ui/card";
-import { GateCtaLink } from "@components/system/gate-cta-link";
 import { Link } from "@components/ui/link";
 import type { getMCPPlugins } from "@services/mcp-manager/fetch";
 import { MCP_CONNECTION_STATUS } from "@services/mcp-manager/types";
@@ -20,11 +20,11 @@ import { CheckIcon, ImageOff, LockIcon, TriangleAlertIcon } from "lucide-react";
 import type { AwaitedReturnType } from "src/core/types";
 import { cn } from "src/core/utils/components";
 import { captureGateHit } from "src/core/utils/gate-hit";
-import { useCapOwnerLabel } from "src/features/ee/subscription/_hooks/use-resource-limits";
 import {
     computeLockedPluginIds,
     countInstalledPlugins,
 } from "src/core/utils/mcp-plugins/compute-locked-plugins";
+import { useCapOwnerLabel } from "src/features/ee/subscription/_hooks/use-resource-limits";
 
 export const PluginsGrid = ({
     plugins,
@@ -162,7 +162,7 @@ export const PluginsGrid = ({
                                                     </CardTitle>
                                                     {item.provider ===
                                                         "composio" && (
-                                                        <Badge className="bg-red-500/10 text-red-500 border-red-500/20 pointer-events-none text-[10px]">
+                                                        <Badge className="pointer-events-none border-red-500/20 bg-red-500/10 text-[10px] text-red-500">
                                                             Deprecated
                                                         </Badge>
                                                     )}

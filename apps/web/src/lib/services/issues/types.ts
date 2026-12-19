@@ -33,7 +33,8 @@ export type SecurityVulnerabilityClass =
     | "data_exposure"
     | "secret_identity"
     | "misconfiguration"
-    | "resource_exhaustion";
+    | "resource_exhaustion"
+    | "llm";
 
 export type IssueSecurityDetails = {
     cwe?: string;
@@ -41,6 +42,8 @@ export type IssueSecurityDetails = {
     symbol?: string;
     startLine?: number;
     endLine?: number;
+    candidateFixes?: { number: number; url: string }[];
+    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
     lastSeenAt?: string;
     evidence?: {
         attackPath: { file: string; line: number; note: string }[];
@@ -57,6 +60,8 @@ export type IssueSecurityDetails = {
         };
         /** The deployment or configuration fact the finding depends on. */
         assumption?: string;
+        /** False when the independent check could not judge it. */
+        verified?: boolean;
     };
     /** Other places of the same root cause, folded into this issue. */
     occurrences?: {

@@ -69,3 +69,10 @@ test('saved scoring labels cannot override a source judgment or certify a stale 
     const engineReport = {...finding, title: report.title, description: report.description};
     assert.equal(judgmentFor('repo', engineReport, withRecords({...record(engineReport), findingSha256: '0'.repeat(64)})), undefined);
 });
+
+test('a class the advisory also names is a hit; any other class is not', () => {
+    const at = (vulnerabilityClass) => ({ vulnerabilityClass, filePath: 'routes.ts', startLine: 222 });
+    const adv = { id: 'A', class: 'llm', alsoClasses: ['authz'], locations: [{ file: 'routes.ts', line: '222' }] };
+    assert.equal(assignAdvisories([at('authz')], [adv]).assignments.filter(Boolean).length, 1);
+    assert.equal(assignAdvisories([at('ssrf')], [adv]).assignments.filter(Boolean).length, 0);
+});

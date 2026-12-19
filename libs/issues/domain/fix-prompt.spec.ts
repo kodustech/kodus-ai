@@ -212,6 +212,17 @@ describe('buildFixPrompt: what the scan could not settle', () => {
         expect(prompt).toContain('the orders API is reachable by other tenants');
     });
 
+    it('asks to confirm a finding the independent check could not judge', () => {
+        const unverified = buildFixPrompt([
+            {
+                ...scanFinding,
+                evidence: { ...scanFinding.evidence!, verified: false },
+            },
+        ]);
+        expect(unverified).toContain('Not verified');
+        expect(buildFixPrompt([scanFinding])).not.toContain('Not verified');
+    });
+
     it('says a test that could not run in the sandbox did not reproduce anything', () => {
         const prompt = buildFixPrompt([
             {

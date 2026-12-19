@@ -12,6 +12,7 @@ import type {
     IssueListItem,
     IssuesFixPrompt,
     IssuesFixPromptAvailability,
+    RepositoryChecks,
 } from '../../types/issues.js';
 import type { RepositorySettings } from '../../types/repo-config.js';
 import type {
@@ -236,6 +237,10 @@ export interface IIssuesApi {
     fixPromptAvailability(
         accessToken: string,
     ): Promise<IssuesFixPromptAvailability>;
+    repositoryChecks(
+        accessToken: string,
+        filter: { repository?: string; keys?: string[] },
+    ): Promise<RepositoryChecks[]>;
 }
 
 export interface IKodusApi {

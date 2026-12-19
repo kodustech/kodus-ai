@@ -1,0 +1,115 @@
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import { credentialKind, KNOWN_KEY_FORMAT } from '../domain/credential-shapes';
+import { SAMPLE_PATH } from '../domain/repository-checks';
+
+/** Places kept per sweep, and per file; matches read before ranking. */
+export const SWEEP_PLACES = 30;
+const PER_FILE = 3;
+const READ_ROWS = 2000;
+// oxlint-disable-next-line no-control-regex -- strip C0 controls from paths
+const CONTROLS = /[\x00-\x1f\x7f]/g;
+
+export type SecretRisk = {
+    rule: 'repository-secret';
+    severity: 'high' | 'medium';
+    path: string;
+    line: number;
+    /** The kind only: the value is the secret and is never kept. */
+    facts: [string];
+    /**
+     * An AWS access key's ID (AKIA…), never its secret: what the account's
+     * Keys check asks about. Held in memory for that check, never stored:
+     * the report keeps `hint` instead.
+     */
+    keyId?: string;
+    /** The key ID's first and last four characters, to find it in the console. */
+    hint?: string;
+};
+
+/** The places kept, and whether the checkout had more than those. */
+export type Sweep = SecretRisk[] & { more?: true };
+
+/**
+ * Every file of the checkout, not only the ones the auditors read: where a
+ * credential by its published shape is written, by kind and line. The value
+ * stays in the sandbox: nothing here keeps, logs or returns it. The one
+ * exception is an AWS access key's ID, the public half of the key, returned
+ * for the account's Keys check and dropped before the report is stored.
+ */
+export async function sweepSecrets(
+    sandbox: Pick<SandboxInstance, 'run' | 'repoDir'>,
+    signal?: AbortSignal,
+): Promise<Sweep> {
+    const result = await sandbox
+        .run(
+            'rg --no-ignore --hidden --glob ' +
+                shSingleQuote('!.git') +
+                ' --glob ' +
+                shSingleQuote('!**/node_modules/**') +
+                ' --max-filesize 1M --max-columns 5000 --with-filename -n -o --no-heading --max-count ' +
+                PER_FILE +
+                ' -e ' +
+                shSingleQuote(KNOWN_KEY_FORMAT) +
+                ' -- ' +
+                shSingleQuote(sandbox.repoDir) +
+                ' | head -n ' +
+                READ_ROWS,
+            { timeoutMs: 30_000, signal },
+        )
+        .catch(() => undefined);
+    const root = sandbox.repoDir.replace(/\/+$/, '') + '/';
+    const risks: SecretRisk[] = [];
+    const seen = new Set<string>();
+    const rows = (result?.stdout ?? '').split('\n').filter(Boolean);
+    for (const row of rows) {
+        const m = /^(.{1,400}?):(\d{1,7}):(.+)$/.exec(row);
+        if (!m) continue;
+        const kind = credentialKind(m[3]);
+        if (!kind) continue;
+        const path = (m[1].startsWith(root) ? m[1].slice(root.length) : m[1])
+            .replace(/^\.\//, '')
+            .replace(CONTROLS, ' ');
+        const key = path + '\0' + kind;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const keyId =
+            kind === 'AWS access key'
+                ? /\bAKIA[0-9A-Z]{16}\b/.exec(m[3])?.[0]
+                : undefined;
+        risks.push({
+            rule: 'repository-secret',
+            severity: SAMPLE_PATH.test(path) ? 'medium' : 'high',
+            path,
+            line: Number(m[2]),
+            facts: [kind],
+            ...(keyId
+                ? { keyId, hint: keyId.slice(0, 4) + '…' + keyId.slice(-4) }
+                : {}),
+        });
+    }
+    // Real places first: test files must not push a real key out of the
+    // list. Stable, so each group keeps the order ripgrep read it in.
+    const ranked: Sweep = risks
+        .filter((r) => r.severity === 'high')
+        .concat(risks.filter((r) => r.severity !== 'high'))
+        .slice(0, SWEEP_PLACES);
+    // More places than kept, or more matches than read.
+    if (risks.length > SWEEP_PLACES || rows.length >= READ_ROWS)
+        ranked.more = true;
+    return ranked;
+}
+
+/** The repository's own inventory, with what the sweep found in it. */
+export function withSecrets<T extends object>(
+    source: T,
+    risks: Sweep,
+): T & { secretRisks?: SecretRisk[]; secretsMore?: true } {
+    return risks.length
+        ? {
+              ...source,
+              secretRisks: [...risks],
+              ...(risks.more && { secretsMore: true as const }),
+          }
+        : source;
+}

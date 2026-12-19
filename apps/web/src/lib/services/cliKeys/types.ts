@@ -9,6 +9,8 @@ export const CLI_KEY_CAPABILITIES = {
     ENV_FIX: "env:fix",
     /** Submit external findings and follow their scoped verification tasks. */
     FINDINGS_SUBMIT: "findings:submit",
+    /** Read the deep scan release gate of the key's repositories. */
+    SECURITY_GATE_READ: "securityGate:read",
 } as const;
 
 export type CLIKeyCapability =

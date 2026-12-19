@@ -1,3 +1,17 @@
+import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
+import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
+import type { SecurityVulnerabilityClass } from "@services/issues/types";
+
+export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
+export const analysisNames: Record<Analysis, string> = {
+    code: "Code Security",
+    supply: "Supply Chain",
+    infrastructure: "Infrastructure",
+    cloud: "Cloud Environment",
+};
+export const analysisLabel = (scan: { analyses?: Analysis[] }) =>
+    scan.analyses?.map((a) => analysisNames[a]).join(" · ");
 export type SecurityScanStatus =
     | "queued"
     | "running"
@@ -21,14 +35,6 @@ type ContractLocation = {
     };
     file: string;
     line: number;
-};
-
-export type ContractFinding = {
-    exchange: string;
-    routingKey: string;
-    missing: string[];
-    publisher: ContractLocation;
-    subscriber: ContractLocation;
 };
 
 export type SecurityScan = {
@@ -65,6 +71,13 @@ export type SecurityScan = {
         filesBeyondPlan?: number;
         /** Incremental: files left out because nothing they read changed. */
         unchangedFiles?: number;
+        /** Areas not read to the end, by name (capped) and in all. */
+        notExamined?: {
+            file: string;
+            classes: SecurityVulnerabilityClass[];
+            state: "failed" | "not_reached";
+        }[];
+        notExaminedTotal?: number;
     };
     outcome?: {
         created: number;
@@ -81,16 +94,196 @@ export type SecurityScan = {
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    instructionReview?:
+        | {
+              summary: string;
+              limitations: string;
+              policies?: {
+                  index: number;
+                  summary: string;
+                  limitations: string;
+                  evidence: { label: string; source: string }[];
+              }[];
+              sources?: string[];
+              partial?: boolean;
+          }
+        | { skipped: "budget" | "unavailable" };
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: Analysis[];
+    applicationReport?: {
+        monitoring?: AdvisoryMonitoring;
+        review?: Partial<Record<Exclude<Analysis, "code">, string>>;
+        partial: boolean;
+        catalog: boolean;
+        /** Cloud accounts the scan read; shown only to plugin managers. */
+        accounts?: {
+            connectionId: string;
+            name: string;
+            status: "read" | "partial" | "failed";
+            total: number;
+        }[];
+        /** The review's ranking of the account findings; plugin managers only. */
+        cloudPriorities?: {
+            title: string;
+            why: string;
+            impact: string;
+            fix: string;
+            findings: {
+                account: string;
+                severity: "critical" | "high" | "medium" | "low";
+                kind?: string;
+                title: string;
+                resource: string;
+                source: string;
+                package?: string;
+                code?: { file: string; line: number };
+            }[];
+        }[];
+        /** Attacks that combine code, cloud, credentials and agent files. */
+        attackChains?: {
+            title: string;
+            story: string;
+            impact: string;
+            breakingFix: string;
+            fixFile?: string;
+            severity: "critical" | "high" | "medium" | "low";
+            rationale: string;
+            assumption?: string;
+            evidence: {
+                id: string;
+                kind: "cloud" | "code" | "secret" | "agent";
+                label: string;
+                place?: string;
+                account?: string;
+            }[];
+        }[];
+        buckets: {
+            provider?: string;
+            environment?: string;
+            kind?: string;
+            name: string;
+            observed: string;
+            status: string;
+        }[];
+        sources: {
+            repository: {
+                fullName: string;
+                revision: string;
+                id?: string;
+                host?: string;
+                platform?: string;
+            };
+            partial: boolean;
+            /** Looked up on OSV during the scan: Dependency alerts were on. */
+            advisoriesChecked?: true;
+            packages: {
+                name: string;
+                version: string;
+                path: string;
+                parent: string;
+                advisories: string[];
+                /** Absent: npm. */
+                ecosystem?: Ecosystem;
+            }[];
+            resources: {
+                kind: string;
+                name: string;
+                path: string;
+                /** Dockerfile FROM and image: lines. */
+                line?: number;
+                versioning?: string;
+            }[];
+            /** What the repository lets its AI agents do. */
+            agentRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
+            /** The agents, skills and MCP servers the repository declares. */
+            agents?: AgentEntry[];
+            /** It declared more than the inventory keeps. */
+            agentsMore?: true;
+            /** What changed since the scan named in agentsSince. */
+            agentChanges?: AgentChange[];
+            agentsSince?: { scanId: string; at: string; incomplete?: true };
+            /** An agent file was not read or did not parse. */
+            agentsIncomplete?: true;
+            /** How the repository runs its containers. */
+            containerRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
+            /** How the repository's Terraform sets up its cloud. */
+            terraformRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                name?: string;
+                facts?: string[];
+            }[];
+            /** Credentials written in the repository, by kind only. */
+            secretRisks?: {
+                rule: string;
+                severity: "critical" | "high" | "medium" | "low";
+                path: string;
+                line?: number;
+                facts?: string[];
+                /** An AWS key ID's first and last four characters. */
+                hint?: string;
+                /** What a connected account said about that key (plugin managers only). */
+                key?: {
+                    connectionId: string;
+                    environment: string;
+                    state:
+                        | "active"
+                        | "inactive"
+                        | "gone"
+                        | "elsewhere"
+                        | "unknown";
+                    owner?: string;
+                    lastUsed?: string;
+                    service?: string;
+                };
+            }[];
+            /** The checkout had more credential places than the scan keeps. */
+            secretsMore?: true;
+        }[];
+    };
     contractReport?: {
         partial: boolean;
         repositoriesReviewed?: number;
-        findings: ContractFinding[];
+        serviceLinks?: {
+            kind: "OpenAPI" | "AsyncAPI" | "gRPC" | "dependsOn" | "consumesApi";
+            from: Omit<ContractLocation, "line">;
+            to: Omit<ContractLocation, "line">;
+        }[];
     };
     mode?: SecurityScanMode;
     scheduleId?: string;
     error?: string;
     startedAt?: string;
     finishedAt?: string;
+    /** Detail only: what the independent check set aside, and why. */
+    refutedFindings?: {
+        title: string;
+        filePath: string;
+        startLine: number;
+        vulnerabilityClass: SecurityVulnerabilityClass;
+        cwe?: string;
+        rationale: string;
+    }[];
+    /** What the application report could not read; absent on older scans. */
+    readGaps?: ("cloud" | "advisories" | "files")[];
     createdAt: string;
     updatedAt: string;
 };
@@ -105,6 +298,10 @@ export type StartSecurityScanPayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: Analysis[];
 } & SecurityScanBudget;
 
 export type ScanCadence = "daily" | "weekly";
@@ -118,6 +315,10 @@ export type SecurityScanSchedule = {
     mode: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: Analysis[];
     enabled: boolean;
     nextRunAt: string;
     lastRunAt?: string;
@@ -132,8 +333,63 @@ export type SaveScanSchedulePayload = {
     mode?: SecurityScanMode;
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: Analysis[];
     enabled?: boolean;
 } & SecurityScanBudget;
 
 export const isSecurityScanActive = (scan: Pick<SecurityScan, "status">) =>
     scan.status === "queued" || scan.status === "running";
+
+export type AdvisoryMonitoring = {
+    fixes?: { number: number; url: string; sha: string; ids: string[] }[];
+    enabled: boolean;
+    checkedAt?: string;
+    failed?: boolean;
+    partial?: boolean;
+    tracked?: number;
+    otherScan?: boolean;
+    /** Packages with advisories, most urgent first; see advisory-details.ts. */
+    packages?: PackageAlert[];
+    /** Pinned Node versions behind a security release or past end of life. */
+    runtimes?: RuntimeAlert[];
+    /** The upgrade prompt for what needs action, built by the API. */
+    prompt?: string;
+};
+
+export type AgentKind =
+    | "instructions"
+    | "skill"
+    | "command"
+    | "subagent"
+    | "mcp"
+    | "settings"
+    | "workflow";
+
+/** One declared agent piece: names, counts and digests only, never values. */
+export type AgentEntry = {
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    digest?: string;
+    mcp?: {
+        command?: string;
+        package?: string;
+        version?: string;
+        url?: string;
+        env?: string[];
+        headers?: string[];
+    };
+    settings?: { hooks: string[]; allow: number; bypass?: true };
+    workflow?: { jobs: string[] };
+};
+
+export type AgentChange = {
+    change: "added" | "removed" | "changed";
+    kind: AgentKind;
+    path: string;
+    name?: string;
+    details?: { field: string; before?: string; after?: string }[];
+};

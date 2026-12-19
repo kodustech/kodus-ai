@@ -1,0 +1,542 @@
+import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
+import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import {
+    compareBuckets,
+    declaredStorage,
+    inventory,
+    type ApplicationReport,
+    type Catalog,
+    type Source,
+} from '../domain/application-report';
+import type { ContractRepository } from '../domain/service-contracts';
+import { isAgentFile, SKILL } from '../domain/agent-surface';
+import { resolveCloud, type CloudConnections } from './cloud-connections';
+import { readStorage } from './cloud-read';
+import { checkKeys } from './leaked-keys';
+import { publishedAdvisories } from '../domain/npm-advisories';
+import {
+    declaredKinds,
+    storageKinds,
+    storageName,
+} from '../domain/cloud-connection';
+import type { SecurityScanRecord } from '../domain/security-scan.types';
+import { untrusted, type AccountReport } from './cloud-account';
+import type { AccountSummary } from '../domain/application-report';
+import { modulesOf, type CloudConnection } from '../domain/cloud-connection';
+
+// Local exact-version index. No network calls for advisory lookup.
+function catalog(): Catalog {
+    const result: Catalog = new Map();
+    try {
+        for (const [key, ids] of Object.entries(
+            JSON.parse(process.env.DEEP_SCAN_NPM_ADVISORIES || '{}'),
+        )) {
+            if (
+                !Array.isArray(ids) ||
+                !ids.every(
+                    (id) => typeof id === 'string' && /^[\w-]{1,64}$/.test(id),
+                )
+            )
+                return new Map();
+            result.set(key, ids.slice(0, 8));
+        }
+    } catch {
+        return new Map();
+    }
+    return result;
+}
+// A repository can have hundreds of unrelated CI workflows before its first lockfile.
+const SUPPLY_FILE =
+    /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|go\.mod|Cargo\.lock|Gemfile\.lock|composer\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
+function priority(path: string) {
+    if (SUPPLY_FILE.test(path) && !path.includes('/')) return 0;
+    if (SUPPLY_FILE.test(path)) return 1;
+    if (path.endsWith('.tf')) return 2;
+    if (
+        /(^|\/)(Dockerfile(\..*)?|Chart\.yaml|(docker-)?compose(\.[\w-]+)?\.ya?ml)$/.test(
+            path,
+        )
+    )
+        return 3;
+    if (/(^|\/)(k8s|kubernetes|manifests|deploy|helm)\//i.test(path)) return 4;
+    return path.startsWith('.github/') ? 6 : 5;
+}
+
+export async function readContext(
+    sandbox: SandboxInstance,
+    repo: Omit<ContractRepository, 'revision'>,
+    signal?: AbortSignal,
+    analyses?: SecurityScanRecord['analyses'],
+): Promise<Source> {
+    const deadline = AbortSignal.timeout(45000);
+    const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
+    const files = new Map<string, string>();
+    let terraformIncomplete = false;
+    let revision = '',
+        partial = false;
+    // Agent files in scope, and whether any of them went unread: an unread
+    // file must never look like a removed agent.
+    const agentsInScope = !analyses || analyses.includes('infrastructure');
+    let agentsUnread = false;
+    try {
+        const dir = shSingleQuote(sandbox.repoDir);
+        const git = (args: string) =>
+            sandbox.run('git -C ' + dir + ' ' + args, {
+                timeoutMs: 15000,
+                signal: readSignal,
+            });
+        revision = (await git('rev-parse HEAD')).stdout.trim();
+        if (!/^[a-f0-9]{40,64}$/.test(revision)) throw Error();
+        const tree = await git('ls-tree -rlz ' + revision);
+        if (tree.exitCode !== 0) throw Error();
+        const entries = tree.stdout.split('\0');
+        partial = entries.pop() !== '';
+        terraformIncomplete = partial;
+        agentsUnread = partial;
+        let remaining = 4000000;
+        const candidates: {
+            hash: string;
+            size: number;
+            path: string;
+            rank: number;
+        }[] = [];
+        const agentCandidates: typeof candidates = [];
+        for (const line of entries) {
+            const match =
+                /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
+            if (!match) {
+                if (line.endsWith('.tf')) terraformIncomplete = true;
+                partial = true;
+                continue;
+            }
+            const [, hash, size, path] = match;
+            // Agent files have their own budget: a repository's dozens of CI
+            // workflows must not push its MCP config out of the read.
+            if (
+                (!analyses || analyses.includes('infrastructure')) &&
+                isAgentFile(path)
+            ) {
+                agentCandidates.push({
+                    hash,
+                    size: Number(size),
+                    path,
+                    // Few config files, maybe many skills and workflows:
+                    // configs first, so a long list cannot crowd them out.
+                    rank: path.startsWith('.github/workflows/')
+                        ? 2
+                        : SKILL.test(path)
+                          ? 1
+                          : 0,
+                });
+                continue;
+            }
+            if (
+                (!analyses || analyses.includes('supply')) &&
+                /(^|\/)(bun\.lockb?|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile|pom\.xml)$/.test(
+                    path,
+                )
+            )
+                partial = true;
+            if (
+                (!analyses || analyses.includes('infrastructure')) &&
+                /(^|\/)templates\/.*\.(tpl|ya?ml)$/.test(path)
+            )
+                partial = true;
+            if (
+                !SUPPLY_FILE.test(path) &&
+                !/(^|\/)(Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(path)
+            )
+                continue;
+            if (
+                analyses &&
+                !analyses.includes(
+                    priority(path) <= 1 ? 'supply' : 'infrastructure',
+                )
+            )
+                continue;
+            candidates.push({
+                hash,
+                size: Number(size),
+                path,
+                rank: priority(path),
+            });
+        }
+        candidates.sort((a, b) => a.rank - b.rank);
+        const selected: typeof candidates = [];
+        for (const candidate of candidates) {
+            const { size, path } = candidate;
+            if (
+                selected.length >= 60 ||
+                path.length > 200 ||
+                size > remaining
+            ) {
+                if (path.endsWith('.tf')) terraformIncomplete = true;
+                partial = true;
+                continue;
+            }
+            remaining -= size;
+            selected.push(candidate);
+        }
+        let agentBytes = 1024 * 1024,
+            agentFiles = 40;
+        agentCandidates.sort((a, b) => a.rank - b.rank);
+        for (const candidate of agentCandidates) {
+            if (
+                agentFiles <= 0 ||
+                candidate.path.length > 200 ||
+                candidate.size > 256 * 1024 ||
+                candidate.size > agentBytes
+            ) {
+                partial = true;
+                agentsUnread = true;
+                continue;
+            }
+            agentBytes -= candidate.size;
+            agentFiles--;
+            selected.push(candidate);
+        }
+        for (const group of blobGroups(selected)) {
+            readSignal.throwIfAborted();
+            try {
+                const contents = await readBlobs(
+                    sandbox,
+                    dir,
+                    group,
+                    readSignal,
+                );
+                for (const [path, body] of contents) files.set(path, body);
+            } catch {
+                readSignal.throwIfAborted();
+                // A failed frame invalidates this batch only. Retry each file
+                // independently, never attaching a partial body to its path.
+                for (const file of group) {
+                    readSignal.throwIfAborted();
+                    try {
+                        const recovered = await readBlobs(
+                            sandbox,
+                            dir,
+                            [file],
+                            readSignal,
+                        );
+                        files.set(file.path, recovered.get(file.path)!);
+                    } catch {
+                        readSignal.throwIfAborted();
+                        partial = true;
+                        if (isAgentFile(file.path)) agentsUnread = true;
+                        if (file.path.endsWith('.tf'))
+                            terraformIncomplete = true;
+                    }
+                }
+            }
+        }
+    } catch {
+        signal?.throwIfAborted();
+        terraformIncomplete = true;
+        partial = true;
+        agentsUnread = true;
+    }
+    const source = inventory({ ...repo, revision }, files, catalog());
+    if (agentsInScope) {
+        source.agents ??= [];
+        if (agentsUnread) source.agentsIncomplete = true;
+    }
+    if (terraformIncomplete) source.terraformIncomplete = true;
+    source.partial ||= partial;
+    return source;
+}
+
+type BlobEntry = { hash: string; size: number; path: string };
+// 720 KiB expands to 960 KiB of base64, below the local process and
+// sandbox stdout limits. Include Git framing in the byte count.
+const MAX_FRAME_BYTES = 720 * 1024;
+const headerFor = ({ hash, size }: BlobEntry) => hash + ' blob ' + size + '\n';
+const frameSize = (file: BlobEntry) => headerFor(file).length + file.size + 1;
+
+function* blobGroups(files: BlobEntry[]) {
+    let batch: BlobEntry[] = [];
+    let bytes = 0;
+    for (const file of files) {
+        const size = frameSize(file);
+        if (
+            batch.length &&
+            (batch.length >= 12 || bytes + size > MAX_FRAME_BYTES)
+        ) {
+            yield batch;
+            batch = [];
+            bytes = 0;
+        }
+        batch.push(file);
+        bytes += size;
+    }
+    if (batch.length) yield batch;
+}
+
+async function readBlobs(
+    sandbox: SandboxInstance,
+    dir: string,
+    group: BlobEntry[],
+    signal: AbortSignal,
+) {
+    const size = group.reduce((total, file) => total + frameSize(file), 0);
+    const hashes = group.map((c) => c.hash).join(' ');
+    const parts: Buffer[] = [];
+    // Oversized individual files are read as bounded ranges of the same
+    // immutable Git frame. Only validated object IDs enter the command.
+    for (let start = 0; start < size; start += MAX_FRAME_BYTES) {
+        signal.throwIfAborted();
+        const length = Math.min(MAX_FRAME_BYTES, size - start);
+        const range =
+            size > MAX_FRAME_BYTES
+                ? ' | tail -c +' + (start + 1) + ' | head -c ' + length
+                : '';
+        const result = await sandbox.run(
+            "printf '%s\\n' " +
+                hashes +
+                ' | git -C ' +
+                dir +
+                ' cat-file --batch' +
+                range +
+                " | base64 | tr -d '\\n'",
+            { timeoutMs: 15000, signal },
+        );
+        const bytes = Buffer.from(result.stdout, 'base64');
+        if (result.exitCode !== 0 || bytes.length !== length)
+            throw Error('Incomplete Git batch');
+        parts.push(bytes);
+    }
+    const data = Buffer.concat(parts);
+    const files = new Map<string, string>();
+    let offset = 0;
+    for (const file of group) {
+        const header = headerFor(file);
+        if (
+            !data
+                .subarray(offset, offset + header.length)
+                .equals(Buffer.from(header))
+        )
+            throw Error('Unexpected Git frame');
+        offset += header.length;
+        if (data[offset + file.size] !== 10)
+            throw Error('Incomplete Git frame');
+        files.set(file.path, data.toString('utf8', offset, offset + file.size));
+        offset += file.size + 1;
+    }
+    return files;
+}
+
+export async function buildReport(
+    scan: SecurityScanRecord,
+    sources: Source[],
+    partial: boolean,
+    signal?: AbortSignal,
+    store?: CloudConnections,
+    /**
+     * Dependency alerts are on for the scanned repository: its owner agreed
+     * to send its pinned package names to OSV, so the scan asks it too.
+     */
+    osv?: boolean,
+): Promise<ApplicationReport> {
+    const profiles = await resolveCloud(
+        scan.contextProfile,
+        scan,
+        scan.repository,
+        scan.requestedBy?.userId,
+        store,
+    );
+    const compare = !scan.analyses || scan.analyses.includes('infrastructure');
+    // The full account read (S3 posture, Security Hub, GuardDuty, account
+    // governance on AWS and Google Cloud) of each connection made in Plugins, beside the storage comparison below.
+    const accounts = Promise.all(
+        profiles
+            .filter(
+                (p) =>
+                    (p.provider === 'aws' ||
+                        modulesOf(p).includes('governance')) &&
+                    p.id !== 'legacy' &&
+                    store,
+            )
+            .map(async (profile) =>
+                accountSummary(
+                    profile,
+                    await store!.readAccountForScan(scan, profile, signal),
+                ),
+            ),
+    );
+    const groups = await Promise.all(
+        profiles.map(async (profile) => {
+            const observations = await readStorage(
+                profile.buckets.length
+                    ? profile
+                    : {
+                          ...profile,
+                          buckets: declaredStorage(
+                              sources,
+                              declaredKinds[profile.provider],
+                              storageName[profile.provider],
+                          ),
+                      },
+                signal,
+            );
+            const kind = storageKinds[profile.provider];
+            const items = compareBuckets(sources, observations, kind);
+            for (const item of items) {
+                if (!compare && item.observed !== 'unknown')
+                    item.status = 'observed';
+                if (profile.id !== 'legacy')
+                    Object.assign(item, {
+                        provider: profile.provider,
+                        environment: profile.name,
+                        kind,
+                    });
+            }
+            return items;
+        }),
+    );
+    // AWS key IDs the sweep found, asked of the connections with Keys on;
+    // the ID itself is dropped from what the report stores.
+    const keyIds = sources.flatMap((s) =>
+        (s.secretRisks ?? []).flatMap((r) =>
+            'keyId' in r && typeof r.keyId === 'string' ? [r.keyId] : [],
+        ),
+    );
+    const keys = keyIds.length
+        ? await checkKeys(profiles, keyIds, signal).catch(() => new Map())
+        : new Map();
+    sources = sources.map((source) =>
+        source.secretRisks
+            ? {
+                  ...source,
+                  secretRisks: source.secretRisks.map((risk) => {
+                      const { keyId, ...kept } = risk as typeof risk & {
+                          keyId?: string;
+                      };
+                      const key = keyId ? keys.get(keyId) : undefined;
+                      return key ? { ...kept, key } : kept;
+                  }),
+              }
+            : source,
+    );
+    if (osv)
+        sources = await Promise.all(
+            sources.map((source) =>
+                source.repository.id === scan.repository.id &&
+                source.repository.host === scan.repository.host &&
+                source.packages.length
+                    ? withOsv(source, signal)
+                    : source,
+            ),
+        );
+    const read = await accounts;
+    signal?.throwIfAborted();
+    // Interleave connections so a large environment cannot crowd others out of the AI sample.
+    const buckets: ApplicationReport['buckets'] = [];
+    for (let i = 0; groups.some((g) => i < g.length); i++)
+        for (const g of groups) if (g[i]) buckets.push(g[i]);
+    if (partial) for (const b of buckets) b.status = 'unknown';
+    return {
+        sources,
+        buckets,
+        catalog: catalog().size > 0,
+        ...(read.length ? { accounts: read } : {}),
+        partial:
+            partial ||
+            sources.some((s) => s.partial) ||
+            buckets.some((b) => b.status === 'unknown') ||
+            read.some((a) => a.status !== 'read'),
+    };
+}
+
+/**
+ * The scanned repository's packages with the advisory IDs OSV lists for
+ * their exact versions. A failed lookup leaves the source as it was: not
+ * checked, never clean.
+ */
+async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
+    try {
+        const timeout = AbortSignal.timeout(30_000);
+        const snapshot = await publishedAdvisories(
+            source,
+            signal ? AbortSignal.any([signal, timeout]) : timeout,
+        );
+        const ids = new Map(
+            snapshot.packages.map((p) => [
+                (p.ecosystem ?? 'npm') + ':' + p.name + '@' + p.version,
+                p.ids.slice(0, 8),
+            ]),
+        );
+        return {
+            ...source,
+            advisoriesChecked: true,
+            packages: source.packages.map((p) => ({
+                ...p,
+                advisories:
+                    ids.get(
+                        (p.ecosystem ?? 'npm') + ':' + p.name + '@' + p.version,
+                    ) ?? p.advisories,
+            })),
+        };
+    } catch {
+        signal?.throwIfAborted();
+        return source;
+    }
+}
+
+/** Findings kept per connection on the scan: the rest stay in the account check. */
+export const ACCOUNT_FINDINGS_LIMIT = 50;
+/**
+ * What the scan keeps of one account read: worst first and capped, with the
+ * provider's recommendation as plain text but never its links or commands. A read that failed, or that the cloud refused
+ * in part, says so and is never clean.
+ */
+/**
+ * The summary feeds the agents: a person's address in an IAM member
+ * (user:alice@…) stays in the account check the team sees, never here.
+ */
+export function withoutPeople(resource: string) {
+    return resource.replace(/\buser:[^\s·,]+/g, 'user:(a person)');
+}
+
+function accountSummary(
+    profile: CloudConnection,
+    report: AccountReport | undefined,
+): AccountSummary {
+    const base = { connectionId: profile.id, name: profile.name ?? profile.id };
+    if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
+    const refused =
+        !!report.signIn ||
+        Object.values(report.modules).some((m) => m === 'denied');
+    return {
+        ...base,
+        status: refused ? 'partial' : 'read',
+        total: report.findings.length,
+        findings: report.findings
+            .slice(0, ACCOUNT_FINDINGS_LIMIT)
+            .map(
+                ({
+                    severity,
+                    kind,
+                    module,
+                    title,
+                    resource,
+                    source,
+                    detail,
+                    fix,
+                    package: pkg,
+                    fixedIn,
+                    code,
+                }) => ({
+                    severity,
+                    ...(kind ? { kind } : {}),
+                    module,
+                    title,
+                    resource: withoutPeople(resource),
+                    source,
+                    ...(detail ? { detail: untrusted(detail) } : {}),
+                    ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),
+                    ...(pkg ? { package: pkg } : {}),
+                    ...(fixedIn ? { fixedIn: untrusted(fixedIn) } : {}),
+                    ...(code ? { code } : {}),
+                }),
+            ),
+    };
+}

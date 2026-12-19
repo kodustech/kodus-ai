@@ -466,6 +466,16 @@ export function wrapByokModel(
                         attempt.stoppedBeforeDispatch = true;
                         reachedProvider = false;
                     }
+                    const status = extractHttpStatus(err);
+                    if (
+                        !cancelled &&
+                        (status === 429 ||
+                            (typeof status === 'number' &&
+                                status >= 500 &&
+                                status < 600))
+                    ) {
+                        admission.onProviderFailure?.();
+                    }
                     settle(
                         billed ??
                             (reachedProvider &&

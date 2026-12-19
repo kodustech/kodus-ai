@@ -5,6 +5,20 @@
  * into findings. The job processor persists what this returns; the eval runs
  * this same engine and scores its findings, so both see one code path.
  */
+import {
+    detectStacks,
+    stackSkillLines,
+    type StackId,
+} from '../domain/stack-skills';
+import { cloudRevisits, factsFor } from '../domain/cloud-facts';
+import {
+    seenAreas,
+    teamFacts,
+    teamRevisits,
+    withTeamPriority,
+    type SeenArea,
+    type ThreatArea,
+} from '../domain/threat-model';
 import { z } from 'zod';
 import { raceWithAbortSignal } from '@libs/core/workflow/infrastructure/abort-signal-race';
 
@@ -26,12 +40,14 @@ import type {
     AgentLoopSecrets,
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import type { LinkedRepoAccess } from '@libs/ee/linked-repositories/domain/linked-repository.types';
 import { createLogger } from '@libs/core/log/logger';
 
 import type { ScanBudgetMeter } from '../domain/budget-meter';
 import { enclosingSymbol } from '../domain/enclosing-symbol';
 import {
     DEFAULT_CWE,
+    mappableCweId,
     FINALIZE_SYSTEM_PROMPT,
     MAP_SYSTEM_PROMPT,
     REPRO_SYSTEM_PROMPT,
@@ -44,8 +60,13 @@ import {
     buildVerifyUserPrompt,
     VERIFY_SYSTEM_PROMPT,
 } from '../domain/scan-prompts';
-import { verifyScanFinding, type ScanVerifier } from './scan-verifier';
+import {
+    verifyScanFinding,
+    type ScanVerdict,
+    type ScanVerifier,
+} from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
+import { runReadingExit } from './sandbox-run';
 import {
     heuristicUnits,
     isSourceFile,
@@ -54,9 +75,15 @@ import {
     withRevisits,
 } from '../domain/scan-units';
 import { admitFindingPath } from '../domain/finding-path';
-import { boundedEnvInt } from '../domain/env-limits';
+import {
+    boundedEnvInt,
+    LENS_PASSES,
+    MAP_LISTING_SAMPLE,
+    MAP_CANDIDATE_SAMPLE,
+} from '../domain/env-limits';
 import {
     coverageEntryOf,
+    emptyFilesOf,
     parseStagedListing,
     heldClasses,
     unchangedFiles,
@@ -91,12 +118,7 @@ const logger = createLogger('SecurityScanEngine');
 
 export const SCAN_RUN_NAME = 'security-scan';
 const LENS_MAX_STEPS = 30;
-/**
- * How many times each lens reads a unit. A second reading, told what the
- * first reported, finds more in a file with many bugs (RealVuln dev slice:
- * F3 50.0 -> 55.3) at twice the lens cost; one until that cost is decided.
- */
-const LENS_PASSES = 1;
+
 /**
  * Units audited at once. Each holds one lens loop, so this is also how many
  * model requests can be in flight; the budget reserve scales with it.
@@ -107,8 +129,6 @@ export const UNIT_CONCURRENCY = boundedEnvInt(
     1,
     16,
 );
-
-const MAP_LISTING_SAMPLE = 600;
 
 /**
  * Units in a row, in plan order, whose every lens failed before the scan
@@ -207,11 +227,18 @@ export interface SecurityScanEngineDeps {
 }
 
 export interface SecurityScanEngineParams {
+    /** Frameworks the tracked files point to: picks the stack skills. */
+    stacks?: StackId[];
     organizationId: string;
     teamId?: string;
     repositoryId: string;
     repositoryFullName: string;
     sandbox: SandboxInstance;
+    /**
+     * The repositories linked to this one, readable by the lenses and the
+     * verifier (cloned into the sandbox on first use). Unset: this one only.
+     */
+    linkedRepoAccess?: LinkedRepoAccess;
     model: SecurityScanModel;
     meter: ScanBudgetMeter;
     /** The job's signal; aborting it stops the scan at once. */
@@ -242,6 +269,20 @@ export interface SecurityScanEngineParams {
      * whatever the pattern scan draws, so a fix can resolve them.
      */
     revisit?: Array<{ filePath: string; vulnerabilityClass: string }>;
+    /**
+     * What the account read found about the resources each file names
+     * (`cloudFactsByFile`): told to the lenses and the verifier that read
+     * the file, and those files are read again even when unchanged.
+     */
+    cloud?: ReadonlyMap<string, string[]>;
+    /**
+     * The repository's threat model (threat-models.ts): the team's marks
+     * raise their areas in the plan and reach the lenses and the verifier
+     * in Kodus's words (`teamFacts`); never a severity or a finding.
+     */
+    threatModel?: ThreatArea[];
+    /** What the pattern map saw, and whether it read every language. */
+    onMapped?: (areas: SeenArea[], complete: boolean) => Promise<void>;
     /**
      * A finding's own issue identity (ownFingerprintOf): names the issue a
      * finding folded into another is one more place of. Without it no
@@ -343,6 +384,15 @@ const REPRO_SCHEMA = z.object({
     content: z.string(),
     command: z.string(),
 });
+
+/** The team's marks on these files, in Kodus's words: see threat-model.ts. */
+function teamFactsFor(areas: ThreatArea[] | undefined, files: string[]) {
+    if (!areas?.length) return [];
+    return [...new Set([...teamFacts(areas, files).values()].flat())].slice(
+        0,
+        6,
+    );
+}
 
 /** A finding whose identity (its CWE, its function) could not be read. */
 const UNIDENTIFIED = Symbol('unidentified finding');
@@ -460,6 +510,8 @@ export class SecurityScanEngine {
             params.sandbox,
         );
         const existingFiles = new Set(listing);
+        // Our own checklists for the frameworks this repository uses.
+        params.stacks = detectStacks(listing);
         // Each tracked file's blob: what a conclusion is tied to.
         const blobs = await this.blobsOf(params.sandbox);
         const incremental =
@@ -509,6 +561,20 @@ export class SecurityScanEngine {
             });
             throw new ScanFailure(SCAN_MAP_FAILED_MESSAGE);
         }
+        // The threat model's draft: what the map saw. Never fails the scan.
+        await params
+            .onMapped?.(seenAreas(surface), !surface.errors.length)
+            .catch((error) =>
+                logger.warn({
+                    message: 'Security scan could not record its threat model',
+                    context: SecurityScanEngine.name,
+                    error,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        repositoryId: params.repositoryId,
+                    },
+                }),
+            );
         // A file leaves the plan only when every class the map ties it to
         // still holds: a class whose lens failed last time, or one the lenses
         // gained since, brings it back.
@@ -519,6 +585,8 @@ export class SecurityScanEngine {
                   (file) => surface.files[file]?.classes,
               )
             : new Set<string>();
+        const cloudRevisit = params.cloud ? cloudRevisits(params.cloud) : [];
+        for (const r of cloudRevisit) unchanged.delete(r.filePath);
         const hitsByFile = new Map<string, SurfaceHit[]>();
         for (const hit of surface.hits) {
             const list = hitsByFile.get(hit.file);
@@ -566,21 +634,32 @@ export class SecurityScanEngine {
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
-            units = withoutHeldClasses(
-                withRevisits(
-                    await this.plan(
-                        params,
-                        toRead,
-                        listing.filter((f) => readable.has(f)),
+            // An empty file (a bare `__init__.py`) holds nothing to audit:
+            // every lens on it was requests spent reading nothing.
+            const empty = emptyFilesOf(blobs);
+            const mapped = await this.plan(
+                params,
+                toRead,
+                listing.filter((f) => readable.has(f) && !empty.has(f)),
+                readable,
+                languages,
+            );
+            // The team's high areas: in the plan, and first. Nothing leaves it.
+            const threatModel = params.threatModel ?? [];
+            units = withTeamPriority(
+                withoutHeldClasses(
+                    withRevisits(
+                        mapped,
+                        [
+                            ...(params.revisit ?? []),
+                            ...cloudRevisit,
+                            ...teamRevisits(threatModel, mapped, toRead),
+                        ].filter((r) => !unchanged.has(r.filePath)),
                         readable,
-                        languages,
                     ),
-                    (params.revisit ?? []).filter(
-                        (r) => !unchanged.has(r.filePath),
-                    ),
-                    readable,
+                    held,
                 ),
-                held,
+                threatModel,
             );
             // Candidates the plan does not hold: past its limit, or crowded
             // out by files the planner added. Only files a lens would read
@@ -1076,6 +1155,54 @@ export class SecurityScanEngine {
     }
 
     /**
+     * The independent check of an attack chain the review proposed: a fresh
+     * agent with the lens's tools reads each link in the files it runs
+     * through. Same model, sandbox and meter as the scan.
+     */
+    async verifyChain(
+        params: SecurityScanEngineParams,
+        files: string[],
+        systemPrompt: string,
+        userPrompt: string,
+    ): Promise<ScanVerdict> {
+        const unit: ScanUnit = {
+            id: `chain:${files[0] ?? ''}`,
+            file: files[0] ?? '.',
+            relatedFiles: files.slice(1, 6),
+            language: '',
+            classes: ['data_exposure'],
+            priority: 0,
+            reasons: [],
+        };
+        const signal = params.signal ?? new AbortController().signal;
+        return runWithUsageMeter(
+            params.meter,
+            () =>
+                scanAwait(
+                    this.verifier({
+                        lensInput: this.lensInput(
+                            params,
+                            unit,
+                            'data_exposure',
+                            [],
+                            signal,
+                        ),
+                        secrets: this.secretsOf(params),
+                        systemPrompt,
+                        userPrompt,
+                        signal,
+                    }),
+                    signal,
+                ),
+            {
+                organizationId: params.organizationId,
+                teamId: params.teamId,
+                repositoryId: params.repositoryId,
+            },
+        );
+    }
+
+    /**
      * The independent check alone, on a finding already reported: what a
      * scan runs for it, in a unit of its own file and class. The verifier's
      * eval calls it (evals/security-scan/own-scan.js).
@@ -1138,10 +1265,7 @@ export class SecurityScanEngine {
                         hits,
                         signal,
                     ),
-                    secrets: {
-                        remoteCommands: params.sandbox.remoteCommands,
-                        byokConfig: params.model.slot,
-                    },
+                    secrets: this.secretsOf(params),
                     systemPrompt: VERIFY_SYSTEM_PROMPT,
                     userPrompt: buildVerifyUserPrompt({
                         vulnClass,
@@ -1154,6 +1278,17 @@ export class SecurityScanEngine {
                         description: finding.description,
                         attackPath: finding.attackPath,
                         code: snippet,
+                        cloud: factsFor(params.cloud, [
+                            finding.filePath,
+                            unit.file,
+                            ...unit.relatedFiles,
+                        ]),
+                        team: teamFactsFor(params.threatModel, [
+                            finding.filePath,
+                            unit.file,
+                            ...unit.relatedFiles,
+                        ]),
+                        linked: linkedLines(params.linkedRepoAccess),
                     }),
                     signal,
                 }),
@@ -1341,7 +1476,7 @@ export class SecurityScanEngine {
                 user: buildMapUserPrompt({
                     repositoryFullName: params.repositoryFullName,
                     languages,
-                    candidates: candidates.slice(0, 150),
+                    candidates: candidates.slice(0, MAP_CANDIDATE_SAMPLE),
                     listing: sampleListing(listing, MAP_LISTING_SAMPLE),
                     maxUnits: params.maxUnits,
                 }),
@@ -1457,10 +1592,7 @@ export class SecurityScanEngine {
                 }
                 const run = () =>
                     scanAwait(
-                        this.runLens(input, {
-                            remoteCommands: params.sandbox.remoteCommands,
-                            byokConfig: params.model.slot,
-                        }),
+                        this.runLens(input, this.secretsOf(params)),
                         signal,
                     );
                 let output = await run();
@@ -1659,6 +1791,9 @@ export class SecurityScanEngine {
                         continue;
                     }
                     if (verdict.severity) finding.severity = verdict.severity;
+                    // Kept either way (fail-open), but a finding the check
+                    // never judged must not read as one it confirmed.
+                    finding.verified = verdict.judged;
                     if (verdict.assumption) {
                         finding.assumption = verdict.assumption;
                     }
@@ -1762,6 +1897,18 @@ export class SecurityScanEngine {
         return { findings, examinedClasses, sighted, refuted, readByClass };
     }
 
+    /** What every lens and verifier runs with: the scan's sandbox and model,
+     * and the linked repositories when the scan includes them. */
+    private secretsOf(params: SecurityScanEngineParams) {
+        return {
+            remoteCommands: params.sandbox.remoteCommands,
+            byokConfig: params.model.slot,
+            ...(params.linkedRepoAccess && {
+                linkedRepoAccess: params.linkedRepoAccess,
+            }),
+        };
+    }
+
     private lensInput(
         params: SecurityScanEngineParams,
         unit: ScanUnit,
@@ -1777,6 +1924,16 @@ export class SecurityScanEngine {
                 unit,
                 vulnClass,
                 hits,
+                cloud: factsFor(params.cloud, [
+                    unit.file,
+                    ...unit.relatedFiles,
+                ]),
+                team: teamFactsFor(params.threatModel, [
+                    unit.file,
+                    ...unit.relatedFiles,
+                ]),
+                skills: stackSkillLines(params.stacks ?? [], vulnClass),
+                linked: linkedLines(params.linkedRepoAccess),
             }),
             agentName: `security-scan-${vulnClass}`,
             usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,
@@ -2453,51 +2610,18 @@ export function couldNotExercise(exitCode: number, output: string): boolean {
 
 /** "OWASP A03:2021 / CWE-89" is CWE-89: the number after "CWE", not the first. */
 function normalizeCwe(value?: string): string | undefined {
-    const id = cweId(value);
+    const id = mappableCweId(cweId(value));
     return id ? `CWE-${id}` : undefined;
 }
 
-/**
- * A command's result, whatever its exit: E2B throws on any exit but 0
- * (CommandExitError, which carries the exit code and output); that is read
- * back as the result it is. A throw with no exit code (a timeout, a lost
- * sandbox) is 124, never success.
- */
-async function runCommand(
+/** `runReadingExit` with the engine's timeout argument. */
+function runCommand(
     sandbox: SandboxInstance,
     command: string,
     timeoutMs: number,
     opts: { asRoot?: boolean } = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    try {
-        const r = await sandbox.run(command, {
-            timeoutMs,
-            ...(opts.asRoot ? { asRoot: true } : {}),
-        });
-        return {
-            exitCode: r.exitCode,
-            stdout: r.stdout ?? '',
-            stderr: r.stderr ?? '',
-        };
-    } catch (error) {
-        const e = error as {
-            exitCode?: unknown;
-            stdout?: unknown;
-            stderr?: unknown;
-            message?: unknown;
-        };
-        return typeof e?.exitCode === 'number'
-            ? {
-                  exitCode: e.exitCode,
-                  stdout: typeof e.stdout === 'string' ? e.stdout : '',
-                  stderr: typeof e.stderr === 'string' ? e.stderr : '',
-              }
-            : {
-                  exitCode: 124,
-                  stdout: '',
-                  stderr: String(e?.message ?? error),
-              };
-    }
+    return runReadingExit(sandbox, command, { timeoutMs, ...opts });
 }
 
 /**
@@ -2711,4 +2835,16 @@ function scanAwait<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
     // Even when already aborted, the metered promise must have a rejection handler.
     void work.catch(() => undefined);
     return raceWithAbortSignal(work, signal);
+}
+
+/** The linked repositories a prompt names: those the tools may still read. */
+function linkedLines(access?: LinkedRepoAccess) {
+    return access
+        ?.list()
+        .filter((l) => l.status !== 'failed' && l.status !== 'skipped')
+        .map((l) => ({
+            repository: l.repository,
+            ref: l.preferredRef,
+            instructions: l.instructions,
+        }));
 }

@@ -2,6 +2,7 @@ import type {
     IssueListItem,
     IssuesFixPrompt,
     IssuesFixPromptAvailability,
+    RepositoryChecks,
 } from '../../types/issues.js';
 import { requestWithRetry } from './api-core.js';
 import type { IIssuesApi } from './api.interface.js';
@@ -48,6 +49,25 @@ export class RealIssuesApi implements IIssuesApi {
     ): Promise<IssuesFixPromptAvailability> {
         return this.requester<IssuesFixPromptAvailability>(
             '/issues/fix-prompt',
+            { headers: this.buildAuthHeaders(accessToken) },
+        );
+    }
+
+    /** The deep scan's repository checks, as the web shows them. */
+    async repositoryChecks(
+        accessToken: string,
+        filter: { repository?: string; keys?: string[] },
+    ): Promise<RepositoryChecks[]> {
+        const query = new URLSearchParams();
+        if (filter.repository) {
+            query.set('repository', filter.repository);
+        }
+        if (filter.keys?.length) {
+            query.set('keys', filter.keys.join(','));
+        }
+        const qs = query.toString();
+        return this.requester<RepositoryChecks[]>(
+            '/security-scans/checks' + (qs ? '?' + qs : ''),
             { headers: this.buildAuthHeaders(accessToken) },
         );
     }

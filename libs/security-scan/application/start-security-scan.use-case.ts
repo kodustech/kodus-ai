@@ -1,3 +1,6 @@
+import { CloudConnections, resolveCloud } from './cloud-connections';
+import { selection } from '../domain/scan-analyses';
+
 import {
     BadRequestException,
     ConflictException,
@@ -81,6 +84,10 @@ export interface StartSecurityScanInput {
     /** The schedule starting it, when one does. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    businessPolicies?: string[];
+    customInstructions?: string;
+    contextProfile?: string;
+    analyses?: import('../domain/scan-analyses').Analysis[];
 }
 
 export const SCAN_MODEL_NOT_FOUND_MESSAGE =
@@ -123,6 +130,7 @@ export class StartSecurityScanUseCase {
         private readonly spendLimitConfig: SpendLimitConfigService,
         @Inject(SECURITY_SCAN_QUEUE_PROBE_TOKEN)
         private readonly queueProbe: ISecurityScanQueueProbe,
+        private readonly cloudConnections?: CloudConnections,
     ) {}
 
     /**
@@ -168,6 +176,7 @@ export class StartSecurityScanUseCase {
             input.repositoryId,
         );
 
+        const { code, inventory, contextProfile } = selection(input);
         const { model, rates } = await this.scanModelFor(
             orgTeam,
             input.budget,
@@ -204,7 +213,7 @@ export class StartSecurityScanUseCase {
         // starts its own plan: carrying on would keep the areas the last
         // scan's model already concluded.
         const resumed =
-            input.mode === 'full'
+            !code || input.mode === 'full'
                 ? null
                 : await this.resumablePlan(
                       orgTeam.organizationId,
@@ -223,26 +232,39 @@ export class StartSecurityScanUseCase {
         // repository has none (Bitbucket's empty repository), or a provider
         // that answers empty on errors (Bitbucket Cloud does), so its message
         // names both.
-        const defaultBranch = await this.codeManagementService
-            .getDefaultBranch(
-                {
-                    organizationAndTeamData: orgTeam,
-                    repository: { id: repository.id, name: repository.name },
-                    // A fallback name ("main", "master") would be scanned
-                    // as the default; only a confirmed branch is.
-                    strict: true,
-                },
-                platform,
-            )
-            .catch(() => {
-                throw new ServiceUnavailableException(
-                    DEFAULT_BRANCH_UNREADABLE_MESSAGE,
-                );
-            });
-        if (!defaultBranch) {
+        const defaultBranch =
+            !code && !inventory
+                ? (repository.default_branch ?? '')
+                : await this.codeManagementService
+                      .getDefaultBranch(
+                          {
+                              organizationAndTeamData: orgTeam,
+                              repository: {
+                                  id: repository.id,
+                                  name: repository.name,
+                              },
+                              // A fallback name ("main", "master") would be scanned
+                              // as the default; only a confirmed branch is.
+                              strict: true,
+                          },
+                          platform,
+                      )
+                      .catch(() => {
+                          throw new ServiceUnavailableException(
+                              DEFAULT_BRANCH_UNREADABLE_MESSAGE,
+                          );
+                      });
+        if (!defaultBranch && (code || inventory)) {
             throw new ServiceUnavailableException(NO_DEFAULT_BRANCH_MESSAGE);
         }
 
+        await resolveCloud(
+            contextProfile,
+            orgTeam,
+            repositoryKey,
+            input.requestedBy?.userId,
+            this.cloudConnections,
+        );
         const scan = await this.scans
             .create({
                 organizationId: orgTeam.organizationId,
@@ -255,6 +277,16 @@ export class StartSecurityScanUseCase {
                     host: repositoryKey.host,
                     defaultBranch,
                 },
+                ...(input.businessPolicies?.length && {
+                    businessPolicies: input.businessPolicies.map((p) =>
+                        p.trim(),
+                    ),
+                }),
+                ...(input.customInstructions?.trim() && {
+                    customInstructions: input.customInstructions.trim(),
+                }),
+                ...(contextProfile && { contextProfile }),
+                ...(input.analyses && { analyses: input.analyses }),
                 ...(input.includeLinkedRepositories && {
                     includeLinkedRepositories: true,
                 }),

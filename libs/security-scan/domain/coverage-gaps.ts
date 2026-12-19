@@ -1,0 +1,54 @@
+import type { VulnClass } from './surface/surface.types';
+import type { ScanUnit, ScanUnitProgress } from './security-scan.types';
+
+/** The most areas a scan lists by name; the rest is a count. */
+export const MAX_NOT_EXAMINED = 25;
+
+/** An area of the plan the scan did not read to the end, and which checks. */
+export interface ScanNotExamined {
+    file: string;
+    classes: VulnClass[];
+    /** failed: a check ran and did not finish; not_reached: the limit came first. */
+    state: 'failed' | 'not_reached';
+}
+
+/**
+ * The areas a finished scan leaves unread, so a clean result is not taken
+ * for full coverage: per failed or unreached unit, the classes no lens read
+ * to the end (read by this scan, an earlier slice or inherited from the
+ * scan of the same commit it carries on). Units not reached are listed after
+ * failed ones, both in plan priority.
+ */
+export function notExaminedAreas(
+    units: readonly ScanUnit[],
+    progress: readonly ScanUnitProgress[],
+): { areas: ScanNotExamined[]; total: number } {
+    const byId = new Map(progress.map((p) => [p.unitId, p]));
+    const all: ScanNotExamined[] = [];
+    for (const unit of [...units].sort((a, b) => b.priority - a.priority)) {
+        const p = byId.get(unit.id);
+        if (!p || (p.state !== 'failed' && p.state !== 'skipped_budget')) {
+            continue;
+        }
+        const read = new Set<VulnClass>([
+            ...(p.examinedByClass ?? []).map((e) => e.vulnerabilityClass),
+            ...(p.lensesExamined ?? []),
+            ...(p.lensesInherited ?? []),
+        ]);
+        const classes = (unit.classes ?? []).filter((c) => !read.has(c));
+        if (!classes.length) continue;
+        all.push({
+            file: unit.file,
+            classes,
+            state: p.state === 'failed' ? 'failed' : 'not_reached',
+        });
+    }
+    const failedFirst = [
+        ...all.filter((a) => a.state === 'failed'),
+        ...all.filter((a) => a.state === 'not_reached'),
+    ];
+    return {
+        areas: failedFirst.slice(0, MAX_NOT_EXAMINED),
+        total: failedFirst.length,
+    };
+}

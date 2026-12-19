@@ -17,6 +17,10 @@ export type SecurityScanScheduleSettings = Pick<
     | 'mode'
     | 'modelId'
     | 'teamId'
+    | 'contextProfile'
+    | 'businessPolicies'
+    | 'customInstructions'
+    | 'analyses'
     | 'includeLinkedRepositories'
 > & {
     /**
@@ -114,6 +118,18 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                                 id: repository.id,
                             },
                             teamId: settings.teamId,
+                            ...(settings.analyses && {
+                                analyses: settings.analyses,
+                            }),
+                            ...(settings.businessPolicies && {
+                                businessPolicies: settings.businessPolicies,
+                            }),
+                            ...(settings.customInstructions && {
+                                customInstructions: settings.customInstructions,
+                            }),
+                            ...(settings.contextProfile !== undefined && {
+                                contextProfile: settings.contextProfile,
+                            }),
                             cadence: settings.cadence,
                             budget: settings.budget,
                             mode: settings.mode,
@@ -141,9 +157,17 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
                             ? {}
                             : { $setOnInsert: { enabled: true } }),
                         // Back to the Deep scan routing when no model is picked.
-                        ...(settings.modelId
-                            ? {}
-                            : { $unset: { modelId: '' } }),
+                        $unset: {
+                            ...(settings.customInstructions === '' && {
+                                customInstructions: '',
+                            }),
+                            ...(!settings.modelId && { modelId: '' }),
+                            // An explicit legacy profile replaces a previous multi-analysis selection.
+                            ...(!settings.analyses &&
+                                settings.contextProfile !== undefined && {
+                                    analyses: '',
+                                }),
+                        },
                     },
                     { upsert: true, returnDocument: 'after' },
                 )
@@ -283,6 +307,14 @@ function toSchedule(doc: any): SecurityScanSchedule {
         budget: doc.budget ?? {},
         mode: doc.mode ?? 'incremental',
         ...(doc.modelId ? { modelId: doc.modelId } : {}),
+        ...(doc.analyses?.length && { analyses: doc.analyses }),
+        ...(doc.businessPolicies?.length && {
+            businessPolicies: doc.businessPolicies,
+        }),
+        ...(doc.customInstructions && {
+            customInstructions: doc.customInstructions,
+        }),
+        ...(doc.contextProfile && { contextProfile: doc.contextProfile }),
         ...(doc.includeLinkedRepositories && {
             includeLinkedRepositories: true,
         }),
