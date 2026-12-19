@@ -201,6 +201,9 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                     // Removed files leave the list below; only a caller that
                     // reads them asks for the ones the PR no longer lists.
                     !!options?.onRemovedFiles,
+                    // Implementation tracking needs reverts, which the
+                    // current PR diff no longer carries (#2838).
+                    !!options?.includeAllCompareHunks,
                 );
             } else {
                 options?.onDiffSource?.('none');
@@ -493,6 +496,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
         reviewedBase?: ReviewedBase,
         onDiffSource?: (source: ChangedFilesSource) => void,
         keepRemovedFiles = false,
+        includeAllCompareHunks = false,
     ): Promise<FileChange[]> {
         const lastCommitSha =
             typeof lastCommit === 'string' ? lastCommit : lastCommit?.sha;
@@ -507,6 +511,7 @@ export class PullRequestHandlerService implements IPullRequestManagerService {
                         ? { sha: lastCommit }
                         : lastCommit,
                 ...(keepRemovedFiles ? { keepRemovedFiles } : {}),
+                ...(includeAllCompareHunks ? { includeAllCompareHunks } : {}),
             });
         if (changedFiles) {
             onDiffSource?.('incremental');

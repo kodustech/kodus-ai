@@ -232,6 +232,198 @@ it('does not reuse an unavailable result', async () => {
     expect(LLM.run).toHaveBeenCalledTimes(2);
 });
 
+describe('an instruction with no verdict (#2946)', () => {
+    const undecided = (current = service()) =>
+        jest
+            .spyOn((current as any).logger, 'log')
+            .mockImplementation(() => undefined);
+    const failed = (current: ApprovalPoliciesService) =>
+        jest
+            .spyOn((current as any).logger, 'warn')
+            .mockImplementation(() => undefined);
+
+    it('reuses a verdict of too little evidence without another model call or credit check', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+            rationale: 'Nothing shows it was load-tested.',
+        } as any);
+        const first = await service().evaluate(request());
+        expect(first.decision.kind).toBe('out-of-scope');
+        expect(Object.values(first.eligibility)).toEqual([
+            expect.objectContaining({
+                status: 'unavailable',
+                cause: 'insufficient-context',
+            }),
+        ]);
+        jest.mocked(LLM.run).mockClear();
+        permissions.gateKodusCreditsForSlot.mockClear();
+        // Would flip to eligible if asked again: the stored verdict stands.
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'eligible',
+        } as any);
+        const second = await service().evaluate(
+            request({ previousEligibility: first.eligibility }),
+        );
+        expect(second.decision).toMatchObject({
+            kind: 'out-of-scope',
+            requiresHumanApproval: true,
+        });
+        expect(second.decision.policies?.[0]).toMatchObject({
+            reason: 'instruction-insufficient-context',
+            rationale: 'Nothing shows it was load-tested.',
+        });
+        expect(second.eligibility).toEqual(first.eligibility);
+        expect(LLM.run).not.toHaveBeenCalled();
+        expect(permissions.gateKodusCreditsForSlot).not.toHaveBeenCalled();
+    });
+
+    it('asks again once the PR changes', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+        } as any);
+        const first = await service().evaluate(request());
+        code.getPullRequest.mockResolvedValue({
+            ...live,
+            body: 'Load-tested in staging.',
+        });
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'eligible',
+        } as any);
+        const second = await service().evaluate(
+            request({ previousEligibility: first.eligibility }),
+        );
+        expect(second.decision.kind).toBe('approve');
+        expect(LLM.run).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reuse an undecided entry stored before causes existed', async () => {
+        const first = await service().evaluate(request());
+        const [key] = Object.keys(first.eligibility);
+        const second = await service().evaluate(
+            request({
+                previousEligibility: {
+                    [key]: {
+                        status: 'unavailable',
+                        key,
+                        rationale: 'Unclear.',
+                    },
+                },
+            }),
+        );
+        expect(second.decision.kind).toBe('approve');
+        expect(LLM.run).toHaveBeenCalledTimes(2);
+    });
+
+    it('logs a new verdict of too little evidence with the PR and the policy', async () => {
+        jest.mocked(LLM.run).mockResolvedValue({
+            judgment: 'insufficient-context',
+        } as any);
+        const current = service();
+        const log = undecided(current);
+        await current.evaluate(request());
+        expect(log).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: 'Approval eligibility instruction left undecided',
+                metadata: {
+                    organizationId: 'org',
+                    teamId: 'team',
+                    repositoryId: 'repo',
+                    prNumber: 4,
+                    policyId: 'docs',
+                    headSha: 'head',
+                    cause: 'insufficient-context',
+                },
+            }),
+        );
+        log.mockClear();
+        const first = await current.evaluate(request());
+        await current.evaluate(
+            request({ previousEligibility: first.eligibility }),
+        );
+        // The cron re-checks every two minutes: a reused verdict stays quiet.
+        expect(log).toHaveBeenCalledTimes(1);
+    });
+
+    it('names a blocked model route and retries it', async () => {
+        org.findByKey.mockResolvedValue({
+            configValue: {
+                version: 2,
+                credentials: [
+                    { id: 'c1', provider: 'openai', apiKey: 'enc-key' },
+                ],
+                models: [],
+                routing: {},
+            },
+        });
+        const current = service();
+        const warn = failed(current);
+        const result = await current.evaluate(request());
+        expect(result.decision.policies?.[0]).toMatchObject({
+            status: 'unavailable',
+            reason: 'instruction-check-failed',
+        });
+        expect(result.decision.requiresHumanApproval).toBeUndefined();
+        expect(LLM.run).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({
+                    cause: 'model-unavailable',
+                    policyId: 'docs',
+                }),
+            }),
+        );
+
+        // The next pass, with that result stored, checks the route again.
+        const next = await current.evaluate(
+            request({ previousEligibility: result.eligibility }),
+        );
+        expect(next.decision.policies?.[0]).toMatchObject({
+            status: 'unavailable',
+            reason: 'instruction-check-failed',
+        });
+        expect(org.findByKey).toHaveBeenCalledTimes(2);
+        expect(warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('names exhausted credits only in the log, never in the comment', async () => {
+        permissions.gateKodusCreditsForSlot.mockResolvedValue('limit');
+        const current = service();
+        const warn = failed(current);
+        const result = await current.evaluate(request());
+        expect(result.decision.reason).toBe(
+            'No approval policy matched.\n- `Docs`: Kody could not check the eligibility instruction. It will try again.',
+        );
+        expect(LLM.run).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({ cause: 'credits' }),
+            }),
+        );
+    });
+
+    it('logs a judge that throws instead of swallowing it', async () => {
+        const secret = 'private-token-canary';
+        org.findByKey.mockRejectedValue(new TypeError(secret));
+        const current = service();
+        const warn = failed(current);
+        const result = await current.evaluate(request());
+        expect(result.decision.policies?.[0]).toMatchObject({
+            status: 'unavailable',
+            reason: 'instruction-check-failed',
+        });
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                metadata: expect.objectContaining({
+                    cause: 'error',
+                    errorType: 'TypeError',
+                    policyId: 'docs',
+                }),
+            }),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+    });
+});
+
 it('reuses the independently fetched complete diff instead of fetching again', async () => {
     await service().evaluate(request({ fullPrFiles: [file] as any }));
     expect(code.getFilesByPullRequestId).not.toHaveBeenCalled();

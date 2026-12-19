@@ -252,16 +252,29 @@ export class ListPastReviewersUseCase {
     private async resolveRepositories(
         organizationAndTeamData: OrganizationAndTeamData,
         repositoryId?: string,
-    ): Promise<{ id: string; name: string }[]> {
+    ): Promise<
+        {
+            id: string;
+            name: string;
+            project?: { id?: string; name?: string };
+        }[]
+    > {
         const all = await this.codeManagementService.getRepositories({
             organizationAndTeamData,
         });
 
         const normalized = (all ?? [])
-            .map((repo: { id: string | number; name?: string }) => ({
-                id: String(repo.id),
-                name: repo.name ?? '',
-            }))
+            .map(
+                (repo: {
+                    id: string | number;
+                    name?: string;
+                    project?: { id?: string; name?: string };
+                }) => ({
+                    id: String(repo.id),
+                    name: repo.name ?? '',
+                    ...(repo.project ? { project: repo.project } : {}),
+                }),
+            )
             .filter((repo) => !!repo.name);
 
         if (repositoryId) {

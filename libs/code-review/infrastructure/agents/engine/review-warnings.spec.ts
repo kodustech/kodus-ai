@@ -3,6 +3,7 @@ import {
     dedupReviewWarnings,
     buildProviderFallbackWarning,
     buildRuleContextUnavailableWarning,
+    buildRuleJudgedOnDiffWarning,
     buildBadFixDowngradedWarning,
     buildCallGraphFailedWarning,
     buildConfigFileKeysIgnoredWarning,
@@ -164,6 +165,138 @@ describe('buildRuleContextUnavailableWarning', () => {
         expect(out[0].ruleTitles).toEqual(['A', 'B', 'C']);
     });
 
+    it.each([
+        ['git_host_blocked', "the Git host refused Kodus's network"],
+        ['repository_access', "the Git host refused Kodus's credentials"],
+        ['sandbox_unavailable', 'no copy of the repository could be prepared'],
+        ['lookup_failed', 'reading the repository failed'],
+    ] as const)(
+        'names why the rules were skipped when the cause is %s',
+        (cause, words) => {
+            const warning = buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['No god objects'],
+                cause,
+                modelName: 'gemini',
+            });
+            expect(warning.reason).toBe(cause);
+            expect(warning.detail).toContain(words);
+            expect(warning.detail).toContain('No god objects');
+        },
+    );
+
+    it('says on which files a rule judged elsewhere was not evaluated', () => {
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['No god objects', 'Hooks stay pure'],
+            cause: 'lookup_failed',
+            partialRules: {
+                'Hooks stay pure': { files: ['src/a.ts', 'src/b.ts'], of: 10 },
+            },
+            modelName: 'gemini',
+        });
+        expect(warning.ruleSkippedFiles).toEqual({
+            'Hooks stay pure': {
+                skipped: 2,
+                of: 10,
+                files: ['src/a.ts', 'src/b.ts'],
+            },
+        });
+        expect(warning.detail).toContain(
+            'Hooks stay pure (not evaluated on 2 of 10 files: src/a.ts, src/b.ts)',
+        );
+        expect(warning.detail).not.toContain('No god objects (');
+    });
+
+    it('names at most five of the files in the detail', () => {
+        const files = Array.from({ length: 7 }, (_, i) => `src/f${i}.ts`);
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['A'],
+            cause: 'lookup_failed',
+            partialRules: { A: { files, of: 9 } },
+            modelName: 'gemini',
+        });
+        expect(warning.detail).toContain(
+            'A (not evaluated on 7 of 9 files: src/f0.ts, src/f1.ts, src/f2.ts, src/f3.ts, src/f4.ts and 2 more)',
+        );
+    });
+
+    it('keeps a rule one emitter skipped everywhere skipped everywhere when merged', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A', 'B'],
+                cause: 'lookup_failed',
+                partialRules: {
+                    A: { files: ['src/a.ts'], of: 2 },
+                    B: { files: ['src/b.ts'], of: 3 },
+                },
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A'],
+                cause: 'lookup_failed',
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out).toHaveLength(1);
+        expect(out[0].ruleTitles).toEqual(['A', 'B']);
+        expect(out[0].ruleSkippedFiles).toEqual({
+            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+        });
+    });
+
+    it('lists a rule named like an Object property as skipped everywhere', () => {
+        const warning = buildRuleContextUnavailableWarning({
+            skippedRuleTitles: ['constructor', 'B'],
+            cause: 'lookup_failed',
+            partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+            modelName: 'gemini',
+        });
+        expect(warning.detail).toBe(
+            '2 Kody Rule(s) were not evaluated because reading the repository failed during this review: constructor, B (not evaluated on 1 of 3 files: src/b.ts)',
+        );
+    });
+
+    it('drops the partial count of a rule named like an Object property that another emitter skipped everywhere', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: {
+                    toString: { files: ['src/a.ts'], of: 2 },
+                    B: { files: ['src/b.ts'], of: 3 },
+                },
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['toString', 'B'],
+                cause: 'lookup_failed',
+                partialRules: { B: { files: ['src/b.ts'], of: 3 } },
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out[0].ruleSkippedFiles).toEqual({
+            B: { skipped: 1, of: 3, files: ['src/b.ts'] },
+        });
+    });
+
+    it('keeps rules skipped for different causes apart', () => {
+        const out = dedupReviewWarnings([
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['A'],
+                cause: 'repository_access',
+                modelName: 'gemini',
+            }),
+            buildRuleContextUnavailableWarning({
+                skippedRuleTitles: ['B'],
+                cause: 'lookup_failed',
+                modelName: 'gemini',
+            }),
+        ]);
+        expect(out.map((w) => [w.reason, w.ruleTitles])).toEqual([
+            ['repository_access', ['A']],
+            ['lookup_failed', ['B']],
+        ]);
+    });
+
     it("does not alias the caller's array into the warning", () => {
         const titles = ['A'];
         const warning = buildRuleContextUnavailableWarning({
@@ -172,6 +305,32 @@ describe('buildRuleContextUnavailableWarning', () => {
         });
         titles.push('B');
         expect(warning.ruleTitles).toEqual(['A']);
+    });
+});
+
+describe('buildRuleJudgedOnDiffWarning (#2947)', () => {
+    it('records which rules were judged on the diff alone, and where, for the app', () => {
+        const warning = buildRuleJudgedOnDiffWarning({
+            rules: [
+                {
+                    title: 'Hooks stay pure',
+                    files: ['src/a.tsx', 'src/b.tsx', 'src/c.tsx'],
+                    of: 4,
+                },
+            ],
+            modelName: 'gemini',
+            agentName: 'kody-rules',
+        });
+        expect(warning).toMatchObject({
+            kind: 'RULE_JUDGED_ON_DIFF',
+            reason: 'no_symbol_to_search',
+            ruleTitles: ['Hooks stay pure'],
+            agentName: 'kody-rules',
+        });
+        expect(warning.detail).toContain('judged on the diff alone');
+        expect(warning.detail).toContain(
+            'Hooks stay pure (3 of 4 files: src/a.tsx, src/b.tsx, src/c.tsx)',
+        );
     });
 });
 

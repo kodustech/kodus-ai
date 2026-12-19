@@ -51,6 +51,7 @@ describe('AutomationCodeReviewService', () => {
             // The execution heartbeat fires on a timer; without this a slow
             // run (the mutation gate's) crashes the test process.
             touchInProgress: jest.fn().mockResolvedValue(undefined),
+            findById: jest.fn().mockResolvedValue(null),
         };
         organizationService = {
             findOne: jest.fn().mockResolvedValue({ name: 'org-name' }),
@@ -692,5 +693,63 @@ describe('AutomationCodeReviewService', () => {
                 'Automation executed successfully',
             );
         });
+    });
+
+    // The pipeline stores its platform check on the row while it runs, and
+    // the repository keeps it through every update. The final write must not
+    // carry a copy of its own, which could be older than the stored one.
+    describe('leaving the stored check to the repository', () => {
+        const finalWrite = () =>
+            automationExecutionService.updateCodeReview.mock.calls.at(-1)![1];
+
+        it.each([
+            [
+                'finished',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'error' }, errors: [{}] },
+                    ),
+            ],
+            [
+                'returned no result',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        undefined,
+                    ),
+            ],
+            [
+                'threw',
+                'error',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockRejectedValue(
+                        new Error('pipeline escaped'),
+                    ),
+            ],
+            [
+                'succeeded',
+                'success',
+                () =>
+                    codeReviewHandlerService.handlePullRequest.mockResolvedValue(
+                        { statusInfo: { status: 'success' } },
+                    ),
+            ],
+        ])(
+            'writes no check and reads none back when the run %s',
+            async (_case, status, arrange) => {
+                arrange();
+
+                await service.run!(makePayload());
+
+                expect(
+                    automationExecutionService.findById,
+                ).not.toHaveBeenCalled();
+                expect(finalWrite().status).toBe(status);
+                expect(finalWrite().dataExecution).not.toHaveProperty(
+                    'checkRun',
+                );
+            },
+        );
     });
 });

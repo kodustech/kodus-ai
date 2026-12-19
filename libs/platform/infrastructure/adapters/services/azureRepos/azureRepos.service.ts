@@ -1,4 +1,5 @@
 import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-read.error';
+import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
@@ -179,6 +180,17 @@ let azureWebhookPassSeq = 0;
 // guard in create-repositories.ts uses.
 const azureWebhookPassInFlight = new Set<string>();
 const azureWebhookPassRerunRequested = new Set<string>();
+
+/**
+ * Azure thread states a person uses to close a finding: fixed, closed, won't
+ * fix and by design. Only active and pending threads are still open.
+ */
+const RESOLVED_THREAD_STATUSES = new Set<unknown>([
+    'fixed',
+    'closed',
+    'wontFix',
+    'byDesign',
+]);
 
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
@@ -1458,9 +1470,9 @@ export class AzureReposService implements Omit<
                         body: note.content,
                         createdAt: note.publishedDate,
                         originalCommit: commitId,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: note.author?.id,
                             username: note.author?.uniqueName,
@@ -1562,9 +1574,9 @@ export class AzureReposService implements Omit<
                         commentType: note?.commentType,
                         body: note.content,
                         createdAt: note.publishedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         originalCommit: commitId,
                         author: {
                             id: note.author?.id,
@@ -2327,9 +2339,14 @@ export class AzureReposService implements Omit<
             // commits", NOT "the PR has no commits" — swallowing it as null
             // makes createLineComments anchor nothing and the review ships
             // with zero inline comments while reporting success (same class
-            // observed live on the bitbucket path, 2026-07-29). Re-throw so
-            // callers can tell an empty list apart from a failed fetch.
-            if (is429Error(error) || isTransientFetchError(error)) {
+            // observed live on the bitbucket path, 2026-07-29), and neither
+            // does a refused credential (#2202). Re-throw so callers can tell
+            // an empty list apart from a failed fetch.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
                 throw error;
             }
             return null;
@@ -2725,9 +2742,9 @@ export class AzureReposService implements Omit<
                         body: comment.content ?? '',
                         createdAt: comment.publishedDate,
                         updatedAt: comment.lastUpdatedDate,
-                        isResolved:
-                            thread?.status === 'closed' ||
-                            thread?.status === 'fixed',
+                        isResolved: RESOLVED_THREAD_STATUSES.has(
+                            thread?.status,
+                        ),
                         author: {
                             id: comment.author?.id,
                             username: comment.author?.displayName,
@@ -3697,19 +3714,34 @@ export class AzureReposService implements Omit<
                 },
             });
 
+            // The given credential replaces the stored one; a field it
+            // leaves out or leaves blank keeps its stored value.
+            const isGiven = (value: unknown): boolean =>
+                value !== undefined &&
+                value !== null &&
+                !(typeof value === 'string' && !value.trim());
+            const given = Object.fromEntries(
+                Object.entries(params.authDetails ?? {}).filter(([, value]) =>
+                    isGiven(value),
+                ),
+            );
+            const storedOrganization =
+                authIntegration?.authDetails?.organization;
+            const givenOrganization = params.authDetails?.organization;
+
             await this.authIntegrationService.update(
                 { uuid: authIntegration?.uuid },
                 {
                     authDetails: {
                         ...authIntegration?.authDetails,
+                        ...given,
                         organization: {
-                            id:
-                                params.authDetails.organization?.id ??
-                                authIntegration?.authDetails?.organization?.id,
-                            name:
-                                params.authDetails.organization?.name ??
-                                authIntegration?.authDetails?.organization
-                                    ?.name,
+                            id: isGiven(givenOrganization?.id)
+                                ? givenOrganization.id
+                                : storedOrganization?.id,
+                            name: isGiven(givenOrganization?.name)
+                                ? givenOrganization.name
+                                : storedOrganization?.name,
                         },
                     },
                 },
@@ -3799,6 +3831,7 @@ export class AzureReposService implements Omit<
         repository: {
             id: string;
             name: string;
+            project?: { id?: string; name?: string };
         };
         filters?: {
             startDate: string;
@@ -3822,10 +3855,28 @@ export class AzureReposService implements Omit<
                 }created_on <= "${filters.endDate}"`;
             }
 
-            const projectId = await this.getProjectIdFromRepository(
-                organizationAndTeamData,
-                repository.id,
-            );
+            // The repository may come from the host listing rather than the
+            // saved selection (the past-reviewers list reads every repository),
+            // so the project it was listed under is used before the config read.
+            const projectId =
+                repository.project?.id ??
+                (await this.getProjectIdFromRepository(
+                    organizationAndTeamData,
+                    repository.id,
+                ));
+
+            if (!projectId) {
+                this.logger.error({
+                    message: 'No project to read pull requests from',
+                    context: this.getPullRequestsByRepository.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        repositoryId: repository?.id,
+                        reason: 'missing_project',
+                    },
+                });
+                return null;
+            }
 
             const pullRequests =
                 await this.azureReposRequestHelper.getPullRequestsByRepo({
@@ -5033,7 +5084,7 @@ export class AzureReposService implements Omit<
 
         const repo = repositories.find((repo) => repo.id === repositoryId);
 
-        return repo.project.id || null;
+        return repo?.project?.id || null;
     }
 
     private async getRepoById(

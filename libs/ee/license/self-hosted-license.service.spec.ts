@@ -45,6 +45,26 @@ describe('SelfHostedLicenseService.getLicenseKey', () => {
     it('returns null when neither DB nor env has a key', async () => {
         expect(await getKey(makeService())).toBeNull();
     });
+
+    it('tells a key that could not be read from no key', async () => {
+        const failing = () =>
+            new SelfHostedLicenseService({
+                findByKey: jest.fn().mockRejectedValue(new Error('db down')),
+            } as any);
+
+        expect(await failing().validateOrganizationLicense(orgTeam)).toEqual({
+            valid: false,
+            unavailable: true,
+        });
+        expect(
+            await makeService().validateOrganizationLicense(orgTeam),
+        ).toEqual({ valid: false });
+        // The env key still answers for a stored one that cannot be read.
+        process.env.KODUS_LICENSE_KEY = 'not-a-jwt';
+        expect(await failing().validateOrganizationLicense(orgTeam)).toEqual({
+            valid: false,
+        });
+    });
 });
 
 /**

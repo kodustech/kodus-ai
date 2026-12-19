@@ -166,6 +166,14 @@ export interface ISandboxProvider {
     createSandboxWithRepo(
         params: CreateSandboxParams,
     ): Promise<SandboxInstance>;
+
+    /**
+     * Reattach to a sandbox a previous holder left in place (a joiner).
+     * Optional: providers whose instances cannot be joined (E2B reconnects by
+     * id, Runtime and null sandboxes are single-lease) do not implement it.
+     * Returns null when the sandbox is no longer usable.
+     */
+    reconnectSandbox?(sandboxId: string): Promise<SandboxInstance | null>;
 }
 
 export const SANDBOX_PROVIDER_TOKEN = Symbol('SANDBOX_PROVIDER_TOKEN');
