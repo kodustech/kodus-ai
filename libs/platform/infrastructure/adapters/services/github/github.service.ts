@@ -83,7 +83,7 @@ import {
     formatTitleLine,
 } from '@libs/common/utils/codeManagement/suggestion-comment-blocks';
 import { decrypt, encrypt } from '@libs/common/utils/crypto';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
 import {
     isFileMatchingGlob,
@@ -1152,6 +1152,15 @@ export class GithubService
                 accountType: accountType as 'organization' | 'user',
             };
 
+            await this.assertTokenIsNotConnected({
+                organizationAndTeamData: params.organizationAndTeamData,
+                integrationId: integration?.uuid,
+                tokenDigest: createHmac('sha256', process.env.API_CRYPTO_KEY)
+                    .update(token)
+                    .digest('hex'),
+                host: normalizedHost,
+            });
+
             const repoPermissions = await this.checkRepositoryPermissions({
                 organizationAndTeamData: params.organizationAndTeamData,
                 org: accountLogin,
@@ -1173,6 +1182,65 @@ export class GithubService
             };
         } catch (err) {
             throw toIntegrationLinkError(err, 'GitHub');
+        }
+    }
+
+    /**
+     * Refuses a token another active GitHub connection of this workspace
+     * already holds. Tokens are encrypted with a random IV, so equality is
+     * compared after decryption; reconnecting the connection that holds it is
+     * allowed.
+     */
+    private async assertTokenIsNotConnected(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        integrationId?: string;
+        tokenDigest: string;
+        host?: string;
+    }): Promise<void> {
+        const serverOf = (host?: string) =>
+            this.normalizeGithubHost(host) ?? 'https://github.com';
+        const connections =
+            (await this.integrationService.find({
+                organization: {
+                    uuid: params.organizationAndTeamData.organizationId,
+                },
+                team: { uuid: params.organizationAndTeamData.teamId },
+                platform: PlatformType.GITHUB,
+                status: true,
+            })) ?? [];
+
+        let heldByAnother = false;
+        for (const connection of connections) {
+            if (connection?.uuid === params.integrationId) continue;
+            const details = connection?.authIntegration?.authDetails;
+            if (details?.authMode !== AuthMode.TOKEN || !details.authToken) {
+                continue;
+            }
+            if (serverOf(details.host) !== serverOf(params.host)) continue;
+            let storedToken: string;
+            try {
+                storedToken = decrypt(details.authToken);
+            } catch {
+                // An unreadable stored token cannot prove the new token is
+                // different, so refuse instead of letting a duplicate through.
+                throw new BadRequestException(
+                    'Could not verify an existing GitHub token connection in this workspace.',
+                );
+            }
+            if (
+                createHmac('sha256', process.env.API_CRYPTO_KEY)
+                    .update(storedToken)
+                    .digest('hex') === params.tokenDigest
+            ) {
+                heldByAnother = true;
+                break;
+            }
+        }
+
+        if (heldByAnother) {
+            throw new BadRequestException(
+                'This GitHub token is already connected in this workspace. Reconnect that connection instead.',
+            );
         }
     }
 
@@ -1844,7 +1912,15 @@ export class GithubService
 
             let repos;
 
-            if (isOrgAccount) {
+            if (authDetails.authMode === AuthMode.TOKEN) {
+                // A token lists every repository it can read, including one
+                // where its user is only a collaborator outside this
+                // organization; `listForOrg` returned only the org's own.
+                repos = await octokit.paginate(
+                    octokit.rest.repos.listForAuthenticatedUser,
+                    { type: 'all' },
+                );
+            } else if (isOrgAccount) {
                 repos = await octokit.paginate(octokit.rest.repos.listForOrg, {
                     org,
                 });
@@ -3175,7 +3251,15 @@ export class GithubService
 
             let repos;
 
-            if (isOrgAccount) {
+            if (githubAuthDetail.authMode === AuthMode.TOKEN) {
+                // A token lists every repository it can read, including one
+                // where its user is only a collaborator outside this
+                // organization; `listForOrg` returned only the org's own.
+                repos = await octokit.paginate(
+                    octokit.rest.repos.listForAuthenticatedUser,
+                    { type: 'all' },
+                );
+            } else if (isOrgAccount) {
                 repos = await octokit.paginate(octokit.rest.repos.listForOrg, {
                     org: githubAuthDetail?.org,
                 });
@@ -3228,8 +3312,15 @@ export class GithubService
                 language: repo?.language,
                 visibility: repo.private ? 'private' : 'public',
                 selected: integrationConfig?.configValue?.some(
-                    (repository: { name: string }) =>
-                        repository?.name === repo?.name,
+                    (repository: {
+                        id?: string | number;
+                        full_name?: string;
+                        name?: string;
+                    }) =>
+                        repository?.id != null || repository?.full_name != null
+                            ? String(repository.id) === String(repo.id) ||
+                              repository.full_name === repo.full_name
+                            : repository?.name === repo?.name,
                 ),
                 lastActivityAt: (repo as any)?.pushed_at || repo.updated_at,
                 archived: Boolean(repo?.archived),
