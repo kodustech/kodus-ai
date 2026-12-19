@@ -14,6 +14,7 @@ const skip = !url || process.env.SKIP_INTEGRATION === 'true';
 const PINNED: Record<string, Record<string, unknown>> = {
     runtime_previews: { side: 'pr', state: 'expired' },
     runtime_hosts: { state: 'terminated' },
+    runtime_login_scripts: { state: 'learned' },
     runtime_host_pools: { scope: 'org:pool', lifecycle: 'pooled' },
     runtime_cell_sessions: { owner: 'customer' },
     runtime_cells: { owner: 'customer' },
