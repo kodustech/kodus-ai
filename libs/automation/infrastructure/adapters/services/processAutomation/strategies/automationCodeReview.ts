@@ -984,6 +984,11 @@ export class AutomationCodeReviewService implements Omit<
                 approvalDecision: result.approvalDecision,
             });
         }
+        // The pair Kody approved: the approval cron puts the approval back on
+        // it when the host drops it on an equivalent push (#3101).
+        if (result.kodyApproved) {
+            Object.assign(baseData, { kodyApproved: result.kodyApproved });
+        }
         if (result.approvalPolicyEligibility) {
             Object.assign(baseData, {
                 approvalPolicyEligibility: result.approvalPolicyEligibility,

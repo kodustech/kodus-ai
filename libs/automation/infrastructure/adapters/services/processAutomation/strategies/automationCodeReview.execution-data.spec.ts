@@ -89,3 +89,36 @@ describe('AutomationCodeReviewService — approvalDecision of a run with no anal
         );
     });
 });
+
+/**
+ * The approval cron finds the PRs Kody approved by this mark, and puts the
+ * approval back when the host drops it on an equivalent push (#3101).
+ */
+describe('AutomationCodeReviewService — kodyApproved', () => {
+    const service = Object.create(
+        AutomationCodeReviewService.prototype,
+    ) as AutomationCodeReviewService;
+    const payload = {
+        platformType: 'GITHUB',
+        organizationAndTeamData: { organizationId: 'org-1', teamId: 'team-1' },
+        pullRequest: { number: 7 },
+        repository: { id: '42' },
+    };
+    const build = (result: unknown) =>
+        (service as any)._buildExecutionData(payload, result);
+
+    it('persists the pair Kody approved', () => {
+        const kodyApproved = { headSha: 'head-1', baseSha: 'base-1' };
+        const data = build({
+            lastAnalyzedCommit: { sha: 'head-1' },
+            kodyApproved,
+        });
+        expect(data.kodyApproved).toEqual(kodyApproved);
+    });
+
+    it('stores nothing when Kody did not approve', () => {
+        expect(
+            build({ lastAnalyzedCommit: { sha: 'head-1' } }),
+        ).not.toHaveProperty('kodyApproved');
+    });
+});
