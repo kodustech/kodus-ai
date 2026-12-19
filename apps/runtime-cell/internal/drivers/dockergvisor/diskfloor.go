@@ -87,6 +87,7 @@ const buildDiskReclaimGrace = 3 * time.Minute
 type diskRescue struct {
 	since   time.Time
 	started bool
+	gaveUp  bool
 }
 
 // reclaimFirst says whether a build its watch found under the margin runs on
@@ -112,8 +113,10 @@ func (d *Driver) reclaimFirst(ctx context.Context, r *diskRescue) bool {
 	now := d.clock.Now()
 	if r.since.IsZero() {
 		r.since = now
+		d.log().Info("build.disk.reclaim_first", "grace", buildDiskReclaimGrace)
 	}
 	if now.Sub(r.since) >= buildDiskReclaimGrace {
+		r.giveUp(d, "build.disk.reclaim_too_slow", now)
 		return false
 	}
 	if !r.started {
@@ -122,7 +125,19 @@ func (d *Driver) reclaimFirst(ctx context.Context, r *diskRescue) bool {
 		r.started = d.reclaim.start(d.bg, d.reclaimDisk, d.log())
 		return true
 	}
-	return d.reclaim.busy.Load()
+	if d.reclaim.busy.Load() {
+		return true
+	}
+	r.giveUp(d, "build.disk.reclaim_short", now)
+	return false
+}
+
+// giveUp says once why the build is no longer kept running for a reclaim.
+func (r *diskRescue) giveUp(d *Driver, why string, now time.Time) {
+	if !r.gaveUp {
+		r.gaveUp = true
+		d.log().Warn(why, "waited", now.Sub(r.since))
+	}
 }
 
 // reclaimDisk is ReclaimDisk, through the test hook when set.
