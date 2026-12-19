@@ -3679,6 +3679,18 @@ export class BitbucketCloudService implements Omit<
             return failWebhookSetupForAll(repositories, error, labels);
         }
 
+        const events = [
+            'pullrequest:created',
+            'pullrequest:updated',
+            'pullrequest:rejected',
+            'pullrequest:fulfilled',
+            'pullrequest:comment_created',
+            // A resolved comment re-checks the PR's approval.
+            'pullrequest:comment_resolved',
+            // Kody Runtime: default-branch pushes.
+            'repo:push',
+        ];
+
         const result = await runWebhookSetup(
             repositories,
             async (repo) => {
@@ -3690,7 +3702,49 @@ export class BitbucketCloudService implements Omit<
                     })
                     .then((res) => this.getPaginatedResults(bitbucketAPI, res));
 
-                if (existingHooks.some((hook) => hook?.url === webhookUrl)) {
+                const existing = existingHooks.find(
+                    (hook) => hook?.url === webhookUrl,
+                );
+                if (existing) {
+                    // Left as it is, and reported: a hook Kodus cannot read or
+                    // address is not known to be set up.
+                    if (!Array.isArray(existing.events)) {
+                        throw new Error('its events could not be read');
+                    }
+                    const subscribed: readonly string[] = existing.events;
+                    const missingEvents = events.filter(
+                        (e) => !subscribed.includes(e),
+                    );
+                    if (!missingEvents.length) {
+                        return;
+                    }
+                    if (!existing.uuid) {
+                        throw new Error('it has no id to update');
+                    }
+                    // The client sends `_body` though its type for this
+                    // route leaves it out.
+                    const update = {
+                        repo_slug: `{${repo.id}}`,
+                        workspace: `{${repo.workspaceId}}`,
+                        uid: existing.uuid,
+                        _body: {
+                            description:
+                                existing.description ?? 'Kodus Webhook',
+                            url: webhookUrl,
+                            active: existing.active ?? true,
+                            events: [...new Set([...subscribed, ...events])],
+                        },
+                    };
+                    await bitbucketAPI.webhooks.update(update);
+                    this.logger.log({
+                        message: 'Bitbucket webhook updated',
+                        context: BitbucketCloudService.name,
+                        metadata: {
+                            organizationAndTeamData,
+                            repositoryId: repo.id,
+                            missingEvents,
+                        },
+                    });
                     return;
                 }
 
@@ -3701,15 +3755,7 @@ export class BitbucketCloudService implements Omit<
                         description: 'Kodus Webhook',
                         url: webhookUrl,
                         active: true,
-                        events: [
-                            'pullrequest:created',
-                            'pullrequest:updated',
-                            'pullrequest:rejected',
-                            'pullrequest:fulfilled',
-                            'pullrequest:comment_created',
-                            // Kody Runtime: default-branch pushes.
-                            'repo:push',
-                        ],
+                        events,
                     },
                 });
 

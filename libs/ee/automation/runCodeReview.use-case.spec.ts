@@ -50,6 +50,32 @@ describe('RunCodeReviewAutomationUseCase', () => {
         );
     });
 
+    it('brings the repository webhook up to date without holding the review for it', async () => {
+        const upgradeOnce = jest.fn(() => new Promise<void>(() => undefined));
+        useCase = new RunCodeReviewAutomationUseCase(
+            executeAutomation as any,
+            codeManagementService as any,
+            { upgradeOnce } as any,
+        );
+        codeManagementService.getPullRequest.mockResolvedValue({
+            number: 42,
+            head: { ref: 'feature', sha: 'sha-1' },
+            base: { ref: 'main', sha: 'sha-0' },
+        });
+
+        await useCase.execute(makeParams());
+
+        expect(upgradeOnce).toHaveBeenCalledWith({
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            platformType: PlatformType.GITHUB,
+            repositoryId: 'repo-1',
+        });
+        expect(executeAutomation.executeStrategy).toHaveBeenCalledTimes(1);
+    });
+
     // The catch-all here exists so a broken review cannot take the worker
     // down. It also used to absorb the "PR is busy" signal, which left the
     // job processor with nothing to reschedule (#1700).
