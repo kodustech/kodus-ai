@@ -49,6 +49,13 @@ measured and its real/false reports retained separately, including in any
 aggregate precision report. Inspect every finding before assuming a control
 is clean; adding this case does not replace any historical measurement.
 
+`--set=llm` scans the repositories written for the AI features lens
+(`llm-cases.json`): four vulnerable cases (a model tool that refunds any
+order, an outside email that steers a mail-sending tool, a secret in a system
+prompt, an MCP server that serves any caller) and a twin of each that fixes
+it. Run `--set=llm-vulnerable` for recall and `--set=llm-twins --gate` for the
+twins, which must come back clean on every lens.
+
 `--set=all --cases=<ids>` puts vulnerable cases and clean controls in one
 bounded queue (default two repositories at a time); avoid parallel runner
 processes sharing a provider key. Each completed case is saved immediately to
