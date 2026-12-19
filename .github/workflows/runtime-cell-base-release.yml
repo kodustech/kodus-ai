@@ -248,8 +248,17 @@ jobs:
                         if [ "$descends" = false ] && [ -n "$applied_release" ] && [[ $GITHUB_REF_NAME =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
                           [ "$GITHUB_REF_NAME" != "$applied_release" ] &&
                           [ "$(printf '%s\n%s\n' "$applied_release" "$GITHUB_REF_NAME" | sort -V | tail -1)" = "$GITHUB_REF_NAME" ]; then
-                          descends=true
-                          echo "\`$GITHUB_REF_NAME\` is a later release than \`$applied_release\`, the release the applied image was cut from."
+                          # A later version is not enough: it must carry the cell changes of the applied image's line
+                          # (a main release cut before that hotfix reached main would take them back). It carries them
+                          # when merging the applied commit into it merges cleanly and changes nothing in the cell.
+                          merged=$(git merge-tree --write-tree --no-messages "$TARGET_SHA" "$revision" 2>/dev/null || true)
+                          # shellcheck disable=SC2086 # CELL_PATHS is a list of paths
+                          if [[ $merged =~ ^[0-9a-f]{40}$ ]] && git diff --quiet "$TARGET_SHA" "$merged" -- $CELL_PATHS; then
+                            descends=true
+                            echo "\`$GITHUB_REF_NAME\` is a later release than \`$applied_release\`, the release the applied image was cut from, and carries its cell changes."
+                          else
+                            echo "\`$GITHUB_REF_NAME\` is a later release than \`$applied_release\` but lacks some of its cell changes (\`${revision::12}\` not merged into it yet?)."
+                          fi
                         fi
                         if [ "$GITHUB_EVENT_NAME" = release ] && [ "$descends" = false ]; then
                           echo "The applied image packs \`${revision::12}\`, a commit \`$GITHUB_REF_NAME\` does not descend from: building this release's image would replace a cell from another line. Nothing built; a person decides (steps by hand: \"Runtime: cell base image\" from \`$GITHUB_REF_NAME\`, apply its PR, then this workflow with \`commit\`)."
