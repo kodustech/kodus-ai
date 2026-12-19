@@ -116,20 +116,61 @@ function PricingTooltip({
                         <InfoIcon className="size-3.5" />
                     </span>
                 </TooltipTrigger>
-                <TooltipContent side="right" className="max-w-sm p-3 text-xs">
+                {/* Fits a 390 px viewport (#3022): label/value rows instead of
+                    one long line, width capped to the screen, and `top`, where
+                    Radix shifts sideways to stay on screen; on `right` it only
+                    flips, and the flip ran off the left edge. */}
+                <TooltipContent
+                    side="top"
+                    // Several recorded rates stack four rows each: cap the
+                    // height to the room Radix measured and let it scroll.
+                    // Inline, so it beats the shared `overflow-hidden`.
+                    tabIndex={0}
+                    style={{
+                        maxHeight:
+                            "var(--radix-tooltip-content-available-height)",
+                        overflowY: "auto",
+                    }}
+                    className="max-w-[min(20rem,calc(100vw-1rem))] p-3 text-xs">
                     {ownKeyCostUsd !== undefined && (
-                        <p>Total includes {formatUsd(ownKeyCostUsd)} on your own key. The rates below apply only to Kodus calls.</p>
-                    )}
-                    <p>Kodus rates charged per 1M tokens (USD)</p>
-                    {recorded.map((rate) => (
-                        <p
-                            key={JSON.stringify(rate)}
-                            className="mt-2 tabular-nums">
-                            Input {rate.inputPerMillion} · Output{" "}
-                            {rate.outputPerMillion} · Cache read{" "}
-                            {rate.cacheReadPerMillion ?? "—"} · Cache write{" "}
-                            {rate.cacheWritePerMillion ?? "—"}
+                        <p className="text-pretty">
+                            Total includes {formatUsd(ownKeyCostUsd)} on your
+                            own key. The rates below apply only to Kodus calls.
                         </p>
+                    )}
+                    <p className="text-text-primary font-medium">
+                        Kodus rates per 1M tokens (USD)
+                    </p>
+                    {recorded.map((rate) => (
+                        <table
+                            key={JSON.stringify(rate)}
+                            className="mt-2 w-full text-left">
+                            <tbody>
+                                {(
+                                    [
+                                        ["Input", rate.inputPerMillion],
+                                        ["Output", rate.outputPerMillion],
+                                        [
+                                            "Cache read",
+                                            rate.cacheReadPerMillion,
+                                        ],
+                                        [
+                                            "Cache write",
+                                            rate.cacheWritePerMillion,
+                                        ],
+                                    ] as const
+                                ).map(([label, value]) => (
+                                    <tr key={label}>
+                                        <td className="text-text-secondary pr-3">
+                                            {label}
+                                        </td>
+                                        <td className="text-text-primary text-right tabular-nums">
+                                            {value ?? "—"}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     ))}
                 </TooltipContent>
             </Tooltip>
