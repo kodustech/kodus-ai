@@ -500,3 +500,30 @@ describe('SecurityScansController.advisories', () => {
         expect(configure).toHaveBeenCalledWith(scan, 'owner', false);
     });
 });
+
+describe('SecurityScansController.checks', () => {
+    it('reads repository and keys only when each arrives as a single string', async () => {
+        const checks = jest.fn().mockResolvedValue([]);
+        const controller = new SecurityScansController(
+            { user: { uuid: 'owner', organization: { uuid: 'org' } } } as any,
+            {} as any,
+            { checks } as any,
+            {} as any,
+            { getRepositoryScope: jest.fn(async () => ['readable']) } as any,
+            { isEnabledFor: async () => true } as any,
+            {} as any,
+        );
+        await controller.checks('acme/api', ' K-1 , ,K-2');
+        expect(checks.mock.calls[0][3]).toEqual({
+            repository: 'acme/api',
+            keys: ['K-1', 'K-2'],
+        });
+        await expect(
+            controller.checks(['acme/api', 'acme/web'], ['K-1', 'K-2']),
+        ).resolves.toEqual([]);
+        expect(checks.mock.calls[1][3]).toEqual({
+            repository: undefined,
+            keys: undefined,
+        });
+    });
+});
