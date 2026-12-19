@@ -1,6 +1,10 @@
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import z from 'zod';
 
+import type { IKodyRuleConversationSource } from './kody-rule-conversation-source';
+
+export type { IKodyRuleConversationSource } from './kody-rule-conversation-source';
+
 export { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 
 export interface FindMemoriesFilters {
@@ -230,6 +234,11 @@ export interface IKodyRule {
      */
     lastContentHash?: string;
     origin?: KodyRulesOrigin;
+    /**
+     * The PR comment that asked Kody to write this rule or memory, and who
+     * wrote it. Set only when Kody wrote it from a PR conversation.
+     */
+    conversationSource?: IKodyRuleConversationSource;
     createdAt?: Date;
     updatedAt?: Date;
     reason?: string | null;

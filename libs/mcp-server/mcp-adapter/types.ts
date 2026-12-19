@@ -267,6 +267,12 @@ export interface MCPAdapterConfig {
     };
 }
 
+/** Per-call options of a tool execution. */
+export interface MCPToolCallOptions {
+    /** Sent as the `tools/call` request's `_meta`; the model never sees it. */
+    meta?: Record<string, unknown>;
+}
+
 export interface MCPToolRaw {
     name: string;
     title?: string;
@@ -334,6 +340,7 @@ export interface MCPAdapter {
         name: string,
         args?: Record<string, unknown>,
         serverName?: string,
+        options?: MCPToolCallOptions,
     ): Promise<unknown>;
     getMetrics(): Record<string, unknown>;
     getRegistry(): MCPRegistry;

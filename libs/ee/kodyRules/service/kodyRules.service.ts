@@ -847,6 +847,8 @@ export class KodyRulesService implements IKodyRulesService {
                 compileAttempt: (kodyRule as Partial<IKodyRule>)
                     ?.compileAttempt,
                 origin: kodyRule?.origin ?? KodyRulesOrigin.MANUAL,
+                conversationSource: (kodyRule as Partial<IKodyRule>)
+                    ?.conversationSource,
                 scope: kodyRule?.scope ?? KodyRulesScope.FILE,
                 inheritance: {
                     inheritable: kodyRule?.inheritance?.inheritable ?? true,
@@ -947,6 +949,8 @@ export class KodyRulesService implements IKodyRulesService {
                 compileAttempt: (kodyRule as Partial<IKodyRule>)
                     ?.compileAttempt,
                 origin: kodyRule?.origin ?? KodyRulesOrigin.MANUAL,
+                conversationSource: (kodyRule as Partial<IKodyRule>)
+                    ?.conversationSource,
                 scope: kodyRule?.scope ?? KodyRulesScope.FILE,
                 inheritance: {
                     inheritable: kodyRule?.inheritance?.inheritable ?? true,

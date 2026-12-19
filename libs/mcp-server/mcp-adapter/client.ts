@@ -36,6 +36,7 @@ import {
     MCPClientEvents,
     MCPMetrics,
     MCPRequestMethod,
+    MCPToolCallOptions,
     SecurityPolicy,
     TenantContext,
 } from './types';
@@ -1019,6 +1020,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
     async executeTool(
         name: string,
         args?: Record<string, unknown>,
+        options?: MCPToolCallOptions,
     ): Promise<CallToolResult> {
         const maxRetries = Math.max(1, this.config.transport.retries ?? 1);
         const timeout = this.config.transport.timeout || 60000; // ✅ UNIFIED: 60s timeout
@@ -1041,7 +1043,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
                 });
 
                 // Create execution promise
-                const executionPromise = this.callTool(name, args);
+                const executionPromise = this.callTool(name, args, options);
 
                 // Race between execution and timeout
                 const result = await Promise.race([
@@ -1165,6 +1167,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
     async callTool(
         name: string,
         args?: Record<string, unknown>,
+        options?: MCPToolCallOptions,
     ): Promise<CallToolResult> {
         this.ensureConnected();
 
@@ -1198,6 +1201,7 @@ export class SpecCompliantMCPClient extends EventEmitter<MCPClientEvents> {
             const result = (await this.client.callTool({
                 name,
                 arguments: args || {},
+                ...(options?.meta ? { _meta: options.meta } : {}),
             })) as CallToolResult;
 
             // MCP tools report execution failures via isError + content text
