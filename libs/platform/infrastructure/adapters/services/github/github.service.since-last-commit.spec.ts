@@ -201,6 +201,25 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
             await expect(read(service)).resolves.toEqual([]);
         });
 
+        // The base branch changed a line inside the context of the PR's hunk:
+        // the PR diff shows it unchanged, so it is not reviewed as a change.
+        it('reads a merged-in line inside a PR hunk as context', async () => {
+            const pr =
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n b\n c';
+            const compare =
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n-old b\n+b\n c';
+            const { service } = makeService(
+                [{ ...file('zz/own.ts'), patch: compare }],
+                [{ filename: 'zz/own.ts', patch: pr }],
+            );
+
+            const files = await read(service);
+
+            expect(files[0].patch).toBe(
+                '@@ -1,3 +1,4 @@\n a\n+added by the pull request\n b\n c',
+            );
+        });
+
         // A revert of a reviewed change back to base is no longer in the PR
         // diff, but the implementation check has to see it (#2838).
         it('keeps a hunk outside the PR diff when the caller tracks reverts', async () => {

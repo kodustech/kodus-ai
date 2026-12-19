@@ -43,6 +43,93 @@ export function hunkNewRanges(patch?: string): LineRange[] {
     return ranges;
 }
 
+/**
+ * The lines a pull request itself changes, read from its own patch: the
+ * new-file lines it adds, and each line it deletes keyed by the new-file
+ * position it is deleted at plus its text.
+ */
+export interface PrOwnedLines {
+    added: Set<number>;
+    deleted: Set<string>;
+}
+
+const deletionKey = (newLine: number, line: string) =>
+    `${newLine}\u0000${line.slice(1)}`;
+
+export function prOwnedLines(patch?: string): PrOwnedLines {
+    const owned: PrOwnedLines = { added: new Set(), deleted: new Set() };
+    for (const block of splitHunks(patch ?? '')) {
+        for (const entry of parseHunk(block)?.entries ?? []) {
+            if (entry.kind === 'add') {
+                owned.added.add(entry.newLine);
+            } else if (entry.kind === 'del') {
+                owned.deleted.add(deletionKey(entry.newLine, entry.line));
+            }
+        }
+    }
+    return owned;
+}
+
+function splitHunks(patch: string): string[][] {
+    const blocks: string[][] = [];
+    let current: string[] | null = null;
+
+    for (const line of patch.split('\n')) {
+        if (HUNK_HEADER.test(line)) {
+            if (current) {
+                blocks.push(current);
+            }
+            current = [line];
+        } else if (current) {
+            current.push(line);
+        }
+    }
+    if (current) {
+        blocks.push(current);
+    }
+
+    return blocks;
+}
+
+/**
+ * A line inside a PR hunk's context can still have changed since the last
+ * review because the base branch changed it: GitHub shows it as context in
+ * the PR diff. Such an addition becomes context and such a deletion is
+ * dropped, so only the PR's own changes read as changes. New-file numbering
+ * is unchanged; old-file numbering shifts by `oldShift` onward.
+ */
+function keepOwnChanges(
+    entries: HunkEntry[],
+    owned: PrOwnedLines,
+    oldShift: number,
+): { entries: HunkEntry[]; oldShift: number; changed: boolean } {
+    const result: HunkEntry[] = [];
+    let changed = false;
+    for (const entry of entries) {
+        const shifted = { ...entry, oldLine: entry.oldLine + oldShift };
+        if (entry.kind === 'add' && !owned.added.has(entry.newLine)) {
+            result.push({
+                ...shifted,
+                line: ` ${entry.line.slice(1)}`,
+                kind: 'context',
+            });
+            oldShift++;
+            changed = true;
+            continue;
+        }
+        if (
+            entry.kind === 'del' &&
+            !owned.deleted.has(deletionKey(entry.newLine, entry.line))
+        ) {
+            oldShift--;
+            changed = true;
+            continue;
+        }
+        result.push(shifted);
+    }
+    return { entries: result, oldShift, changed: changed || oldShift !== 0 };
+}
+
 function parseHunk(block: string[]): {
     rest: string;
     entries: HunkEntry[];
@@ -117,13 +204,27 @@ const inRanges = (line: number, ranges: LineRange[]) =>
     ranges.some(([start, end]) => line >= start && line <= end);
 
 /** Splits a hunk so only lines inside `ranges` remain, recomputing the
- *  headers of each kept run. */
-function clipHunk(block: string[], ranges: LineRange[]): string[] {
+ *  headers of each kept run. With `owned`, a run left with no change is
+ *  dropped. */
+function clipHunk(
+    block: string[],
+    ranges: LineRange[],
+    owned: PrOwnedLines | undefined,
+    shift: { old: number },
+): string[] {
     const parsed = parseHunk(block);
     if (!parsed) {
         return [];
     }
-    const { rest, entries } = parsed;
+    const { rest } = parsed;
+    let entries = parsed.entries;
+    let rewritten = false;
+    if (owned) {
+        const own = keepOwnChanges(entries, owned, shift.old);
+        entries = own.entries;
+        shift.old = own.oldShift;
+        rewritten = own.changed;
+    }
     const content = entries.filter((entry) => entry.kind !== 'meta');
 
     let keptCount = 0;
@@ -135,7 +236,7 @@ function clipHunk(block: string[], ranges: LineRange[]): string[] {
     if (keptCount === 0) {
         return [];
     }
-    if (keptCount === content.length) {
+    if (keptCount === content.length && !rewritten) {
         return [block.join('\n')];
     }
 
@@ -162,62 +263,64 @@ function clipHunk(block: string[], ranges: LineRange[]): string[] {
         runs.push(run);
     }
 
-    return runs.map((lines) => {
-        const first = lines[0];
-        const oldCount = lines.filter(
-            (entry) => entry.kind === 'context' || entry.kind === 'del',
-        ).length;
-        const newCount = lines.filter(
-            (entry) => entry.kind === 'context' || entry.kind === 'add',
-        ).length;
-        const oldStart =
-            oldCount === 0 ? Math.max(0, first.oldLine - 1) : first.oldLine;
-        const newStart =
-            newCount === 0 ? Math.max(0, first.newLine - 1) : first.newLine;
-        const header = `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${rest}`;
-        return [header, ...lines.map((entry) => entry.line)].join('\n');
-    });
+    return runs
+        .filter(
+            (lines) =>
+                !owned ||
+                lines.some(
+                    (entry) => entry.kind === 'add' || entry.kind === 'del',
+                ),
+        )
+        .map((lines) => {
+            const first = lines[0];
+            const oldCount = lines.filter(
+                (entry) => entry.kind === 'context' || entry.kind === 'del',
+            ).length;
+            const newCount = lines.filter(
+                (entry) => entry.kind === 'context' || entry.kind === 'add',
+            ).length;
+            const oldStart =
+                oldCount === 0 ? Math.max(0, first.oldLine - 1) : first.oldLine;
+            const newStart =
+                newCount === 0 ? Math.max(0, first.newLine - 1) : first.newLine;
+            const header = `@@ -${oldStart},${oldCount} +${newStart},${newCount} @@${rest}`;
+            return [header, ...lines.map((entry) => entry.line)].join('\n');
+        });
 }
 
 /**
  * Keeps the lines of `patch` whose new-file position falls inside `ranges`,
- * re-hunking the runs that remain. Returns null when no hunk belongs to the
- * ranges, which means every change this compare reported came from the merge.
+ * re-hunking the runs that remain. With `owned`, a line the PR diff shows as
+ * context is not a change either. Returns null when nothing the PR changed is
+ * left, which means every change this compare reported came from the merge.
  */
 export function keepHunksWithin(
     patch: string,
     ranges: LineRange[],
+    owned?: PrOwnedLines,
 ): string | null {
     if (!patch || !ranges.length) {
         return null;
     }
 
-    const blocks: string[][] = [];
-    let current: string[] | null = null;
-
-    for (const line of patch.split('\n')) {
-        if (HUNK_HEADER.test(line)) {
-            if (current) {
-                blocks.push(current);
-            }
-            current = [line];
-        } else if (current) {
-            current.push(line);
-        }
-    }
-    if (current) {
-        blocks.push(current);
-    }
-
-    const kept = blocks.flatMap((block) => {
+    const shift = { old: 0 };
+    const kept = splitHunks(patch).flatMap((block) => {
         const range = hunkNewRanges(block[0])[0];
         if (
             range === undefined ||
             !ranges.some(([start, end]) => range[0] <= end && start <= range[1])
         ) {
+            const parsed = owned && parseHunk(block);
+            if (parsed) {
+                shift.old = keepOwnChanges(
+                    parsed.entries,
+                    owned,
+                    shift.old,
+                ).oldShift;
+            }
             return [];
         }
-        return clipHunk(block, ranges);
+        return clipHunk(block, ranges, owned, shift);
     });
 
     if (!kept.length) {
