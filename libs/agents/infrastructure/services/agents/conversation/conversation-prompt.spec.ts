@@ -64,6 +64,14 @@ describe('buildSystemPrompt', () => {
         expect(prompt).not.toContain('does not need to mention Kody');
     });
 
+    it('does not promise that the review resolves threads on Forgejo', () => {
+        const prompt = buildSystemPrompt('en-US');
+
+        expect(prompt).toContain(
+            'except on Forgejo, where Kody never resolves threads and the developer resolves them',
+        );
+    });
+
     it('requires reading the current code before confirming a fix', () => {
         const prompt = buildSystemPrompt('en-US');
 
