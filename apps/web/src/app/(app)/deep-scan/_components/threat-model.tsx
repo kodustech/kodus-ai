@@ -41,6 +41,7 @@ const classNames: Record<string, string> = {
     secret_identity: "secrets and identity",
     misconfiguration: "misconfiguration",
     resource_exhaustion: "resource exhaustion",
+    llm: "AI features",
 };
 
 /** What the team says about an area, in words. */

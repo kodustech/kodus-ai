@@ -227,6 +227,22 @@ export const PYTHON_SURFACE: LanguageSurface = {
             'CWE-942',
             String.raw`\bCORS\(\s*app\s*\)|\bCORS_(?:ORIGIN_)?ALLOW_ALL(?:_ORIGINS)?\s*=\s*True|\bsupports_credentials\s*=\s*True|allow_origins\s*=\s*\[\s*['"]\*['"]`,
         ),
+        // Where the product talks to a model or serves tools to one: the
+        // AI lens runs only on files these see.
+        sink(
+            'py.llm.model-call',
+            'llm',
+            'CWE-1427',
+            // `client.messages.create` is also how Twilio sends an SMS: the
+            // Anthropic SDK is told apart by its import.
+            String.raw`\.(?:chat\.completions|responses)\.(?:create|stream|parse)\(|^\s*(?:from|import)\s+(?:anthropic|openai|langchain\w*|litellm|mcp)\b|\blitellm\.a?completion\(|\bChat(?:OpenAI|Anthropic|VertexAI|GoogleGenerativeAI|Bedrock|BedrockConverse|Ollama|MistralAI|Groq)\(|\bChatPromptTemplate\.from_\w+\(|\.generate_content\(`,
+        ),
+        sink(
+            'py.llm.tool-server',
+            'llm',
+            'CWE-862',
+            String.raw`\bFastMCP\(|^\s*@\w+\.tool\(|^\s*@(?:tool|function_tool)\b|\bStructuredTool\.from_function\(`,
+        ),
         ...commonSinks('py', { nosql: true }),
     ],
 };

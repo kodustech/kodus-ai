@@ -33,7 +33,8 @@ export type SecurityVulnerabilityClass =
     | "data_exposure"
     | "secret_identity"
     | "misconfiguration"
-    | "resource_exhaustion";
+    | "resource_exhaustion"
+    | "llm";
 
 export type IssueSecurityDetails = {
     cwe?: string;

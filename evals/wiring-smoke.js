@@ -263,7 +263,7 @@ async function main() {
             check: ({ result, verdictPrompts }) => {
                 const droveLenses = result?.cases?.length && result.cases.every(c =>
                     c.coverage?.done > 0 && Object.entries(c.coverage.modelCalls ?? {}).some(([name, count]) =>
-                        /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion)$/.test(name) && count > 0));
+                        /^security-scan-(authz|injection|ssrf|data_exposure|secret_identity|misconfiguration|resource_exhaustion|llm)$/.test(name) && count > 0));
                 if (!droveLenses) return `scan reached no completed lens unit: ${JSON.stringify(result?.cases?.map(c => c.coverage))}`;
                 if (!verdictPrompts.length) return 'scan reached no verifier';
                 return null;

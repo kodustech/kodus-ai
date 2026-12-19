@@ -119,6 +119,7 @@ export const VULNERABILITY_CLASS_LABEL = {
     secret_identity: "Secrets and identity",
     misconfiguration: "Misconfiguration",
     resource_exhaustion: "Resource exhaustion",
+    llm: "AI features",
 } as const satisfies Record<SecurityVulnerabilityClass, string>;
 
 export const OWNER_ORIGIN_NOTE = {

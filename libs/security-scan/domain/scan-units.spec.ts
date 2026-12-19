@@ -17,6 +17,74 @@ const surface = (files: SurfaceMap['files']): SurfaceMap => ({
 });
 
 describe('rankCandidates', () => {
+    it('does not rank a route above the others for calling a model', () => {
+        const hit = (file: string, vulnClass: 'llm' | 'injection') => ({
+            file,
+            line: 1,
+            text: '',
+            patternId: 'x',
+            role: 'sink' as const,
+            language: 'typescript',
+            vulnClass,
+        });
+        const ranked = rankCandidates({
+            ...surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/users.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['injection'],
+                },
+            }),
+            hits: [hit('src/chat.ts', 'llm'), hit('src/users.ts', 'injection')],
+        });
+        expect(ranked.map((c) => c.file)).toEqual([
+            'src/users.ts',
+            'src/chat.ts',
+        ]);
+    });
+
+    it('reads AI features only where a model or MCP call was seen', () => {
+        const ranked = rankCandidates(
+            surface({
+                'src/chat.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 1,
+                    classes: ['llm'],
+                },
+                'src/routes.ts': {
+                    entryPoints: 1,
+                    authChecks: 0,
+                    sinks: 0,
+                    classes: [],
+                },
+            }),
+            undefined,
+            ['src/chat.ts', 'src/routes.ts', 'src/lib/util.ts'],
+        );
+        const classesOf = (file: string) =>
+            ranked.find((c) => c.file === file)?.classes;
+        expect(classesOf('src/chat.ts')).toContain('llm');
+        expect(classesOf('src/routes.ts')).not.toContain('llm');
+        // A source file the patterns did not map reads every other lens.
+        expect(classesOf('src/lib/util.ts')).toEqual([
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+        ]);
+    });
+
     it('puts outside input meeting a dangerous operation first', () => {
         const ranked = rankCandidates(
             surface({
