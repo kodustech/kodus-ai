@@ -28,6 +28,26 @@ function setup(results: Record<string, 'open' | 'fail'>) {
 const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
 
 describe('login sessions in a Run', () => {
+    it('the base and the PR open of one role carry different step ids (the step index keys on the id)', async () => {
+        const seen = new Set<string>();
+        const calls: string[] = [];
+        // The step index has a primary key on the id: a second step with the same id is a lost transport.
+        const env = {
+            openSession: async (claimId: string, _req: unknown, stepId: string) => {
+                calls.push(claimId);
+                if (seen.has(stepId)) return { status: 'failed', code: 'unavailable', durationMs: 1 };
+                seen.add(stepId);
+                return { status: 'open', durationMs: 1 };
+            },
+        } as never;
+        const roles = new RunRoles({}, {}, undefined, logins);
+        const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markFailed: async () => undefined };
+        attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+        const failures = await precheckLogins({ env, roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
+        expect(failures).toEqual([]);
+        expect(calls).toEqual(['base', 'pr']);
+        expect(seen.size).toBe(2);
+    });
     it('a login role is a session role: no header, no env', () => {
         expect(setup({}).roles.sessionRoleNames()).toEqual(['admin']);
     });

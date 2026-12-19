@@ -2,9 +2,9 @@ import { loginEmailCredential } from '../domain/environment-configuration';
 import { EnvironmentBindingInputs } from '../application/environment-binding-inputs.service';
 
 const account = { id: 'a', version: 1, role: 'admin', method: 'email_password', email: 'a@example.test', loginUrl: '/login', secretRef: 'ref-1', secretVersion: 1, variableId: null, emailEnv: null, passwordEnv: null, tokenEnv: null, header: null, scheme: null, service: null, loginCommand: null };
-const make = () => {
+const make = (row: Record<string, unknown> = account) => {
     const sealed: string[] = [];
-    const store = { list: async () => ({ variables: [], accounts: [account] }) } as never;
+    const store = { list: async () => ({ variables: [], accounts: [row] }) } as never;
     const config = { sealKey: 'k' } as never;
     const inputs = new EnvironmentBindingInputs(store, config);
     return { inputs, sealed };
@@ -22,6 +22,10 @@ describe('pin: learned logins', () => {
         expect(entry).not.toHaveProperty('email');
         const emailBody = JSON.parse(entry!.emailReference.replace('sealed:', ''));
         expect(emailBody).toMatchObject({ consumer: 'login', destination: 'admin.email', version: 1, ref: loginEmailCredential('o', 'e', 'a', 1).secretRef });
+        // An account with a stored email entry points at that entry.
+        const stored = make({ ...account, emailSecretRef: 'f0f0f0f0-0000-4000-8000-000000000001' });
+        const storedBody = JSON.parse((await stored.inputs.pin(owner, 'run', true)).logins!.admin.emailReference.replace('sealed:', ''));
+        expect(storedBody).toMatchObject({ ref: 'f0f0f0f0-0000-4000-8000-000000000001', version: 1 });
         const sealedBody = JSON.parse(entry!.reference.replace('sealed:', ''));
         expect(sealedBody).toMatchObject({ consumer: 'login', destination: 'admin', ref: 'ref-1', version: 1 });
         expect(JSON.stringify(trusted)).not.toMatch(/password/i);

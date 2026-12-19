@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { ConfiguredLogins, ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
 import {
     ENVIRONMENT_CONFIGURATION_STORE,
-    loginEmailCredential,
+    emailCredentialOf,
     type AccountRecord,
     type BindingOwner,
     type CredentialPointer,
@@ -74,7 +74,7 @@ export class EnvironmentBindingInputs {
                     if (pointer?.secretRef && pointer.secretVersion)
                         logins[row.role] = {
                             reference: seal(pointer, 'login', row.role),
-                            emailReference: seal(loginEmailCredential(owner.organizationId, owner.environmentId, row.id, row.version), 'login', row.role + '.email'),
+                            emailReference: seal(emailCredentialOf(owner.organizationId, owner.environmentId, row), 'login', row.role + '.email'),
                             ...(row.loginUrl ? { loginPath: row.loginUrl } : {}),
                         };
                 }

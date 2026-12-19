@@ -17,7 +17,7 @@ export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts;
         if (!script || !env.openSession) return { ok: false, code: 'unavailable' };
         const request = SessionOpenRequestSchema.safeParse({ role, script, viewport: { width: 1280, height: 800 }, timeoutMs: LOGIN_SESSION_LIMITS.timeoutMs });
         if (!request.success) return { ok: false, code: 'placeholder_refused' };
-        const r = await env.openSession(claimId, request.data, stableStepId(a.runId, a.attempt, `login:${role}:${stepId}`));
+        const r = await env.openSession(claimId, request.data, stableStepId(a.runId, a.attempt, `login:${role}:${claimId}:${stepId}`));
         if ('status' in r && r.status === 'open') return { ok: true };
         return 'status' in r ? { ok: false, code: r.code ?? 'runner_failed', ...(r.step !== undefined ? { step: r.step } : {}) } : { ok: false, code: 'unavailable' };
     }, a.claims);
