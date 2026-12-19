@@ -24,16 +24,18 @@ async function planWithRole() {
     return { plan, key: asked[0]?.key as string };
 }
 
-async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form') {
+async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false) {
     const { plan, key } = await planWithRole();
     const h = inMemoryRunDeps();
     h.deps.pastPlans = { find: async () => ({ runId: 'x', plan: { ...plan, reuseKey: key } }) } as never;
     const store = new Map<string, unknown>();
+    if (seeded) store.set('admin', script);
     const marked: unknown[] = [];
     h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
     h.deps.loginLoop = () => loop;
     const sides: string[] = [];
-    const req = shopRunRequest({ configuredLogins: logins } as never);
+    const base = shopRunRequest({ configuredLogins: logins } as never);
+    const req = { ...base, pullRequest: { ...base.pullRequest, ...pullRequest } };
     const canary = h.deps.canaries.forRun(req)[0].value;
     const exploreClaims: string[] = [];
     h.deps.env.exploreBrowser = async (claimId: string) => (exploreClaims.push(claimId), { status: 'observed', snapshot: snapshotOf(canary), candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }) as never;
@@ -73,5 +75,10 @@ describe('learned login in a Run', () => {
         const out = await run(async (_p, handle) => { seen.push(await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })); await handle('save_login', script); }, ['open', 'open', 'open'], (c) => `page ${c}`);
         expect(out.store.has('admin')).toBe(false);
         expect(seen).toEqual([]);
+    });
+    it.each([['a fork', { fork: true }], ['a bot author', { authorIsBot: true }]])('%s: no session open on either side, even with a login configured and a script stored', async (_n, pr) => {
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, pr, true);
+        expect(out.exploreClaims).toEqual([]);
+        expect(out.sides).toEqual([]);
     });
 });
