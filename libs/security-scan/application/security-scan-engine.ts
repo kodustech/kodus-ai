@@ -82,6 +82,7 @@ import {
 } from '../domain/env-limits';
 import {
     coverageEntryOf,
+    emptyFilesOf,
     parseStagedListing,
     heldClasses,
     unchangedFiles,
@@ -632,10 +633,13 @@ export class SecurityScanEngine {
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
+            // An empty file (a bare `__init__.py`) holds nothing to audit:
+            // every lens on it was requests spent reading nothing.
+            const empty = emptyFilesOf(blobs);
             const mapped = await this.plan(
                 params,
                 toRead,
-                listing.filter((f) => readable.has(f)),
+                listing.filter((f) => readable.has(f) && !empty.has(f)),
                 readable,
                 languages,
             );

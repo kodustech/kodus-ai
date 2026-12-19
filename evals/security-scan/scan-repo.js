@@ -80,8 +80,8 @@ async function openSandbox(c, sandboxKind) {
 
 /**
  * Production's lazy linked-repository access over the scan's sandbox:
- * `linked` is [{ repo: 'owner/name', ref, instructions?, token? }], cloned from
- * GitHub on first use exactly as the job's access clones it.
+ * `linked` is [{ repo: 'owner/name', ref, instructions?, token?, url? }], cloned from
+ * GitHub (or `url`, a local repository) on first use exactly as the job's access clones it.
  */
 function linkedAccess(sandbox, linked) {
     const { LazyLinkedRepoAccess } = lib('ee/linked-repositories/infrastructure/linked-repo-access.ts');
@@ -104,7 +104,7 @@ function linkedAccess(sandbox, linked) {
         })),
         getCloneParams: async (repo) => {
             const l = byName.get(repo.fullName);
-            return l ? { url: `https://github.com/${l.repo}.git`, authToken: l.token ?? '', platform: 'GITHUB' } : null;
+            return l ? { url: l.url ?? `https://github.com/${l.repo}.git`, authToken: l.token ?? '', platform: 'GITHUB' } : null;
         },
     });
 }
@@ -118,7 +118,7 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
     const { resolveScanModel } = lib('security-scan/application/scan-model.ts');
     const { ScanBudgetMeter } = lib('security-scan/domain/budget-meter.ts');
     const { asServedSlot } = lib('llm/served-slot.ts');
-    const { fingerprintOf } = lib('security-scan/domain/finding-fingerprint.ts');
+    const { fingerprintOf, ownFingerprintOf } = lib('security-scan/domain/finding-fingerprint.ts');
     const { SCAN_MAX_UNITS } = lib('security-scan/application/security-scan-job.processor.ts');
 
     const sandbox = await openSandbox(c, sandboxKind);
@@ -130,6 +130,7 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
         });
         const meter = new ScanBudgetMeter(rates ? { maxUsd: budgetUsd } : { maxTokens: budgetUsd * 2_000_000 }, rates);
         const repositoryId = c.repo ?? c.id;
+        const scanRepo = { repository: { platform: 'github', host: 'github.com', id: repositoryId } };
         const usage = { in: 0, out: 0, cacheRead: 0, cacheWrite: 0, calls: 0, byTask: {}, scanCalls: {}, requestFailures: { total: 0, rateLimited: 0 } };
         global.__EVAL_CASE_ALS ??= new AsyncLocalStorage();
         const result = await global.__EVAL_CASE_ALS.run(usage, () => new SecurityScanEngine().run({
@@ -146,6 +147,9 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
             signal,
             maxUnits: SCAN_MAX_UNITS,
             reproduce: sandboxKind === 'e2b',
+            // As the job passes it: without it the scan folds no finding
+            // into another that shares its root cause.
+            identify: (finding) => ownFingerprintOf(scanRepo, finding),
         }));
         result.modelCalls = usage.scanCalls;
         result.requestFailures = usage.requestFailures;
@@ -156,7 +160,7 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
         const shipped = [];
         const seen = new Set();
         for (const f of result.findings) {
-            const fp = fingerprintOf({ repository: { platform: 'github', host: 'github.com', id: repositoryId } }, f);
+            const fp = fingerprintOf(scanRepo, f);
             if (seen.has(fp)) continue;
             seen.add(fp);
             shipped.push(f);

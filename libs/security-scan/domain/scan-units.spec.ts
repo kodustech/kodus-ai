@@ -197,6 +197,52 @@ describe('mergeMapPlan', () => {
         ]);
     });
 
+    it('takes the planner classes on a file the pattern scan saw nothing in', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        expect(withSource[0].unknownClasses).toBe(true);
+
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['data_exposure'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toEqual(['data_exposure']);
+    });
+
+    it('keeps every class on a file the pattern scan saw nothing in when the planner names none', () => {
+        const withSource = rankCandidates(
+            surface({}),
+            Number.POSITIVE_INFINITY,
+            ['app/models.py'],
+        );
+        const units = mergeMapPlan({
+            plan: [
+                {
+                    file: 'app/models.py',
+                    classes: ['not-a-class'],
+                    priority: 40,
+                },
+            ],
+            candidates: withSource,
+            existingFiles: new Set(['app/models.py']),
+            maxUnits: 1,
+        });
+
+        expect(units[0].classes).toHaveLength(7);
+    });
+
     it('lets the planner add a file the pattern scan missed, and says so', () => {
         const units = mergeMapPlan({
             plan: [

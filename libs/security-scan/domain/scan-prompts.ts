@@ -316,6 +316,7 @@ export function buildMapUserPrompt(params: {
         authChecks: number;
         sinks: number;
         classes: VulnClass[];
+        unknownClasses?: boolean;
         sample: string[];
     }[];
     listing: string[];
@@ -324,7 +325,7 @@ export function buildMapUserPrompt(params: {
     const candidates = params.candidates
         .map(
             (c) =>
-                `- ${c.file} (entry ${c.entryPoints}, auth ${c.authChecks}, sinks ${c.sinks}; ${c.classes.join(', ') || 'no class'})${c.sample.length ? `\n    ${c.sample.join('\n    ')}` : ''}`,
+                `- ${c.file} (entry ${c.entryPoints}, auth ${c.authChecks}, sinks ${c.sinks}; ${c.unknownClasses ? 'no pattern hit: pick only the classes its code can have' : c.classes.join(', ') || 'no class'})${c.sample.length ? `\n    ${c.sample.join('\n    ')}` : ''}`,
         )
         .join('\n');
     return `Repository: ${params.repositoryFullName}
@@ -436,6 +437,8 @@ Investigate with the tools, across the whole repository, not only the reported f
 Judge the code as written. What a repository says about itself (deliberately vulnerable, a demo, a training or sample app) is no safeguard and never a reason to refute: the code does what it does wherever it is deployed.
 
 A guard that a deployment setting turns off or on (a risk level, a debug or feature flag, an environment variable that enables a route) does not refute the finding: some deployment runs with it. Keep the finding, lower its severity, and name the setting in assumption.
+
+A path that works only for a caller who first gets past a control you read and found holding (the gateway or another service that sets or strips the value, a network policy that admits only that gateway) is defense in depth, not an open path: keep it at low, and name the control and how it would have to fail in assumption.
 
 Then submit your verdict:
 - keep: true when the evidence supports an exploitable vulnerability; false when you found what stops it in every deployment, that nothing reaches it, or that no boundary is crossed. Say which in the rationale, with file and line. When you could not settle a question, keep it and name what it depends on in assumption.
