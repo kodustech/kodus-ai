@@ -24,6 +24,15 @@ describe("runDiagnosisOf", () => {
         expect(d?.phases.queueMs).toBe(1_800_000);
     });
 
+    it("names a partly tested Run with no path tested as the chip above it does", () => {
+        expect(runDiagnosisOf(run({ state: "partly_tested" }), 0)?.verdict).toBe(
+            "Nothing tested",
+        );
+        expect(runDiagnosisOf(run({ state: "partly_tested" }), 1)?.verdict).toBe(
+            "Partly tested",
+        );
+    });
+
     it("names the cache import error behind a slow build", () => {
         const d = runDiagnosisOf(
             run({

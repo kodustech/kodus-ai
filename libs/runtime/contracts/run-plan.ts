@@ -195,6 +195,45 @@ export interface UnreachableTarget {
 export const UNREACHABLE_SERVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_UNREACHABLE = 8;
 
+/**
+ * Why the planner left an entry point or file without a probe, as a closed word (its `cannotProve` text stays for the
+ * comment). Only `no_request_reaches` may let a Run's check be neutral (run-state.ts onlyUnreachableLeft); a missing
+ * cause never does. could_not_trace: it searched and found no route; needs_login: the environment declares no test
+ * login or credential; port_not_target: a service on a port no target covers; other: anything else.
+ */
+export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+export type CannotProveCause = (typeof CANNOT_PROVE_CAUSES)[number];
+export interface DeclinedCause {
+    entryPoint: string;
+    cause: CannotProveCause;
+}
+
+/**
+ * The planner's closed causes, {file|entryPoint, cause}, kept only for an entry point or unmapped file of the diff,
+ * once each. An id given conflicting causes keeps the first cause that is not `no_request_reaches`: the planner was not
+ * sure no request reaches it. The list holds 50 ids; later entries still downgrade an id already in it.
+ */
+export function declinedCausesOf(raw: unknown, scope: Pick<PlanScope, 'mapped' | 'unmappedFiles'>): DeclinedCause[] {
+    if (!Array.isArray(raw)) return [];
+    const out: DeclinedCause[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const { file, entryPoint, cause } = item as Record<string, unknown>;
+        const what = typeof entryPoint === 'string' ? entryPoint : typeof file === 'string' ? file : undefined;
+        if (!what || !(CANNOT_PROVE_CAUSES as readonly unknown[]).includes(cause)) continue;
+        const name = what.startsWith(UNMAPPED_PREFIX) ? what.slice(UNMAPPED_PREFIX.length) : what;
+        const id = scope.mapped.includes(what) ? what : scope.unmappedFiles.includes(name) ? `${UNMAPPED_PREFIX}${name}` : undefined;
+        if (!id) continue;
+        const seen = out.find((o) => o.entryPoint === id);
+        if (seen) {
+            if (seen.cause === 'no_request_reaches') seen.cause = cause as CannotProveCause;
+            continue;
+        }
+        if (out.length < 50) out.push({ entryPoint: id, cause: cause as CannotProveCause });
+    }
+    return out;
+}
+
 /** What the agent says is served on a port no target covers: {file|entryPoint, service, port}, shape-checked, for something the diff changes. */
 export function unreachableTargetsOf(raw: unknown, scope: Pick<PlanScope, 'mapped' | 'unmappedFiles'>): UnreachableTarget[] {
     if (!Array.isArray(raw)) return [];
@@ -281,6 +320,8 @@ export interface CheckedPlan {
     missing: string[];
     /** Where the code under test is served on a port no target covers (shape-checked; the worker checks it against the booted services). */
     unreachable: UnreachableTarget[];
+    /** The closed cause of each `cannotProve` entry the planner gave one for (declinedCausesOf). */
+    declinedCauses: DeclinedCause[];
     /** The planner's one sentence of what the PR changes: one line, cut; absent when it wrote none. */
     changeIntent?: string;
 }
@@ -457,7 +498,7 @@ export function checkPlanSubmission(raw: unknown, scope: PlanScope): CheckedPlan
         ...scope.mapped.filter((e) => !probes.some((p) => p.entryPoint === e) && !cannotProve.some((c) => names(c, e))),
         ...scope.unmappedFiles.filter((f) => !probes.some((p) => p.via === f) && !cannotProve.some((c) => names(c, f) || names(c, `${UNMAPPED_PREFIX}${f}`))),
     ];
-    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
+    return { probes, tests, claims, cannotProve, rejected, unlabelled, missing, unreachable: unreachableTargetsOf(out.unreachableTargets ?? out.unreachable, scope), declinedCauses: declinedCausesOf(out.cannotProveCauses ?? out.declinedCauses, scope), ...changeIntentOf(out.intent ?? out.changeIntent) };
 }
 
 /**
@@ -568,6 +609,8 @@ const ShownPlan = z.object({
     cannotProve: z.array(z.string().max(500)).max(50),
     intent: z.string().max(CHANGE_INTENT_MAX).optional(),
     unreachable: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), service: z.string().regex(UNREACHABLE_SERVICE), port: z.number().int().min(1).max(65_535) })).max(MAX_UNREACHABLE).optional(),
+    /** Optional: an older API sends none (then nothing qualifies as unreachable), an older worker strips it (z.object). */
+    declinedCauses: z.array(z.strictObject({ entryPoint: z.string().min(1).max(1_100), cause: z.enum(CANNOT_PROVE_CAUSES) })).max(50).optional(),
 });
 
 export const RunPlanResponseSchema = z.discriminatedUnion('status', [

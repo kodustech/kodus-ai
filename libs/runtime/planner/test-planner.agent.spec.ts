@@ -101,7 +101,7 @@ const healthProbe = {
 };
 
 const run = (req = request(), base = readerOf(BASE), head = readerOf(HEAD)) =>
-    planTests({ runner: new AiSdkAgentRunner(undefined), base, head }, { runId: req.runId, repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req });
+    planTests({ runner: new AiSdkAgentRunner(undefined), base, head }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req });
 
 describe('planTests on the harness (the Grafana PR)', () => {
     it('offers a bounded local browser tool only for UI changes with negotiated capability and ends the round', async () => {
@@ -422,7 +422,7 @@ describe('planTests on the harness (the Grafana PR)', () => {
         const req = request();
         const r = await planTests(
             { runner: new AiSdkAgentRunner(undefined), base: readerOf(BASE), head: readerOf(HEAD) },
-            { runId: req.runId, repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 800 },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 800 },
         );
         expect(JSON.parse(prompts[1]).tools).toContain('read_file');
         expect(JSON.parse(prompts[2]).tools).toEqual([SUBMIT_PLAN_TOOL]);
@@ -441,7 +441,7 @@ describe('planTests on the harness (the Grafana PR)', () => {
         const req = request();
         const r = await planTests(
             { runner: new AiSdkAgentRunner(undefined), base: readerOf(BASE), head: readerOf(HEAD) },
-            { runId: req.runId, repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 300 },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 300 },
         );
         expect(prompts).toHaveLength(1);
         expect(r.usage.inputTokens + r.usage.outputTokens).toBeLessThanOrEqual(300);
@@ -455,7 +455,7 @@ describe('planTests on the harness (the Grafana PR)', () => {
         const req = request();
         const r = await planTests(
             { runner: new AiSdkAgentRunner(undefined), base: readerOf(BASE), head: readerOf(HEAD) },
-            { runId: req.runId, repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 200 },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'grafana/grafana', baseSha: 'a'.repeat(40), request: req, maxTokens: 200 },
         );
         expect(prompts).toHaveLength(1);
         expect(r).toMatchObject({ status: 'no_plan', reason: 'the token budget ran out' });
@@ -669,14 +669,14 @@ describe('routes the import graph found for unmapped files (docs §9.8)', () => 
     it('tells the model in its first step the controller route that reaches a changed service', async () => {
         const prompts = scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['src/orders/orders.service.ts: none'] } }]);
         const req = nestRequest();
-        await planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(NEST), head: readerOf(NEST) }, { runId: req.runId, repositoryName: 'shop', baseSha: 'c'.repeat(40), request: req });
+        await planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(NEST), head: readerOf(NEST) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'shop', baseSha: 'c'.repeat(40), request: req });
         expect(prompts[0]).toContain('GET /orders/:id');
     });
 
     it('says what the import graph and the entry finder gave the round, so an empty prompt is never silent', async () => {
         scripted([{ tool: SUBMIT_PLAN_TOOL, input: { cannotProve: ['src/orders/orders.service.ts: none'] } }]);
         const req = nestRequest();
-        const found = await planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(NEST), head: readerOf(NEST) }, { runId: req.runId, repositoryName: 'shop', baseSha: 'f'.repeat(40), request: req });
+        const found = await planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(NEST), head: readerOf(NEST) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'shop', baseSha: 'f'.repeat(40), request: req });
         expect(found.finder).toMatchObject({ unmapped: 1, filesWithRoutes: 1 });
         expect(found.finder.candidates).toBeGreaterThan(0);
 
@@ -769,7 +769,7 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
             ...over,
         });
     const runMono = (req: RunPlanRequest) =>
-        planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(MONO), head: readerOf(MONO) }, { runId: req.runId, repositoryName: 'acme/mono', baseSha: 'd'.repeat(40), request: req });
+        planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(MONO), head: readerOf(MONO) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'acme/mono', baseSha: 'd'.repeat(40), request: req });
 
     // Behavior: a plan with no probe, while a route reaches the changed code and the base machine can be asked, is sent back to explore with commands.
     it('sends a no-probe plan back to explore on the base machine instead of letting it stand', async () => {
@@ -896,7 +896,7 @@ describe('the entry point that reaches a changed function (kr: a helper under a 
             targets: [{ service: 'functions', port: 5001, kind: 'http' }],
         });
     const runBag = (req: RunPlanRequest) =>
-        planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(SHOP), head: readerOf(SHOP) }, { runId: req.runId, repositoryName: 'acme/shop', baseSha: 'e'.repeat(40), request: req });
+        planTests({ runner: new AiSdkAgentRunner(undefined), base: readerOf(SHOP), head: readerOf(SHOP) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'acme/shop', baseSha: 'e'.repeat(40), request: req });
 
     // Behavior: the first prompt names the route whose handler calls the changed function, at the path the emulator serves it.
     it('puts the route that calls the changed function first in the prompt, with its emulator path', async () => {
@@ -944,7 +944,7 @@ describe('the planner budget fits a large monorepo inside a Run', () => {
         };
         for (const round of [0, 1]) {
             const req = request({ round, execLeft: 3 });
-            await planTests({ runner, base: readerOf(BASE), head: readerOf(HEAD) }, { runId: req.runId, repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req });
+            await planTests({ runner, base: readerOf(BASE), head: readerOf(HEAD) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req });
         }
         expect(seen).toEqual([TEST_PLANNER_LIMITS.maxSteps, TEST_PLANNER_LIMITS.laterRoundSteps]);
         expect(seen[0]).toBeGreaterThan(seen[1]);
@@ -960,7 +960,7 @@ describe('the planner budget fits a large monorepo inside a Run', () => {
             },
         };
         const req = request({ round: 0, execLeft: 3 });
-        await planTests({ runner, base: readerOf(BASE), head: readerOf(HEAD) }, { runId: req.runId, repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req });
+        await planTests({ runner, base: readerOf(BASE), head: readerOf(HEAD) }, { runId: req.runId, organizationId: 'org-a', repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req });
         expect(temperatures).toEqual([undefined]);
     });
 
@@ -981,7 +981,7 @@ describe('the planner budget fits a large monorepo inside a Run', () => {
         ]);
         const r = await planTests(
             { runner: new AiSdkAgentRunner(undefined), base: readerOf({ 'public/app.js': 'a' }), head: readerOf({ 'public/app.js': 'b' }) },
-            { runId: req.runId, repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req, maxTokens: 500 },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'g/g', baseSha: 'a'.repeat(40), request: req, maxTokens: 500 },
         );
         expect(prompts[1]).toContain('a browser probe looks at the page');
         expect(r).toMatchObject({ status: 'planned', rejected: [] });
@@ -1024,6 +1024,20 @@ describe('reachOf and candidatesShown carry the finder candidates', () => {
         const out: any = await tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.execute({ probes: [{ entryPoint: 'GET /api/other', via: 'pkg/api/health.go', probe: wrong }] } as any, {} as any);
         expect(JSON.stringify(out)).toContain('does not call the changed function of pkg/api/health.go');
         expect(JSON.stringify(out)).toContain('GET /api/health');
+    });
+});
+
+describe('the closed cause the planner gives a cannotProve line', () => {
+    it('names only SQL scripts, documentation, tests and repository tooling as no_request_reaches, never a build file, a job or a CLI', () => {
+        const tools = testPlannerTools({ base: readerOf(BASE), head: readerOf(HEAD) }, request(), plannerState());
+        const description: string = (tools.find((t) => t.name === SUBMIT_PLAN_TOOL)!.inputSchema as any).properties.cannotProveCauses.description;
+        const hint = description.slice(description.indexOf('no_request_reaches'), description.indexOf('could_not_trace'));
+        expect(hint).toContain('a migration or seed SQL script');
+        expect(hint).not.toMatch(/such as a SQL script/);
+        expect(hint).not.toMatch(/build|job|CLI/i);
+        const prompt = testPlannerSystemPrompt([]);
+        const rule = prompt.slice(prompt.indexOf('no_request_reaches'), prompt.indexOf('could_not_trace'));
+        expect(rule).not.toMatch(/build|job|CLI/i);
     });
 });
 

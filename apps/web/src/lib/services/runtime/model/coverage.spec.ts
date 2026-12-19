@@ -57,6 +57,40 @@ describe("coverageRows", () => {
         });
     });
 
+    it("a probe that could not sign in links to where a test account is added", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Add a Header / Token test account under Test Accounts & Auth");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Add a test account",
+        });
+    });
+
+    it("a probe whose test account was sent and refused points at that account, not at adding one", () => {
+        const { detail, action } = untestedReason(
+            {
+                entryPoint: "POST /billing/events/user-status-changed",
+                reason: "inconclusive",
+                inconclusiveCause: "not_authenticated",
+                refusedRole: "admin",
+            },
+            "env-1",
+        );
+        expect(plainText(detail)).toContain("Kody sent the admin test account");
+        expect(plainText(detail)).not.toContain("Add a Header / Token");
+        expect(action).toEqual({
+            href: "/runtime/environments/env-1",
+            label: "Check the test account",
+        });
+    });
+
     it("names the missing variable and links to where it is added", () => {
         const payments = rowsOf(regressionRun()).at(-1)!;
         expect(plainText(payments.detail)).toBe(
@@ -137,6 +171,12 @@ describe("report facts in plain words", () => {
         expect(plainText(reason.detail)).toBe(
             "No test for this file: Kody explored the app but found no request that reaches it.",
         );
+    });
+
+    it("says the probe could not authenticate without claiming both versions refused it", () => {
+        const text = plainText(untestedReason({ entryPoint: "POST /things", reason: "inconclusive", inconclusiveCause: "not_authenticated" }, "env-1").detail);
+        expect(text).toContain("could not authenticate");
+        expect(text).not.toMatch(/both/);
     });
 
     it("says why a browser probe could not play and what to do, from the category the cell named", () => {
@@ -226,6 +266,17 @@ describe("report facts in plain words", () => {
         expect(plainText(reason.detail)).toBe(
             "No test for this file: the service that serves it is not exposed in the recipe.",
         );
+    });
+
+    it("names the service the environment does not boot, and links to the environment", () => {
+        const { detail, action } = untestedReason(
+            { entryPoint: "unmapped:apps/web/x.tsx", reason: "no_probe", noProbeCause: "service_not_booted", notBootedService: "web" },
+            "env-1",
+        );
+        expect(plainText(detail)).toBe(
+            "This file belongs to the web service, which this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+        );
+        expect(action).toEqual({ href: "/runtime/environments/env-1", label: "Open the environment" });
     });
 
     it("keeps the generic line for a no_probe with no recorded cause", () => {

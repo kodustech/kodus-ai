@@ -45,6 +45,16 @@ describe('routes that reach a changed file through its importers', () => {
         });
     });
 
+    it('maps a changed service to a controller route whose prefix is a same-file constant', async () => {
+        const files = {
+            'src/things/things.service.ts': 'export class ThingsService { record() { return 1; } }',
+            'src/things/things.controller.ts': "import { Controller, Post } from '@nestjs/common';\nimport { ThingsService } from './things.service';\nexport const THINGS_PATH = '/things/events';\n@Controller(THINGS_PATH)\nexport class ThingsController {\n  constructor(private readonly things: ThingsService) {}\n  @Post('/changed')\n  changed() { return this.things.record(); }\n}",
+        };
+        expect(await routesReaching({ base: treeOf(files) }, ['src/things/things.service.ts'])).toEqual({
+            'src/things/things.service.ts': [{ route: 'POST /things/events/changed', file: 'src/things/things.controller.ts', hops: 1 }],
+        });
+    });
+
     it('maps a helper to a route two imports away', async () => {
         const files = {
             'src/lib/money.ts': 'export const cents = (n) => n * 100;',
@@ -293,6 +303,23 @@ export default [
     it('tells the caller it stopped at the read budget', async () => {
         const { graph } = await entriesReaching({ base: treeOf(farImporter(), { batch: true }), budget: { reads: 100 } }, ['src/a/target.ts'], ['src/a/target.ts']);
         expect(graph).toMatchObject({ stopped: 'reads', reads: 100 });
+    });
+
+    // A failed read reads as no file (the graph only loses an edge), but the round's log line says how many failed.
+    it('counts the reads that failed, one at a time and in one call for many', async () => {
+        const failing = (batch: boolean) => {
+            const base = treeOf(NEST, { batch });
+            const read = base.read;
+            base.read = async (path, max) => (path === 'src/orders/orders.controller.ts' ? Promise.reject(new Error('rate limited')) : read(path, max));
+            if (batch) base.readMany = async () => Promise.reject(new Error('rate limited'));
+            return base;
+        };
+        const one = await entriesReaching({ base: failing(false) }, ['src/orders/orders.service.ts'], ['src/orders/orders.service.ts']);
+        expect(one.graph.readFailures).toBeGreaterThanOrEqual(1);
+        const many = await entriesReaching({ base: failing(true) }, ['src/orders/orders.service.ts'], ['src/orders/orders.service.ts']);
+        expect(many.graph.readFailures).toBeGreaterThanOrEqual(1);
+        const clean = await entriesReaching({ base: treeOf(NEST) }, ['src/orders/orders.service.ts'], ['src/orders/orders.service.ts']);
+        expect(clean.graph).not.toHaveProperty('readFailures');
     });
 
     it('tells the caller it stopped because every changed file reached a route', async () => {

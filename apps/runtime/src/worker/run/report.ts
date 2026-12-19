@@ -1,3 +1,4 @@
+import { notBootedServiceOf, type SetupService } from '@libs/runtime/run/service-attribution';
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
 import { type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
@@ -5,6 +6,7 @@ import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
 import { handlerNotReachedStatus } from '@libs/runtime/gate/gate';
+import { claimsNoAuth, INTENT_AUTH_REFUSED } from '@libs/runtime/gate/stated-intent';
 import { BROWSER_STEP_KINDS } from '@libs/runtime/probe/probe.schema';
 import { CHANGE_INTENT_MAX } from '@libs/runtime/contracts/run-plan';
 import { isSuiteFinding, reportProofOf, sealProbe } from '@libs/runtime/run';
@@ -155,6 +157,8 @@ export function buildReport(args: {
     uncovered: string[];
     blockedOutbound?: Array<{ host: string; port?: number }>;
     dependencyChangeUntested?: boolean;
+    /** The gate found that only changes no request reaches are left untested (VerdictOutcome.unreachableOnly). */
+    unreachableOnly?: boolean;
     bootMs?: number;
     commands?: number;
     cellOwner?: 'kodus' | 'customer';
@@ -236,6 +240,7 @@ export function buildReport(args: {
         uncovered,
         blockedOutbound: (args.blockedOutbound ?? []).slice(0, 20).map((h) => ({ host: clip(h.host, 253), ...(h.port ? { port: h.port } : {}) })),
         ...(args.dependencyChangeUntested ? { dependencyChangeUntested: true } : {}),
+        ...(args.unreachableOnly && args.state === 'partly_tested' ? { unreachableOnly: true as const } : {}),
         ...(args.commands !== undefined ? { commands: args.commands } : {}),
         ...(args.cellOwner ? { cellOwner: args.cellOwner } : {}),
         ...(args.securityEvent ? { securityEvent: true } : {}),
@@ -271,17 +276,27 @@ const nonEmpty = (s: string | undefined, max: number, fallback: string) => clip(
  * intent's lent assertions were never played: its described change is listed,
  * its assertions are not counted.
  */
+/** The gate set the probe aside because the app answered 401/403: the intent oracle's own reason, or both sides refused it. */
+const refusedByAuth = (p: ProbeVerdict) => p.verdict === 'inconclusive' && (p.reason === INTENT_AUTH_REFUSED || ['401', '403'].includes(handlerNotReachedStatus(p.reason) ?? ''));
+
 function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportIntent {
     const mismatches: ReportIntent['mismatches'] = [];
     const described: ReportIntent['described'] = [];
     let assertions = 0;
     let held = 0;
+    let authBlocked = 0;
     for (const p of probes) {
         for (const s of p.statedIntents ?? []) {
             if (!INTENT_SOURCE.test(s.source)) continue;
             if (!s.ruleOnly) {
-                assertions += s.assertions;
+                // A claim the app refused with 401/403 was not checked where the probe itself was set aside for that
+                // refusal: it is counted apart, never as one that did not hold. Where the probe kept a verdict of its own
+                // (main served the request: the PR's 401/403 is a regression), it stays among the claims checked.
+                const blocked = s.authBlocked && refusedByAuth(p) ? s.authBlocked : 0;
+                assertions += s.assertions - blocked;
                 held += s.held;
+                // Counted on the intent probe's own run only: a planned twin reads the same claim again.
+                if (p.source === 'intent') authBlocked += blocked;
             }
             const failed = s.failures[0];
             const base = { probeId: clip(p.probeId || 'probe', 128), quote: nonEmpty(s.quote, 500, 'quoted sentence'), source: s.source };
@@ -298,7 +313,7 @@ function intentOf(state: ReportIntent['state'], probes: ProbeVerdict[]): ReportI
             }
         }
     }
-    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
+    return { state, assertions: Math.min(assertions, 1_000), held: Math.min(held, 1_000), ...(authBlocked ? { authBlocked: Math.min(authBlocked, 1_000) } : {}), mismatches: mismatches.slice(0, 20), described: described.slice(0, 20) };
 }
 
 /** A PR boot the egress proxy stopped (bootFailure.deniedHosts): the hosts the check asks to approve. Never on a regression. */
@@ -347,6 +362,8 @@ export function uncoveredOf(
     unreachableTarget?: (entryPoint: string) => { service: string; port: number } | undefined,
     /** What the worker could not prepare of the probe planned for this entry point, so it never sent it (probeNotSentOf). */
     probeNotSent?: (entryPoint: string) => string | undefined,
+    /** The probe role a planned probe carried (its spec's `role`), by probe id: the name only, never a value. */
+    roleOf?: (probeId: string) => string | undefined,
 ): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
@@ -362,12 +379,33 @@ export function uncoveredOf(
         // The gate's own refusal reason (a closed string it writes), never the planner's text: the status both sides refused with.
         const refused = reason === 'inconclusive' && probe ? handlerNotReachedStatus(probe.reason) : undefined;
         // 401 or 403 on every round of both sides.
-        const unauthenticated = refused === '401' || refused === '403';
+        // Or an intent probe the PR's authentication refused before what its text describes (stated-intent.ts).
+        // Never where the PR says the route needs no login and that claim failed: a role is not what is missing there.
+        const noAuthClaimFailed = probes.some((p) => p.entryPoint === entryPoint && (p.statedIntents ?? []).some((s) => s.failures.length > 0 && claimsNoAuth(s.quote)));
+        const unauthenticated = !noAuthClaimFailed && (refused === '401' || refused === '403' || (reason === 'inconclusive' && probe?.reason === INTENT_AUTH_REFUSED));
+        // It carried a role: the credential was sent and refused, so the account is what to check.
+        const refusedRole = unauthenticated && probe ? roleOf?.(probe.probeId) : undefined;
         // 404 or 405: the booted app does not serve a route the changed code declares.
         const notServed = refused === '404' || refused === '405';
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+    });
+}
+
+/**
+ * The changed files no probe covers (`unmapped:<file>`, no_probe) that belong to a compose service this environment did not
+ * boot: the cause is the service, not the planner. Longest source root wins and a booted service sharing it means no claim
+ * (notBootedServiceOf). Applied after the verdict, so it never changes what the gate decided. Without the setup's services
+ * (an older record) nothing changes.
+ */
+export function attributeToNotBootedServices(uncovered: Uncovered[], services: readonly SetupService[] | undefined, booted: readonly string[]): Uncovered[] {
+    if (!services?.length) return uncovered;
+    return uncovered.map((u) => {
+        if (u.reason !== 'no_probe' || !u.entryPoint.startsWith('unmapped:')) return u;
+        if (u.noProbeCause === 'validation_only' || u.noProbeCause === 'target_not_exposed') return u;
+        const service = notBootedServiceOf(u.entryPoint.slice('unmapped:'.length), services, booted);
+        return service ? { ...u, noProbeCause: 'service_not_booted' as const, notBootedService: service } : u;
     });
 }
 
@@ -561,6 +599,11 @@ export function uncoveredByMemberNotBooted(entryPoints: string[], alias: string)
 /** Every entry point of a Run whose base could not boot: not tested, because of that blocker. */
 export function uncoveredByBoot(entryPoints: string[], blocker: { kind: BlockerKind; name?: string; cause?: BootBlockerCause } | undefined): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'blocker' as const, ...(validBlocker(blocker) ? { blocker: validBlocker(blocker)! } : {}) }));
+}
+
+/** Every entry point inconclusive with no cause the developer can act on: nothing was compared (the sides ran on different cell bases). */
+export function uncoveredNotCompared(entryPoints: string[]): Uncovered[] {
+    return entryPoints.slice(0, 100).map((entryPoint) => ({ entryPoint: clip(entryPoint, 512), reason: 'inconclusive' as const }));
 }
 
 const withSide = (side: 'base' | 'pr', o: Observed | undefined) => (o ? { [side]: o } : {});

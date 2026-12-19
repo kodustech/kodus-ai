@@ -100,6 +100,8 @@ export const ReportIntentSchema = z.strictObject({
     state: z.enum(INTENT_CHECK_STATES),
     assertions: z.number().int().min(0).max(1_000),
     held: z.number().int().min(0).max(1_000),
+    /** Claims not counted in `assertions`: the app refused their request with 401/403 before the behavior they describe, and the probe was set aside for it. */
+    authBlocked: z.number().int().min(0).max(1_000).optional(),
     mismatches: z
         .array(
             z.strictObject({
@@ -234,7 +236,7 @@ export type BootBlockerCause = (typeof BOOT_BLOCKER_CAUSES)[number];
  * target_not_exposed: the planner named a compose service and port, one the Run's machines booted, that serves the code under test
  * and that the recipe's services.expose does not list (carried with it as `unreachableTarget`, checked by the worker; the one-line fix is an expose entry).
  */
-export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed'] as const;
+export const NO_PROBE_CAUSES = ['plan_failed', 'planner_declined', 'explored_no_probe', 'no_probe_submitted', 'validation_only', 'target_not_exposed', 'service_not_booted'] as const;
 export type NoProbeCause = (typeof NO_PROBE_CAUSES)[number];
 
 /**
@@ -249,12 +251,14 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
     validation_only: 'its requests were refused the same way on both sides before the changed code ran',
     // Read only when the entry has no checked service and port (the schema allows it); the row with them says the exact recipe line.
     target_not_exposed: 'the service that serves it is not exposed in the recipe',
+    // Read only when the entry has no checked service name (the schema allows it); the row with it names the service.
+    service_not_booted: 'it belongs to a service this environment does not boot',
 };
 
 /**
  * Why a probe stayed inconclusive (reason inconclusive), when the cause is one the developer can fix: a closed set,
  * never the gate's text. not_authenticated: base and the PR both answered 401 or 403 to every round, so the request
- * never reached the handler and needs a credential (a probe role in the setup file). browser_not_played: the cell
+ * never reached the handler and needs a credential (a test account or a probe role in the setup file); also a route main does not serve (404 or 405) that the PR refuses with 401 or 403 on every round. browser_not_played: the cell
  * could not play a browser round and named why (`browserRefusal`, BROWSER_REFUSAL_WORDS). probe_not_sent: the worker
  * could not prepare the probe planned for it on main (a role or the recipe's login it could not read, a given request
  * that did not answer 2xx), so it was never sent and nothing was compared; `probeNotSent` says what it could not prepare.
@@ -278,8 +282,16 @@ export const UncoveredSchema = z.strictObject({
     noProbeCause: z.enum(NO_PROBE_CAUSES).optional(),
     /** For target_not_exposed: the service and port to add to services.expose. Two checked fields, never the planner's text. */
     unreachableTarget: z.strictObject({ service: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), port: z.number().int().min(1).max(65_535) }).optional(),
+    /** For service_not_booted: the compose service the changed file belongs to, which this environment does not boot. A checked name, never a path or file content. */
+    notBootedService: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
     /** For inconclusive: the cause the developer can act on (INCONCLUSIVE_CAUSES). */
     inconclusiveCause: z.enum(INCONCLUSIVE_CAUSES).optional(),
+    /**
+     * For inconclusive with cause not_authenticated: the probe role the refused probe carried (a name from the recipe or
+     * Test Accounts, never a value). Present: Kody sent that account's credential and it was refused, so the fix is the
+     * account, not adding one.
+     */
+    refusedRole: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
     /** For inconclusive with cause browser_not_played: the category the cell named (BROWSER_REFUSALS). A closed word, never a URL. */
     browserRefusal: z.enum(BROWSER_REFUSALS).optional(),
     /**
@@ -350,6 +362,13 @@ export const RuntimeRunReportSchema = z.strictObject({
         .array(z.strictObject({ host: z.string().min(1).max(253), port: z.number().int().min(1).max(65_535).optional() }))
         .max(20),
     dependencyChangeUntested: z.boolean().optional(),
+    /**
+     * The worker's decision that every entry point this partly tested Run left uncovered is one Kody judged no request
+     * reaches (run-state.ts onlyUnreachableLeft, read with causes the report does not carry: a truncated diff, a
+     * drawn-identity mismatch, more than 100 uncovered). The product's check is neutral only with it and its own
+     * reading of the report agreeing. Absent: an older Runtime or another outcome.
+     */
+    unreachableOnly: z.literal(true).optional(),
     /** Probe and test commands the cells ran for this Run. */
     commands: z.number().int().min(0).max(100_000).optional(),
     machinesDestroyed: z.boolean().optional(),

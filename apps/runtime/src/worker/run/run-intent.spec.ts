@@ -145,6 +145,66 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
         expect(RuntimeRunReportSchema.safeParse(reportOf(h.published)).success).toBe(true);
     });
 
+    it('an intent probe written with no assertion is asked again once inside the author\'s step, and the repaired one is played', async () => {
+        const empty: RecordedTurn = { ...authored('/orders/2'), text: JSON.stringify({ probes: [{ ...JSON.parse(authored('/orders/2').text).probes[0], assertions: [] }] }) };
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), empty, authored('/orders/2')]);
+        // Which step each model turn ran in: a resumed workflow returns the step's record and never asks again.
+        let current: string | undefined;
+        const step = h.deps.step;
+        h.deps.step = async (name, fn) => {
+            const outer = current;
+            current = name;
+            try {
+                return await step(name, fn);
+            } finally {
+                current = outer;
+            }
+        };
+        const turnSteps: Array<string | undefined> = [];
+        const complete = h.llm.complete.bind(h.llm);
+        h.llm.complete = (r) => (r.task === 'runtime.intent_author' && turnSteps.push(current), complete(r));
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        expect(turnSteps).toEqual(['intent:author', 'intent:author']);
+        expect(h.steps.filter((s) => s === 'intent:author')).toHaveLength(1);
+        expect(h.steps.some((s) => s.startsWith('probe:1:intent-1:pr:'))).toBe(true);
+        expect((await h.projection.get(h.req.runId))!.intentChecks).toMatchObject({ state: 'checked', probes: 1, dropped: 0 });
+        expect(h.logged.filter((l) => l.msg === 'run.intent.repair')).toEqual([{ msg: 'run.intent.repair', runId: h.req.runId, asked: 1, repaired: 1, dropped: 0 }]);
+        // The repair turn is counted in the Run's usage: the two plan turns and both author turns.
+        const finished = h.logged.find((l) => l.msg === 'run.finished')!;
+        expect(finished.inputTokens).toBe(900 + 1_000 + 700 + 700);
+    });
+
+    it('run.finished counts the intent probes apart from the planner\'s: the decided probes are never more than those played', async () => {
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), authored('/orders/2')]);
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const finished = h.logged.find((l) => l.msg === 'run.finished')!;
+        expect(finished).toMatchObject({ probesPlanned: 2, probesIntent: 1, probesKept: 0, probesDecided: 2 });
+    });
+
+    it('run.finished counts planned and decided probes per kind, so planned is never below decided', async () => {
+        const h = harness(shopWith({ order1Pr: order1, order2Pr: { ...order2, unitPrice: 200, total: 150 } }), [plan(), authored('/orders/2')]);
+        const logged: any[] = [];
+        const info = h.deps.log?.info?.bind(h.deps.log);
+        if (h.deps.log) h.deps.log.info = (m: any) => (logged.push(m), info?.(m));
+        await seed(h);
+        await runRuntimeRun(h.req, h.deps);
+        const finished = logged.find((m) => m.msg === 'run.finished');
+        // One planner probe and one intent probe, both decided: the totals include both kinds.
+        expect(finished).toMatchObject({
+            probesPlanned: 2,
+            probesDecided: 2,
+            plannerProbesPlanned: 1,
+            plannerProbesDecided: 1,
+            intentProbesPlanned: 1,
+            intentProbesDecided: 1,
+            keptChecksPlanned: 0,
+            keptChecksDecided: 0,
+        });
+        expect(logged.find((m) => m.msg === 'run.phase' && m.phase === 'testing')).toMatchObject({ probes: 2, decided: 2 });
+    });
+
     it("an intent probe of the planner's request explains its difference: a described change, no second replay (kr-shop #12)", async () => {
         const h = harness(shopWith({ order1Pr: { ...order1, unitPrice: 50, total: 100 } }), [plan(), authored('/orders/1')]);
         await seed(h);
@@ -274,6 +334,100 @@ describe('intent probes in a Run (docs/runtime/intent-oracle.md)', () => {
             expect(p).toMatchObject({ probeId: 'cart-missing-bad-quantity', verdict: 'finding' });
             expect(p.statedIntents).toBeUndefined();
             expect(reportOf(h.published).intent).toMatchObject({ assertions: 0, held: 0, mismatches: [], described: [] });
+        });
+    });
+
+    describe('a bare status over a request main refused and the PR now serves (kr-shop #18 on release v1e)', () => {
+        const QUOTE = '`POST /orders` with `{"item": "mouse"}` and no `quantity` creates the order with `quantity` 1 (201).';
+        const ORDERS_DIFF = [
+            {
+                path: 'src/orders/orders.controller.ts',
+                patch: '@@ -4,1 +4,2 @@\n     create() {\n+        return 1;',
+                content: "@Controller('orders')\nexport class O {\n    @Post()\n    create() {\n        return 1;\n    }\n}",
+            },
+        ];
+        const ordersPlan: RecordedTurn = {
+            task: 'runtime.plan',
+            text: JSON.stringify({
+                probes: [
+                    {
+                        entryPoint: 'POST /orders',
+                        assertions: { kind: 'http', status: 201 },
+                        probe: {
+                            id: 'post-order-omitted-quantity',
+                            purpose: 'an order without quantity',
+                            expected: '201',
+                            compare: ['status', 'json'],
+                            spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'POST', path: '/orders', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item: 'widget' }), timeoutMs: 30_000 },
+                        },
+                    },
+                ],
+                claims: [],
+                cannotProve: [],
+            }),
+            usage: { inputTokens: 1_000, outputTokens: 200 },
+        };
+        const statusOnly: RecordedTurn = {
+            task: 'runtime.intent_author',
+            text: JSON.stringify({ probes: [{ quote: QUOTE, source: 'description', request: { method: 'POST', path: '/orders', body: { item: 'mouse' } }, assertions: [{ kind: 'status', status: 201 }] }] }),
+            usage: { inputTokens: 700, outputTokens: 90 },
+        };
+
+        it("the planner's {item: widget}, lent the status of the intent probe's {item: mouse}, and that intent probe are both inconclusive: never a regression, never green", async () => {
+            const refused = () => json(400, { error: 'quantity is required' });
+            const created = () => json(201, { id: 3, item: 'widget', quantity: 1 });
+            const env = new FakeEnvironmentRuntime(
+                { ...SCENARIOS, shop: { ...SCENARIOS.shop, probes: { 'post-order-omitted-quantity': { base: refused, pr: created }, 'intent-1': { base: refused, pr: () => json(201, { id: 4, item: 'mouse', quantity: 1 }) } } } },
+                () => new Date(),
+            );
+            const h = harness(env, [ordersPlan, statusOnly, classified], { diff: ORDERS_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description: `Orders default to one unit.\n\n- ${QUOTE}` } });
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            // Both probes are inconclusive, so no entry point was compared: "Nothing tested" (comparedNothing).
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested' });
+            const probes = (await h.projection.get(h.req.runId))!.probes!;
+            expect(probes.map((p) => [p.probeId, p.verdict])).toEqual([
+                ['post-order-omitted-quantity', 'inconclusive'],
+                ['intent-1', 'inconclusive'],
+            ]);
+            for (const p of probes) {
+                expect(p.findingKind).toBeUndefined();
+                expect(p.intent).toBeUndefined();
+                expect(p.leafChanges).toBeUndefined();
+                expect(p.reason).toMatch(/response body/);
+                expect(p.statedIntents).toEqual([expect.objectContaining({ held: 1, failures: [] })]);
+            }
+            const report = reportOf(h.published);
+            expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+            expect(report.uncovered).toEqual([expect.objectContaining({ entryPoint: 'POST /orders', reason: 'inconclusive' })]);
+        });
+
+        it('the intent probe alone holds its route back: a planned probe of another shape that main and the PR answer alike never makes the Run green', async () => {
+            const keyboard = () => json(201, { id: 3, item: 'keyboard', quantity: 2 });
+            const env = new FakeEnvironmentRuntime(
+                {
+                    ...SCENARIOS,
+                    shop: {
+                        ...SCENARIOS.shop,
+                        probes: {
+                            'post-order-omitted-quantity': { base: keyboard, pr: keyboard },
+                            'intent-1': { base: () => json(400, { error: 'quantity is required' }), pr: () => json(201, { id: 4, item: 'mouse', quantity: 1 }) },
+                        },
+                    },
+                },
+                () => new Date(),
+            );
+            const plan = JSON.parse(ordersPlan.text);
+            plan.probes[0].probe.spec.body = JSON.stringify({ item: 'keyboard', quantity: 2 });
+            const h = harness(env, [{ ...ordersPlan, text: JSON.stringify(plan) }, statusOnly], { diff: ORDERS_DIFF, pullRequest: { ...shopRunRequest().pullRequest, description: `Orders default to one unit.\n\n- ${QUOTE}` } });
+            await seed(h);
+            const result = await runRuntimeRun(h.req, h.deps);
+            const probes = (await h.projection.get(h.req.runId))!.probes!;
+            expect(probes.map((p) => [p.probeId, p.verdict])).toEqual([
+                ['post-order-omitted-quantity', 'not_reproduced'],
+                ['intent-1', 'inconclusive'],
+            ]);
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
         });
     });
 

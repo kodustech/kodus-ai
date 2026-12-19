@@ -12,6 +12,7 @@ import { MachineSizeSchema } from '@libs/runtime/contracts/machine-size';
 import { MAX_WORKSPACE_REPOSITORIES, RepositoryAliasSchema, RepositoryFullNameSchema, workspaceShapeError } from '@libs/runtime/contracts/workspace';
 import { RUNTIME_CONTROL_ROUTING_KEY, RUNTIME_EXCHANGE, RUNTIME_RUN_ROUTING_KEY, RuntimeEventName, runtimeEnvelope } from '@libs/runtime/run/run-messages';
 import { isSealedSecret } from '@libs/runtime/run/sealed-secret';
+import { SetupServicesSchema } from '@libs/runtime/run/service-attribution';
 
 // Decisions taken in the product that change Runtime state. Only the Runtime
 // writes its database, so the API never writes the tables (runtime_fork_approvals, runtime_egress_approvals,
@@ -373,6 +374,12 @@ export const RuntimeEnvironmentSetupRequestedSchema = z.strictObject({
      */
     buildInputsDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     /**
+     * Every compose service of the recipe's compose files at `ref.sha`, with the repository directories its code lives in
+     * (libs/runtime/run/service-attribution.ts), read by the product. Stored on the setup record so a Run can say a changed file
+     * belongs to a service the environment does not boot. Absent: the product could not tell; the Run makes no such claim.
+     */
+    services: SetupServicesSchema.optional(),
+    /**
      * `template:<org>/<env>`: this setup builds the environment's template (docs/runtime/host-providers.md §8.2) and
      * is placed only on the cell bound to that key. Absent: an ordinary setup.
      */
@@ -504,6 +511,11 @@ export const RuntimeSuiteRequestedSchema = z
         mergeSha: sha.optional(),
         /** A manual CI request or retry must not satisfy automatic webhook recovery. */
         manualCi: z.literal(true).optional(),
+        /** Private manual CI measurement. Never has a publish target or affects the PR's normal CI. */
+        benchmark: z.strictObject({
+            maxShards: z.number().int().min(1).max(24),
+            reuseRunner: z.boolean(),
+        }).optional(),
         /** The PR's author is a bot account: its PR-side shards get no org secret and no approved egress host, as a fork's (RuntimeRunRequested.pullRequest.authorIsBot). */
         prAuthorIsBot: z.boolean().optional(),
         mergeBase: sha.optional(),
@@ -555,6 +567,9 @@ export const RuntimeSuiteRequestedSchema = z
     })
     .superRefine((m, ctx) => {
         if (m.fullBaseline && (m.mode !== 'baseline' || m.specs !== undefined)) ctx.addIssue({ code: 'custom', message: 'a full baseline runs every spec on main', path: ['fullBaseline'] });
+        if (m.benchmark && (!m.manualCi || m.targetId || m.parentRunAttempt)) {
+            ctx.addIssue({ code: 'custom', message: 'a benchmark requires manual CI without a publication target', path: ['benchmark'] });
+        }
         if (m.manualCi && m.mode !== 'ci') ctx.addIssue({ code: 'custom', message: 'only CI suites can be manual CI', path: ['manualCi'] });
         const pr = [m.prNumber, m.prSha, m.mergeBase, m.mergeSha];
         if (m.mode === 'baseline') {

@@ -1,5 +1,6 @@
 import { inTransaction, lockKey, lockStatement } from '@libs/runtime/run/adapters/advisory-lock';
 import type { Pool, PoolClient } from 'pg';
+import { applyReaderGrants } from './reader-grants';
 
 import { KEPT_CHECK_RESULTS_RETENTION_DAYS } from '@libs/runtime/contracts/kept-check';
 import { STABILITY_RETENTION_DAYS } from '@libs/runtime/gate/stability';
@@ -1661,6 +1662,37 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         sql: `ALTER TABLE runtime.runtime_suite_test_quarantine
             ADD COLUMN IF NOT EXISTS pending_shas text[] NOT NULL DEFAULT '{}';`,
     },
+    {
+        version: 86,
+        name: 'executor liveness (worker drain and orphan sweep)',
+        // One row per DBOS executor id (executor-registry.ts). A task writes it at boot and its heartbeat every 15 s; the
+        // sweep reads an executor as live for (executor_id, release) while heartbeat_at is under 3 min old and drained_at is
+        // null. A fixed id is upserted by each release, so the row names the release that holds it now. slot: the group a
+        // newer task drains (the ECS service with RUNTIME_EXECUTOR_ID=@auto, else the id itself). started_at: the first
+        // heartbeat after DBOS launched and the queues were registered (worker/drain); a row counts for a drain only once a
+        // later heartbeat followed it, so a task that wrote its row and died in its launch never makes the older one drain.
+        // Reset on every new launch of the id. The ALTER covers a table an earlier draft created without it. Expand-only.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_executors (
+            executor_id text PRIMARY KEY,
+            app text NOT NULL CHECK (app IN ('worker','fleet')),
+            slot text NOT NULL,
+            release text NOT NULL,
+            launched_at timestamptz NOT NULL,
+            heartbeat_at timestamptz NOT NULL,
+            draining_since timestamptz,
+            drained_at timestamptz,
+            started_at timestamptz);
+        ALTER TABLE runtime.runtime_executors ADD COLUMN IF NOT EXISTS started_at timestamptz;
+        CREATE INDEX IF NOT EXISTS runtime_executors_slot ON runtime.runtime_executors (app, slot, launched_at);`,
+    },
+    {
+        version: 87,
+        name: 'the cell base a fleet host was made from',
+        // Written by the host's per-run workflow when the provider made the machine (the pool's base it read then: a pool
+        // apply between a Run's two hosts can put them on different bases). The worker reads it to never compare two sides
+        // whose cells differ. NULL: a host made before this column, or a provider with no cell base.
+        sql: `ALTER TABLE runtime.runtime_hosts ADD COLUMN IF NOT EXISTS cell_base text;`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
@@ -1694,7 +1726,21 @@ async function buildConcurrently(client: Pick<PoolClient, 'query'>, ix: Concurre
     await client.query(ix.sql);
 }
 
+/**
+ * Two migrations of one version: the second would be skipped as applied wherever the first ran, silently (two branches
+ * that each took the next number). Refused before anything connects.
+ */
+export function assertUniqueMigrationVersions(migrations: ReadonlyArray<Pick<RuntimeMigration, 'version' | 'name'>>): void {
+    const seen = new Map<number, string>();
+    for (const m of migrations) {
+        const other = seen.get(m.version);
+        if (other !== undefined) throw new Error(`runtime migrations ${m.version} (${other}) and ${m.version} (${m.name}) share a version: give the newer one the next free number`);
+        seen.set(m.version, m.name);
+    }
+}
+
 export async function ensureRuntimeSchema(pool: Pool, migrations: ReadonlyArray<RuntimeMigration> = RUNTIME_MIGRATIONS, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))): Promise<number[]> {
+    assertUniqueMigrationVersions(migrations);
     const client = await pool.connect();
     const applied: number[] = [];
     try {
@@ -1719,6 +1765,8 @@ export async function ensureRuntimeSchema(pool: Pool, migrations: ReadonlyArray<
                 throw new Error(`runtime migration ${m.version} (${m.name}) failed: ${(e as Error).message}`, { cause: e });
             }
         }
+        // Under the migration lock: concurrent GRANTs on one table fail ("tuple concurrently updated").
+        await applyReaderGrants(client);
         return applied;
     } finally {
         const unlock = lockStatement('pg_advisory_unlock', MIGRATION_LOCK);

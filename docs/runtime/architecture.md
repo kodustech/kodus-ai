@@ -73,6 +73,7 @@ The hub and its cells may run different releases. At hello the hub accepts a cel
 | Store | Writer | Readers |
 | --- | --- | --- |
 | DBOS system tables | runtime-worker (DBOS) | runtime-worker |
+| `runtime.runtime_executors` (executor liveness, drain) | each runtime-worker task, its own row (`worker/drain`) | runtime-worker (sweep, drain) |
 | Runtime Postgres `runtime.*` (runs projection, setups, lessons, stream) | runtime-worker | API and product worker through `kodus_runtime_reader` (`scripts/runtime/runtime-reader-grants.sql`) |
 | `runtime_claims`, cell directory | runtime-hub (`hub/hub-store.ts`) | runtime-worker (read-only) |
 | Product Postgres Runtime tables (settings, environments, targets, publications, budgets) | API and product worker (TypeORM) | the same; the hub reads secret references through its own role |

@@ -1,3 +1,4 @@
+import { SetupServicesSchema } from './service-attribution';
 import { ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 
@@ -219,6 +220,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
         environmentId: id,
         imageId: id,
         expose: z.array(ExposeSchema).max(32),
+        /** The compose services the setup recorded with where their code lives (service-attribution.ts); absent on a setup that predates it. */
+        services: SetupServicesSchema.optional(),
         /**
          * The recipe the environment setup recorded from the default branch,
          * added by the runtime-worker (never by the product): the cell boots

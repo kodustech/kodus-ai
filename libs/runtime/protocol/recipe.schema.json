@@ -735,6 +735,26 @@
         "fail_fast": {
           "description": "false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.",
           "type": "boolean"
+        },
+        "batch": {
+          "description": "Optional tuning of how the specs are handed to the runner. Leave it out: Kodus sizes each command from the measured spec and runner start times. Coverage runs keep one spec per command.",
+          "type": "object",
+          "properties": {
+            "specs": {
+              "description": "The most spec files one runner command takes (1 to 50). 1 runs every spec in its own command. Default: sized from measured durations.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "target": {
+              "description": "About how much measured work one runner command takes, from 30s to 30m (a longer spec still goes alone). Default: sized from measured durations.",
+              "type": [
+                "number",
+                "string"
+              ]
+            }
+          },
+          "additionalProperties": false
         }
       },
       "required": [

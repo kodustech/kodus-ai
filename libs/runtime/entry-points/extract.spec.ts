@@ -4,6 +4,15 @@ import { changedLines, DIFF_TRUNCATED_MARKER_PATH, extractEntryPoints, routesSer
 const ids = (files: Parameters<typeof extractEntryPoints>[0]) =>
     extractEntryPoints(files).map((e) => `${e.kind}|${e.id}`);
 
+describe('documentation and tests never become an unmapped entry point (run-state.ts onlyUnreachableLeft relies on it)', () => {
+    it.each(['README.md', 'docs/README.md', 'CHANGELOG.md', 'LICENSE', '.github/ISSUE_TEMPLATE/bug.md', 'src/orders/orders.spec.ts', 'test/__tests__/cart.js', 'apps/api/test/orders.test.ts'])(
+        '%s gives no entry point',
+        (path) => {
+            expect(extractEntryPoints([{ path, patch: '@@ -0,0 +1,1 @@\n+x', content: 'x\n' }])).toEqual([]);
+        },
+    );
+});
+
 describe('changedLines', () => {
     it('reads added lines from a unified diff', () => {
         expect(changedLines('@@ -10,2 +10,3 @@\n a\n+b\n c')).toEqual([11]);
@@ -25,6 +34,113 @@ describe('extractEntryPoints', () => {
         ].join('\n');
         const patch = '@@ -6,2 +6,2 @@\n     create() {\n-        return 1;\n+        return 2;';
         expect(ids([{ path: 'src/orders/orders.controller.ts', content, patch }])).toEqual(['http_route|POST /orders']);
+    });
+
+    it('maps a NestJS handler whose controller prefix is a constant of the same file', () => {
+        const content = [
+            "export const THINGS_PATH = '/things/events';",
+            '',
+            '@Public()',
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Post('/created')",
+            '    created(@Body() body: Body) {',
+            '        return 1;',
+            '    }',
+            '',
+            "    @Post('/changed')",
+            '    async changed(@Body() body: Body) {',
+            '        await this.useCase.execute(body);',
+            "        return 'ok';",
+            '    }',
+            '}',
+        ].join('\n');
+        const patch = '@@ -12,0 +13,1 @@\n+        await this.useCase.execute(body);';
+        expect(ids([{ path: 'src/things.controller.ts', content, patch }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it('reads a constant prefix whose name has a $ as that name only', () => {
+        const content = ["export const $PATH = '/things/events';", "export const xPATH = '/other';", '@Controller($PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -7,1 +7,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it.each([
+        ["export const THINGS_PATH = 'api' + VERSION;"],
+        ["// const THINGS_PATH = '/old';"],
+    ])('keeps a NestJS controller unmapped when its constant prefix is not a plain string: %s', (decl) => {
+        const content = [decl, '@Controller(THINGS_PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it.each([
+        ["@Controller('things/events',)"],
+        ["@Controller(THINGS_PATH,)"],
+        ["@Controller({ path: 'things/events', version: '1' })"],
+        ["@Controller({ version: '1', path: \"/things/events\", })"],
+    ])('reads the prefix of %s', (decorator) => {
+        const content = ["export const THINGS_PATH = 'things/events';", decorator, 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/events/changed']);
+    });
+
+    it.each([
+        ["@Controller({ path: PATHS.things })"],
+        ["@Controller({ path: ['a', 'b'] })"],
+        ["@Controller({ path: `v${VERSION}` })"],
+        ["@Controller({ ...options })"],
+    ])('keeps a NestJS controller unmapped when its options object gives no plain path: %s', (decorator) => {
+        const content = [decorator, 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -5,1 +5,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it.each([
+        [['/* const THINGS_PATH = \'/old\'; */']],
+        [['/*', "const THINGS_PATH = '/old';", '*/']],
+        [['function paths() {', "const THINGS_PATH = '/local';", '  return THINGS_PATH;', '}']],
+        [['export function paths() {', "    const THINGS_PATH = '/local';", '    return THINGS_PATH;', '}']],
+    ])('reads a controller constant only at module scope, outside comments: %j', (decl) => {
+        const content = [...decl, '@Controller(THINGS_PATH)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        const at = decl.length + 5;
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: `@@ -${at},1 +${at},1 @@\n-        return 1;\n+        return 2;` }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it('a wildcard route never opens a comment that hides the constant or the routes after it', () => {
+        const content = [
+            "const OLD = 'files/*';",
+            "export const THINGS_PATH = 'things';",
+            '// @Controller(\'old\')',
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Get('files/*')",
+            '    files() {',
+            '        return 1;',
+            '    }',
+            "    @Post('/changed')",
+            '    changed() {',
+            '        return 2;',
+            '    }',
+            '}',
+        ].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -12,1 +12,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['http_route|POST /things/changed']);
+    });
+
+    it('keeps a NestJS controller unmapped when its prefix is a template with a substitution', () => {
+        const content = ['@Controller(`/v${VERSION}/things`)', 'export class ThingsController {', "    @Post('/changed')", '    changed() {', '        return 2;', '    }', '}'].join('\n');
+        expect(ids([{ path: 'src/things.controller.ts', content, patch: '@@ -5,1 +5,1 @@\n-        return 1;\n+        return 2;' }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
+    });
+
+    it('keeps a NestJS controller unmapped when its prefix is a constant it imports', () => {
+        const content = [
+            "import { THINGS_PATH } from './paths';",
+            '@Controller(THINGS_PATH)',
+            'export class ThingsController {',
+            "    @Post('/changed')",
+            '    changed() {',
+            '        return 2;',
+            '    }',
+            '}',
+        ].join('\n');
+        const patch = '@@ -6,1 +6,1 @@\n-        return 1;\n+        return 2;';
+        expect(ids([{ path: 'src/things.controller.ts', content, patch }])).toEqual(['unmapped|unmapped:src/things.controller.ts']);
     });
 
     it('maps an Express route call', () => {

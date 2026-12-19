@@ -1,4 +1,4 @@
-import { checkClaims, EMPTY_ON_BOTH_SIDES, HANDLER_NOT_REACHED, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
+import { checkClaims, EMPTY_ON_BOTH_SIDES, HANDLER_NOT_REACHED, handlerNotReachedStatus, REQUEST_FAILED_BOTH_SIDES, decideNewEndpoint, decideProbe, GateStep, markUnbackedClaims } from './gate';
 import { normalizeFields } from './probe-fields';
 
 const IMAGE = 'ami-0abc';
@@ -85,6 +85,35 @@ describe('decideProbe (ADR-050)', () => {
             expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive' });
             expect((d as { reason: string }).reason).toContain(HANDLER_NOT_REACHED);
             expect((d as { reason: string }).reason).toContain(`(status ${status})`);
+        });
+
+        describe('a route this PR adds that refuses every round with 401 or 403 (a new route behind a login)', () => {
+            const rounds = (base: string, pr: string, ready = 200) => [
+                step('base', 1, { status: base }, { readyStatus: ready }),
+                step('base', 2, { status: base }, { readyStatus: ready }),
+                step('pr', 1, { status: pr }, { readyStatus: 200 }),
+                step('pr', 2, { status: pr }, { readyStatus: 200 }),
+            ];
+            const decided = (steps: GateStep[], addedByDiff: boolean) => decideNewEndpoint(decide(steps), steps, { addedByDiff });
+
+            it.each(['401', '403'])('is inconclusive, a credential the probe needs (%s), never new_endpoint', (status) => {
+                const d = decided(rounds('404', status), true);
+                expect(d).toMatchObject({ kind: 'verdict', verdict: 'inconclusive', differingFields: [] });
+                expect((d as { findingKind?: string }).findingKind).toBeUndefined();
+                expect(handlerNotReachedStatus((d as { reason: string }).reason)).toBe(status);
+            });
+
+            it('a login the PR puts in front of a route main already has stays a finding', () => {
+                expect(decided(rounds('404', '401'), false)).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            });
+
+            it('a main that was not ready stays a finding', () => {
+                expect(decided(rounds('404', '401', 503), true)).toMatchObject({ verdict: 'finding', findingKind: 'behavior_change' });
+            });
+
+            it('one PR round is not enough to decide', () => {
+                expect(decide(rounds('404', '401').slice(0, 3))).toMatchObject({ kind: 'more_rounds', pr: 1 });
+            });
         });
 
         it('says what the probe needs: a credential for 401/403, the served path for 404/405', () => {

@@ -372,8 +372,8 @@ describe('Runtime environments', () => {
         expect(cmd.recipe).toMatchObject({ path: '.kodus/workspace.yaml', sha: HEAD, origin: 'inferred' });
         expect(cmd.recipe.content).toContain('    files: [compose.yml]\n    public: web\n');
         expect(cmd.recipe.inference).toBeUndefined();
-        // The first compose file found stops the probing; the Dockerfile is read for a built service's ports.
-        expect(s.git.reads.map((r) => r.path)).toEqual(['compose.yaml', 'compose.yml', 'Dockerfile']);
+        // The first compose file found stops the probing; the Dockerfile is read for a built service's ports; the last read is the inferred recipe's compose file again, for the setup's services.
+        expect(s.git.reads.map((r) => r.path)).toEqual(['compose.yaml', 'compose.yml', 'Dockerfile', 'compose.yml']);
         expect(cmd.blocker).toBeUndefined();
     });
 
@@ -416,7 +416,7 @@ describe('Runtime environments', () => {
     it('the token is minted for the head with the submodules the recipe stored in Kodus lists', async () => {
         const s = await setup();
         await s.create.execute({ user: owner, name: 'shop', repositoryId: REPO, recipe: { content: `${RECIPE.trimEnd()}\nsubmodules: [packages/commons]\n` } });
-        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], submodules: ['packages/commons'] });
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], setup: { sha: HEAD }, submodules: ['packages/commons'] });
     });
 
     it('with no recipe text in Kodus, the issuer is left to read the recipe committed at the head for its submodules', async () => {
@@ -424,7 +424,8 @@ describe('Runtime environments', () => {
         s.git.recipe = null;
         await s.create.execute({ user: owner, repositoryId: REPO });
         // A `submodules: []` here would skip the committed recipe, and its submodule directories would boot empty.
-        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD] });
+        // The head being set up is the setup commit: the submodule repositories come from it.
+        expect(s.tokens.inputs[0].checkout).toEqual({ commits: [HEAD], setup: { sha: HEAD } });
     });
 
     it('a submodule the App cannot reach blocks the setup naming it', async () => {

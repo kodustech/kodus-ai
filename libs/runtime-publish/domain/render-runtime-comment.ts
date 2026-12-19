@@ -1,5 +1,7 @@
 import {
     checkConclusionFor,
+    DEPENDENCY_CHANGE_PHRASE,
+    onlyUnreachableLeft,
     type CheckOutcome,
     deniedHostsCause,
     type CommentPhase,
@@ -15,6 +17,7 @@ import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
+import { NOTHING_TESTED_LABEL, testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
 
 import type { RunTargetWorkspaceRef } from './run-target';
 
@@ -346,10 +349,14 @@ const UNCOVERED_LABEL: Record<RuntimeRunReport['uncovered'][number]['reason'], s
 const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
     u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget
         ? exposeNeedSentence(u.unreachableTarget)
+        : u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService
+        ? `it belongs to the \`${u.notBootedService}\` service, which this environment does not boot`
         : u.reason === 'no_probe' && u.noProbeCause
         ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
-          ? 'the probe could not authenticate (main and this PR both refused it with 401 or 403); add a role for these routes in the setup file'
+          ? u.refusedRole
+            ? `the app refused the \`${u.refusedRole}\` test account with 401 or 403. Check that account under Test Accounts & Auth on the environment page`
+            : 'the probe could not authenticate (the app refused it with 401 or 403). Add a Header / Token test account under Test Accounts & Auth on the environment page, or a role in the setup file'
           : u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal
             ? `the browser probe could not play: ${BROWSER_REFUSAL_WORDS[u.browserRefusal].what.replace(/^The /, 'the ')}. ${BROWSER_REFUSAL_WORDS[u.browserRefusal].fix}`
             : u.reason === 'inconclusive' && u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent
@@ -362,10 +369,49 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
  * A changed file with no route of its own (a service, a helper) may run under a
  * tested route: the list says Kody did not tie it to one, never that nothing ran it.
  */
-const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string =>
-    u.reason === 'no_probe' && !u.noProbeCause && u.entryPoint.startsWith(UNMAPPED_PREFIX)
-        ? 'no route of its own, and Kody did not tie it to a route it tested'
-        : uncoveredLabelOf(u);
+const notTestedWhy = (u: RuntimeRunReport['uncovered'][number]): string =>
+    u.entryPoint === DIFF_TRUNCATED_ENTRY_POINT
+        ? 'the diff was too large to test whole, so this part was not tested'
+        : u.reason === 'no_probe' && !u.noProbeCause && u.entryPoint.startsWith(UNMAPPED_PREFIX)
+          ? 'no route of its own, and Kody did not tie it to a route it tested'
+          : uncoveredLabelOf(u);
+
+const SERVICE_NOT_BOOTED_FIX = 'Turn it on in the setup file (the compose profile that switches it off) to test it';
+
+const NEEDS_SETUP = 'It may need data, a login or a flag the environment does not have: add it to the environment\'s recipe, then run again';
+
+/** What would make a no_probe entry testable, per cause. */
+const NO_PROBE_FIX: Record<NoProbeCause, string> = {
+    plan_failed: 'Run again; if the plan fails again, open the Run details',
+    planner_declined: NEEDS_SETUP,
+    explored_no_probe: NEEDS_SETUP,
+    no_probe_submitted: 'Run again so the plan includes a test for it',
+    validation_only: 'Add the data or role its requests need to the environment\'s recipe, then run again',
+    target_not_exposed: 'Expose that service in the environment\'s recipe, then run again',
+    service_not_booted: SERVICE_NOT_BOOTED_FIX,
+};
+
+/** What would make an entry testable, per group; absent when its why already says it. */
+const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
+    service_not_booted: SERVICE_NOT_BOOTED_FIX,
+    unmapped_file: 'Nothing to do if it changes no behavior; otherwise check it by hand',
+    diff_truncated: 'Split the pull request to test all of it',
+    no_probe: NEEDS_SETUP,
+    inconclusive: 'Open the Run details to see why, then run again',
+    probe_not_sent: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again",
+    route_not_served: "Set the environment up again; if it still answers 404 or 405, check the recipe's start command",
+    unverified: 'Run again so a probe reaches it',
+    not_reached: 'Run again to test it',
+    pre_existing: 'Fix the failure on main, then run again',
+};
+
+/** One Not tested line: why the entry has no verdict, then what would make it testable. */
+const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string => {
+    const why = notTestedWhy(u);
+    const group = uncoveredGroupOf(u);
+    const fix = group === 'no_probe' && u.noProbeCause ? NO_PROBE_FIX[u.noProbeCause] : group ? NOT_TESTED_FIX[group] : undefined;
+    return fix ? `${why}. ${fix}.` : why;
+};
 
 /** "main" and "this PR" for the side whose first round was set aside as cold. */
 function coldStartLine(p: RuntimeRunReport['paths'][number], cell: (s: string) => string): string | undefined {
@@ -559,7 +605,8 @@ const intentMismatchesOf = (report: RuntimeRunReport) => [...new Set((report.int
 export const regressionNotProven = (report: RuntimeRunReport): boolean =>
     (report.state === 'regression' || report.verdictState === 'regression') && report.paths.some((p) => p.proof !== undefined) && !report.paths.some(isFailing);
 
-const NOT_PROVEN_TITLE = 'Partly tested - regression not proven';
+/** What a not proven regression's check adds to "Partly tested" (or "Nothing tested", when it compared none of the PR's entry points). */
+const NOT_PROVEN_SUFFIX = ' - regression not proven';
 
 /** The report as it reads once an unproven regression is partly tested. */
 const provenView = (report: RuntimeRunReport): RuntimeRunReport =>
@@ -569,7 +616,34 @@ const provenView = (report: RuntimeRunReport): RuntimeRunReport =>
 export function checkOf(original: RuntimeRunReport): CheckOutcome {
     const report = provenView(original);
     const check = checkOfView(report);
-    return regressionNotProven(original) ? { ...check, title: check.title.replace(/^Partly tested/, NOT_PROVEN_TITLE) } : check;
+    return regressionNotProven(original) ? { ...check, title: check.title.replace(new RegExp(`^(Partly tested|${NOTHING_TESTED_LABEL})`), `$1${NOT_PROVEN_SUFFIX}`) } : check;
+}
+
+/**
+ * The report of a Run whose only untested entry points are ones Kody judged no request reaches (onlyUnreachableLeft):
+ * its check is neutral and its comment says to review them as code. The worker decides it (`unreachableOnly`, with
+ * causes the report does not carry), and the report must agree: its uncovered list, findings, intent mismatches and the hold causes it
+ * carries (a blocked outbound request, an egress-denied PR boot, a kept check that did not run, an untested dependency
+ * change) are read again here.
+ */
+function unreachableOnlyOf(report: RuntimeRunReport): boolean {
+    if (!report.unreachableOnly || report.state !== 'partly_tested' || report.verdictState !== 'partly_tested') return false;
+    if (report.blockedOutbound.length || report.prEgressDenied || report.keptChecks?.notRun.length || report.dependencyChangeUntested) return false;
+    const verdict = {
+        verdictState: report.verdictState,
+        findings: report.paths.filter(isFailing) as any[],
+        intendedFindings: report.paths.filter(isIntended) as any[],
+        intentMismatches: intentMismatchesOf(report) as any[],
+        forcedNeutral: [],
+    };
+    // The planner's closed cause is in the plan, not the report: the worker's `unreachableOnly` (checked above) carries it.
+    return onlyUnreachableLeft(verdict, report.uncovered, () => true);
+}
+
+/** The sentence of a Run held only by changes no request reaches: what they are and what to do instead. */
+function unreachableOnlySentence(report: RuntimeRunReport): string {
+    const n = report.uncovered.length;
+    return `No request reaches ${n === 1 ? 'the 1 change' : `the ${n} changes`} left untested, so Kody could not compare ${n === 1 ? 'it' : 'them'} with main at runtime: review ${n === 1 ? 'it' : 'them'} as code.`;
 }
 
 function checkOfView(report: RuntimeRunReport): CheckOutcome {
@@ -582,7 +656,7 @@ function checkOfView(report: RuntimeRunReport): CheckOutcome {
         );
     }
     if (report.dependencyChangeUntested) {
-        forcedNeutral.push('dependency change not behavior-tested');
+        forcedNeutral.push(DEPENDENCY_CHANGE_PHRASE);
     }
     const verdict =
         report.verdictState === 'could_not_boot'
@@ -605,11 +679,18 @@ function checkOfView(report: RuntimeRunReport): CheckOutcome {
         report.state === 'skipped' && report.skipReason
             ? 'Skipped'
             : undefined;
+    const unreachableOnly = unreachableOnlyOf(report);
     return checkConclusionFor(
         report.state,
-        verdict && 'findings' in verdict ? { ...verdict, ...(nothingToTest ? { nothingToTest: true as const } : {}), ...(actionRequired.length ? { actionRequired } : {}) } : (verdict as any),
+        verdict && 'findings' in verdict ? { ...verdict, ...(nothingToTest ? { nothingToTest: true as const } : {}), ...(actionRequired.length ? { actionRequired } : {}), ...(unreachableOnly ? { unreachableOnly: true as const } : {}) } : (verdict as any),
         reason,
-        { securityViolation: !!report.securityViolation, ...(report.partlyTestedCheck ? { partlyTestedCheck: report.partlyTestedCheck } : {}), ...(report.timeoutCause ? { timeoutCause: report.timeoutCause } : {}) },
+        {
+            securityViolation: !!report.securityViolation,
+            ...(report.partlyTestedCheck ? { partlyTestedCheck: report.partlyTestedCheck } : {}),
+            ...(report.timeoutCause ? { timeoutCause: report.timeoutCause } : {}),
+            // The paths are the Run's sealed probes, so the title counts as the lists and the Run page do.
+            testedEntryPoints: testedEntryPointCount(report.paths),
+        },
     );
 }
 
@@ -997,7 +1078,7 @@ function couldNotTest(report: RuntimeRunReport, links: RuntimeLinks): string[] {
 // ---------------------------------------------------------------------------
 
 /** Why an entry point could not be cleared. Blockers have their own section. */
-type UncoveredGroup = 'target_not_exposed' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'route_not_served' | 'unverified' | 'not_reached' | 'pre_existing';
+type UncoveredGroup = 'target_not_exposed' | 'service_not_booted' | 'unmapped_file' | 'diff_truncated' | 'no_probe' | 'inconclusive' | 'not_authenticated' | 'browser_not_played' | 'probe_not_sent' | 'route_not_served' | 'unverified' | 'not_reached' | 'pre_existing';
 
 const UNMAPPED_PREFIX = 'unmapped:';
 /** The entry point the extractor adds for a cut diff (entry-points/extract.ts). */
@@ -1009,6 +1090,7 @@ function uncoveredGroupOf(u: Uncovered): UncoveredGroup | undefined {
     if (u.reason === 'blocker') return undefined;
     if (u.entryPoint === DIFF_TRUNCATED_ENTRY_POINT) return 'diff_truncated';
     if (u.reason === 'no_probe' && u.noProbeCause === 'target_not_exposed' && u.unreachableTarget) return 'target_not_exposed';
+    if (u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService) return 'service_not_booted';
     if (u.reason === 'no_probe') return u.entryPoint.startsWith(UNMAPPED_PREFIX) ? 'unmapped_file' : 'no_probe';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated') return 'not_authenticated';
     if (u.reason === 'inconclusive' && u.inconclusiveCause === 'browser_not_played' && u.browserRefusal) return 'browser_not_played';
@@ -1034,6 +1116,8 @@ function listOf(entryPoints: string[]): string {
 const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: RuntimeLinks) => string> = {
     // Worded per service and port by exposeReasons: the entry points alone do not say what to expose.
     target_not_exposed: (list) => `${list}: the service that serves it is not exposed in the recipe.`,
+    // Worded per service by notBootedReasons.
+    service_not_booted: (list) => `${list}: it belongs to a service this environment does not boot.`,
     pre_existing: (list) => `The same failure was observed on both versions for ${list}. These paths were exercised but could not be cleared. Investigate the existing failure before running again.`,
     unmapped_file: (list, many) =>
         `Kody could not map ${list} to a route, job or command it can call, so no probe reached ${many ? 'them' : 'it'}. Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`,
@@ -1042,8 +1126,8 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `No request Kody sent reached ${list} in the running app, so ${many ? 'their' : 'its'} behavior on this pull request is unknown. ${many ? 'They' : 'It'} may need data, a login or a flag the environment does not have.`,
     inconclusive: (list) =>
         `Kody could not establish a reliable comparison for ${list}. Check the Run details before trying again.`,
-    not_authenticated: (list, many) =>
-        `The probe${many ? 's' : ''} for ${list} could not authenticate: main and this PR both refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a role for ${many ? 'these routes' : 'this route'} in the setup file (the header the route reads and the variable that holds its value), or describe the credential in the repository's runtime notes, then run again.`,
+    // Worded per account by notAuthenticatedReasons: whether Kody sent a credential changes the fix.
+    not_authenticated: (list) => `The probes for ${list} could not authenticate.`,
     // Worded per category by browserNotPlayedReasons: the entry points alone do not say why the browser could not play.
     browser_not_played: (list, many) => `The browser probe${many ? 's' : ''} for ${list} could not play. Check the Run details before trying again.`,
     // Worded per cause by probeNotSentReasons: the entry points alone do not say what the worker could not prepare.
@@ -1055,7 +1139,7 @@ const GROUP_REASON: Record<UncoveredGroup, (list: string, many: boolean, links: 
         `The Run stopped before it tested ${list}. ${link('Run again', links.run && `${links.run}#run-again`)} to test ${many ? 'them' : 'it'}.`,
 };
 
-const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served', 'unverified', 'not_reached', 'pre_existing'];
+const GROUP_ORDER: UncoveredGroup[] = ['target_not_exposed', 'service_not_booted', 'unmapped_file', 'diff_truncated', 'no_probe', 'inconclusive', 'not_authenticated', 'browser_not_played', 'probe_not_sent', 'route_not_served', 'unverified', 'not_reached', 'pre_existing'];
 
 function groupedUncovered(report: RuntimeRunReport): Map<UncoveredGroup, string[]> {
     const groups = new Map<UncoveredGroup, string[]>();
@@ -1116,6 +1200,38 @@ function probeNotSentReasons(report: RuntimeRunReport): string[] {
     });
 }
 
+/** One sentence per service the environment does not boot whose files this pull request changed. Service names are checked by the report's schema. */
+function notBootedReasons(report: RuntimeRunReport): string[] {
+    const by = new Map<string, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'service_not_booted' || !u.notBootedService) continue;
+        by.set(u.notBootedService, [...(by.get(u.notBootedService) ?? []), u.entryPoint]);
+    }
+    return [...by].map(([service, entryPoints]) => {
+        const many = entryPoints.length > 1;
+        return `${listOf(entryPoints)} ${many ? 'belong' : 'belongs'} to the \`${service}\` service, which this environment does not boot, so ${many ? 'they were' : 'it was'} not tested. ${SERVICE_NOT_BOOTED_FIX}.`;
+    });
+}
+
+/**
+ * One sentence per account for probes that reached a login wall: none sent (add a Header / Token account; an email and
+ * password account signs in Flows, not probes), or the named account sent and refused (check it). Role names only.
+ */
+function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
+    const by = new Map<string, string[]>();
+    for (const u of report.uncovered) {
+        if (uncoveredGroupOf(u) !== 'not_authenticated') continue;
+        const key = u.refusedRole ?? '';
+        by.set(key, [...(by.get(key) ?? []), u.entryPoint]);
+    }
+    return [...by].map(([role, entryPoints]) => {
+        const many = entryPoints.length > 1;
+        return role
+            ? `Kody sent the \`${role}\` test account to ${listOf(entryPoints)} and the app refused it with 401 or 403, so the changed code never ran. Check that account under Test Accounts & Auth on the environment page (its token may have expired or not reach ${many ? 'these routes' : 'this route'}), then run again.`
+            : `The probe${many ? 's' : ''} for ${listOf(entryPoints)} could not authenticate: the app refused ${many ? 'them' : 'it'} with 401 or 403, so the changed code never ran and nothing was compared. Add a Header / Token test account under Test Accounts & Auth on the environment page (the header the route reads, such as \`Authorization\` with scheme \`Bearer\`, and the service that checks it), or a role in the setup file, then run again. An email and password account signs in Flows, not probes.`;
+    });
+}
+
 /** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
 function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
     const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
@@ -1137,8 +1253,10 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
     const groups = groupedUncovered(report);
     const reasons = GROUP_ORDER.filter((g) => groups.has(g)).flatMap((g) => {
         if (g === 'target_not_exposed') return exposeReasons(report, links);
+        if (g === 'service_not_booted') return notBootedReasons(report);
         if (g === 'browser_not_played') return browserNotPlayedReasons(report);
         if (g === 'probe_not_sent') return probeNotSentReasons(report);
+        if (g === 'not_authenticated') return notAuthenticatedReasons(report);
         const entryPoints = groups.get(g)!;
         const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
         // The planner's own cause (a closed set) when every entry point of the group has the same one.
@@ -1163,6 +1281,7 @@ const exercisedShortfallOf = (report: RuntimeRunReport) => exercisedShortfall(re
 /** The same causes as counts, for the check summary, which never names an entry point. */
 const GROUP_COUNT: Record<UncoveredGroup, (n: number) => string> = {
     target_not_exposed: (n) => `${n} on a port the recipe does not expose`,
+    service_not_booted: (n) => `${plural(n, 'file')} of a service this environment does not boot`,
     pre_existing: (n) => `${n} with an existing failure on both versions`,
     unmapped_file: (n) => `${plural(n, 'file')} Kody cannot map to a route, job or command`,
     diff_truncated: () => 'the diff was too large to test whole',
@@ -1180,6 +1299,7 @@ function partlyTestedCheckLine(report: RuntimeRunReport): string {
     if (!report.paths.length && !report.uncovered.length) {
         return 'Nothing in this pull request that Kody can call: no route, job or command.';
     }
+    if (unreachableOnlyOf(report)) return unreachableOnlySentence(report);
     const groups = groupedUncovered(report);
     const blocked = report.uncovered.filter((u) => u.reason === 'blocker').length;
     const causes = [
@@ -1501,7 +1621,7 @@ export function renderReportComment(
     const diagnosis = diagnosisLine(report);
     if (diagnosis) lines.push('', diagnosis);
     const why = partlyTestedReasons(report, links);
-    if (why.length) lines.push('', '**Why partly tested**', '', ...why.map((w) => `- ${w}`));
+    if (why.length) lines.push('', unreachableOnlyOf(report) ? '**Review as code**' : '**Why partly tested**', '', ...why.map((w) => `- ${w}`));
     const action = actionRequiredLine(report, check, links);
     if (action) lines.push('', action);
     const recipe = recipeChangedLine(report);
@@ -1598,14 +1718,15 @@ export function renderReportComment(
  * each answer that is not what the PR describes, with the sentence, the
  * request and what was expected and received; each described change with its
  * sentence; how many assertions held; and, when the PR states nothing Kody
- * can check, that only the comparison with main ran. Nothing when the org
+ * can check and a request was compared, that only the comparison with main ran. Nothing when the org
  * turned it off or the author could not run.
  */
 function intentLines(report: RuntimeRunReport): string[] {
     const intent = report.intent;
     if (!intent || intent.state === 'off' || intent.state === 'unavailable') return [];
     const lines: string[] = [];
-    if (intent.mismatches.length || intent.described.length) lines.push('', '**What the PR says, checked**', '');
+    const authBlocked = intent.authBlocked ?? 0;
+    if (intent.mismatches.length || intent.described.length || authBlocked) lines.push('', '**What the PR says, checked**', '');
     if (intent.mismatches.length) {
         const regressionRoutes = new Set(report.paths.filter(isRegression).map((p) => p.entryPoint));
         const coveredRequests = new Set(report.paths.filter((p) => regressionRoutes.has(p.entryPoint)).map((p) => p.probeId));
@@ -1619,6 +1740,9 @@ function intentLines(report: RuntimeRunReport): string[] {
     if (intent.described.length) {
         for (const d of intent.described) lines.push(`- ✅ ${code(d.entryPoint)}: changed as ${sourceWords(d.source)} says: ${quoteSpan(d.quote)}`);
     }
+    if (authBlocked) {
+        lines.push(`- ⚪ ${plural(authBlocked, 'claim')} not tested: the app refused Kody's request with 401/403 before reaching the behavior described.`);
+    }
     if (intent.assertions > 0) {
         // A finding that names leaves its description does not read: the assertions held on the fields they read, not on the whole answer.
         const withLeaves = report.paths.filter((p) => p.verdict === 'finding' && p.leafChanges);
@@ -1629,7 +1753,8 @@ function intentLines(report: RuntimeRunReport): string[] {
         const held = `Kody checked ${plural(intent.assertions, 'claim')} from what the PR describes: ${outcome}`;
         // It never says the object is fine: an undescribed leaf changed next to the ones the assertions read.
         lines.push('', withLeaves.length ? `${held}, only on the fields ${intent.assertions === 1 ? 'it reads' : 'they read'}${names.length ? ` (${names.map(code).join(', ')})` : ''}; it says nothing of the undescribed ${withLeaves.length > 1 || (withLeaves[0].leafChanges?.undescribedCount ?? 1) > 1 ? 'changes' : 'change'} above.` : `${held}.`);
-    } else {
+    } else if (report.paths.length && !authBlocked) {
+        // Only when a request was compared: a Run whose changes no request reaches compared nothing (its "Not tested" says why).
         lines.push('', "The description and linked tasks promise no new behavior Kody can check, so Kody compared every answer with main.");
     }
     return lines;

@@ -10,8 +10,34 @@ name: "Runtime: cell base build"
 # log stays in CloudWatch (the fleet's log group, streams cell-base/...).
 # Cancelling the run does not stop the task (its build VM deletes itself
 # after an hour asleep if the task dies).
+# Also called by runtime-cell-base-release.yml with expect_version: the task
+# then refuses a package of another version, and a name agent37 already holds
+# is booted and checked instead of refused (exit 3, outcome `existing`).
 
 on:
+    workflow_call:
+        inputs:
+            environment:
+                type: string
+                required: true
+            name:
+                type: string
+                required: true
+            expect_version:
+                description: "Cell version the template must carry (a37-<commit>)"
+                type: string
+                required: false
+                default: ""
+        # Environment secrets (qa, production): the caller passes them by name, and the job's environment gives their value.
+        secrets:
+            RUNTIME_CELL_BASE_ROLE_ARN:
+                required: true
+            AWS_REGION:
+                required: true
+        outputs:
+            outcome:
+                description: "built (a new template, booted and checked) or existing (held already, booted and checked)"
+                value: ${{ jobs.build.outputs.outcome }}
     workflow_dispatch:
         inputs:
             environment:
@@ -36,6 +62,8 @@ jobs:
         name: Build the cell base in AWS
         runs-on: ubuntu-latest
         timeout-minutes: 150
+        outputs:
+            outcome: ${{ steps.wait.outputs.outcome }}
         environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
         permissions:
             contents: read
@@ -43,6 +71,7 @@ jobs:
         env:
             STACK_ENV: ${{ inputs.environment }}
             NAME: ${{ inputs.name }}
+            EXPECT: ${{ inputs.expect_version || '' }}
         steps:
             - name: Check the inputs
               run: |
@@ -51,6 +80,8 @@ jobs:
                   # The task's entrypoint checks the same (docker/runtime-cell-base/entrypoint.sh).
                   [[ $NAME =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] ||
                     { echo "::error::name: kodus-cell- and 1 to 52 lowercase letters, digits and hyphens"; exit 1; }
+                  [ -z "$EXPECT" ] || [[ $EXPECT =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] ||
+                    { echo "::error::expect_version: 1 to 64 letters, digits, dots, underscores and hyphens"; exit 1; }
 
             - name: Configure AWS Credentials (OIDC)
               uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
@@ -67,7 +98,8 @@ jobs:
                   set -euo pipefail
                   cfg=$(aws ssm get-parameter --name "/$STACK_ENV/kodus-$STACK_ENV-runtime/cell-base/run" --query Parameter.Value --output text)
                   net=$(jq -c '{awsvpcConfiguration: {subnets: .subnets, securityGroups: .securityGroups, assignPublicIp: "DISABLED"}}' <<<"$cfg")
-                  overrides=$(jq -nc --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" '{containerOverrides: [{name: $c, command: [$n]}]}')
+                  overrides=$(jq -nc --arg c "$(jq -r .container <<<"$cfg")" --arg n "$NAME" --arg e "$EXPECT" \
+                    '{containerOverrides: [{name: $c, command: ([$n] + (if $e == "" then [] else [$e] end))}]}')
                   out=$(aws ecs run-task \
                     --cluster "$(jq -r .cluster <<<"$cfg")" \
                     --task-definition "$(jq -r .taskDefinition <<<"$cfg")" \
@@ -90,6 +122,7 @@ jobs:
                   echo "Started task ${arn##*/}"
 
             - name: Wait for the build
+              id: wait
               env:
                   TASK_ARN: ${{ steps.task.outputs.arn }}
                   CLUSTER: ${{ steps.task.outputs.cluster }}
@@ -114,6 +147,13 @@ jobs:
                     echo
                     echo "Build log: CloudWatch \`$LOG_GROUP\`, stream \`$LOG_STREAM\`."
                   } >> "$GITHUB_STEP_SUMMARY"
+                  # 3: with an expected version, agent37 already held the name and a VM from it runs that cell.
+                  if [ -n "$EXPECT" ] && [ "$code" = 3 ]; then
+                    echo "outcome=existing" >> "$GITHUB_OUTPUT"
+                    echo "Template \`$NAME\` already held, booted and checked: cell \`$EXPECT\`." >> "$GITHUB_STEP_SUMMARY"
+                    exit 0
+                  fi
+                  if [ "$code" = 0 ]; then echo "outcome=built" >> "$GITHUB_OUTPUT"; fi
                   if [ "$code" != 0 ]; then
                     echo "::error::the build failed (exit code $code${reason:+, $reason}); its log is in $LOG_GROUP, stream $LOG_STREAM"
                     exit 1
