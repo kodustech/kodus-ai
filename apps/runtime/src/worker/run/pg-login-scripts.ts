@@ -4,7 +4,7 @@ import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type Sessio
 
 /**
  * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
- * (organization, environment, role). The script holds placeholders only, never a value. Written by the worker, read by the
+ * (organization, environment, role); the latest verified one wins, and a failure under another recipe digest never replaces it. The script holds placeholders only, never a value. Written by the worker, read by the
  * product (the account row's state) with the read-only role.
  */
 export interface LoginScripts {
@@ -45,12 +45,15 @@ export class PgLoginScripts implements LoginScripts {
 
     async markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }): Promise<void> {
         if (!SESSION_FAILURE_CODES.includes(failure.code)) throw new Error('unknown login failure code');
-        // The failed script stays out of get(): its state is 'failed'. The last good verified_at is kept.
+        // The failed script stays out of get(): its state is 'failed'. The last good verified_at is kept. A failure under another
+        // digest than the learned row's leaves that row alone (the last verified script wins until a newer one is verified), so
+        // two recipe digests alternating on one role never erase each other's working script.
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, failure_step, updated_at)
              VALUES ($1, $2, $3, $4, 'failed', $5, $6, now())
              ON CONFLICT (organization_id, environment_id, role) DO UPDATE
-             SET recipe_digest = EXCLUDED.recipe_digest, state = 'failed', failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()`,
+             SET recipe_digest = EXCLUDED.recipe_digest, state = 'failed', failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()
+             WHERE runtime.runtime_login_scripts.state <> 'learned' OR runtime.runtime_login_scripts.recipe_digest = EXCLUDED.recipe_digest`,
             [scope.organizationId, scope.environmentId, scope.role, recipeDigest, failure.code, failure.step ?? null],
         );
     }

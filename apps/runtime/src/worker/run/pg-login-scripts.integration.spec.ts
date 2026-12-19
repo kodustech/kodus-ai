@@ -1,0 +1,74 @@
+import { Pool } from 'pg';
+
+import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
+
+import { ensureRuntimeSchema } from '../../shared/persistence/runtime-schema';
+import { isolatedDatabase } from '../../testing/isolated-database';
+import { PgLoginScripts } from './pg-login-scripts';
+
+const database = isolatedDatabase(process.env.RUNTIME_IT_DATABASE_URL ?? '', 'login_scripts');
+const url = database.url;
+const skip = !url || process.env.SKIP_INTEGRATION === 'true';
+
+const scriptFor = (role: string, path = '/login') => ({
+    steps: [{ goto: path }, { fill: ['#e', loginPlaceholder(role, 'email')] }, { fill: ['#p', loginPlaceholder(role, 'password')] }, { click: 'button' }],
+    signedIn: '#avatar',
+});
+
+(skip ? describe.skip : describe)('runtime_login_scripts (real Postgres)', () => {
+    let pool: Pool;
+    let store: PgLoginScripts;
+    const scope = { organizationId: 'org-a', environmentId: 'env-1', role: 'admin' };
+
+    beforeAll(async () => {
+        await database.create();
+        pool = new Pool({ connectionString: url, max: 2 });
+        await ensureRuntimeSchema(pool);
+        store = new PgLoginScripts(pool);
+    });
+    afterAll(async () => {
+        await pool?.end();
+        await database.drop();
+    });
+    beforeEach(async () => {
+        await pool.query('DELETE FROM runtime.runtime_login_scripts');
+    });
+
+    it('scopes a script by organization, environment and role', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect(await store.get({ ...scope, organizationId: 'org-b' }, 'd1')).toBeUndefined();
+        expect(await store.get({ ...scope, environmentId: 'env-2' }, 'd1')).toBeUndefined();
+        expect(await store.get({ ...scope, role: 'viewer' }, 'd1')).toBeUndefined();
+    });
+    it('answers only for the recipe digest it was learned under', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd2')).toBeUndefined();
+    });
+    it('a newer verified script for another digest replaces the row: one row per scope, the latest verified wins', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.saveLearned(scope, 'd2', scriptFor('admin', '/signin') as never);
+        expect(await store.get(scope, 'd2')).toEqual(scriptFor('admin', '/signin'));
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        expect((await pool.query('SELECT 1 FROM runtime.runtime_login_scripts')).rowCount).toBe(1);
+    });
+    it('a failure under another digest leaves the learned script alone', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd2', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a failure under the same digest takes the script out of use and keeps the code', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 3 });
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        const { rows } = await pool.query('SELECT state, failure_code, failure_step FROM runtime.runtime_login_scripts');
+        expect(rows).toEqual([{ state: 'failed', failure_code: 'not_signed_in', failure_step: 3 }]);
+    });
+    it('a failure with no learned row is recorded, and a later verified script clears it', async () => {
+        await store.markFailed(scope, 'd1', { code: 'step_failed', step: 1 });
+        expect((await pool.query('SELECT state FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'failed' }]);
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect((await pool.query('SELECT failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ failure_code: null }]);
+    });
+});

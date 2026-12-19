@@ -854,6 +854,7 @@
             "apps/runtime/src/worker/maintenance/stuck-detector.integration.spec.ts",
             "apps/runtime/src/worker/persistence/pg-run-claims.integration.spec.ts",
             "apps/runtime/src/worker/run/pg-kept-check-results.integration.spec.ts",
+            "apps/runtime/src/worker/run/pg-login-scripts.integration.spec.ts",
             "apps/runtime/src/worker/run/pg-stability-history.integration.spec.ts",
             "apps/runtime/src/worker/suite/pg-suite-baselines.integration.spec.ts",
             "apps/runtime/src/worker/suite/pg-suite-coverage-maps.integration.spec.ts",
