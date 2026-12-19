@@ -1,7 +1,7 @@
-import type { ReportSince } from "@libs/security-scan/domain/report-changes";
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
 import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
+import type { ReportSince } from "@libs/security-scan/domain/report-changes";
 import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
 export type Analysis = "code" | "supply" | "infrastructure" | "cloud";
@@ -393,6 +393,8 @@ export type AgentEntry = {
         headers?: string[];
     };
     settings?: { hooks: string[]; allow: number; bypass?: true };
+    /** What a skill or command may do without asking. */
+    grants?: string[];
     workflow?: { jobs: string[] };
 };
 

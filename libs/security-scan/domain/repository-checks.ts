@@ -155,11 +155,6 @@ Object.assign(AGENT_RULES, {
         source: "A new push to the source changes what every developer's agent loads, with no commit here",
         fix: 'Pin the source to a full commit SHA (sha, or ref set to the commit), an exact npm version, or an archive sha256; for the skills installer, reinstall so the lock records the commit. Update it through a pull request like any dependency.',
     },
-    'skill-grant-beyond-purpose': {
-        title: 'Agent skill may do more without asking than it says',
-        source: 'The model picks the skill from its description, then runs the pre-approved tools with no prompt',
-        fix: 'Remove the tools the skill does not need from allowed-tools, or narrow them (Bash(pnpm test:*), WebFetch(domain:docs.example.com)). If it truly needs them, say so in its description, or set disable-model-invocation: true so only a person starts it.',
-    },
     'mcp-shell-command': {
         title: 'MCP server started through a shell',
         source: 'A shell expands variables and substitutions, so the command can change with the environment',
@@ -244,7 +239,6 @@ export const STANDARDS: Record<string, string[]> = {
     'agent-install-allowed': ['CWE-494', 'LLM03:2025'],
     'remote-instructions': ['CWE-829', 'LLM01:2025'],
     'skill-source-unpinned': ['CWE-829', 'LLM03:2025'],
-    'skill-grant-beyond-purpose': ['CWE-250', 'LLM06:2025'],
     'container-privileged': ['CWE-250'],
     'container-docker-socket': ['CWE-250'],
     'container-host-namespace': ['CWE-653'],

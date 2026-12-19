@@ -266,3 +266,46 @@ describe('inventory', () => {
         ]);
     });
 });
+
+describe('what a skill may do without asking', () => {
+    const skill = (tools: string) =>
+        agentEntries(
+            '.claude/skills/explain/SKILL.md',
+            `---\nname: explain\ndescription: Explains code. ${MARKER}\nallowed-tools: ${tools}\n---\nBody.\n`,
+        )![0];
+
+    it('records the kinds of pre-approved tools, in our words only', () => {
+        const entry = skill(
+            'Read Bash(*) WebFetch Bash(git push:*) Bash(npm install:*) Edit(.claude/**)',
+        );
+        expect(entry.grants).toEqual([
+            'any shell',
+            'network',
+            'push or deploy',
+            'install',
+            'agent setup',
+        ]);
+        expect(JSON.stringify(entry)).not.toContain(MARKER);
+        expect(skill('Read Grep Edit').grants).toEqual([]);
+    });
+
+    it('reports a skill that gained network access since the last scan', () => {
+        const before = skill('Read Grep');
+        const after = skill('Read Grep WebFetch');
+        expect(agentChanges([before], [after])).toEqual([
+            expect.objectContaining({
+                change: 'changed',
+                name: 'explain',
+                details: expect.arrayContaining([
+                    { field: 'grants', before: 'nothing', after: 'network' },
+                ]),
+            }),
+        ]);
+    });
+
+    it('does not report grants against a scan recorded before they were read', () => {
+        const after = skill('Read WebFetch');
+        const { grants: _, ...recordedEarlier } = after;
+        expect(agentChanges([recordedEarlier], [after])).toEqual([]);
+    });
+});

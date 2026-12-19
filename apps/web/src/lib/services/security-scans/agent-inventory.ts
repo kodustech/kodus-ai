@@ -22,6 +22,7 @@ const FIELD_LABEL: Record<string, string> = {
     allow: "Allowed commands",
     bypass: "Skips permission prompts",
     jobs: "Jobs",
+    grants: "Runs without asking",
 };
 
 /** What one entry declares, in one line: names and counts only. */
@@ -51,6 +52,8 @@ export function agentDetails(entry: AgentEntry): string {
         if (settings.bypass) parts.push("skips permission prompts");
     }
     if (workflow) parts.push("jobs: " + workflow.jobs.join(", "));
+    if (entry.grants?.length)
+        parts.push("runs without asking: " + entry.grants.join(", "));
     return parts.join(" · ") || "—";
 }
 

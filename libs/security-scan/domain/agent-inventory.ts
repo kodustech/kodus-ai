@@ -9,6 +9,7 @@ import {
     RUNNERS,
     SETTINGS,
     SKILL,
+    skillGrants,
     WORKFLOW,
 } from './agent-surface';
 
@@ -46,6 +47,8 @@ export type AgentEntry = {
         headers?: string[];
     };
     settings?: { hooks: string[]; allow: number; bypass?: true };
+    /** What a skill or command may do without asking (skillGrants). */
+    grants?: string[];
     /** Jobs that hand text to an agent. */
     workflow?: { jobs: string[] };
 };
@@ -186,6 +189,7 @@ function workflowEntry(path: string, body: string): AgentEntry | undefined {
 }
 
 function skillEntry(path: string, body: string): AgentEntry {
+    const grants = skillGrants(body);
     const skill = /\/skills\/([^/]+)\/SKILL\.md$/.exec(path);
     const other = /\/(commands|agents)\/([^/]+)\.md$/.exec(path);
     return {
@@ -197,6 +201,9 @@ function skillEntry(path: string, body: string): AgentEntry {
         path,
         name: named(skill ? skill[1] : other?.[2]),
         digest: digest(body),
+        // Always set, empty included: an entry without it was recorded
+        // before grants were read, and is not compared on them.
+        grants,
     };
 }
 
@@ -239,6 +246,12 @@ function fields(e: AgentEntry): Record<string, string | undefined> {
         allow: show(e.settings?.allow),
         bypass: show(e.settings?.bypass),
         jobs: show(e.workflow?.jobs),
+        grants:
+            e.grants === undefined
+                ? undefined
+                : e.grants.length
+                  ? e.grants.join(', ')
+                  : 'nothing',
     };
 }
 
@@ -270,7 +283,12 @@ export function agentChanges(
         const was = fields(old);
         const now = fields(entry);
         const details = Object.keys(now)
-            .filter((f) => was[f] !== now[f])
+            // Grants an earlier scan did not read are unknown, not none.
+            .filter(
+                (f) =>
+                    was[f] !== now[f] &&
+                    !(f === 'grants' && was[f] === undefined),
+            )
             .map((field) =>
                 field === 'content'
                     ? { field }

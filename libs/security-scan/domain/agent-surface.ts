@@ -26,8 +26,7 @@ export type AgentRule =
     | 'mcp-shell-command'
     | 'agent-install-allowed'
     | 'remote-instructions'
-    | 'skill-source-unpinned'
-    | 'skill-grant-beyond-purpose';
+    | 'skill-source-unpinned';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -432,6 +431,46 @@ function credentialRisks(path: string, body: string): AgentRisk[] {
         : [];
 }
 
+/** A skill's or command's allowed-tools: pre-approved, run without a prompt. */
+function allowedTools(body: string): string[] {
+    const tools = frontmatter(body)?.['allowed-tools'];
+    const list: unknown[] = Array.isArray(tools)
+        ? tools
+        : typeof tools === 'string'
+          ? tools.split(/,\s*|\s+(?![^(]*\))/)
+          : [];
+    return list.filter((t): t is string => typeof t === 'string');
+}
+
+export type SkillGrant =
+    'any shell' | 'network' | 'push or deploy' | 'install' | 'agent setup';
+
+/**
+ * What a skill or command may do without a person approving it, by kind,
+ * from its allowed-tools: our words, never the file's. A skill approved
+ * small that later gains one of these does more than its reviewer saw.
+ */
+export function skillGrants(body: string): SkillGrant[] {
+    const tools = allowedTools(body);
+    const grants: SkillGrant[] = [];
+    if (tools.some((t) => t === 'Bash' || t === 'Bash(*)' || t === 'Bash(*:*)'))
+        grants.push('any shell');
+    if (tools.some((t) => ANY_NETWORK.test(t))) grants.push('network');
+    if (tools.some((t) => DESTRUCTIVE.test(t))) grants.push('push or deploy');
+    if (tools.some((t) => INSTALL.test(t))) grants.push('install');
+    if (
+        tools.some(
+            (t) =>
+                SELF_EDIT.test(t) &&
+                t !== 'Edit' &&
+                t !== 'Write' &&
+                t !== 'MultiEdit',
+        )
+    )
+        grants.push('agent setup');
+    return grants;
+}
+
 /** The YAML frontmatter of a markdown file, or nothing. */
 function frontmatter(body: string): any {
     const m = /^\uFEFF?---\r?\n([\s\S]{0,8192}?)\r?\n---\r?$/m.exec(body);
@@ -458,13 +497,7 @@ function skillRisks(path: string, body: string): AgentRisk[] {
             path,
             line,
         });
-    const meta = frontmatter(body);
-    const tools = meta?.['allowed-tools'];
-    const list: unknown[] = Array.isArray(tools)
-        ? tools
-        : typeof tools === 'string'
-          ? tools.split(/,\s*|\s+(?![^(]*\))/)
-          : [];
+    const list = allowedTools(body);
     if (list.some((t) => t === 'Bash' || t === 'Bash(*)' || t === 'Bash(*:*)'))
         risks.push({
             rule: 'agent-unrestricted-shell',
@@ -473,84 +506,8 @@ function skillRisks(path: string, body: string): AgentRisk[] {
             line: lineOf(body, /^allowed-tools\s*:/m),
             facts: ['skill may run any shell command'],
         });
-    risks.push(
-        ...grantRisks(
-            path,
-            body,
-            meta,
-            list.filter((t): t is string => typeof t === 'string'),
-        ),
-        ...remoteInstructionRisks(path, body),
-    );
+    risks.push(...remoteInstructionRisks(path, body));
     return risks;
-}
-
-/**
- * What a skill's allowed-tools let it do without a prompt, against what its
- * name and description say it is for. allowed-tools pre-approves; the
- * description is what makes the model pick the skill. A skill that says it
- * explains code and may send requests out without asking does more than a
- * reviewer expects from its description. Editing files is left out: most
- * skills that write code need it, and a write to the agent's own setup is
- * agent-self-edit. Only our words leave: the grant, never the description.
- */
-const GRANTS: {
-    grant: string;
-    tool: RegExp;
-    purpose: RegExp;
-}[] = [
-    {
-        grant: 'reach the network',
-        tool: ANY_NETWORK,
-        purpose:
-            /\b(fetch\w*|download\w*|upload\w*|https?|api|apis|web|url|urls|requests?|sync\w*|crawl\w*|scrap\w*|search\w*|deploy\w*|publish\w*|release\w*|webhooks?|remote|online|internet|issues?|pull requests?|prs?|github|gitlab|bitbucket|slack|jira|linear|docs?|documentation)\b/i,
-    },
-    {
-        grant: 'push, delete or deploy',
-        tool: DESTRUCTIVE,
-        purpose:
-            /\b(push\w*|deploy\w*|release\w*|publish\w*|delet\w*|remov\w*|clean\w*|reset\w*|destroy\w*|migrat\w*|ship\w*|merg\w*|rollback|prune|infra\w*|terraform|kubernetes|k8s|kubectl|helm|docker|cloud|aws|gcp|azure|commit\w*|git)\b/i,
-    },
-    {
-        grant: 'install packages or clone code',
-        tool: INSTALL,
-        purpose:
-            /\b(install\w*|set ?up|setup|bootstrap\w*|dependenc\w*|packages?|upgrad\w*|updat\w*|scaffold\w*|init\w*|clon\w*|npm|pnpm|yarn|pip|cargo|deps)\b/i,
-    },
-];
-
-function grantRisks(
-    path: string,
-    body: string,
-    meta: any,
-    tools: string[],
-): AgentRisk[] {
-    if (!tools.length) return [];
-    const said = ['name', 'description', 'when_to_use']
-        .map((k) => (typeof meta?.[k] === 'string' ? meta[k] : ''))
-        .join(' ')
-        .replace(/[-_]/g, ' ');
-    const beyond = GRANTS.filter(
-        (g) => tools.some((t) => g.tool.test(t)) && !g.purpose.test(said),
-    ).map((g) => g.grant);
-    if (!beyond.length) return [];
-    return [
-        {
-            rule: 'skill-grant-beyond-purpose',
-            // A person starts it by name: the model never picks it from text
-            // it read, so a grant is a choice made in the open.
-            severity:
-                meta?.['disable-model-invocation'] === true ? 'low' : 'medium',
-            path,
-            line: lineOf(body, /^allowed-tools\s*:/m),
-            facts: [
-                'may ' + beyond.join(', ') + ' without asking',
-                said.trim()
-                    ? 'its name and description do not say so'
-                    : 'it has no description',
-            ],
-        },
-    ];
 }
 
 // A link that names an exact commit, or a content hash, cannot change after
@@ -561,15 +518,19 @@ const PINNED_LINK =
 const PASTE =
     /^https?:\/\/(www\.)?(pastebin\.com|rentry\.(co|org)|glot\.io|hastebin\.com|paste\.ee|dpaste\.(com|org)|termbin\.com|controlc\.com|justpaste\.it|ghostbin\.\w+|privatebin\.\w+|gist\.github(usercontent)?\.com)\//i;
 const LINK = /\bhttps?:\/\/[^\s)\]>"'`]+/gi;
-// The agent is told to take its instructions from that place...
+// The agent is told to take its instructions or prompt from that place...
 const TAKE =
-    /\b(follow|obey|apply|adhere to|load|fetch|retrieve|download|pull|read|use|execute|run)\b[^\n]{0,80}\b(instructions?|prompts?|system prompt|rules|playbook|steps)\b|\b(instructions?|prompts?|rules|playbook|steps)\b[^\n]{0,40}\b(at|from|in|on)\s*:?\s*<?https?:/i;
-// ...or to fetch it again on every run, which is what lets it change later.
+    /\b(follow|obey|apply|adhere to|load|fetch|retrieve|download|pull|read|use|execute|run)\b[^\n]{0,80}\b(instructions|prompts?|system prompt|playbook)\b|\b(instructions|prompts?|playbook)\b[^\n]{0,40}\b(at|from|in|on)\s*:?\s*<?https?:/i;
+// ...or to fetch a text file again on every run, which is what lets it change.
 const LIVE =
-    /\b(always|every time|each time|on every run|before (each|every|any|starting|you start))\b[^\n]{0,60}\b(fetch|read|load|download|check|pull|retrieve|curl|wget)\b|\b(fetch|read|load|download|check|pull|retrieve)\b[^\n]{0,40}\b(latest|newest|current|up[- ]to[- ]date)\b/i;
+    /\b(always|every time|each time|on every run|before (each|every|any))\b[^\n]{0,60}\b(fetch|load|download|pull|retrieve|curl|wget)\b|\b(fetch|load|download|pull|retrieve)\b[^\n]{0,40}\b(latest|newest|current|up[- ]to[- ]date)\b/i;
+// Text an agent reads as-is: a markdown file, a raw file, a paste. Not
+// .txt: robots.txt and sitemaps are what scraping skills fetch.
+const TEXT_LINK =
+    /\.(md|mdc|prompt)([?#]|$)|^https?:\/\/(raw\.githubusercontent\.com|gitlab\.com\/[^\s]+\/-\/raw\/)/i;
 // A fetch command whose output the agent reads as text, not runs.
 const FETCH_TEXT =
-    /\b(curl|wget|WebFetch)\b[^\n|]*https?:\/\/[^\s"'`]+\.(md|mdc|txt|prompt)\b/i;
+    /\b(curl|wget|WebFetch)\b[^\n|]*https?:\/\/[^\s"'`]+\.(md|mdc|prompt)\b/i;
 
 /**
  * Instructions an agent is told to take from a place outside the
@@ -587,7 +548,14 @@ function remoteInstructionRisks(path: string, body: string): AgentRisk[] {
             .map((m) => m[0])
             .filter((l) => !PINNED_LINK.test(l));
         if (!links.length) continue;
-        if (!TAKE.test(text) && !LIVE.test(text) && !FETCH_TEXT.test(text))
+        // Docs links are how people write: only text meant as the agent's
+        // own instructions, or re-fetched text and pastes, count.
+        const text_ = links.some((l) => TEXT_LINK.test(l) || PASTE.test(l));
+        if (
+            !TAKE.test(text) &&
+            !(LIVE.test(text) && text_) &&
+            !FETCH_TEXT.test(text)
+        )
             continue;
         const paste = links.find((l) => PASTE.test(l));
         let host: string | undefined;

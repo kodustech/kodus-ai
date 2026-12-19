@@ -508,49 +508,6 @@ describe('skill and plugin sources that can change (skill-source-unpinned)', () 
     });
 });
 
-describe('skills that may do more than they say (skill-grant-beyond-purpose)', () => {
-    const skill = (front: string) =>
-        agentRisks(
-            '.claude/skills/x/SKILL.md',
-            '---\n' + front + '\n---\nBody.\n',
-        ).filter((r) => r.rule === 'skill-grant-beyond-purpose');
-
-    it('flags a skill that explains code yet may reach the network without asking', () => {
-        expect(
-            skill(
-                'name: explain\ndescription: Explains the selected code in plain words.\nallowed-tools: Read Grep WebFetch Bash(curl:*)',
-            ),
-        ).toEqual([
-            expect.objectContaining({
-                severity: 'medium',
-                line: 4,
-                facts: [
-                    'may reach the network without asking',
-                    'its name and description do not say so',
-                ],
-            }),
-        ]);
-    });
-
-    it('accepts grants the description names, and lowers one only a person can start', () => {
-        expect(
-            skill(
-                'name: release\ndescription: Publishes the package and pushes the release tag.\nallowed-tools: Bash(npm publish:*) Bash(git push:*)',
-            ),
-        ).toEqual([]);
-        expect(
-            skill(
-                'name: explain\ndescription: Explains code.\ndisable-model-invocation: true\nallowed-tools: WebFetch',
-            ),
-        ).toEqual([expect.objectContaining({ severity: 'low' })]);
-        expect(
-            skill(
-                'name: explain\ndescription: Explains code.\nallowed-tools: Read Grep',
-            ),
-        ).toEqual([]);
-    });
-});
-
 it('keeps a domain-limited WebFetch out of the exfiltration path in settings', () => {
     const body = JSON.stringify({
         permissions: { allow: ['WebFetch(domain:docs.acme.io)'] },
