@@ -53,6 +53,7 @@ import {
     createWriteAuthorization,
     requireDeclaredAction,
 } from './write-authorization';
+import { withoutRelaxingTools } from './finding-dismissal-gate';
 import { WriteGatePolicy } from './write-gate.policy';
 import { WriteTruthPolicy } from './write-truth.policy';
 import { DecisionLoopPolicy } from './decision-loop.policy';
@@ -206,7 +207,7 @@ export class ConversationAgentProvider {
         // The guard sits OUTSIDE the audit: a refused call must never reach the
         // audited execute, or a write that was stopped gets logged — and
         // counted by the divergence check — as one that happened.
-        const tools: Record<string, Tool> = requireDeclaredAction(
+        const declared: Record<string, Tool> = requireDeclaredAction(
             auditWriteTools(
                 {
                     ...mcp.tools,
@@ -245,6 +246,25 @@ export class ConversationAgentProvider {
             isWriteTool,
             writeAuthorization,
         );
+        const tools: Record<string, Tool> = prepareContext?.findingDismissal
+            ? withoutRelaxingTools(declared, mcp.metadata)
+            : declared;
+        if (prepareContext?.findingDismissal) {
+            this.logger.log({
+                message:
+                    "Conversation replier cannot dismiss Kody's findings: tools that relax the review left out",
+                context: ConversationAgentProvider.name,
+                metadata: {
+                    organizationAndTeamData,
+                    threadId: thread.id?.toString(),
+                    repositoryId: prepareContext?.repository?.id?.toString(),
+                    standing: prepareContext.findingDismissal.standing,
+                    withheldTools: Object.entries(mcp.metadata)
+                        .filter(([, meta]) => meta.relaxesReview)
+                        .map(([name]) => name),
+                },
+            });
+        }
         // Single runtime: the conversation runs as an AgentSpec on the harness
         // AiSdkAgentRunner. LLM.run (inside) resolves the model + prompt-cache +
         // reasoning from the slot and records the cost span; the spec carries only

@@ -182,6 +182,8 @@ import {
 } from '@libs/llm/error-classifier';
 import { applyRevisionLinks } from '@libs/code-review/infrastructure/agents/engine/revision-link';
 import { checkRepeats } from '@libs/code-review/infrastructure/agents/engine/repeat-check';
+import { markAnsweredPoints } from '@libs/code-review/domain/dismissal/answered-points';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import {
     mergeKodyRuleFindings,
     OTHER_LOCATIONS_HEADING,
@@ -3668,20 +3670,29 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
     /**
      * #2676: a comment whose thread got a reply is a point already answered.
      * Read from the host now, not stored from the reply webhook, which races
-     * the next round. Without an answer from the host the history stays as
-     * loaded.
+     * the next round. With a list of who may dismiss findings (#2952), only
+     * their replies settle a point. Without an answer from the host the
+     * history stays as loaded.
      */
     private async markAnsweredThreads(
         context: CodeReviewPipelineContext,
         history: readonly PrDecisionRecord[],
     ): Promise<readonly PrDecisionRecord[]> {
         if (!history.some((earlier) => earlier.commentId)) return history;
+        const { organizationAndTeamData, repository } = context;
+        const judge = repositoryDismissalJudge(
+            context.codeReviewConfig,
+            this.codeManagementService,
+            organizationAndTeamData,
+            repository,
+        );
         const answered =
-            await this.codeManagementService?.getAnsweredReviewThreadRootIds?.(
+            await this.codeManagementService?.getAnsweredReviewThreads?.(
                 {
-                    organizationAndTeamData: context.organizationAndTeamData,
-                    repository: context.repository,
+                    organizationAndTeamData,
+                    repository,
                     prNumber: context.pullRequest?.number,
+                    withReplyAuthors: !!judge,
                 },
                 context.platformType,
             );
@@ -3692,13 +3703,26 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
         const fileLevelOnly =
             context.platformType === PlatformType.AZURE_REPOS ||
             context.platformType === PlatformType.GITHUB;
-        return history.map((earlier) =>
-            earlier.commentId &&
-            answered.has(earlier.commentId) &&
-            !(fileLevelOnly && !earlier.relevantFile)
-                ? { ...earlier, answered: true }
-                : earlier,
-        );
+        const marked = await markAnsweredPoints(history, answered, {
+            fileLevelOnly,
+            judge,
+        });
+        if (marked.unsettled.length) {
+            this.logger.log({
+                message: `[REPEAT-CHECK] PR#${context.pullRequest?.number}: ${marked.unsettled.length} replied thread(s) left open, nobody who can dismiss findings replied`,
+                context: this.stageName,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repositoryId: repository?.id,
+                    prNumber: context.pullRequest?.number,
+                    platformType: context.platformType,
+                    commentIds: marked.unsettled,
+                    teamChecks: judge?.teamChecks() ?? 0,
+                },
+            });
+        }
+        return marked.history;
     }
 
     /**

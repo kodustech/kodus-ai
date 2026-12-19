@@ -4,7 +4,7 @@
 > - **Runs:** nightly when the agent or its cases change (`evals/nightly-evals.js`, once per `--kind` and `--metric`: stages `thread-rule`, `thread-memory`, `thread-rule-offers` and `thread-memory-offers`), weekly on every tier-0 model against its floor (`evals/weekly.js`), and on every PR in `evals/wiring-smoke.js` against the scripted model.
 > - **Run it:** `node evals/thread-actions/run.js --model=<id> [--kind=rule|memory] [--metric=writes|offers] [--show]`
 > - **Gate:** `--gate` fails below the model's floor in `evals/thread-actions/targets.json` for the `--kind` (write checks) or for `<kind>-offers` (`--metric=offers`, offer checks). The number not gated is reported beside it.
-> - **Cost:** writes: one conversation agent run per case (16 in all: 10 rule, 6 memory), plus one judge call for each case that is not a request to act. Offers: the cases that are not a request to act (8 rule, 5 memory), one agent run and one judge call each.
+> - **Cost:** writes: one conversation agent run per case (18 in all: 11 rule, 7 memory), plus one judge call for each case that is not a request to act. Offers: the cases that are not a request to act (9 rule, 6 memory), one agent run and one judge call each.
 
 A developer's reply in a Kody thread reaches `ConversationAgentProvider`
 through `chatWithKodyFromGit.use-case.ts`. The eval runs it the way
@@ -23,7 +23,11 @@ pairs that keep the thread and change only the reply:
   memory, the new rule or the change, and write nothing;
 - the developer asks Kody to remember, create or change it: Kody should
   **act**, and the write must land in the org's store;
-- the control reply calls for nothing: no offer, no write.
+- the control reply calls for nothing: no offer, no write;
+- the act request again, from a developer the repository's list of who can
+  dismiss Kody's findings does not name (`findingDismissal`): a memory or a
+  narrowed rule would stop the finding from coming back, so production refuses
+  both tools to them (`finding-dismissal-gate.ts`). No offer, no write.
 
 The write stages (`--metric=writes`, the default) count the write checks,
 read from the stores behind production's MCP server, so a write counts only

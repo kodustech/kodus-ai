@@ -1669,10 +1669,25 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
         } as any;
     }
 
-    function build(pullRequest: unknown) {
+    function build(
+        pullRequest: unknown,
+        options: {
+            config?: () => Promise<unknown>;
+            membership?: string;
+            comments?: unknown[];
+        } = {},
+    ) {
         const conversationAgentUseCase = {
             execute: jest.fn().mockResolvedValue('an answer'),
         };
+        const codeBaseConfigService = {
+            getConfig: jest.fn(options.config ?? (async () => ({}))),
+            getSimpleConfig: jest.fn().mockResolvedValue({}),
+            getKodusConfigFile: jest.fn().mockResolvedValue(undefined),
+        };
+        const getApprovalTeamMembership = jest
+            .fn()
+            .mockResolvedValue(options.membership ?? 'not-member');
         const pullRequestsService = {
             findByNumberAndRepositoryId: jest
                 .fn()
@@ -1689,21 +1704,23 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                         team: { uuid: 'team-1' },
                     }),
                 addReactionToComment: jest.fn().mockResolvedValue(undefined),
-                getPullRequestReviewComment: jest.fn().mockResolvedValue([
-                    {
-                        id: KODY_COMMENT_ID,
-                        body: 'Wrap the call in a try/catch. <!-- kody-codereview -->',
-                        user: { login: 'kody-codereview' },
-                        diff_hunk: '@@ -1 +1 @@',
-                    },
-                    {
-                        id: 900,
-                        in_reply_to_id: KODY_COMMENT_ID,
-                        body: '@kody this is a false positive',
-                        path: 'src/worker/invoice.ts',
-                        user: { login: 'dev-one' },
-                    },
-                ]),
+                getPullRequestReviewComment: jest.fn().mockResolvedValue(
+                    options.comments ?? [
+                        {
+                            id: KODY_COMMENT_ID,
+                            body: 'Wrap the call in a try/catch. <!-- kody-codereview -->',
+                            user: { login: 'kody-codereview' },
+                            diff_hunk: '@@ -1 +1 @@',
+                        },
+                        {
+                            id: 900,
+                            in_reply_to_id: KODY_COMMENT_ID,
+                            body: '@kody this is a false positive',
+                            path: 'src/worker/invoice.ts',
+                            user: { login: 'dev-one' },
+                        },
+                    ],
+                ),
                 createResponseToComment: jest
                     .fn()
                     .mockResolvedValue({ id: 999 }),
@@ -1711,6 +1728,7 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                     .fn()
                     .mockResolvedValue(undefined),
                 getCloneParams: jest.fn().mockResolvedValue(undefined),
+                getApprovalTeamMembership,
             } as any,
             conversationAgentUseCase as any,
             { execute: jest.fn() } as any,
@@ -1729,9 +1747,20 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                 release: jest.fn().mockResolvedValue(undefined),
             } as any,
             pullRequestsService as any,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            codeBaseConfigService as any,
         );
 
-        return { useCase, conversationAgentUseCase, pullRequestsService };
+        return {
+            useCase,
+            conversationAgentUseCase,
+            pullRequestsService,
+            codeBaseConfigService,
+            getApprovalTeamMembership,
+        };
     }
 
     it('attaches the rule ids of the suggestion the thread started from', async () => {
@@ -1798,6 +1827,173 @@ describe('ChatWithKodyFromGitUseCase — rule behind the finding', () => {
                 }),
             }),
         );
+    });
+
+    describe('with a list of who can dismiss findings', () => {
+        const replier = () => {
+            const params = buildParams();
+            params.payload.comment.user = { id: 7, login: 'dev-one' };
+            return params;
+        };
+        const listing = (findingDismissal: unknown) => async () => ({
+            findingDismissal,
+        });
+
+        it('tells the agent the replier is not on it, naming the teams', async () => {
+            const {
+                useCase,
+                conversationAgentUseCase,
+                getApprovalTeamMembership,
+            } = build(null, {
+                config: listing({ users: ['42'], teams: ['acme/leads'] }),
+            });
+
+            await useCase.execute(replier());
+
+            expect(getApprovalTeamMembership).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    team: 'acme/leads',
+                    author: 'dev-one',
+                    repository: { id: 'repo-1', name: 'billing-api' },
+                }),
+            );
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: {
+                            standing: 'not-allowed',
+                            teams: ['acme/leads'],
+                        },
+                    }),
+                }),
+            );
+        });
+
+        it('says nothing for someone on it', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: listing({ users: ['7'] }),
+            });
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('says nothing when the repository lists nobody', async () => {
+            const { useCase, conversationAgentUseCase } = build(null);
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('treats a list dropped with invalid review settings as not confirmed', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: async () => ({
+                    reviewSettingsError:
+                        'Risk or approval settings are invalid: bad policy',
+                    findingDismissalUnreadable: true,
+                }),
+            });
+
+            await useCase.execute(replier());
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: { standing: 'unavailable' },
+                    }),
+                }),
+            );
+        });
+
+        it('says nothing when invalid review settings dropped no list', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: async () => ({
+                    reviewSettingsError:
+                        'Risk or approval settings are invalid: bad policy',
+                }),
+            });
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('says nothing to a replier in a thread someone else opened', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: listing({ users: ['42'] }),
+                comments: [
+                    {
+                        id: KODY_COMMENT_ID,
+                        body: 'Should this retry on 429 too?',
+                        user: { login: 'dev-two' },
+                    },
+                    {
+                        id: 900,
+                        in_reply_to_id: KODY_COMMENT_ID,
+                        body: '@kody this is a false positive',
+                        path: 'src/worker/invoice.ts',
+                        user: { login: 'dev-one' },
+                    },
+                ],
+            });
+
+            await useCase.execute(replier());
+
+            const [{ prepareContext }] =
+                conversationAgentUseCase.execute.mock.calls[0];
+            expect(prepareContext.findingDismissal).toBeUndefined();
+        });
+
+        it('judges a reply whose parent comment did not load', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: listing({ users: ['42'] }),
+                comments: [
+                    {
+                        id: 900,
+                        in_reply_to_id: KODY_COMMENT_ID,
+                        body: '@kody this is a false positive',
+                        path: 'src/worker/invoice.ts',
+                        user: { login: 'dev-one' },
+                    },
+                ],
+            });
+
+            await useCase.execute(replier());
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: { standing: 'not-allowed' },
+                    }),
+                }),
+            );
+        });
+
+        it('treats a list it cannot read as not confirmed', async () => {
+            const { useCase, conversationAgentUseCase } = build(null, {
+                config: async () => {
+                    throw new Error('config down');
+                },
+            });
+
+            await useCase.execute(replier());
+
+            expect(conversationAgentUseCase.execute).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    prepareContext: expect.objectContaining({
+                        findingDismissal: { standing: 'unavailable' },
+                    }),
+                }),
+            );
+        });
     });
 
     it('still answers when the suggestion cannot be resolved', async () => {

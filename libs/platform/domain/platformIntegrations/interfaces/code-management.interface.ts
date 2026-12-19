@@ -36,6 +36,7 @@ import {
     PullRequestReviewState,
     PullRequestsWithChangesRequested,
     PullRequestWithFiles,
+    ReviewThreadPerson,
 } from '../types/codeManagement/pullRequests.type';
 import { Repositories } from '../types/codeManagement/repositories.type';
 import { RepositoryFile } from '../types/codeManagement/repositoryFile.type';
@@ -393,15 +394,18 @@ export interface ICodeManagementService extends ICommonPlatformIntegrationServic
     }): Promise<PullRequestReviewComment[] | null>;
 
     /**
-     * The ids of Kody's root comments whose thread has at least one reply, in
-     * the format `suggestion.comment.id` is saved in. Null when the host could
-     * not be read. OPTIONAL: Forgejo has no reply threads.
+     * Kody's root comments whose thread has at least one reply, keyed in the
+     * format `suggestion.comment.id` is saved in, each with who replied (Kody
+     * left out). `withReplyAuthors: false` lets a host that pays for authors
+     * skip them; the threads are the same. Null when the host could not be
+     * read. OPTIONAL: Forgejo has no reply threads.
      */
-    getAnsweredReviewThreadRootIds?(params: {
+    getAnsweredReviewThreads?(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null>;
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null>;
 
     hasCurrentApproval?(params: {
         organizationAndTeamData: OrganizationAndTeamData;

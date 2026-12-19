@@ -2,7 +2,8 @@ import { AzureLabelReadError } from '@libs/core/infrastructure/http/azure-label-
 import { codeHostCredentialRefusal } from '../code-host-credential-refusal';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
-import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { answeredReviewThreads } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { isKodyAuthoredBody } from '@libs/common/utils/kody-identifiers';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import type {
     ApprovalTeamMembership,
@@ -68,6 +69,7 @@ import {
     PullRequestReviewState,
     PullRequestWithFiles,
     ReactionsInComments,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 
 import { createLogger } from '@libs/core/log/logger';
@@ -102,12 +104,14 @@ import {
     AzurePullRequestVote,
     AzureRepoCommit,
     AzureRepoFileItem,
+    AzureRepoPRComment,
     AzureRepoPRThread,
     AzureRepoSubscription,
     EventConfig,
 } from '@libs/platform/domain/azure/entities/azureRepoExtras.type';
 import {
     AzurePRStatus,
+    AzureRepoIdentity,
     AzureRepoPullRequest,
 } from '@libs/platform/domain/azure/entities/azureRepoPullRequest.type';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
@@ -191,6 +195,44 @@ const RESOLVED_THREAD_STATUSES = new Set<unknown>([
     'wontFix',
     'byDesign',
 ]);
+
+/**
+ * A thread's live replies: the comments after the root (comments[0], deleted
+ * or not), without deleted and system ones.
+ */
+function threadReplies(thread: AzureRepoPRThread): AzureRepoPRComment[] {
+    return (thread?.comments ?? [])
+        .slice(1)
+        .filter(
+            (comment: AzureRepoPRComment & { isDeleted?: boolean }) =>
+                !comment?.isDeleted && comment?.commentType !== 'system',
+        );
+}
+
+/**
+ * The members list (Graph users) gives Azure people by subject descriptor
+ * (`aad.…`), which the comment's IdentityRef carries beside its identity
+ * GUID; PR authors come by that GUID, so it rides along as an alias. Team
+ * membership is checked by unique name.
+ */
+function azurePerson(
+    identity: Partial<AzureRepoIdentity> | undefined,
+): ReviewThreadPerson | null {
+    if (!identity) return null;
+    const person: ReviewThreadPerson = {};
+    if (identity.descriptor) person.id = identity.descriptor;
+    if (identity.uniqueName) person.handle = identity.uniqueName;
+    if (identity.id) person.aliases = [identity.id];
+    return person.id !== undefined || person.handle ? person : null;
+}
+
+/** Who replied in a thread, Kody left out. */
+function threadReplyAuthors(thread: AzureRepoPRThread): ReviewThreadPerson[] {
+    return threadReplies(thread)
+        .filter((comment) => !isKodyAuthoredBody(comment.content))
+        .map((comment) => azurePerson(comment.author))
+        .filter((person): person is ReviewThreadPerson => !!person);
+}
 
 @IntegrationServiceDecorator(PlatformType.AZURE_REPOS, 'codeManagement')
 export class AzureReposService implements Omit<
@@ -2734,8 +2776,11 @@ export class AzureReposService implements Omit<
                 });
 
             return comments
-                .flatMap((thread) =>
-                    (thread.comments || []).map((comment) => ({
+                .flatMap((thread) => {
+                    // Azure records no resolver: who replied stands in for it,
+                    // on every comment, since callers keep different ones.
+                    const replyAuthors = threadReplyAuthors(thread);
+                    return (thread.comments || []).map((comment) => ({
                         id: comment.id,
                         threadId: String(thread.id),
                         commentType: comment?.commentType,
@@ -2750,8 +2795,9 @@ export class AzureReposService implements Omit<
                             username: comment.author?.displayName,
                             name: comment.author?.displayName,
                         },
-                    })),
-                )
+                        replyAuthors,
+                    }));
+                })
                 .filter((comment) => !hasKodyMarker(comment.body))
                 .sort(
                     (a, b) =>
@@ -2773,11 +2819,12 @@ export class AzureReposService implements Omit<
      * File-level threads only: a PR-level finding is saved under its first
      * comment's id, which is 1 in every thread and so names no thread.
      */
-    async getAnsweredReviewThreadRootIds(params: {
+    async getAnsweredReviewThreads(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null> {
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
         try {
             const { orgName, token } = await this.getAuthDetails(
@@ -2798,22 +2845,17 @@ export class AzureReposService implements Omit<
                     prId: prNumber,
                 });
 
-            return answeredThreadRootIds(
+            return answeredReviewThreads(
                 (threads ?? [])
                     .filter(
                         (thread) => !thread?.isDeleted && thread?.threadContext,
                     )
                     .map((thread) => ({
                         rootIds: [thread.id],
-                        // comments[0] is the root, deleted or not.
-                        replies: (thread.comments ?? [])
-                            .slice(1)
-                            .filter(
-                                (comment) =>
-                                    !(comment as any)?.isDeleted &&
-                                    comment?.commentType !== 'system',
-                            )
-                            .map((comment) => ({ body: comment.content })),
+                        replies: threadReplies(thread).map((comment) => ({
+                            body: comment.content,
+                            author: azurePerson(comment.author),
+                        })),
                     })),
             );
         } catch (error) {

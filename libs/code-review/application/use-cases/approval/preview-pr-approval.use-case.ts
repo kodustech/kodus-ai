@@ -23,6 +23,7 @@ import {
 } from '@libs/code-review/domain/contracts/CodeBaseConfigService.contract';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
 import { pullRequestHost } from '@libs/code-review/domain/pull-request-identity';
+import { repositoryDismissalJudge } from '@libs/code-review/domain/dismissal/finding-dismissal';
 import { resolveRiskReviewMode } from '@libs/code-review/domain/review-mode';
 import { ApprovalPoliciesService } from '@libs/code-review/pipeline/services/approval-policies.service';
 import { PrRiskAssessmentService } from '@libs/code-review/pipeline/services/pr-risk-assessment.service';
@@ -272,6 +273,14 @@ export class PreviewPrApprovalUseCase {
                                   request,
                                   platformType,
                               ),
+                    {
+                        dismissal: repositoryDismissalJudge(
+                            config,
+                            this.codeManagement,
+                            organizationAndTeamData,
+                            repository,
+                        ),
+                    },
                 );
                 if (reason) return hold(reason);
             } catch {

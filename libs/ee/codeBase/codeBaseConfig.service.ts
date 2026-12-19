@@ -77,6 +77,8 @@ import { CodeManagementService } from '@libs/platform/infrastructure/adapters/se
 import { KodyRulesValidationService } from '../kodyRules/service/kody-rules-validation.service';
 import { approvalPolicyProviderError } from '@libs/code-review/domain/approval/approval-policy-provider';
 import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
+import { findingDismissalProviderError } from '@libs/code-review/domain/dismissal/finding-dismissal-provider';
+import { withRepositoryFindingDismissal } from '@libs/code-review/domain/dismissal/finding-dismissal';
 
 const IP_E2B_CACHE_KEY = 'global:ip_e2b';
 const IP_E2B_CACHE_TTL = 604800000; // 1 week
@@ -292,14 +294,21 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
 
             const directoryDelta = directoryConfig?.configs;
 
-            const merged = withDirectoryAgentLists(
-                this.mergeReviewSettings(
-                    globalDelta || {},
-                    repoDelta || {},
-                    directoryDelta || {},
+            const repositoryLevel = this.mergeReviewSettings(
+                globalDelta || {},
+                repoDelta || {},
+            );
+            const merged = withRepositoryFindingDismissal(
+                withDirectoryAgentLists(
+                    this.mergeReviewSettings(
+                        globalDelta || {},
+                        repoDelta || {},
+                        directoryDelta || {},
+                    ),
+                    repositoryLevel,
+                    directoryDelta,
                 ),
-                this.mergeReviewSettings(globalDelta || {}, repoDelta || {}),
-                directoryDelta,
+                repositoryLevel,
             );
 
             let configLevel = ConfigLevel.GLOBAL;
@@ -509,20 +518,24 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         // kodus-config.yml never carries customAgents or knowledge (the file
         // loader drops them), so the directory's stored delta is their only
         // directory-level source.
-        const merged = withDirectoryAgentLists(
-            this.mergeReviewSettings(
-                globalDelta || {},
-                repoDelta || {},
-                repositoryFileDelta || {},
-                directoryDelta || {},
-                directoryFileDelta || {},
+        const repositoryLevel = this.mergeReviewSettings(
+            globalDelta || {},
+            repoDelta || {},
+            repositoryFileDelta || {},
+        );
+        const merged = withRepositoryFindingDismissal(
+            withDirectoryAgentLists(
+                this.mergeReviewSettings(
+                    globalDelta || {},
+                    repoDelta || {},
+                    repositoryFileDelta || {},
+                    directoryDelta || {},
+                    directoryFileDelta || {},
+                ),
+                repositoryLevel,
+                directoryDelta,
             ),
-            this.mergeReviewSettings(
-                globalDelta || {},
-                repoDelta || {},
-                repositoryFileDelta || {},
-            ),
-            directoryDelta,
+            repositoryLevel,
         );
         if (merged.reviewSettingsError)
             this.logger.warn({
@@ -982,6 +995,11 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             );
             if (providerError) settingsError = providerError;
         }
+        if (
+            !settingsError &&
+            kodusConfigYMLfile.findingDismissal?.teams?.length
+        )
+            settingsError = findingDismissalProviderError(hasIntegration);
         if (settingsError) {
             if (!params.tolerateReviewSettingsErrors)
                 throw new Error(settingsError);

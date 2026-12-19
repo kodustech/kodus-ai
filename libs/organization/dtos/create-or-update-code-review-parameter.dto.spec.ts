@@ -313,3 +313,52 @@ describe('CreateOrUpdateCodeReviewParameterDto — conversation.implicitReplies'
         });
     });
 });
+
+/** #2952: the list survives the API's own pipe, and only its own shape passes. */
+describe('CreateOrUpdateCodeReviewParameterDto — findingDismissal', () => {
+    const pipe = new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transformOptions: { enableImplicitConversion: true },
+    });
+    const through = (configValue: Record<string, unknown>) =>
+        pipe.transform(
+            { organizationAndTeamData: { teamId: 'team-1' }, configValue },
+            { type: 'body', metatype: CreateOrUpdateCodeReviewParameterDto },
+        );
+
+    it('keeps the people and teams as sent', async () => {
+        const result = await through({
+            findingDismissal: { users: ['42', '{ab-cd}'], teams: ['leads'] },
+        });
+        expect(result.configValue.findingDismissal).toEqual({
+            users: ['42', '{ab-cd}'],
+            teams: ['leads'],
+        });
+    });
+
+    const rejection = async (configValue: Record<string, unknown>) => {
+        try {
+            await through(configValue);
+        } catch (error) {
+            return (error as { getResponse: () => unknown }).getResponse();
+        }
+        throw new Error('expected the pipe to reject');
+    };
+
+    it.each([
+        { users: [''] },
+        { users: ['\u200b'] },
+        { users: 'ana' },
+        { users: [], logins: ['ana'] },
+    ])('rejects %j for its own shape', async (findingDismissal) => {
+        await expect(rejection({ findingDismissal })).resolves.toEqual({
+            statusCode: 400,
+            message: [
+                'configValue.findingDismissal takes `users` (provider user ids) and `teams` (team slugs), each a list of up to 100 non-empty strings.',
+            ],
+            error: 'Bad Request',
+        });
+    });
+});

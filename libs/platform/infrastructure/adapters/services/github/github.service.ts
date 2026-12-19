@@ -6,7 +6,7 @@ import type {
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
-import { answeredThreadRootIds } from '@libs/common/utils/codeManagement/answered-review-threads';
+import { answeredReviewThreads } from '@libs/common/utils/codeManagement/answered-review-threads';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from '../git-server-url.guard';
 import { integrationGuardedFetch } from '@libs/llm/gateway-address-guard';
@@ -175,6 +175,7 @@ import {
     PullRequestReviewState,
     PullRequestsWithChangesRequested,
     PullRequestWithFiles,
+    ReviewThreadPerson,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/pullRequests.type';
 import { Repositories } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repositories.type';
 import {
@@ -232,6 +233,31 @@ interface GitHubInstallationData {
     account: GitHubInstallationAccount;
     target_type: 'User' | 'Organization';
     target_id: number;
+}
+
+/** A page of the answered review threads read; the reply fields only come with authors. */
+interface GithubAnsweredThreadsPage {
+    repository?: {
+        pullRequest?: {
+            reviewThreads?: {
+                nodes?: Array<{
+                    comments?: {
+                        totalCount?: number;
+                        nodes?: Array<{
+                            fullDatabaseId?: string | null;
+                            body?: string | null;
+                            // `databaseId` only on the actor types the query spreads.
+                            author?: {
+                                login: string;
+                                databaseId?: number;
+                            } | null;
+                        } | null>;
+                    } | null;
+                } | null>;
+                pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            } | null;
+        } | null;
+    } | null;
 }
 
 /** A compare response lists at most this many files, with no way to page. */
@@ -6287,6 +6313,10 @@ This is an experimental feature that generates committable changes. Review the d
                       id
                       isResolved
                       isOutdated
+                      resolvedBy {
+                        login
+                        databaseId
+                      }
                       comments(first: 100) {
                         nodes {
                           id
@@ -6336,6 +6366,18 @@ This is an experimental feature that generates committable changes. Review the d
                                   isOutdated: reviewThread.isOutdated,
                                   fullDatabaseId: firstComment.fullDatabaseId, // The REST API id, used to match comments saved in the database.
                                   body: firstComment.body,
+                                  // GitHub types the resolver as a User: null
+                                  // on an open thread, or when it cannot name one.
+                                  ...(reviewThread.resolvedBy
+                                      ? {
+                                            resolvedBy: {
+                                                id: reviewThread.resolvedBy
+                                                    .databaseId,
+                                                handle: reviewThread.resolvedBy
+                                                    .login,
+                                            },
+                                        }
+                                      : {}),
                               }
                             : null;
                     })
@@ -6370,12 +6412,36 @@ This is an experimental feature that generates committable changes. Review the d
      * PR-level findings are issue comments on GitHub, which have no threads,
      * so only review threads are covered.
      */
-    async getAnsweredReviewThreadRootIds(params: {
+    async getAnsweredReviewThreads(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repository: Partial<Repository>;
         prNumber: number;
-    }): Promise<Set<string> | null> {
+        withReplyAuthors?: boolean;
+    }): Promise<Map<string, ReviewThreadPerson[]> | null> {
         const { organizationAndTeamData, repository, prNumber } = params;
+        const withReplyAuthors = params.withReplyAuthors === true;
+
+        // `databaseId` is the REST `user.id` the members list is keyed by.
+        // Replies past the 49th go unnamed; the thread still counts.
+        const comments = withReplyAuthors
+            ? `comments(first: 50) {
+                        totalCount
+                        nodes {
+                          fullDatabaseId
+                          body
+                          author {
+                            login
+                            ... on User { databaseId }
+                            ... on Bot { databaseId }
+                          }
+                        }
+                      }`
+            : `comments(first: 1) {
+                        totalCount
+                        nodes {
+                          fullDatabaseId
+                        }
+                      }`;
 
         const query = `
            query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -6383,12 +6449,7 @@ This is an experimental feature that generates committable changes. Review the d
                 pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $cursor) {
                     nodes {
-                      comments(first: 1) {
-                        totalCount
-                        nodes {
-                          fullDatabaseId
-                        }
-                      }
+                      ${comments}
                     }
                     pageInfo {
                       hasNextPage
@@ -6413,21 +6474,38 @@ This is an experimental feature that generates committable changes. Review the d
                 cursor: null as string | null,
             };
 
-            const answered = new Set<string>();
+            const answered = new Map<string, ReviewThreadPerson[]>();
             let hasNextPage = true;
             while (hasNextPage) {
-                const response: any = await graphql(query, { ...variables });
+                const response: GithubAnsweredThreadsPage = await graphql(
+                    query,
+                    { ...variables },
+                );
                 const reviewThreads =
                     response?.repository?.pullRequest?.reviewThreads;
 
-                const threads = (reviewThreads?.nodes ?? []).map((thread) => ({
-                    // fullDatabaseId is the REST id the posted comment is saved under.
-                    rootIds: [thread?.comments?.nodes?.[0]?.fullDatabaseId],
-                    replies:
-                        (thread?.comments?.totalCount ?? 0) > 1 ? [{}] : [],
-                }));
-                answeredThreadRootIds(threads).forEach((id) =>
-                    answered.add(id),
+                const threads = (reviewThreads?.nodes ?? []).map((thread) => {
+                    const [root, ...replies] = thread?.comments?.nodes ?? [];
+                    return {
+                        // fullDatabaseId is the REST id the posted comment is saved under.
+                        rootIds: [root?.fullDatabaseId],
+                        replies: withReplyAuthors
+                            ? replies.map((reply) => ({
+                                  body: reply?.body,
+                                  author: reply?.author
+                                      ? {
+                                            id: reply.author.databaseId,
+                                            handle: reply.author.login,
+                                        }
+                                      : null,
+                              }))
+                            : (thread?.comments?.totalCount ?? 0) > 1
+                              ? [{}]
+                              : [],
+                    };
+                });
+                answeredReviewThreads(threads).forEach((people, id) =>
+                    answered.set(id, people),
                 );
 
                 const endCursor = reviewThreads?.pageInfo?.endCursor ?? null;
@@ -6448,6 +6526,7 @@ This is an experimental feature that generates committable changes. Review the d
                     teamId: organizationAndTeamData?.teamId,
                     repositoryId: repository?.id,
                     prNumber,
+                    withReplyAuthors,
                 },
             });
             return null;

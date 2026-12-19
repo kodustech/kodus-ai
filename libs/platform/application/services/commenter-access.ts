@@ -69,6 +69,50 @@ export function eventSenderOf(params: CommentWebhook): {
     }
 }
 
+/**
+ * Who wrote the comment, by the id each host's members list stores (what the
+ * list of who can dismiss findings holds) and the handle team membership is
+ * asked with. Azure's members list stores the Graph descriptor, and its PR
+ * authors the identity GUID, which comes along as an alias.
+ */
+export function threadPersonOf(params: CommentWebhook): {
+    id?: string | number;
+    handle?: string;
+    aliases?: string[];
+} {
+    const payload = params.payload ?? {};
+    const person = (id: unknown, handle: unknown) => ({
+        ...(typeof id === 'string' || typeof id === 'number' ? { id } : {}),
+        ...(typeof handle === 'string' && handle ? { handle } : {}),
+    });
+    switch (params.platformType) {
+        case PlatformType.GITHUB:
+        case PlatformType.FORGEJO: {
+            const user = payload.comment?.user ?? payload.sender;
+            return person(user?.id, user?.login);
+        }
+        case PlatformType.GITLAB:
+            return person(payload.user?.id, payload.user?.username);
+        case PlatformType.BITBUCKET: {
+            const actor = payload.actor ?? payload.comment?.user;
+            // Cloud names people by uuid, Data Center by username.
+            return actor?.uuid
+                ? person(bareId(actor.uuid), actor.nickname)
+                : person(actor?.name, actor?.name);
+        }
+        case PlatformType.AZURE_REPOS: {
+            const author = payload.resource?.comment?.author;
+            return {
+                ...person(author?.descriptor, author?.uniqueName),
+                ...(typeof author?.id === 'string' &&
+                    author.id && { aliases: [author.id] }),
+            };
+        }
+        default:
+            return {};
+    }
+}
+
 /** Who wrote the comment: Forgejo names the commenter as the event's `sender`. */
 export function commenterOf(params: CommentWebhook): {
     login: string;

@@ -393,6 +393,15 @@ export class ForgejoService implements Omit<
             // review id can never be (#2064 review).
             threadId: comment.id?.toString(),
             isResolved: comment.resolver != null,
+            // `resolver.id` is the id the members list stores for the person.
+            ...(comment.resolver
+                ? {
+                      resolvedBy: {
+                          id: comment.resolver.id,
+                          handle: comment.resolver.login,
+                      },
+                  }
+                : {}),
             isOutdated: review.stale ?? false,
             body: comment.body ?? '',
             createdAt: comment.created_at,
