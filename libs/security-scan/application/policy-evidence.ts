@@ -108,24 +108,6 @@ export function policyEvidence(
                             : ''),
                     'cloud',
                 );
-    if (scan.includeLinkedRepositories && analyses.includes('code'))
-        for (const f of contracts?.findings ?? []) {
-            const locations = [f.publisher, f.subscriber];
-            add(
-                'Recorded RabbitMQ contract mismatch · ' + f.missing.join(', '),
-                locations
-                    .map(
-                        (l) =>
-                            l.repository.fullName +
-                            ' · ' +
-                            clean(l.file) +
-                            ':' +
-                            l.line,
-                    )
-                    .join(' → '),
-                locations.map((l) => origin(l.repository.fullName)).join(' → '),
-            );
-        }
     const partial = !!(
         observations > limit ||
         report?.partial ||

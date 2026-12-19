@@ -37,14 +37,6 @@ type ContractLocation = {
     line: number;
 };
 
-export type ContractFinding = {
-    exchange: string;
-    routingKey: string;
-    missing: string[];
-    publisher: ContractLocation;
-    subscriber: ContractLocation;
-};
-
 export type SecurityScan = {
     uuid: string;
     organizationId: string;
@@ -266,7 +258,6 @@ export type SecurityScan = {
             from: Omit<ContractLocation, "line">;
             to: Omit<ContractLocation, "line">;
         }[];
-        findings: ContractFinding[];
     };
     mode?: SecurityScanMode;
     scheduleId?: string;

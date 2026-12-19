@@ -113,7 +113,7 @@ export class SecurityScanModel extends CoreDocument {
     @Prop({ type: Object })
     public applicationReport?: import('../domain/application-report').ApplicationReport;
     @Prop({ type: Object })
-    public contractReport?: import('../domain/rabbit-contract').RabbitContractReport;
+    public contractReport?: import('../domain/service-contracts').ContractReport;
 
     @Prop({ type: String })
     public mode?: SecurityScanMode;

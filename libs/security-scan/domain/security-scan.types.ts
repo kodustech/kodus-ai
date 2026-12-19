@@ -209,7 +209,7 @@ export interface SecurityScanRecord {
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
     applicationReport?: import('../domain/application-report').ApplicationReport;
-    contractReport?: import('./rabbit-contract').RabbitContractReport;
+    contractReport?: import('./service-contracts').ContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
     startedAt?: string;

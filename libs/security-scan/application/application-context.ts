@@ -8,7 +8,7 @@ import {
     type Catalog,
     type Source,
 } from '../domain/application-report';
-import type { ContractRepository } from '../domain/rabbit-contract';
+import type { ContractRepository } from '../domain/service-contracts';
 import { isAgentFile, SKILL } from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';

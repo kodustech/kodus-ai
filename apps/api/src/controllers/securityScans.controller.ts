@@ -120,7 +120,7 @@ export class StartSecurityScanDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()
@@ -211,7 +211,7 @@ export class SaveSecurityScanScheduleDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()

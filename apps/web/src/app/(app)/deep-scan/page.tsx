@@ -27,10 +27,7 @@ import {
     type FindingsStatusFilter,
 } from "./_components/findings-list";
 import { FixQueue } from "./_components/fix-queue";
-import {
-    LinkedContractFindings,
-    linkedReports,
-} from "./_components/linked-contract-findings";
+import { LinkedServices } from "./_components/linked-services";
 import { RepositoryCombobox } from "./_components/repository-combobox";
 import {
     repositoryFilter,
@@ -121,15 +118,6 @@ export default function DeepScanPage() {
                 [
                     ...allScans.map((scan) => scan.repository),
                     ...allFindings.map((finding) => finding.repository),
-                    ...allScans.flatMap(
-                        (scan) =>
-                            scan.contractReport?.findings.flatMap((finding) =>
-                                [
-                                    finding.publisher.repository,
-                                    finding.subscriber.repository,
-                                ].map((r) => ({ ...r, name: r.fullName })),
-                            ) ?? [],
-                    ),
                 ],
                 repositoryId,
             ),
@@ -165,10 +153,6 @@ export default function DeepScanPage() {
     );
 
     const open = findings.filter((f) => f.status === "open");
-    const linked = linkedReports(allScans, selectedRepository).reduce(
-        (sum, r) => sum + r.report.findings.length,
-        0,
-    );
     function navigate(value: string, tier: SeverityLevel | null = null) {
         setStatus("open");
         setSeverity(tier);
@@ -250,14 +234,6 @@ export default function DeepScanPage() {
                                                 }
                                             />
                                         )}
-                                        {linked > 0 && (
-                                            <p className="text-text-secondary text-sm">
-                                                {linked} linked repository{" "}
-                                                {linked === 1
-                                                    ? "finding"
-                                                    : "findings"}
-                                            </p>
-                                        )}
                                     </div>
                                     <button
                                         type="button"
@@ -316,7 +292,7 @@ export default function DeepScanPage() {
                                         }
                                     />
                                 )}
-                                <LinkedContractFindings
+                                <LinkedServices
                                     scans={allScans}
                                     selection={selectedRepository}
                                 />

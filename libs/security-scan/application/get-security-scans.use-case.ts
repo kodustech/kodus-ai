@@ -383,26 +383,19 @@ export class GetSecurityScansUseCase {
             const { contractReport: _contractReport, ...rest } = scan;
             return rest;
         }
-        const findings = report.findings.filter(
-            (finding) =>
-                visible(finding.publisher.repository) &&
-                visible(finding.subscriber.repository),
-        );
         const serviceLinks = report.serviceLinks?.filter(
             ({ from, to }) =>
                 visible(from.repository) && visible(to.repository),
         );
-        const hidden =
-            findings.length < report.findings.length ||
-            serviceLinks?.length !== report.serviceLinks?.length;
+        const hidden = serviceLinks?.length !== report.serviceLinks?.length;
+        // Only the fields of today's report: a scan stored before keeps
+        // findings of a check that no longer runs.
         return {
             ...scan,
             contractReport: {
-                ...report,
                 serviceLinks,
-                findings,
                 // How many repositories were reviewed says something about
-                // the ones this reader cannot see: not shown once any finding
+                // the ones this reader cannot see: not shown once any link
                 // is hidden from them.
                 repositoriesReviewed: hidden
                     ? undefined

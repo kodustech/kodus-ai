@@ -32,7 +32,7 @@ export const IncludeLinkedRepositories = ({
                 htmlFor={id}
                 className="text-text-secondary cursor-pointer text-sm">
                 {code
-                    ? "Compare contracts across linked repositories"
+                    ? "Read linked repositories while auditing"
                     : "Include linked repositories in inventory"}
             </label>
         </div>

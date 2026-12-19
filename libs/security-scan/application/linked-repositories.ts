@@ -41,24 +41,42 @@ import {
     type ISandboxLeaseManager,
 } from '@libs/sandbox/domain/contracts/sandbox-lease-manager.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
-import type {
-    readRabbitEndpoints,
-    ContractRepository,
-    RabbitContractReport,
-} from '../domain/rabbit-contract';
+import { LazyLinkedRepoAccess } from '@libs/ee/linked-repositories/infrastructure/linked-repo-access';
+import {
+    linkedRepoRootPath,
+    slugifyRepo,
+} from '@libs/ee/linked-repositories/domain/resolve-linked-repositories';
+import type { LinkedRepoAccess } from '@libs/ee/linked-repositories/domain/linked-repository.types';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import { GetSecurityScansUseCase } from './get-security-scans.use-case';
 import {
     declarations,
     serviceLinks,
+    type ContractReport,
+    type ContractRepository,
     type Declaration,
 } from '../domain/service-contracts';
 
 type Key = Pick<ContractRepository, 'id' | 'platform' | 'host'>;
 export const sameContractRepo = (a: Key, b: Key) =>
     a.id === b.id && a.platform === b.platform && a.host === b.host;
-type Snapshot = ReturnType<typeof readRabbitEndpoints> & {
-    declarations: Declaration[];
+type Snapshot = { declarations: Declaration[]; partial: boolean };
+type VerifiedLink = {
+    repo: {
+        id: string;
+        name: string;
+        fullName: string;
+        url: string;
+        host: string;
+        platform: string;
+        integrationId: string;
+    };
+    instructions?: string;
+    /** The configured ref, or the repository's default branch. */
+    ref: string;
+    pinned: boolean;
+    clone: { url: string; token: string; username?: string };
+    candidates: ReturnType<typeof refCandidates>;
 };
 type LinkedSnapshots = {
     sources?: import('../domain/application-report').Source[];
@@ -96,7 +114,6 @@ async function snapshot(
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
 ): Promise<Snapshot> {
-    const { readRabbitEndpoints } = await import('../domain/rabbit-contract');
     const git = (args: string) =>
         sandbox.run('git -C ' + shSingleQuote(sandbox.repoDir) + ' ' + args, {
             timeoutMs: 10000,
@@ -111,9 +128,8 @@ async function snapshot(
         throw new Error('Missing revision');
     const paths: string[] = [];
     let partial = false;
-    // Keep the existing message review first in the shared file/byte budget.
+    // Declared interfaces only: no framework or stack is assumed.
     for (const pattern of [
-        "-F -e '@golevelup/nestjs-rabbitmq' " + revision + " -- '*.ts'",
         `-E -e '(^|[[:space:]{,])"?(openapi|swagger|asyncapi)"?[[:space:]]*:|backstage[.]io/|^[[:space:]]*service[[:space:]]+' ` +
             revision +
             " -- '*.yaml' '*.yml' '*.json' '*.proto'",
@@ -140,8 +156,7 @@ async function snapshot(
         partial = true;
         return false;
     });
-    if (!entries.length)
-        return { endpoints: [], declarations: interfaces, partial };
+    if (!entries.length) return { declarations: interfaces, partial };
     // Every file in one round trip: its size, then its bytes in base64, NUL
     // separated. Too large a file, or past the total, is named with '-' and
     // no bytes. One call per repository, not two per file, so a service with
@@ -157,7 +172,6 @@ async function snapshot(
     );
     if (read.exitCode !== 0) throw new Error('Could not read the source tree');
     const fields = read.stdout.split('\0');
-    const endpoints: Snapshot['endpoints'] = [];
     for (let i = 0; i + 2 < fields.length; i += 3) {
         const [entry, size, data] = fields.slice(i, i + 3);
         const bytes = Buffer.from(data, 'base64');
@@ -166,41 +180,25 @@ async function snapshot(
             continue;
         }
         const file = entry.slice(revision.length + 1);
-        if (!file.endsWith('.ts')) {
-            try {
-                const parsed = declarations(
-                    { repository: { ...repo, revision }, file },
-                    bytes.toString('utf8'),
-                );
-                const remaining = 500 - interfaces.length;
-                interfaces.push(...parsed.slice(0, remaining));
-                partial ||= parsed.length > remaining;
-            } catch {
-                partial = true;
-            }
-            continue;
+        try {
+            const parsed = declarations(
+                { repository: { ...repo, revision }, file },
+                bytes.toString('utf8'),
+            );
+            const remaining = 500 - interfaces.length;
+            interfaces.push(...parsed.slice(0, remaining));
+            partial ||= parsed.length > remaining;
+        } catch {
+            partial = true;
         }
-        const found = readRabbitEndpoints(
-            { ...repo, revision },
-            entry.slice(revision.length + 1),
-            bytes.toString('utf8'),
-        );
-        partial ||= found.partial;
-        endpoints.push(...found.endpoints);
-        if (endpoints.length > 2000)
-            return {
-                endpoints: endpoints.slice(0, 2000),
-                declarations: interfaces,
-                partial: true,
-            };
     }
     // Fewer records than files: the output was cut.
     partial ||= fields.length < entries.length * 3;
-    return { endpoints, declarations: interfaces, partial };
+    return { declarations: interfaces, partial };
 }
 
 @Injectable()
-export class LinkedRabbitContracts {
+export class LinkedRepositories {
     constructor(
         @Inject(USER_SERVICE_TOKEN) private readonly users: IUsersService,
         private readonly authorization: AuthorizationService,
@@ -276,6 +274,242 @@ export class LinkedRabbitContracts {
         );
     }
 
+    /**
+     * The linked repositories the scan's owner may read, each matched to one
+     * connected repository and its clone URL verified, with the refs to try.
+     * Anything that does not resolve makes the result partial, never a guess.
+     */
+    async resolve(
+        scan: SecurityScanRecord,
+        scope: Key[] | undefined,
+        signal?: AbortSignal,
+    ): Promise<{ links: VerifiedLink[]; partial: boolean }> {
+        const result = { links: [] as VerifiedLink[], partial: false };
+        const org = {
+            organizationId: scan.organizationId,
+            teamId: scan.teamId,
+        };
+        if (
+            !isTeamsOrEnterpriseTierAllowed(
+                await this.license.validateOrganizationLicense(org),
+            )
+        )
+            return { ...result, partial: true };
+        const value = await loadCodeReviewConfigValue(this.parameters, org);
+        const settings = value?.repositories?.find(
+            (r) => r.id === scan.repository.id,
+        );
+        const file =
+            settings?.configs?.kodusConfigFileOverridesWebPreferences === true
+                ? await this.codeConfig.getKodusConfigFile({
+                      organizationAndTeamData: org,
+                      repository: scan.repository,
+                      defaultBranch: scan.repository.defaultBranch,
+                      overrideConfig: true,
+                      throwOnReadError: true,
+                  })
+                : undefined;
+        const links =
+            file?.linkedRepositories ??
+            settings?.configs?.linkedRepositories ??
+            value?.configs?.linkedRepositories ??
+            [];
+        if (!links.length) return result;
+        const configs = await this.integrations.findByOrganizationAndConfigKey(
+            scan.organizationId,
+            IntegrationConfigKey.REPOSITORIES,
+        );
+        const connected = configs.flatMap((config) =>
+            config.team?.uuid === scan.teamId &&
+            config.integration?.uuid &&
+            Array.isArray(config.configValue)
+                ? config.configValue.map((r) => ({
+                      id: String(r.id),
+                      name: String(r.name),
+                      fullName: String(
+                          r.full_name ||
+                              [r.organizationName, r.name]
+                                  .filter(Boolean)
+                                  .join('/'),
+                      ),
+                      url: r.http_url,
+                      host: repositoryHost(r.http_url),
+                      platform: config.integration.platform,
+                      integrationId: config.integration.uuid,
+                  }))
+                : [],
+        );
+        const seen = new Set<string>();
+        for (const link of links) {
+            signal?.throwIfAborted();
+            if (!link?.repository || typeof link.repository !== 'string') {
+                result.partial = true;
+                continue;
+            }
+            const matches = connected.filter(
+                (r) =>
+                    r.fullName.toLowerCase() ===
+                    link.repository.trim().toLowerCase(),
+            );
+            const repo = matches[0];
+            if (
+                matches.length !== 1 ||
+                !repo.host ||
+                !repo.platform ||
+                (scope &&
+                    !scope.some((allowed) => sameContractRepo(allowed, repo)))
+            ) {
+                result.partial = true;
+                continue;
+            }
+            if (
+                sameContractRepo(repo, scan.repository) ||
+                seen.has(repo.fullName)
+            )
+                continue;
+            if (seen.size === MAX_LINKED_REPOSITORIES) {
+                result.partial = true;
+                break;
+            }
+            seen.add(repo.fullName);
+            try {
+                const organizationAndTeamData = {
+                    ...org,
+                    integrationId: repo.integrationId,
+                };
+                // Trimmed, and blank is absent, as the linked-repository
+                // resolver reads it.
+                const configured =
+                    typeof link.ref === 'string' ? link.ref.trim() : '';
+                const branch =
+                    configured ||
+                    // Raced with the caller's signal: a lookup that hangs
+                    // must not hold the scan past it.
+                    (signal
+                        ? await raceWithAbortSignal(
+                              this.git.getDefaultBranch(
+                                  {
+                                      organizationAndTeamData,
+                                      repository: repo,
+                                      strict: true,
+                                  },
+                                  repo.platform,
+                              ),
+                              signal,
+                          )
+                        : await this.git.getDefaultBranch(
+                              {
+                                  organizationAndTeamData,
+                                  repository: repo,
+                                  strict: true,
+                              },
+                              repo.platform,
+                          ));
+                if (
+                    typeof branch !== 'string' ||
+                    !branch ||
+                    !/^[A-Za-z0-9][\w./-]*$/.test(branch)
+                )
+                    throw new Error('Unreadable ref');
+                const clone = await this.git.getCloneParams(
+                    {
+                        organizationAndTeamData,
+                        repository: { ...repo, defaultBranch: branch },
+                    },
+                    repo.platform,
+                );
+                if (
+                    !clone?.url ||
+                    repositoryHost(clone.url) !== repo.host ||
+                    repositoryPath(clone.url) !== repositoryPath(repo.url)
+                )
+                    throw new Error('Unverified repository URL');
+                result.links.push({
+                    repo,
+                    instructions:
+                        typeof link.instructions === 'string'
+                            ? link.instructions.trim().slice(0, 500) ||
+                              undefined
+                            : undefined,
+                    ref: configured || branch.replace(/^refs\/heads\//, ''),
+                    pinned: !!configured,
+                    clone: {
+                        url: clone.url,
+                        token: clone.auth?.token ?? '',
+                        username: clone.auth?.username,
+                    },
+                    // A configured ref may be a tag; the provider's default
+                    // is a branch only (a failed branch fetch must not fall
+                    // back to a same-named tag), normalized off `refs/heads/`.
+                    candidates: configured
+                        ? refCandidates(configured)
+                        : [{ branch: branch.replace(/^refs\/heads\//, '') }],
+                });
+            } catch {
+                signal?.throwIfAborted();
+                result.partial = true;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * What the code auditors may read of the linked repositories: the same
+     * lazy access the review's agent gets, cloned into the scan's sandbox on
+     * first use, limited to the repositories `resolve` verified. Any stack
+     * works: the auditors read the other side, nothing is parsed here.
+     */
+    async access(
+        scan: SecurityScanRecord,
+        scope: Key[] | undefined,
+        sandbox: SandboxInstance,
+        signal?: AbortSignal,
+    ): Promise<LinkedRepoAccess | undefined> {
+        let resolved: VerifiedLink[];
+        try {
+            ({ links: resolved } = await this.resolve(scan, scope, signal));
+        } catch {
+            signal?.throwIfAborted();
+            return undefined;
+        }
+        if (!resolved.length) return undefined;
+        const byName = new Map(resolved.map((l) => [l.repo.fullName, l]));
+        return new LazyLinkedRepoAccess({
+            sandbox,
+            warnings: [],
+            resolved: resolved.map((l) => ({
+                repository: l.repo.fullName,
+                fullName: l.repo.fullName,
+                id: l.repo.id,
+                name: l.repo.name,
+                instructions: l.instructions,
+                preferredRef: l.ref,
+                refCandidates: l.candidates.map((c) => ({
+                    fetchRef: c.checkoutSha ?? c.branch,
+                    displayRef: l.ref,
+                    source: l.pinned ? 'config-pin' : 'default',
+                })),
+                defaultBranch: l.ref,
+                rootPath: linkedRepoRootPath(
+                    sandbox.repoDir,
+                    slugifyRepo(l.repo.fullName),
+                ),
+                status: 'pending',
+            })),
+            getCloneParams: async (repo) => {
+                const link = byName.get(repo.fullName);
+                return link
+                    ? {
+                          url: link.clone.url,
+                          authToken: link.clone.token,
+                          authUsername: link.clone.username,
+                          platform: link.repo.platform as PlatformType,
+                      }
+                    : null;
+            },
+        });
+    }
+
     /** Linked source is read in its own short-lived checkout, before the origin
      * checkout is acquired. The main scan only ever receives its own repository. */
     async prepare(
@@ -293,142 +527,11 @@ export class LinkedRabbitContracts {
             teamId: scan.teamId,
         };
         try {
-            if (
-                !isTeamsOrEnterpriseTierAllowed(
-                    await this.license.validateOrganizationLicense(org),
-                )
-            )
-                return { ...result, partial: true };
-            const value = await loadCodeReviewConfigValue(this.parameters, org);
-            const settings = value?.repositories?.find(
-                (r) => r.id === scan.repository.id,
-            );
-            const file =
-                settings?.configs?.kodusConfigFileOverridesWebPreferences ===
-                true
-                    ? await this.codeConfig.getKodusConfigFile({
-                          organizationAndTeamData: org,
-                          repository: scan.repository,
-                          defaultBranch: scan.repository.defaultBranch,
-                          overrideConfig: true,
-                          throwOnReadError: true,
-                      })
-                    : undefined;
-            const links =
-                file?.linkedRepositories ??
-                settings?.configs?.linkedRepositories ??
-                value?.configs?.linkedRepositories ??
-                [];
-            if (!links.length) return result;
-            const configs =
-                await this.integrations.findByOrganizationAndConfigKey(
-                    scan.organizationId,
-                    IntegrationConfigKey.REPOSITORIES,
-                );
-            const connected = configs.flatMap((config) =>
-                config.team?.uuid === scan.teamId &&
-                config.integration?.uuid &&
-                Array.isArray(config.configValue)
-                    ? config.configValue.map((r) => ({
-                          id: String(r.id),
-                          name: String(r.name),
-                          fullName: String(
-                              r.full_name ||
-                                  [r.organizationName, r.name]
-                                      .filter(Boolean)
-                                      .join('/'),
-                          ),
-                          url: r.http_url,
-                          host: repositoryHost(r.http_url),
-                          platform: config.integration.platform,
-                          integrationId: config.integration.uuid,
-                      }))
-                    : [],
-            );
-            const seen = new Set<string>();
-            for (const link of links) {
+            const verified = await this.resolve(scan, scope, readSignal);
+            result.partial = verified.partial;
+            for (const { repo, clone, candidates } of verified.links) {
                 readSignal.throwIfAborted();
-                if (!link?.repository || typeof link.repository !== 'string') {
-                    result.partial = true;
-                    continue;
-                }
-                const matches = connected.filter(
-                    (r) =>
-                        r.fullName.toLowerCase() ===
-                        link.repository.trim().toLowerCase(),
-                );
-                const repo = matches[0];
-                if (
-                    matches.length !== 1 ||
-                    !repo.host ||
-                    !repo.platform ||
-                    (scope &&
-                        !scope.some((allowed) =>
-                            sameContractRepo(allowed, repo),
-                        ))
-                ) {
-                    result.partial = true;
-                    continue;
-                }
-                if (
-                    sameContractRepo(repo, scan.repository) ||
-                    seen.has(repo.fullName)
-                )
-                    continue;
-                if (seen.size === MAX_LINKED_REPOSITORIES) {
-                    result.partial = true;
-                    break;
-                }
-                seen.add(repo.fullName);
                 try {
-                    const organizationAndTeamData = {
-                        ...org,
-                        integrationId: repo.integrationId,
-                    };
-                    // Trimmed, and blank is absent, as the linked-repository
-                    // resolver reads it.
-                    const configured =
-                        typeof link.ref === 'string' ? link.ref.trim() : '';
-                    const branch =
-                        configured ||
-                        // Raced with the deadline: a lookup that hangs must
-                        // not hold the preparation past it.
-                        (await raceWithAbortSignal(
-                            this.git.getDefaultBranch(
-                                {
-                                    organizationAndTeamData,
-                                    repository: repo,
-                                    strict: true,
-                                },
-                                repo.platform,
-                            ),
-                            readSignal,
-                        ));
-                    if (
-                        typeof branch !== 'string' ||
-                        !branch ||
-                        !/^[A-Za-z0-9][\w./-]*$/.test(branch)
-                    )
-                        throw new Error('Unreadable ref');
-                    const clone = await this.git.getCloneParams(
-                        {
-                            organizationAndTeamData,
-                            repository: { ...repo, defaultBranch: branch },
-                        },
-                        repo.platform,
-                    );
-                    if (
-                        !clone?.url ||
-                        repositoryHost(clone.url) !== repo.host ||
-                        repositoryPath(clone.url) !== repositoryPath(repo.url)
-                    )
-                        throw new Error('Unverified repository URL');
-                    // A configured ref may be a tag; the provider's default is
-                    // a branch only (a failed branch fetch must not fall back
-                    // to a same-named tag), normalized off `refs/heads/`.
-                    const candidates = configured
-                        ? refCandidates(configured)
-                        : [{ branch: branch.replace(/^refs\/heads\//, '') }];
                     let sandbox: SandboxInstance | undefined;
                     let lastError: unknown;
                     for (const candidate of candidates) {
@@ -439,8 +542,8 @@ export class LinkedRabbitContracts {
                                 180_000,
                                 {
                                     cloneUrl: clone.url,
-                                    authToken: clone.auth?.token ?? '',
-                                    authUsername: clone.auth?.username,
+                                    authToken: clone.token,
+                                    authUsername: clone.username,
                                     platform: repo.platform as PlatformType,
                                     ...candidate,
                                     ...org,
@@ -454,6 +557,12 @@ export class LinkedRabbitContracts {
                         }
                     }
                     if (!sandbox) throw lastError;
+                    const key = {
+                        id: repo.id,
+                        platform: repo.platform,
+                        host: repo.host,
+                        fullName: repo.fullName,
+                    };
                     try {
                         if (
                             scan.contextProfile &&
@@ -467,28 +576,14 @@ export class LinkedRabbitContracts {
                             (result.sources ??= []).push(
                                 await readContext(
                                     sandbox,
-                                    {
-                                        id: repo.id,
-                                        platform: repo.platform,
-                                        host: repo.host,
-                                        fullName: repo.fullName,
-                                    },
+                                    key,
                                     readSignal,
                                     scan.analyses,
                                 ),
                             );
                         if (!scan.analyses || scan.analyses.includes('code'))
                             result.snapshots.push(
-                                await snapshot(
-                                    sandbox,
-                                    {
-                                        id: repo.id,
-                                        platform: repo.platform,
-                                        host: repo.host,
-                                        fullName: repo.fullName,
-                                    },
-                                    readSignal,
-                                ),
+                                await snapshot(sandbox, key, readSignal),
                             );
                     } finally {
                         await sandbox.cleanup();
@@ -510,20 +605,17 @@ export class LinkedRabbitContracts {
         sandbox: SandboxInstance,
         linked: LinkedSnapshots,
         signal?: AbortSignal,
-    ): Promise<RabbitContractReport> {
-        const report: RabbitContractReport & {
+    ): Promise<ContractReport> {
+        const report: ContractReport & {
             serviceLinks: ReturnType<typeof serviceLinks>;
         } = {
             repositoriesReviewed: linked.snapshots.length,
             serviceLinks: [],
-            findings: [],
             partial: linked.partial,
         };
         if (!linked.snapshots.length) return report;
         try {
             const { id, platform, host, fullName } = scan.repository;
-            const { compareRabbitContracts } =
-                await import('../domain/rabbit-contract');
             const deadline = AbortSignal.timeout(60_000);
             const readSignal = signal
                 ? AbortSignal.any([signal, deadline])
@@ -544,14 +636,6 @@ export class LinkedRabbitContracts {
                 );
                 report.serviceLinks.push(...links.slice(0, remaining));
                 report.partial ||= links.length > remaining;
-                const room = 250 - report.findings.length;
-                const findings = compareRabbitContracts(
-                    origin.endpoints,
-                    other.endpoints,
-                    room + 1,
-                );
-                report.findings.push(...findings.slice(0, room));
-                report.partial ||= findings.length > room;
             }
         } catch {
             signal?.throwIfAborted();

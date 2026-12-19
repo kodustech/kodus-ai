@@ -38,10 +38,7 @@ import {
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
 import { SecurityScanModel } from '../infrastructure/security-scan.model';
 import { DeepScanGate } from './deep-scan.gate';
-import {
-    LinkedRabbitContracts,
-    sameContractRepo,
-} from './linked-rabbit-contracts';
+import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 
 // One copy of Node's public release files per API instance, an hour old at most.
@@ -76,7 +73,7 @@ export class AdvisoryMonitor {
         @InjectModel(SecurityScanModel.name)
         private readonly scans: Model<SecurityScanModel>,
         private readonly gate: DeepScanGate,
-        private readonly access: LinkedRabbitContracts,
+        private readonly access: LinkedRepositories,
         private readonly start: StartSecurityScanUseCase,
         private readonly notifications: NotificationService,
         private readonly git?: CodeManagementService,

@@ -1,7 +1,7 @@
 import * as yaml from 'js-yaml';
 import { parseToObject } from 'hcl2-parser';
 import { terraformRisks, type TerraformRisk } from './terraform-surface';
-import type { ContractRepository } from './rabbit-contract';
+import type { ContractRepository } from './service-contracts';
 import type { PackageReach } from './advisory-details';
 import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 import {
