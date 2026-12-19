@@ -62,10 +62,14 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.browserExploreFrame(tctx, claimID, b)
 	case *protocol.ProbeRunBody:
 		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
-			if b.Probe.Spec.Browser != nil || (c.HasAppBindings() && b.Probe.Spec.Shell != nil) {
+			// A browser probe plays from a role's login session: the runner gets the session and the privacy mask, never a
+			// binding, so only a claim whose app holds a credential (an `app` binding) cannot isolate it from the page.
+			if c.HasAppBindings() && (b.Probe.Spec.Browser != nil || b.Probe.Spec.Shell != nil) {
 				return nack("credential_scope", "this probe cannot isolate application credentials")
 			}
-			b.Evidence = nil
+			if !onlyLoginBindings(c) {
+				b.Evidence = nil
+			}
 		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
 			return err

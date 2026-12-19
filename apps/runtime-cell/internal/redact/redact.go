@@ -82,6 +82,9 @@ func Marker(rule string) string { return "[redacted:" + rule + "]" }
 type Known struct {
 	Label string
 	Value string
+	// Fold also matches the value (and its percent encoding) in any letter case: an email is case-insensitive, and an
+	// app greets an account in the case it likes ("QA@Example.test" shown as "qa@example.test").
+	Fold bool
 }
 
 // Redactor redacts the known values of one claim and the token patterns.
@@ -93,6 +96,8 @@ type Redactor struct {
 type variant struct {
 	text  string
 	label string
+	// fold, when set, matches text in any letter case (Known.Fold).
+	fold *regexp.Regexp
 }
 
 // MinKnownLen is the shortest secret Mask, Contains and MaskingWriter act
@@ -107,6 +112,23 @@ func New(known ...Known) *Redactor {
 	seen := map[string]bool{}
 	for _, k := range known {
 		for _, v := range Variants(k.Value) {
+			if !seen[v] && !strings.Contains(v, "\x00") {
+				seen[v] = true
+				r.variants = append(r.variants, variant{text: v, label: k.Label})
+			}
+		}
+		if !k.Fold || k.Value == "" || strings.Contains(k.Value, "\x00") {
+			continue
+		}
+		// The plain and percent-encoded spellings in any case, and every other spelling of the lower-cased value.
+		for _, v := range []string{k.Value, EncodeURIComponent(k.Value)} {
+			key := "(?i)" + strings.ToLower(v)
+			if !seen[key] {
+				seen[key] = true
+				r.variants = append(r.variants, variant{text: v, label: k.Label, fold: regexp.MustCompile("(?i)" + regexp.QuoteMeta(v))})
+			}
+		}
+		for _, v := range Variants(strings.ToLower(k.Value)) {
 			if !seen[v] && !strings.Contains(v, "\x00") {
 				seen[v] = true
 				r.variants = append(r.variants, variant{text: v, label: k.Label})
@@ -130,6 +152,14 @@ func (r *Redactor) String(s string) (string, int) {
 	// written by a longer one. Sentinels turn into markers at the end.
 	var labels []string
 	for _, v := range r.variants {
+		if v.fold != nil {
+			if c := len(v.fold.FindAllStringIndex(s, -1)); c > 0 {
+				n += c
+				s = v.fold.ReplaceAllLiteralString(s, sentinel(len(labels)))
+				labels = append(labels, v.label)
+			}
+			continue
+		}
 		if c := strings.Count(s, v.text); c > 0 {
 			n += c
 			s = strings.ReplaceAll(s, v.text, sentinel(len(labels)))

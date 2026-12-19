@@ -6,6 +6,7 @@ import {checkJob,JobError,kindOf} from './steps.mjs';
 import {AgentBrowserClient} from './agent-browser-client.mjs';
 import {installNetworkGuard} from './network-guard.mjs';
 import {checkNetwork} from './service-routes.mjs';
+import {checkPrivacyMask,maskInit} from './privacy-mask.mjs';
 // The content part (what the page displays after the steps) has its own
 // bound; the CLI may need a larger stdout bound to return it whole.
 const CONTENT_CHARS=8000,CONTENT_BYTES=1<<20;
@@ -31,7 +32,7 @@ const cssString=value=>value.replace(/[\0-\x1f\x7f"\\]/g,c=>'\\'+c.codePointAt(0
 async function endpoint(){const response=await fetch('http://127.0.0.1:9222/json/version',{signal:AbortSignal.timeout(1000)});if(!response.ok)stop('unavailable');return (await response.json()).webSocketDebuggerUrl;}
 async function scope(browser){const session=await browser.newBrowserCDPSession();try{const {browserContextIds}=await session.send('Target.getBrowserContexts');const {targetInfos}=await session.send('Target.getTargets');return {contexts:browserContextIds,targets:targetInfos.filter(t=>t.type==='page')};}finally{await session.detach().catch(()=>{});}}
 async function boundedCleanup(action){let timer;try{await Promise.race([Promise.resolve().then(action).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,1000);timer.unref?.();})]);}finally{clearTimeout(timer);}}
-export async function runExplore(raw,{origin,network:given,chromium,storageState,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
+export async function runExplore(raw,{origin,network:given,chromium,storageState,privacyMask,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
     const request=checkExploreRequest(raw);
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.hostname!=='app.kody.internal'||app.username||app.password||app.pathname!=='/'||app.search||app.hash)throw new JobError('invalid exploration origin');
@@ -54,6 +55,9 @@ export async function runExplore(raw,{origin,network:given,chromium,storageState
         if(ended){await boundedCleanup(()=>browser.close());browser=undefined;active();}active();
         context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false,...(storageState?{storageState}:{})});
         if(ended){await boundedCleanup(()=>context.close());context=undefined;active();}active();
+        // The account's email never shows in an observed page: the same init script as a replay's, in every frame before the page's code.
+        const values=checkPrivacyMask(privacyMask);if(!values)throw new JobError('invalid privacy mask');
+        const init=maskInit(values);if(init){await context.addInitScript(init.script,init.arg);active();}
         networkGuard=await installNetworkGuard(context,{origin:app.origin,network,remaining,onDenied:deny});active();
         page=await context.newPage();active();networkGuard.bindPage(page);
         const initial=await closedWorld();expected={target:initial.targets[0].targetId,context:initial.contexts[0]};

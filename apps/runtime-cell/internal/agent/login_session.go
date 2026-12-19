@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -184,7 +183,7 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 		c.SetRedactor(a.claimRedactor(c))
 		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
 	}
-	c.RememberKnown("login", email)
+	rememberLoginIdentity(c, email)
 	c.SetRedactor(a.claimRedactor(c))
 	steps := make([]protocol.LoginStep, len(req.Script.Steps))
 	var fills []browser.SecretFill
@@ -257,6 +256,25 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 	return res
 }
 
+// minLocalPart is the shortest local part of an email the cell masks on its own: a shorter one ("qa") would blank
+// unrelated text.
+const minLocalPart = 4
+
+// rememberLoginIdentity registers the account's email under "login" in the forms an app shows it in: as saved, lower
+// and upper case, and the local part (from minLocalPart characters), which an app greets a user with. The redactor
+// folds the case; the runner's privacy mask (claims.KnownOf("login")) gets every form.
+func rememberLoginIdentity(c *claims.Claim, email string) {
+	forms := []string{email}
+	if local, _, found := strings.Cut(email, "@"); found && len(local) >= minLocalPart {
+		forms = append(forms, local)
+	}
+	for _, f := range forms {
+		for _, v := range []string{f, strings.ToLower(f), strings.ToUpper(f)} {
+			c.RememberKnown("login", v)
+		}
+	}
+}
+
 // minSessionSecret is the shortest session value the redactor masks. Session
 // tokens are long; a short value ("en", "dark", "1") is a preference, and
 // masking it would blank that text everywhere in the evidence.
@@ -289,70 +307,47 @@ func rememberJSONLeaves(c *claims.Claim, raw string, depth int) {
 }
 
 // walkLeaves calls fn with every string leaf of a decoded JSON value and the object keys above it, joined by dots.
-func walkLeaves(v any, key string, fn func(key, leaf string)) {
-	switch t := v.(type) {
-	case string:
-		fn(key, t)
-	case []any:
-		for _, e := range t {
-			walkLeaves(e, key, fn)
-		}
-	case map[string]any:
-		for k, e := range t {
-			walkLeaves(e, strings.TrimPrefix(key+"."+k, "."), fn)
-		}
-	}
-}
-
-var (
-	// A Set-Cookie header the HTTP client joined: split at ", name=" (an Expires date's comma is followed by a digit and a space, not a pair).
-	setCookieJoin = regexp.MustCompile(`,\s*[^;,=\s]+=`)
-	// A response field that holds a session token: its name says so.
-	tokenKey = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|(^|\.)sid$|(^|\.)auth`)
-	// The same, read as text when a truncated body no longer parses.
-	tokenField = regexp.MustCompile(`(?i)"[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf)[a-z_]*"\s*:\s*"([^"\\]+)"`)
-)
+func walkLeaves(v any, key string, fn func(key, leaf string)) { browser.WalkLeaves(v, key, fn) }
 
 // rememberRotated registers what an HTTP probe of a signed-in role may have rotated, before the step result leaves
-// the cell: the value of every Set-Cookie and every token-looking field of the response body (the probe went to the
-// session's own service only). The redactor is rebuilt here, so the frame's redaction sees them.
+// the cell: the value of every Set-Cookie, every token-carrying response header (X-Auth-Token ...) and every
+// token-looking field of the response body (the probe went to the session's own service only). The redactor is
+// rebuilt here, so the frame's redaction sees them.
 func (a *Agent) rememberRotated(c *claims.Claim, res *protocol.StepResultBody) {
 	if res == nil || res.Probe == nil || res.Probe.HTTP == nil {
 		return
 	}
 	h := res.Probe.HTTP
 	for name, value := range h.Headers {
-		if !strings.EqualFold(name, "set-cookie") {
-			continue
-		}
-		for _, line := range strings.Split(value, "\n") {
-			cuts := setCookieJoin.FindAllStringIndex(line, -1)
-			start := 0
-			for _, cut := range append(cuts, []int{len(line), len(line)}) {
-				pair, _, _ := strings.Cut(strings.TrimLeft(line[start:cut[0]], ", "), ";")
-				if _, v, ok := strings.Cut(pair, "="); ok {
-					rememberSessionValue(c, strings.Trim(v, `"`))
-				}
-				start = cut[0]
+		switch {
+		case strings.EqualFold(name, "set-cookie"):
+			for _, v := range browser.SetCookieValues(value) {
+				rememberSessionValue(c, v)
+			}
+		case browser.IsTokenHeader(name):
+			rememberSessionValue(c, value)
+			if _, token, found := strings.Cut(value, " "); found {
+				rememberSessionValue(c, token)
 			}
 		}
 	}
-	var body any
-	if json.Unmarshal([]byte(h.Body), &body) == nil {
-		walkLeaves(body, "", func(key, leaf string) {
-			if tokenKey.MatchString(key) {
-				rememberSessionValue(c, leaf)
-				if _, token, found := strings.Cut(leaf, " "); found {
-					rememberSessionValue(c, token)
-				}
-			}
-		})
-	} else {
-		for _, m := range tokenField.FindAllStringSubmatch(h.Body, -1) {
-			rememberSessionValue(c, m[1])
-		}
+	for _, v := range browser.BodyTokens(h.Body) {
+		rememberSessionValue(c, v)
 	}
 	c.SetRedactor(a.claimRedactor(c))
+}
+
+// rotatedRedactor is the hook of a browser round of a signed-in role: the values the round rotated join the claim's
+// redactor, and the round's text and HAR are read through the rebuilt one.
+func (a *Agent) rotatedRedactor(c *claims.Claim) func([]string) browser.Redactor {
+	return func(values []string) browser.Redactor {
+		for _, v := range values {
+			rememberSessionValue(c, v)
+			rememberJSONLeaves(c, v, 0)
+		}
+		c.SetRedactor(a.claimRedactor(c))
+		return redactorOf(c)
+	}
 }
 
 func ptrTo[T any](v T) *T { return &v }

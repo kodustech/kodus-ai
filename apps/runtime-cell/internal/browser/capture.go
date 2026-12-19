@@ -61,6 +61,10 @@ type Capture struct {
 	Baseline *http.Client
 	// Tolerance per channel for the pixel diff; 0: DefaultTolerance.
 	Tolerance uint8
+	// Rotated, set for a probe of a signed-in role, is given every session value the round may have rotated (read from
+	// its HAR and ending storage) before any of the round's text is redacted; it returns the redactor to use, which
+	// knows them. nil: the Redactor above is used as is.
+	Rotated func(values []string) Redactor
 }
 
 // Request is one round: the probe, where its app listens, the baseline
@@ -187,7 +191,10 @@ type runnerResult struct {
 		Error      *string `json:"error"`
 		Screenshot *int64  `json:"screenshot"`
 	} `json:"steps"`
-	Console []struct {
+	// SessionEnd is the storage state a signed-in context ended with (cookies and local storage the app may have
+	// rotated): read only to be masked, never kept.
+	SessionEnd json.RawMessage `json:"sessionEnd,omitempty"`
+	Console    []struct {
 		Level *string `json:"level"`
 		Text  *string `json:"text"`
 		At    *int64  `json:"at"`
@@ -246,7 +253,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	// The test user's values are known to this round's redactor: the console, the step values, the network URLs, the HAR
 	// and the trace are read through it, whatever the runner already masked.
 	if l := req.Probe.Login; l != nil {
-		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
+		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email, Fold: true}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
 	}
 	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState, req.PrivacyMask)
 	if err != nil {
@@ -326,6 +333,12 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	var rr runnerResult
 	if err := json.Unmarshal(f.result, &rr); err != nil {
 		return nil, fmt.Errorf("browser: result: %w", err)
+	}
+	if req.Probe.Role != nil && c.Rotated != nil {
+		// A token the app rotated during the round is a value the claim's redactor has never seen.
+		if values := RotatedValues(f.har, rr.SessionEnd); len(values) > 0 {
+			c.Redactor = c.Rotated(values)
+		}
 	}
 	if len(rr.Steps) != len(req.Probe.Steps) {
 		return nil, fmt.Errorf("browser: the runner answered %d steps for %d", len(rr.Steps), len(req.Probe.Steps))

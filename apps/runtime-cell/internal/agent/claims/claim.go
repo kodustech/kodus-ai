@@ -806,7 +806,8 @@ func (c *Claim) BindingRedactions() []redact.Known {
 	var known []redact.Known
 	for k, v := range c.knownValues {
 		label, _, _ := strings.Cut(k, "\x00")
-		known = append(known, redact.Known{Label: label, Value: v})
+		// "login" values are an account's email and its local part: matched in any letter case.
+		known = append(known, redact.Known{Label: label, Value: v, Fold: label == "login"})
 	}
 	for _, v := range c.bindingValues {
 		known = append(known, redact.Known{Label: "environment", Value: v})

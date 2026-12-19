@@ -119,7 +119,11 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const job = checkJob(raw);
     const full = job.evidence === 'full';
     // The test user's login (login.mjs): its values are masked in everything returned, and it keeps no trace.
-    const mask = maskerOf(job.login);
+    // The privacy mask's values (the open session's email, its case variants, its local part) are masked there too.
+    const hidden = [...new Set([...(job.privacyMask ?? []), ...maskValuesOf(job.login?.email)])];
+    // The page mask ignores case; the text masker does not, so it gets each value in the three cases.
+    const textHidden = [...new Set(hidden.flatMap((v) => [v, v.toLowerCase(), v.toUpperCase()]))];
+    const mask = maskerOf(job.login, textHidden);
     const signed = Boolean(job.login || job.storageState);
     const t0Epoch = Date.now();
     const t0 = clock();
@@ -175,7 +179,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             ...(full ? { recordVideo: { dir: join(work, 'video'), size: job.viewport }, recordHar: { path: join(work, 'har.json'), content: 'embed', mode: 'full' } } : {}),
         });
         // The account's email never shows in a recorded page: the init script runs in every frame before the page's own code, on base and PR alike.
-        const init = maskInit([...new Set([...(job.privacyMask ?? []), ...maskValuesOf(job.login?.email)])]);
+        const init = maskInit(hidden);
         if (init) { await context.addInitScript(init.script, init.arg); active(); }
         if (ended) { await context.close(); context = undefined; active(); }
         active();
@@ -240,9 +244,9 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             for (const name of ['trace.zip', 'har.json']) {
                 const data = await readFile(join(work, name)).catch(() => undefined);
                 if (!data) continue;
-                if (!signed) { files.push([name, data]); continue; }
+                if (!signed && !hidden.length) { files.push([name, data]); continue; }
                 // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
-                const kept = name === 'har.json' ? scrubHar(data, job.login) : null;
+                const kept = name === 'har.json' ? scrubHar(data, job.login, textHidden) : null;
                 if (kept) files.push([name, kept]);
             }
         }

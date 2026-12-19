@@ -116,6 +116,9 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 	// The round, its back-end lanes and its artifacts all end inside the hub's wait.
 	evidenceDeadline := a.evidenceDeadline(b)
 	capture := browser.Capture{Runner: a.cfg.Browser, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
+	if b.Probe.Spec.Browser.Role != nil {
+		capture.Rotated = a.rotatedRedactor(c)
+	}
 	t0 := a.clock.Now()
 	out, err := capture.Run(ctx, browser.Request{
 		Evidence:     b.Probe.Evidence,
