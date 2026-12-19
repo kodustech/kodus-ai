@@ -9,6 +9,14 @@ export type ConnectionRepositoryList = {
     repositories: unknown;
 };
 
+/** The connection fields an audit entry names. */
+export type ConnectionAuditInfo = {
+    platform: string;
+    integrationCategory: string;
+    name: string | null;
+    authIntegration?: { authDetails?: { org?: string } };
+};
+
 /** Which members read which Git connections of their organization. */
 @Injectable()
 export class UserConnectionAccessRepository {
@@ -96,6 +104,43 @@ export class UserConnectionAccessRepository {
             [integrationId, organizationId, teamId],
         )) as unknown[];
         return rows.length > 0;
+    }
+
+    async connectionAuditInfo(
+        organizationId: string,
+        teamId: string,
+        integrationId: string,
+    ): Promise<ConnectionAuditInfo | null> {
+        const rows = (await this.repository.manager.query(
+            `SELECT i."platform",
+                    i."integrationCategory",
+                    i."name",
+                    a."authDetails" ->> 'org' AS org
+               FROM "integrations" i
+               LEFT JOIN "auth_integrations" a
+                 ON a."uuid" = i."auth_integration_id"
+              WHERE i."uuid" = $1
+                AND i."organization_id" = $2
+                AND i."team_id" = $3
+                AND i."integrationCategory" = 'CODE_MANAGEMENT'`,
+            [integrationId, organizationId, teamId],
+        )) as Array<{
+            platform: string;
+            integrationCategory: string;
+            name: string | null;
+            org: string | null;
+        }>;
+        const row = rows[0];
+        if (!row) return null;
+
+        return {
+            platform: row.platform,
+            integrationCategory: row.integrationCategory,
+            name: row.name ?? null,
+            ...(row.org
+                ? { authIntegration: { authDetails: { org: row.org } } }
+                : {}),
+        };
     }
 
     async connectionInOrganization(

@@ -1,5 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 
+import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
+import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
 import { ConnectionAccessUseCase } from './connection-access.use-case';
 
 jest.mock('@libs/core/log/logger', () => ({
@@ -14,6 +16,12 @@ const build = (opts: { inWorkspace?: boolean; granted?: string[] } = {}) => {
         connectionInWorkspace: jest
             .fn()
             .mockResolvedValue(opts.inWorkspace ?? true),
+        connectionAuditInfo: jest.fn().mockResolvedValue({
+            platform: 'GITHUB',
+            integrationCategory: 'CODE_MANAGEMENT',
+            name: 'Clients',
+            authIntegration: { authDetails: { org: 'acme' } },
+        }),
         membersOfOrganization: jest.fn(async (_org: string, ids: string[]) =>
             ids.filter((id) => id !== 'stranger'),
         ),
@@ -23,11 +31,19 @@ const build = (opts: { inWorkspace?: boolean; granted?: string[] } = {}) => {
             revoked: (opts.granted ?? []).filter((id) => !ids.includes(id)),
         })),
     };
+    const eventEmitter = { emit: jest.fn() };
     const useCase = new ConnectionAccessUseCase(
         service as any,
-        { user: { uuid: 'owner-1', organization: { uuid: ORG } } } as any,
+        eventEmitter as any,
+        {
+            user: {
+                uuid: 'owner-1',
+                email: 'owner@example.test',
+                organization: { uuid: ORG },
+            },
+        } as any,
     );
-    return { useCase, service };
+    return { useCase, service, eventEmitter };
 };
 
 describe('ConnectionAccessUseCase', () => {
@@ -76,6 +92,59 @@ describe('ConnectionAccessUseCase', () => {
                 userIds: ['u1'],
             }),
         ).rejects.toThrow(NotFoundException);
+        expect(service.replaceGrants).not.toHaveBeenCalled();
+    });
+
+    it('logs an access change against the connection it changed', async () => {
+        const { useCase, eventEmitter } = build({ granted: ['u1', 'u2'] });
+
+        await useCase.replace({
+            teamId: TEAM,
+            connectionId: 'conn-1',
+            userIds: ['u2', 'u3'],
+        });
+
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+            AuditLogEvents.INTEGRATION,
+            {
+                organizationAndTeamData: {
+                    organizationId: ORG,
+                    teamId: TEAM,
+                },
+                userInfo: {
+                    userId: 'owner-1',
+                    userEmail: 'owner@example.test',
+                },
+                integration: {
+                    platform: 'GITHUB',
+                    integrationCategory: 'CODE_MANAGEMENT',
+                    name: 'Clients',
+                    authIntegration: { authDetails: { org: 'acme' } },
+                },
+                changes: {
+                    access: {
+                        previous: ['u1', 'u2'],
+                        current: ['u2', 'u3'],
+                    },
+                },
+                actionType: ActionType.EDIT,
+            },
+        );
+    });
+
+    it('does not write the grants when the connection cannot be read for the audit entry', async () => {
+        const { useCase, service } = build({ granted: ['u1'] });
+        service.connectionAuditInfo.mockRejectedValue(
+            new Error('lookup failed'),
+        );
+
+        await expect(
+            useCase.replace({
+                teamId: TEAM,
+                connectionId: 'conn-1',
+                userIds: ['u2'],
+            }),
+        ).rejects.toThrow('lookup failed');
         expect(service.replaceGrants).not.toHaveBeenCalled();
     });
 });
