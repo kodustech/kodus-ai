@@ -4,7 +4,8 @@
  * never matched against advisories, files left out of the inventory. Pure,
  * type imports only: the web bundles it.
  */
-export type ReadGap = 'cloud' | 'advisories' | 'alerts-off' | 'files';
+export type ReadGap =
+    'cloud' | 'advisories' | 'alerts-off' | 'files' | 'secrets';
 
 export function readGaps(report: {
     partial: boolean;
@@ -14,6 +15,7 @@ export function readGaps(report: {
         partial: boolean;
         advisoriesChecked?: boolean;
         advisoriesFailed?: boolean;
+        secretsMore?: boolean;
     }[];
     accounts?: { status: string }[];
 }): ReadGap[] {
@@ -29,6 +31,7 @@ export function readGaps(report: {
     else if (unchecked.length) gaps.push('alerts-off');
     if (report.partial || report.sources.some((s) => s.partial))
         gaps.push('files');
+    if (report.sources.some((s) => s.secretsMore)) gaps.push('secrets');
     return gaps;
 }
 
@@ -36,8 +39,26 @@ export function readGaps(report: {
 export const READ_GAP_TEXT: Record<ReadGap, string> = {
     'cloud': 'a cloud account was not fully read',
     'advisories':
-        'packages were not checked for vulnerabilities: OSV.dev did not answer',
+        'packages were not checked for vulnerabilities: the advisory lookup did not answer, run the scan again',
     'alerts-off':
         'packages were not checked for vulnerabilities: turn on Dependency alerts for this repository to check them',
     'files': 'some files were not read',
+    'secrets':
+        'more possible secrets were found than the report lists: search the repository for the rest',
+};
+
+/**
+ * Where each gap shows on the overview, so an area the scan only partly
+ * read never shows as completed. Unpacked lockfiles and manifests leave
+ * both the dependency and the infrastructure lists short.
+ */
+export const READ_GAP_AREAS: Record<
+    ReadGap,
+    ('supply' | 'infrastructure' | 'cloud')[]
+> = {
+    'cloud': ['cloud'],
+    'advisories': ['supply'],
+    'alerts-off': ['supply'],
+    'files': ['supply', 'infrastructure'],
+    'secrets': ['infrastructure'],
 };

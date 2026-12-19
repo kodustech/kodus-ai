@@ -1,6 +1,10 @@
 "use client";
 
 import {
+    READ_GAP_AREAS,
+    READ_GAP_TEXT,
+} from "@services/security-scans/read-gaps";
+import {
     isSecurityScanActive,
     type Analysis,
     type SecurityScan,
@@ -26,6 +30,17 @@ function includesArea(scan: SecurityScan, area: Analysis) {
     );
 }
 
+/**
+ * What this area's run could not read, in a developer's words. The list
+ * leaves the report out, so this reads the gaps stored beside it.
+ */
+function gapsFor(scan: SecurityScan, area: Analysis) {
+    if (area === "code") return [];
+    return (scan.readGaps ?? [])
+        .filter((g) => READ_GAP_AREAS[g]?.includes(area))
+        .map((g) => READ_GAP_TEXT[g]);
+}
+
 function statusFor(scan: SecurityScan, area: Analysis) {
     if (scan.status !== "completed") return SCAN_STATUS_LABEL[scan.status];
     const coverage = scan.coverage;
@@ -35,7 +50,7 @@ function statusFor(scan: SecurityScan, area: Analysis) {
               coverage?.unitsSkippedByBudget ||
               coverage?.filesBeyondPlan ||
               coverage?.mapFailedLanguages?.length
-            : scan.applicationReport?.partial;
+            : gapsFor(scan, area).length || scan.applicationReport?.partial;
     return partial ? "Partial" : "Completed";
 }
 
@@ -56,6 +71,15 @@ export function SecurityOverview({
                         ? statusFor(scan, area)
                         : "No recent scan";
                     const date = scan?.startedAt ?? scan?.createdAt;
+                    const gaps =
+                        scan?.status === "completed" ? gapsFor(scan, area) : [];
+                    // Scans ran, none reviewed the code: say how to get it.
+                    const hint =
+                        !scan && area === "code" && scans.length
+                            ? "Select Code Security when you run a scan: it reviews the code and fills the threat model."
+                            : gaps.length
+                              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}. Not reading something is not the same as clean.`
+                              : undefined;
                     return (
                         <button
                             key={area}
@@ -101,6 +125,12 @@ export function SecurityOverview({
                                 aria-hidden
                                 className="text-text-tertiary col-start-4 row-span-2 row-start-1 size-4 md:col-auto md:row-auto"
                             />
+                            {hint && (
+                                <span
+                                    className={`col-span-full text-xs ${gaps.length ? "text-warning" : "text-text-secondary"}`}>
+                                    {hint}
+                                </span>
+                            )}
                         </button>
                     );
                 })}

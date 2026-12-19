@@ -623,4 +623,20 @@ describe('advisories during the scan', () => {
         // OSV down, not Dependency alerts off: the screen says which.
         expect(report.sources[0].advisoriesFailed).toBe(true);
     });
+
+    it('sends nothing and says the lookup failed when the Dependency alerts setting could not be read', async () => {
+        const fetchMock = jest.spyOn(globalThis, 'fetch');
+        const report = await buildReport(
+            { ...scan, contextProfile: 'repository' },
+            [source],
+            false,
+            undefined,
+            undefined,
+            'unknown',
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(report.sources[0].advisoriesChecked).toBeUndefined();
+        // Not "turn on Dependency alerts": they may already be on.
+        expect(report.sources[0].advisoriesFailed).toBe(true);
+    });
 });

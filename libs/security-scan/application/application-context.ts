@@ -333,8 +333,10 @@ export async function buildReport(
     /**
      * Dependency alerts are on for the scanned repository: its owner agreed
      * to send its pinned package names to OSV, so the scan asks it too.
+     * 'unknown': the setting could not be read, so nothing is sent and the
+     * packages are reported as not checked because the lookup failed.
      */
-    osv?: boolean,
+    osv?: boolean | 'unknown',
 ): Promise<ApplicationReport> {
     const profiles = await resolveCloud(
         scan.contextProfile,
@@ -422,7 +424,9 @@ export async function buildReport(
                 source.repository.id === scan.repository.id &&
                 source.repository.host === scan.repository.host &&
                 source.packages.length
-                    ? withOsv(source, signal)
+                    ? osv === 'unknown'
+                        ? { ...source, advisoriesFailed: true as const }
+                        : withOsv(source, signal)
                     : source,
             ),
         );

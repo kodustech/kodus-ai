@@ -1,4 +1,4 @@
-import { READ_GAP_TEXT, readGaps } from './read-gaps';
+import { READ_GAP_AREAS, READ_GAP_TEXT, readGaps } from './read-gaps';
 
 const source = (packages: number, partial = false) =>
     ({ packages: Array(packages).fill({}), partial }) as any;
@@ -27,6 +27,7 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'advisories',
         'alerts-off',
         'files',
+        'secrets',
     ]);
 });
 it('counts packages looked up on OSV during the scan as checked', () => {
@@ -54,5 +55,23 @@ it('tells Dependency alerts off apart from OSV not answering, since the fix diff
             sources: [unchecked, { ...unchecked, advisoriesFailed: true }],
         }),
     ).toEqual(['advisories']);
-    expect(READ_GAP_TEXT.advisories).toMatch(/OSV\.dev did not answer/);
+    expect(READ_GAP_TEXT.advisories).toMatch(/lookup did not answer/);
+});
+
+it('says when the secret search found more places than the report lists', () => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: true,
+            sources: [{ packages: [], partial: false, secretsMore: true }],
+        }),
+    ).toEqual(['secrets']);
+    expect(READ_GAP_AREAS.secrets).toEqual(['infrastructure']);
+});
+
+it('places every gap on at least one overview area', () => {
+    for (const gap of Object.keys(READ_GAP_TEXT))
+        expect(
+            READ_GAP_AREAS[gap as keyof typeof READ_GAP_AREAS]?.length,
+        ).toBeGreaterThan(0);
 });

@@ -172,15 +172,21 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly threatModels?: ThreatModels,
     ) {}
 
-    /** Dependency alerts are on for this repository: its owner agreed to OSV. */
-    private async osvAllowed(scan: SecurityScanRecord) {
+    /**
+     * Dependency alerts are on for this repository: its owner agreed to OSV.
+     * 'unknown' when the setting could not be read: the report then says the
+     * lookup failed, not that alerts are off, since the fix differs.
+     */
+    private async osvAllowed(
+        scan: SecurityScanRecord,
+    ): Promise<boolean | 'unknown'> {
         if (scan.analyses && !scan.analyses.includes('supply')) return false;
         try {
             return !!(await this.advisoryMonitors?.exists({
                 _id: monitorKey(scan),
             }));
         } catch {
-            return false;
+            return 'unknown';
         }
     }
 
@@ -730,7 +736,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       linked?.partial ?? false,
                       signal,
                       this.cloudConnections,
-                      inventory && (await this.osvAllowed(scan)),
+                      inventory ? await this.osvAllowed(scan) : false,
                   )
                 : undefined;
         // What changed in the repository's agents since the last scan that
