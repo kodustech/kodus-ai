@@ -9,9 +9,41 @@ name: "Runtime: cell base image"
 # that pins cell_base_image by digest. Nothing here holds the agent37 key: the
 # template is saved later by the stack's cell base task
 # (runtime-cell-base.yml), which reads the fleet's key inside AWS.
-# Run by hand; production needs the production environment's approval.
+# Run by hand (prod: the production environment's approval), or called by
+# runtime-cell-base-release.yml when a release's cell is not the applied
+# image's (prod: environment production-runtime, after that run's one approval).
 
 on:
+    workflow_call:
+        inputs:
+            environment:
+                type: string
+                required: true
+            github_environment:
+                description: "GitHub environment of the job, prod only: production-runtime (a caller that approved already, or one that changes nothing live) or empty (production, which asks for an approval)"
+                type: string
+                required: false
+                default: ""
+            installer_commit:
+                description: "kodus-installer commit (full SHA); empty: DEFAULT_INSTALLER_COMMIT"
+                type: string
+                required: false
+                default: ""
+        # Environment secrets (qa, production, production-runtime): the caller passes them by name, and the job's environment gives their value.
+        secrets:
+            RUNTIME_IMAGE_PUBLISHER_ROLE_ARN:
+                required: true
+            AWS_REGION:
+                required: true
+            INFRA_GITHUB_APP_PRIVATE_KEY:
+                required: true
+        outputs:
+            pr_url:
+                description: "The kodus-infra PR that pins cell_base_image (empty when the image was pinned already)"
+                value: ${{ jobs.build_push_and_open_pr.outputs.pr_url }}
+            changed:
+                description: "true when a PR was opened or updated; false when cell_base_image is this image already"
+                value: ${{ jobs.build_push_and_open_pr.outputs.changed }}
     workflow_dispatch:
         inputs:
             environment:
@@ -20,13 +52,16 @@ on:
                 options: [ qa, prod ]
                 default: qa
             installer_commit:
-                description: "kodus-installer commit (full SHA) to pack cell-host.sh from"
+                description: "kodus-installer commit (full SHA) to pack cell-host.sh from; empty: the pinned default"
                 type: string
-                required: true
-                # A commit, moved by a change of this line. Tip of
-                # kody-runtime/self-hosted (scripts/runtime/cell-host.sh is not
-                # on the installer's main yet).
-                default: f64ea78ca25e99b78eb4a8a7f1a55ece68efaf2b
+                required: false
+                default: ""
+
+env:
+    # A commit, moved by a change of this line. On kody-runtime/self-hosted
+    # (scripts/runtime/cell-host.sh is not on the installer's main yet): the
+    # runsc wait after Docker's reload (kodus-installer#104).
+    DEFAULT_INSTALLER_COMMIT: 70b6d47acc87470869de45647badf09239d2a188
 
 concurrency:
     group: runtime-cell-base-image-${{ inputs.environment }}
@@ -40,14 +75,18 @@ jobs:
         name: Pack the cell, build/push the image and open the infra PR
         runs-on: ubuntu-latest
         timeout-minutes: 60
-        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        environment: ${{ inputs.environment == 'prod' && inputs.github_environment == 'production-runtime' && 'production-runtime' || (inputs.environment == 'prod' && 'production' || 'qa') }}
         permissions:
             contents: read
             id-token: write
             # Trivy findings to the repo's Security tab.
             security-events: write
+        outputs:
+            pr_url: ${{ steps.cpr.outputs.pull-request-url }}
+            changed: ${{ steps.tfvars.outputs.changed }}
         env:
             STACK_ENV: ${{ inputs.environment }}
+            GITHUB_ENVIRONMENT_INPUT: ${{ inputs.github_environment }}
             INSTALLER_COMMIT: ${{ inputs.installer_commit }}
             # Branches the commit must be on.
             INSTALLER_BRANCHES: main kody-runtime/self-hosted
@@ -58,6 +97,11 @@ jobs:
               run: |
                   set -euo pipefail
                   [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
+                  # Only production-runtime, and only for prod: any other name would be a new environment with no rule.
+                  [ -z "$GITHUB_ENVIRONMENT_INPUT" ] || { [ "$GITHUB_ENVIRONMENT_INPUT" = production-runtime ] && [ "$STACK_ENV" = prod ]; } ||
+                    { echo "::error::github_environment: empty, or production-runtime with environment prod"; exit 1; }
+                  INSTALLER_COMMIT="${INSTALLER_COMMIT:-$DEFAULT_INSTALLER_COMMIT}"
+                  echo "INSTALLER_COMMIT=$INSTALLER_COMMIT" >> "$GITHUB_ENV"
                   [[ $INSTALLER_COMMIT =~ ^[0-9a-f]{40}$ ]] ||
                     { echo "::error::installer_commit: a full 40-character commit SHA"; exit 1; }
                   for v in INFRA_REPO INFRA_BASE_BRANCH; do
@@ -88,7 +132,7 @@ jobs:
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   repository: ${{ github.repository_owner }}/kodus-installer
-                  ref: ${{ inputs.installer_commit }}
+                  ref: ${{ env.INSTALLER_COMMIT }}
                   path: .installer
                   persist-credentials: false
 
@@ -231,6 +275,7 @@ jobs:
                   echo "changed=true" >> "$GITHUB_OUTPUT"
 
             - name: Create PR (cell base image)
+              id: cpr
               if: steps.tfvars.outputs.changed == 'true'
               uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
               with:

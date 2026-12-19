@@ -93,6 +93,11 @@ export interface RuntimeEnvironmentView {
     /** The org's secrets in this environment's previews (none, or the same as its Runs); set only for an environment of the product table. */
     previewSecrets?: PreviewSecrets;
     /**
+     * Which PRs of its repository need this environment, when the repository has several (a monorepo's apps, one product
+     * in two shapes). Null: every PR. Set only for an environment of the product table.
+     */
+    scope?: { paths: string[]; ignore?: string[]; diffMentions?: string[] } | null;
+    /**
      * The warm pool: the size when ready (the admin's choice, null: the plan's default) and the plan's bounds,
      * when it is kept ready (policy), what the cell holds now and why, the month's estimated spend and the
      * most the policy may cost a month at list price.

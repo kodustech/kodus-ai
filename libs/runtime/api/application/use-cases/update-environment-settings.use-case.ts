@@ -28,6 +28,8 @@ import type { RuntimeAuthorization } from '../run-access.service';
 import { RuntimePoolController } from '../pool-controller.service';
 import { RuntimeSuiteSelection } from '../suite-selection.service';
 import { orgOf, validId } from './environment-view';
+import { ensureEnvironmentNameFree } from '../environment-names';
+import { InvalidEnvironmentScopeError, parseEnvironmentScope, type EnvironmentScope } from '../../domain/environment-scope';
 
 /**
  * PATCH /runtime/environments/:id/settings — the org admin's settings of one
@@ -47,7 +49,7 @@ import { orgOf, validId } from './environment-view';
  * product column. The suite's gate and shard ceiling are the recipe's
  * (`suite.gate`, `suite.shards`): read-only in Settings, edited in the file.
  */
-const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'];
+const SETTINGS_KEYS: readonly string[] = ['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection', 'scope'];
 
 @Injectable()
 export class UpdateEnvironmentSettingsUseCase {
@@ -93,6 +95,7 @@ export class UpdateEnvironmentSettingsUseCase {
             suiteCiEvents?: unknown;
             suiteCiPolicy?: unknown;
             suiteSelection?: unknown;
+            scope?: unknown;
         } | null;
         const keys = body ? Object.keys(body) : [];
         if (
@@ -109,8 +112,17 @@ export class UpdateEnvironmentSettingsUseCase {
             ('suiteSelection' in body! && typeof body!.suiteSelection !== 'boolean')
         ) {
             throw new BadRequestException(
-                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiPolicy?: { merge?: boolean, paths?: string[] or workflow?: string } | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean }",
+                "Body must be { diagnosticHold?: boolean, machineSize?: 'small' | 'medium' | 'large' | null, forkPullRequests?: 'skip' | 'require_approval' | 'run', poolSize?: number | null, poolPolicy?: object | null, previewSecrets?: 'none' | 'run', suiteCi?: boolean | null, suiteCiPolicy?: { merge?: boolean, paths?: string[] or workflow?: string } | null, suiteCiEvents?: nonempty unique SuiteCiEvent[] | null, suiteSelection?: boolean, scope?: { paths, ignore?, diffMentions? } | null }",
             );
+        }
+        let scope: EnvironmentScope | null | undefined;
+        if ('scope' in body!) {
+            try {
+                scope = parseEnvironmentScope(body!.scope);
+            } catch (e) {
+                if (e instanceof InvalidEnvironmentScopeError) throw new BadRequestException(e.message);
+                throw e;
+            }
         }
         let poolPolicy: PoolPolicy | null | undefined;
         if ('poolPolicy' in body!) {
@@ -156,8 +168,11 @@ export class UpdateEnvironmentSettingsUseCase {
         if ((body!.suiteCiPolicy as SuiteCiPolicy | null | undefined)?.merge && !this.config.revisionCommands) {
             throw new BadRequestException('Merge checkout requires an upgraded Runtime worker.');
         }
+        // A new name may not take a sibling's: environments of one repository are told apart by name (environment-names.ts).
+        if (typeof body!.name === 'string') await ensureEnvironmentNameFree(this.environments, env, body!.name.trim());
         const settings: ProductEnvironmentSettings = {
             ...(typeof body!.name === 'string' ? { name: body!.name.trim() } : {}),
+            ...(scope !== undefined ? { scope } : {}),
             ...(typeof body!.diagnosticHold === 'boolean' ? { diagnosticHold: body!.diagnosticHold } : {}),
             ...(machineSize !== undefined ? { machineSize } : {}),
             ...(isForkPullRequestPolicy(body!.forkPullRequests) ? { forkPullRequests: body!.forkPullRequests } : {}),

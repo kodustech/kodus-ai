@@ -2,7 +2,7 @@ import { Column, Entity, Index } from 'typeorm';
 
 import { CoreModel } from '@libs/core/infrastructure/repositories/model/typeOrm';
 
-import type { RunTargetWorkspaceRef } from '../domain/run-target';
+import type { PublishEnvironmentRef, RunTargetWorkspaceRef } from '../domain/run-target';
 
 /** Publish target of a Run, written by the product at enqueue time (§8: product Postgres, only the product writes). */
 @Entity('runtime_run_targets')
@@ -45,4 +45,8 @@ export class RuntimeRunTargetModel extends CoreModel {
     /** The pull request comes from a fork (the request's own fact); null on targets from before it was kept. */
     @Column({ type: 'boolean', nullable: true })
     fork: boolean | null;
+
+    /** The comment and check slot of an environment sharing its primary repository with others; null: the one it always had. */
+    @Column({ name: 'publish_environment', type: 'jsonb', nullable: true })
+    publishEnvironment: PublishEnvironmentRef | null;
 }

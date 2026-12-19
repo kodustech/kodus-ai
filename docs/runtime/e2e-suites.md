@@ -50,8 +50,9 @@ main's side of a re-run comes from.
 1. A commit lands on the default branch. The push re-runs the environment's setup by itself
    (`github webhook -> runtime.default_branch_push.observed -> RuntimeDefaultBranchPushSetup`; fork-from-checkpoint.md
    R6): only the default branch of a repository in an environment, coalesced per environment, at most
-   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, GitHub only today; a manual "Set up again"
-   still works when the day is spent. The setup runs and bakes; the template rebuild pass finds a
+   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, spread over it (one per 24 h / limit after
+   the latest setup; the newest commit waits as pending), GitHub only today; a manual "Set up again" still works when the
+   day is spent. The setup runs and bakes; the template rebuild pass finds a
    template key no template holds (the recipe and the build inputs: lockfiles, manifests, Dockerfiles; the commit's own
    digest for a multi-repository environment or when the inputs could not be read, `bake-probe.ts`, host-providers.md
    8.2.2) and builds the environment template (`TemplateBuildTrigger.onSetupFinished`). A main commit that changes only app
@@ -644,7 +645,7 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 | First pass | PR re-run | Main re-run | Class | Blocks? |
 |---|---|---|---|---|
-| failed, each failed test with the error the exact merge base's baseline recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
+| failed, each failed test with the error a fresh baseline of the merge base or of an ancestor of it recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
 | failed | passed | any | `flaky` (passed on retry) | no |
 | failed | failed | passed | **`regression`** (fails on PR, passes on main) | yes |
 | failed | failed | failed, same `errorSignature` | `pre_existing` | no |
@@ -654,10 +655,13 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 Notes:
 
-- A spec the usable baseline (9.5: exact merge base, same suite digest, fresh) records as failed is not re-run when every one of
-  its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
-  so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
-  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- A spec a baseline records as failed is not re-run when every one of its failed tests shows that spec's recorded error and none
+  timed out: both sides fail the same way, and a re-run would only say so again (dev 2026-12-09: 15 such specs held a full suite
+  8.6 min on the PR side). The baseline is the merge base's or an ancestor's, with the same suite digest and no more than
+  `BASELINE_MAX_COMMITS_BEHIND` main commits old (prod 2026-12-19: PRs based a few commits after the last full run re-ran one such
+  spec on both sides, 6-7 min each). The rest of 9.5 still needs the exact merge base. One whose error differs, or that main passed,
+  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`. The cost: a
+  test main fixed after that baseline and the PR breaks again with the very same error is reported `pre_existing`.
 - In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
   hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
   its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
@@ -785,6 +789,9 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
   `@kody proof` stays agent-only.
+- Several environments on one repository (2026-12-19): CI mode asks every environment of the repository whose switch is
+  on, oldest first. An environment with a `scope` skips a PR it does not cover (`outside_scope`, unless asked by hand),
+  and publishes its own check, `Kody Proof e2e (<name>)`. `@kody proof --all <name>` asks only the named environments.
 - Capacity: a suite holds shard hosts for tens of minutes; the fleet serves a Run's demand before a suite shard's
   (host-providers.md 6.3), so a Proof Run still gets room beside a running suite.
 - A canary found in a suite artifact is the suite's own: the engine ends the suite `failed` (`concludeLeaked`) in its check.

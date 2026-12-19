@@ -35,6 +35,8 @@ import { RUNTIME_PLATFORM_RESOLVER, repositoryHintOf, type RuntimePlatformResolv
 import { botAuthored } from './run-request-builder.service';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { suiteOfRecipeAt } from './suite-recipe';
+import { publishSlotOf } from './publish-slot';
+import { decideScope } from '../domain/environment-scope';
 
 export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'environmentId'>, prNumber: number, headSha: string, askedBy?: string, baseSha?: string, mergeSha?: string): string {
     const revision = mergeSha ? `:merge:${mergeSha}` : '';
@@ -44,7 +46,7 @@ export function suiteCiId(env: Pick<ProductEnvironment, 'organizationId' | 'envi
 
 export type SuiteCiOutcome =
     | { status: 'requested'; suiteRunId: string }
-    | { status: 'skipped'; reason: 'outside_paths' | 'worker_upgrade_required' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
+    | { status: 'skipped'; reason: 'outside_paths' | 'outside_scope' | 'worker_upgrade_required' | 'merge_pending' | 'merge_unavailable' | 'already_requested' | 'not_released' | 'no_pull_request' | 'head_changed' | 'not_open' | 'draft' | 'fork' | 'no_setup' | 'no_suite' };
 
 /**
  * CI mode (docs/runtime/e2e-suites.md sections 2.2, 10.3 and 11): a pull request asks for the repository's own e2e suite, with
@@ -59,7 +61,7 @@ export class RuntimeSuiteRequester {
     private readonly logger = createLogger(RuntimeSuiteRequester.name);
 
     constructor(
-        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'>,
+        @Inject(RUNTIME_PRODUCT_ENVIRONMENT_STORE) private readonly environments: Pick<ProductEnvironmentStore, 'get'> & Partial<Pick<ProductEnvironmentStore, 'listByRepository'>>,
         @Inject(RUNTIME_GIT_PORT) private readonly git: Pick<RuntimeGitPort, 'getPullRequestHead' | 'getPullRequestDiff' | 'readFileAtCommit' | 'compareWithMain' | 'listFileSizesAtCommit' | 'readFilesAtCommit'>,
         @Inject(RUNTIME_REPO_TOKEN_ISSUER) private readonly repoTokens: RuntimeRepoTokenIssuer,
         @Inject(OUTBOX_MESSAGE_REPOSITORY_TOKEN) private readonly outbox: Pick<IOutboxMessageRepository, 'create'>,
@@ -107,6 +109,12 @@ export class RuntimeSuiteRequester {
         if (head.fork) return { status: 'skipped', reason: 'fork' };
         const mergeSha = policy?.merge ? head.mergeSha : undefined;
         if (policy?.merge && !mergeSha && head.mergePending) return { status: 'skipped', reason: 'merge_pending' };
+        const readDiff = () => this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
+        // Several environments of one repository: a PR's own events run the suites of the environments it needs
+        // (environment-scope.ts), checked before any read of this environment's setup or recipe. Someone who asked
+        // (`@kody proof --all`) gets the suite of the environment the Proof ran in.
+        const scopedDiff = !input.askedBy && env.scope ? await readDiff() : undefined;
+        if (env.scope && scopedDiff && !decideScope(env.scope, scopedDiff).inScope) return { status: 'skipped', reason: 'outside_scope' };
         const suiteRunId = suiteCiId(env, input.prNumber, head.headSha, bench ? `benchmark:${input.askedBy}:${sha256(JSON.stringify(bench))}` : input.askedBy, env.suiteCiEvents?.includes('approved') ? head.baseSha : undefined, mergeSha);
         // Late delivery after webhook recovery: skip expensive Git reads, token issuance and the outbox write.
         // Concurrent events and unavailable reads still use the same DBOS workflow id. The reconciler already
@@ -128,7 +136,7 @@ export class RuntimeSuiteRequester {
         const platform = await this.platforms.findTypeIntegration(orgTeam, repositoryHintOf({ id: repo.repositoryId, fullName: repo.repositoryName }));
         if (!platform) return { status: 'skipped', reason: 'no_setup' };
 
-        const diff = await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber: input.prNumber, headSha: head.headSha, baseSha: head.baseSha });
+        const diff = scopedDiff ?? (await readDiff());
         if (!input.askedBy && policy) {
             let paths = policy.paths;
             if (policy.workflow) {
@@ -178,6 +186,8 @@ export class RuntimeSuiteRequester {
             headSha: head.headSha,
             fork: false,
         };
+        const slot = await publishSlotOf(this.environments, env, env.repositoryId);
+        if (slot) target.publishEnvironment = slot;
         if (!bench) await this.targets.record(target);
         const bindings = (await this.bindings?.pin(env, suiteRunId, !botAuthored(head), setup?.configurationRevision))?.suite;
         await this.outbox.create(
