@@ -74,6 +74,8 @@ type Request struct {
 	T0       time.Time
 	// StorageState is the open session of the probe's role (docs/runtime/environment-login.md).
 	StorageState json.RawMessage
+	// PrivacyMask is the claim's known "login" values: the runner hides them in every recorded page (browser.go job).
+	PrivacyMask []string
 }
 
 var screenshotName = regexp.MustCompile(`^screenshot-([0-9])\.png$`)
@@ -246,7 +248,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if l := req.Probe.Login; l != nil {
 		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
 	}
-	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState)
+	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState, req.PrivacyMask)
 	if err != nil {
 		return nil, err
 	}

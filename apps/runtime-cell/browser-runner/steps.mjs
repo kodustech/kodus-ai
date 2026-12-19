@@ -7,6 +7,7 @@
 import { checkNetwork } from './service-routes.mjs';
 import { JobError } from './job-error.mjs';
 import { checkLogin } from './login-check.mjs';
+import { checkPrivacyMask } from './privacy-mask.mjs';
 
 export const STEP_KINDS = ['goto', 'click', 'fill', 'select', 'press', 'waitFor', 'expectText', 'getAttribute', 'screenshot'];
 
@@ -78,6 +79,9 @@ export function checkJob(job) {
     const login = checkLogin(rawLogin);
     // A session the cell opened (docs/runtime/environment-login.md "Learned login"): the recorded context starts from it.
     if (storageState !== undefined && (login || !storageState || typeof storageState !== 'object' || Array.isArray(storageState) || !Array.isArray(storageState.cookies) || !Array.isArray(storageState.origins))) throw new JobError('invalid storage state');
+    // Values the recorded pages must never show (the open session's account email); the cell builds the list. Never logged.
+    const privacyMask = checkPrivacyMask(job.privacyMask);
+    if (!privacyMask) throw new JobError('invalid privacy mask');
     if (evidence !== 'lean' && evidence !== 'full') throw new JobError('evidence is lean or full');
     if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_STEPS) throw new JobError('1 to 100 steps');
     steps.forEach(checkStep);
@@ -92,7 +96,7 @@ export function checkJob(job) {
     if (url.protocol !== 'http:' || url.origin !== origin) throw new JobError('origin is http://host:port');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000) throw new JobError('timeoutMs in [1000, 60000]');
     if (clock !== undefined && (typeof clock !== 'string' || Number.isNaN(Date.parse(clock)))) throw new JobError('clock is a date-time');
-    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}) };
+    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}), ...(privacyMask.length ? { privacyMask } : {}) };
 }
 
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);

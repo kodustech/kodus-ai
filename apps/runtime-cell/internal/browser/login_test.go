@@ -95,11 +95,11 @@ func TestTheRoundMasksTheLoginInEverythingItReturns(t *testing.T) {
 func TestJobCarriesAnOpenSessionsStorageStateOnly(t *testing.T) {
 	p := protocol.BrowserProbe{Kind: "browser", Steps: []protocol.BrowserStep{{Goto: &goRoot}}, Viewport: protocol.BrowserProbeViewport{Width: 800, Height: 600}, TimeoutMs: 20000}
 	state := json.RawMessage(`{"cookies":[],"origins":[]}`)
-	raw, err := jobFor(p, 3000, protocol.EvidenceLevelFull, nil, state)
+	raw, err := jobFor(p, 3000, protocol.EvidenceLevelFull, nil, state, nil)
 	if err != nil || !strings.Contains(string(raw), `"storageState":{"cookies":[],"origins":[]}`) {
 		t.Fatalf("%v %s", err, raw)
 	}
-	raw, _ = jobFor(p, 3000, protocol.EvidenceLevelFull, nil, nil)
+	raw, _ = jobFor(p, 3000, protocol.EvidenceLevelFull, nil, nil, nil)
 	if strings.Contains(string(raw), "storageState") {
 		t.Fatal("a probe without a session carries no state")
 	}
@@ -131,5 +131,17 @@ func TestExploreStartsFromTheSessionAndNeverSendsTheRoleToTheRunner(t *testing.T
 	_, _ = Explorer{Runner: r, StorageState: state}.Run(context.Background(), RunSpec{Port: 3000}, req)
 	if !strings.Contains(string(r.job), `"storageState":{"cookies":[{"name":"sid"`) || strings.Contains(string(r.job), `"role"`) {
 		t.Fatalf("job %s", r.job)
+	}
+}
+
+func TestJobCarriesThePrivacyMaskOnlyWhenThereIsOne(t *testing.T) {
+	p := protocol.BrowserProbe{Kind: "browser", Steps: []protocol.BrowserStep{{Goto: &goRoot}}, Viewport: protocol.BrowserProbeViewport{Width: 800, Height: 600}, TimeoutMs: 20000}
+	raw, err := jobFor(p, 3000, protocol.EvidenceLevelFull, nil, nil, []string{"qa@example.test"})
+	if err != nil || !strings.Contains(string(raw), `"privacyMask":["qa@example.test"]`) {
+		t.Fatalf("%v %s", err, raw)
+	}
+	raw, _ = jobFor(p, 3000, protocol.EvidenceLevelFull, nil, nil, nil)
+	if strings.Contains(string(raw), "privacyMask") {
+		t.Fatal("a probe without an account carries no mask")
 	}
 }

@@ -162,7 +162,20 @@ check (`checkPlanSubmission`) and by `prepareRole`, and neither message repeats 
 | Hub | Sees `spec.login` in the probe frame, as it sees a role's header (see probe-roles.md "Limits"). |
 | Runner result (console, step values, network URLs) | Masked by `maskerOf(login)` (raw, URL-encoded, base64 forms) as `[redacted:login]`. |
 | Cell | `Capture.Run` adds both values to the round's redactor (`withLogin`), so the console, step values, network URLs, HAR and trace are read through it as well as through the claim's redactor. |
-| Screenshots, video | A password field renders as dots. A screen that prints the email shows it: the login only ever uses a test account. |
+| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike, and it replaces the email (case-insensitive) and its local part (from 4 characters) with `••••••` in text nodes, `title`, `value`, `placeholder`, `aria-label` and `alt` attributes, input values and open shadow roots, then keeps doing so through a `MutationObserver` that runs before paint. The list comes from the cell (`job.privacyMask`, the claim's known `login` values, plus the login's own email); it is never logged. See "Residual risk" below. |
+
+### Residual risk
+
+The mask works on the DOM. What it cannot see can still show the email in a recording:
+
+- Pixels the page draws itself: a `<canvas>`, an SVG `<text>` rendered from a font path, a WebGL view, a `<video>`.
+- Images and PDFs served by the app that print the email (an avatar with initials, a PDF viewer, a QR code).
+- Text the app builds from pieces the mask never sees whole (split across nodes, or letter by letter), and closed shadow roots.
+- Frames: the init script runs in every frame the browser reports, including cross-origin ones, but a page the app opens in a new window or a native browser dialog is outside it.
+- Server-rendered images, such as a screenshot the app takes of itself and shows back.
+- A screenshot's grey `mask` boxes are not used: replacing before paint leaves the layout the same on base and PR, and a box over the element that held the text would hide its siblings too.
+
+A team that cannot accept this uses an environment test account whose email is not a real person's.
 
 ## Secret delivery today
 

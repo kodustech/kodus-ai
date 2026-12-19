@@ -14,5 +14,6 @@
 !service-routes.mjs
 !login.mjs
 !login-check.mjs
+!privacy-mask.mjs
 !job-error.mjs
 !agent-browser.json
