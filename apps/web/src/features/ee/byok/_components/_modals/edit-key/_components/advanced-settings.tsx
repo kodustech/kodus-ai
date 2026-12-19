@@ -183,11 +183,14 @@ export const ByokAdvancedSettings = ({
     const allowedLevels = caps?.reasoningOptions ?? [];
     // Always reasons and cannot be turned off: Off is not a choice. With
     // levels (MiniMax M3.1 on the Anthropic protocol) they are offered; with
-    // none, there is nothing to pick (#2036).
+    // none, there is nothing to pick (#2036). `reasoningAlwaysOn` is the
+    // form's existing no-level/no-level-sent distinction; `reasoningOffUnavailable`
+    // covers every model that refuses Off, including those that still take levels.
     const alwaysOn = !!caps?.reasoningAlwaysOn;
+    const reasoningOffUnavailable = !!caps?.reasoningOffUnavailable;
     const showsLevels = !alwaysOn || allowedLevels.length > 0;
     const isLevelAllowed = (value: string) =>
-        (value === "none" && !alwaysOn) ||
+        (value === "none" && !reasoningOffUnavailable) ||
         value === "custom" ||
         (value !== "none" && allowedLevels.length === 0) ||
         allowedLevels.includes(value as "low" | "medium" | "high");
@@ -204,7 +207,7 @@ export const ByokAdvancedSettings = ({
         if (
             currentEffort &&
             currentEffort !== "custom" &&
-            (currentEffort !== "none" || alwaysOn) &&
+            (currentEffort !== "none" || reasoningOffUnavailable) &&
             !isLevelAllowed(currentEffort)
         ) {
             setValue("reasoningEffort", null, { shouldDirty: true });
@@ -252,12 +255,15 @@ export const ByokAdvancedSettings = ({
                                         type="single"
                                         className="bg-card-lv2 grid grid-cols-5 gap-px overflow-hidden rounded-lg p-0.5"
                                         value={
-                                            field.value ??
-                                            (configOverride
-                                                ? "custom"
-                                                : alwaysOn
-                                                  ? ""
-                                                  : "none")
+                                            field.value === "none" &&
+                                            reasoningOffUnavailable
+                                                ? ""
+                                                : (field.value ??
+                                                  (configOverride
+                                                      ? "custom"
+                                                      : reasoningOffUnavailable
+                                                        ? ""
+                                                        : "none"))
                                         }
                                         onValueChange={(value) => {
                                             // Clicking the picked level again
@@ -270,7 +276,7 @@ export const ByokAdvancedSettings = ({
                                             // would delete the override.
                                             if (!value) {
                                                 if (
-                                                    alwaysOn &&
+                                                    reasoningOffUnavailable &&
                                                     field.value !== "custom"
                                                 ) {
                                                     field.onChange(null);
@@ -291,7 +297,7 @@ export const ByokAdvancedSettings = ({
                                             // reasoning support + valid levels.
                                             const disabled =
                                                 opt.value === "none"
-                                                    ? alwaysOn
+                                                    ? reasoningOffUnavailable
                                                     : reasoningUnsupported ||
                                                       !isLevelAllowed(
                                                           opt.value,
@@ -311,11 +317,14 @@ export const ByokAdvancedSettings = ({
                             />
                         )}
 
-                        {alwaysOn && !reasoningUnsupported && (
+                        {reasoningOffUnavailable && !reasoningUnsupported && (
                             <p className="text-text-tertiary text-xs">
                                 This model always reasons, so it can&apos;t be
-                                turned off. With no level picked, it runs at the
-                                model&apos;s own default.
+                                turned off. With no level picked, it runs at the{" "}
+                                {caps?.sendsDefaultReasoningLevel
+                                    ? "default level the app picks"
+                                    : "model's own default"}
+                                .
                             </p>
                         )}
 
