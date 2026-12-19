@@ -274,7 +274,8 @@ export function AgentChecks({ sources }: { sources: Sources }) {
  */
 export function SecretChecks({ sources }: { sources: Sources }) {
     const issues = secretIssues(sources);
-    if (!issues.length) return null;
+    const unread = sources.some((s) => s.secretsUnread);
+    if (!issues.length && !unread) return null;
     const places = issues.reduce((n, i) => n + i.resources.length, 0);
     const more = sources.some((s) => s.secretsMore);
     return (
@@ -291,8 +292,17 @@ export function SecretChecks({ sources }: { sources: Sources }) {
                 (more ? "+" : "") +
                 (places === 1 && !more ? " place" : " places")
             }
-            clean=""
+            clean={unread ? "Not fully read" : ""}
             issues={issues}
+            notes={
+                unread
+                    ? [
+                          places
+                              ? "The credential search did not finish. Places listed are the ones found before it stopped. Search the repository for the rest."
+                              : "The credential search did not finish, so no places are listed. Search the repository for credentials.",
+                      ]
+                    : undefined
+            }
         />
     );
 }

@@ -279,6 +279,8 @@ export type SecurityScan = {
             }[];
             /** The checkout had more credential places than the scan keeps. */
             secretsMore?: true;
+            /** The credential search stopped early: the list may be short. */
+            secretsUnread?: true;
         }[];
     };
     contractReport?: {

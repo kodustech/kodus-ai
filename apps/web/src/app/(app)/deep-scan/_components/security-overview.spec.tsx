@@ -72,7 +72,7 @@ it("shows an area the scan only partly read as partial, with what was not read, 
     screen.getByRole("button", { name: /Cloud environments.*Partial/ });
     screen.getByRole("button", { name: /Infrastructure as code.*Partial/ });
     screen.getByText(/turn on Dependency alerts/);
-    screen.getByText(/more possible secrets/i);
+    screen.getByText(/possible secrets may be missing/i);
     expect(screen.queryByText("Completed")).toBeNull();
     // No scan reviewed the code: the row says how to get it.
     screen.getByText(/Select Code Security when you run a scan/);

@@ -31,6 +31,7 @@ export type CountedReport = {
         partial?: boolean;
         secretRisks?: { severity?: string }[];
         secretsMore?: boolean;
+        secretsUnread?: boolean;
         advisoriesChecked?: boolean;
         packages?: { advisories?: unknown[] }[];
         containerRisks?: unknown[];
@@ -70,11 +71,12 @@ export function reportCounts(
         counts.push({
             id: 'secrets',
             area: 'secrets',
-            count: source.secretsMore
-                ? undefined
-                : (source.secretRisks ?? []).filter(
-                      (r) => r.severity === 'high',
-                  ).length,
+            count:
+                source.secretsMore || source.secretsUnread
+                    ? undefined
+                    : (source.secretRisks ?? []).filter(
+                          (r) => r.severity === 'high',
+                      ).length,
         });
     }
     if (source && has('supply'))

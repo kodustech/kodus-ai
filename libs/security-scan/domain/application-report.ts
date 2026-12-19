@@ -94,6 +94,8 @@ export type Source = {
     }[];
     /** The checkout had more credential places than the sweep keeps. */
     secretsMore?: true;
+    /** The credential search stopped early (timeout or error): the list may be short. */
+    secretsUnread?: true;
     /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
     uncheckedDeps?: number;
     /** Its packages were looked up on OSV during the scan (Dependency alerts on). */

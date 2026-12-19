@@ -28,7 +28,14 @@ export type SecretRisk = {
 };
 
 /** The places kept, and whether the checkout had more than those. */
-export type Sweep = SecretRisk[] & { more?: true };
+export type Sweep = SecretRisk[] & {
+    more?: true;
+    /** The search did not finish: it timed out, or ripgrep reported an error. */
+    incomplete?: 'timeout' | 'error';
+};
+
+/** ripgrep's own exit code, echoed as the last line; never a match row. */
+const EXIT_MARKER = /^kodus-rg-exit:(\d{1,3})$/;
 
 /**
  * Every file of the checkout, not only the ones the auditors read: where a
@@ -43,7 +50,7 @@ export async function sweepSecrets(
 ): Promise<Sweep> {
     const result = await sandbox
         .run(
-            'rg --no-ignore --hidden --glob ' +
+            '( rg --no-ignore --hidden --glob ' +
                 shSingleQuote('!.git') +
                 ' --glob ' +
                 shSingleQuote('!**/node_modules/**') +
@@ -53,7 +60,7 @@ export async function sweepSecrets(
                 shSingleQuote(KNOWN_KEY_FORMAT) +
                 ' -- ' +
                 shSingleQuote(sandbox.repoDir) +
-                ' | head -n ' +
+                ' ; echo "kodus-rg-exit:$?" ) | head -n ' +
                 READ_ROWS,
             { timeoutMs: 30_000, signal },
         )
@@ -61,7 +68,17 @@ export async function sweepSecrets(
     const root = sandbox.repoDir.replace(/\/+$/, '') + '/';
     const risks: SecretRisk[] = [];
     const seen = new Set<string>();
-    const rows = (result?.stdout ?? '').split('\n').filter(Boolean);
+    const lines = (result?.stdout ?? '').split('\n').filter(Boolean);
+    // Only the last line can be the marker: a file's text comes with a
+    // path:line: prefix, so it never matches the whole-line pattern.
+    const last = lines.length
+        ? EXIT_MARKER.exec(lines[lines.length - 1])
+        : null;
+    const rows = last ? lines.slice(0, -1) : lines;
+    let incomplete: Sweep['incomplete'];
+    if (!result) incomplete = 'timeout';
+    else if (last) incomplete = last[1] === '2' ? 'error' : undefined;
+    else if (rows.length < READ_ROWS) incomplete = 'timeout';
     for (const row of rows) {
         const m = /^(.{1,400}?):(\d{1,7}):(.+)$/.exec(row);
         if (!m) continue;
@@ -97,6 +114,7 @@ export async function sweepSecrets(
     // More places than kept, or more matches than read.
     if (risks.length > SWEEP_PLACES || rows.length >= READ_ROWS)
         ranked.more = true;
+    if (incomplete) ranked.incomplete = incomplete;
     return ranked;
 }
 
@@ -104,12 +122,16 @@ export async function sweepSecrets(
 export function withSecrets<T extends object>(
     source: T,
     risks: Sweep,
-): T & { secretRisks?: SecretRisk[]; secretsMore?: true } {
-    return risks.length
-        ? {
-              ...source,
-              secretRisks: [...risks],
-              ...(risks.more && { secretsMore: true as const }),
-          }
-        : source;
+): T & {
+    secretRisks?: SecretRisk[];
+    secretsMore?: true;
+    secretsUnread?: true;
+} {
+    if (!risks.length && !risks.incomplete) return source;
+    return {
+        ...source,
+        ...(risks.length && { secretRisks: [...risks] }),
+        ...(risks.more && { secretsMore: true as const }),
+        ...(risks.incomplete && { secretsUnread: true as const }),
+    };
 }

@@ -579,8 +579,11 @@ describe('SecurityScanJobProcessor', () => {
         });
         const key = 'AKIA' + 'Z3K9QW7XTRB2M4PL';
         (sandbox.run as jest.Mock).mockImplementation(async (command: any) =>
-            String(command).startsWith('rg ')
-                ? { stdout: `/repo/.env:2:${key}\n`, exitCode: 0 }
+            String(command).startsWith('( rg ')
+                ? {
+                      stdout: `/repo/.env:2:${key}\nkodus-rg-exit:0\n`,
+                      exitCode: 0,
+                  }
                 : { stdout: 'abc123\n', exitCode: 0 },
         );
 

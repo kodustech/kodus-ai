@@ -156,3 +156,11 @@ it('words every area for a developer', () => {
         'cloud',
     ]);
 });
+
+it('does not count secrets when the credential search stopped early', () => {
+    const counts = reportCounts(
+        report({ source: { secretsUnread: true } }),
+        repo,
+    );
+    expect(counts.find((c) => c.id === 'secrets')?.count).toBeUndefined();
+});

@@ -366,8 +366,14 @@ export function ScanReport({
         (view === "overview" || view === "infrastructure") &&
         (!scan.analyses || scan.analyses.includes("infrastructure"));
     const code = !scan.analyses || scan.analyses.includes("code");
-    // Older scans carry no gaps: read them from the report once it is open.
-    const gaps = scan.readGaps ?? (report ? readGaps(report) : []);
+    // The stored list is frozen when the scan is saved, so an older scan never
+    // gains a gap kind added later: with the report open, add what it proves.
+    const gaps = [
+        ...new Set([
+            ...(scan.readGaps ?? []),
+            ...(report ? readGaps(report) : []),
+        ]),
+    ];
     // On the Cloud tab, an AWS account the scan read in full shows its
     // buckets' versioning in the account check: not twice.
     const fullyRead = new Set(

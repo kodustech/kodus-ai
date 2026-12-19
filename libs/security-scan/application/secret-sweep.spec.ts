@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sweepSecrets, SWEEP_PLACES, withSecrets } from './secret-sweep';
+import { readGaps } from '../domain/read-gaps';
 import { repositoryChecks } from '../domain/repository-checks';
 import type { KeyCheck } from '../domain/application-report';
 
@@ -12,6 +13,14 @@ const GH = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
 const DB = 'postgres://app:' + 'Tr0ub4dor-9x' + '@db.internal:5432/app';
 
 const sandboxWith = (stdout: string) => ({
+    repoDir: '/repo',
+    run: jest.fn(async () => ({
+        exitCode: 0,
+        stdout: stdout + (stdout ? '\n' : '') + 'kodus-rg-exit:0',
+        stderr: '',
+    })),
+});
+const raw = (stdout: string) => ({
     repoDir: '/repo',
     run: jest.fn(async () => ({ exitCode: 0, stdout, stderr: '' })),
 });
@@ -83,7 +92,41 @@ it('reports a place once per kind, capped, and nothing when the search fails', a
             throw new Error('down');
         }),
     };
-    expect(await sweepSecrets(failing as any)).toEqual([]);
+    expect(await sweepSecrets(failing as any)).toHaveLength(0);
+});
+
+it('marks a timeout as an unfinished search and raises the secrets gap, even with no rows', async () => {
+    const failing = {
+        repoDir: '/repo',
+        run: jest.fn(async () => {
+            throw new Error('timeout');
+        }),
+    };
+    const sweep = await sweepSecrets(failing as any);
+    expect(sweep).toHaveLength(0);
+    expect(sweep.incomplete).toBe('timeout');
+    const source = withSecrets({ id: 's' }, sweep);
+    expect((source as any).secretsUnread).toBe(true);
+    expect(
+        readGaps({ partial: false, catalog: true, sources: [source as any] }),
+    ).toContain('secrets');
+});
+
+it('keeps matches when ripgrep exits 2, and reads exit 1 as a complete empty search', async () => {
+    const rows = [1, 2, 3].map((i) => `/repo/f${i}.ts:1:${AWS}`).join('\n');
+    const err = await sweepSecrets(raw(rows + '\nkodus-rg-exit:2') as any);
+    expect(err).toHaveLength(3);
+    expect(err.incomplete).toBe('error');
+    const none = await sweepSecrets(raw('kodus-rg-exit:1') as any);
+    expect(none).toHaveLength(0);
+    expect(none.incomplete).toBeUndefined();
+    // Output with no marker and fewer rows than the cap was cut short.
+    expect((await sweepSecrets(raw(rows) as any)).incomplete).toBe('timeout');
+    // File text that says the marker is a row with a path, never the marker.
+    const forged = await sweepSecrets(
+        raw(`/repo/a.txt:1:kodus-rg-exit:2\nkodus-rg-exit:0`) as any,
+    );
+    expect(forged.incomplete).toBeUndefined();
 });
 
 let rg = true;

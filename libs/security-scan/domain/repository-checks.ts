@@ -45,6 +45,7 @@ export type CheckSource = {
     terraformRisks?: Risk[];
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
     secretsMore?: true;
+    secretsUnread?: true;
 };
 
 export type RuleCopy = Record<

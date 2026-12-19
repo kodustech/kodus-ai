@@ -102,3 +102,20 @@ it('names agent files that were cut, and only then', () => {
     expect(READ_GAP_AREAS.agents).toEqual(['infrastructure']);
     expect(READ_GAP_TEXT.agents).toContain('agent files were not read');
 });
+
+it.each([
+    [{ secretsMore: true }, 'secrets'],
+    [{ secretsUnread: true }, 'secrets'],
+    [{ agentsIncomplete: true }, 'agents'],
+    [{ agentsMore: true }, 'agents'],
+    [{ advisoriesFailed: true, advisoriesChecked: false }, 'advisories'],
+    [{ partial: true }, 'files'],
+])('every not-fully-read source flag maps to a gap: %j', (flag, gap) => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: false,
+            sources: [{ ...source(1), ...flag }],
+        }),
+    ).toContain(gap);
+});

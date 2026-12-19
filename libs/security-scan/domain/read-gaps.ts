@@ -16,6 +16,7 @@ export function readGaps(report: {
         advisoriesChecked?: boolean;
         advisoriesFailed?: boolean;
         secretsMore?: boolean;
+        secretsUnread?: boolean;
         agentsMore?: boolean;
         agentsIncomplete?: boolean;
         agentCoverage?: Record<string, { found: number; read: number }>;
@@ -45,7 +46,8 @@ export function readGaps(report: {
         )
     )
         gaps.push('agents');
-    if (report.sources.some((s) => s.secretsMore)) gaps.push('secrets');
+    if (report.sources.some((s) => s.secretsMore || s.secretsUnread))
+        gaps.push('secrets');
     return gaps;
 }
 
@@ -60,7 +62,7 @@ export const READ_GAP_TEXT: Record<ReadGap, string> = {
     'agents':
         'some AI agent files were not read, so the agent checks may be incomplete',
     'secrets':
-        'more possible secrets were found than the report lists: search the repository for the rest',
+        'possible secrets may be missing from the report: the search stopped early or found more places than it lists',
 };
 
 /**

@@ -685,6 +685,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 'applicationReport.sources.partial': 1,
                 'applicationReport.sources.secretRisks.severity': 1,
                 'applicationReport.sources.secretsMore': 1,
+                'applicationReport.sources.secretsUnread': 1,
                 'applicationReport.sources.advisoriesChecked': 1,
                 'applicationReport.sources.packages.advisories': 1,
                 'applicationReport.sources.containerRisks.rule': 1,

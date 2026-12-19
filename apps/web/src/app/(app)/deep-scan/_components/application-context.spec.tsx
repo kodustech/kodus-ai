@@ -379,6 +379,40 @@ it("never shows a partly read scan as clean: no green check, and packages not lo
     ).toBeTruthy();
     expect(screen.queryByText(/with advisories/)).toBeNull();
 });
+it("adds a gap the open report proves to the stored list, so an older scan cannot hide it", async () => {
+    const scan = {
+        uuid: "stale",
+        repository: { fullName: "org/stale" },
+        analyses: ["supply", "infrastructure"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+        readGaps: ["cloud", "alerts-off", "files"],
+    } as unknown as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "org/stale", revision: "abc" },
+                    resources: [],
+                    packages: [],
+                    partial: false,
+                    secretsMore: true,
+                },
+            ],
+        },
+    } as unknown as SecurityScan);
+    render(<ApplicationResults scans={[scan]} view="overview" />);
+    expect(screen.queryByText(/possible secrets may be missing/)).toBeNull();
+    fireEvent.click(screen.getByText("org/stale"));
+    expect(
+        await screen.findByText(/possible secrets may be missing/),
+    ).toBeTruthy();
+});
 it("counts advisories the scan looked up on OSV, and names other ecosystems", async () => {
     const scan = {
         uuid: "four",
