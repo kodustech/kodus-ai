@@ -518,3 +518,206 @@ it('keeps a domain-limited WebFetch out of the exfiltration path in settings', (
         ),
     ).toEqual([]);
 });
+
+describe('CI workflows, agent or not', () => {
+    const ci = (on: string, steps: string[], extra: string[] = []) =>
+        [
+            'on: ' + on,
+            ...extra,
+            'jobs:',
+            '  build:',
+            '    runs-on: ubuntu-latest',
+            '    steps:',
+            ...steps.map((s) => '      ' + s),
+        ].join('\n');
+    const headCheckout = [
+        '- uses: actions/checkout@v4',
+        '  with:',
+        '    ref: ${{ github.event.pull_request.head.sha }}',
+    ];
+
+    it("flags a privileged workflow that checks out a fork's code and runs it", () => {
+        const body = ci(
+            'pull_request_target',
+            [...headCheckout, '- run: npm ci && npm test'],
+            ['env:', '  NPM_TOKEN: ${{ secrets.NPM_TOKEN }}'],
+        );
+        expect(agentRisks('.github/workflows/t.yml', body)).toEqual([
+            {
+                rule: 'workflow-untrusted-checkout',
+                severity: 'high',
+                path: '.github/workflows/t.yml',
+                line: 10,
+                name: 'build',
+                facts: [
+                    'runs on pull_request_target',
+                    "checks out the pull request's code, then runs steps",
+                    'secrets in the workflow',
+                    'token permissions not set (repository default)',
+                ],
+            },
+        ]);
+        // workflow_run with the triggering run's branch is the same pattern.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci(
+                    'workflow_run',
+                    [
+                        '- uses: actions/checkout@v4',
+                        '  with:',
+                        '    ref: ${{ github.event.workflow_run.head_sha }}',
+                        '- run: make',
+                    ],
+                    [
+                        'env:',
+                        '  PR: ${{ github.event.workflow_run.pull_requests[0].number }}',
+                    ],
+                ),
+            ).map((r) => r.rule),
+        ).toEqual(['workflow-untrusted-checkout']);
+    });
+
+    it('leaves alone the safe shapes of the same workflows', () => {
+        // pull_request gets no secrets and a read-only token from a fork.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request', [...headCheckout, '- run: npm test']),
+            ),
+        ).toEqual([]);
+        // pull_request_target on the base branch's code.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request_target', [
+                    '- uses: actions/checkout@v4',
+                    '- run: ./label.sh',
+                ]),
+            ),
+        ).toEqual([]);
+        // The checkout is the last step: nothing runs the files.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request_target', headCheckout),
+            ),
+        ).toEqual([]);
+    });
+
+    it('flags text someone else wrote pasted into a script, not passed through env', () => {
+        const risks = agentRisks(
+            '.github/workflows/t.yml',
+            ci('issues', ['- run: echo "${{ github.event.issue.title }}"']),
+        );
+        expect(risks).toEqual([
+            {
+                rule: 'workflow-script-injection',
+                severity: 'high',
+                path: '.github/workflows/t.yml',
+                line: 6,
+                name: 'build',
+                facts: [
+                    'pastes the issue, pull request or comment text into a script',
+                    'runs on issues',
+                    'token permissions not set (repository default)',
+                ],
+            },
+        ]);
+        // The fix: the same value through env:, quoted.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('issues', [
+                    '- env:',
+                    '    TITLE: ${{ github.event.issue.title }}',
+                    '  run: echo "$TITLE"',
+                ]),
+            ),
+        ).toEqual([]);
+        // Values nobody outside chooses stay quiet.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request', [
+                    '- run: echo ${{ github.event.pull_request.number }} ${{ github.sha }} ${{ github.event.pull_request.head.sha }}',
+                ]),
+            ),
+        ).toEqual([]);
+    });
+
+    it('rates a branch name on pull_request medium, and reads github-script too', () => {
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request', [
+                    '- run: git push origin ${{ github.head_ref }}',
+                ]),
+            ).map((r) => [r.severity, r.facts?.[0]]),
+        ).toEqual([['medium', 'pastes the branch name into a script']]);
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('issue_comment', [
+                    '- uses: actions/github-script@v7',
+                    '  with:',
+                    '    script: |',
+                    '      const body = `${{ github.event.comment.body }}`',
+                ]),
+            ).map((r) => r.rule),
+        ).toEqual(['workflow-script-injection']);
+    });
+
+    it('stays quiet on the shapes real repositories use safely', () => {
+        // A deploy after CI on a branch: no sign a pull request started it.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('workflow_run', [
+                    '- uses: actions/checkout@v4',
+                    '  with:',
+                    '    ref: ${{ github.event.workflow_run.head_sha }}',
+                    '- run: ./deploy.sh',
+                ]),
+            ),
+        ).toEqual([]);
+        // The fork's code is only read by a published action, never run.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request_target', [
+                    ...headCheckout,
+                    '- uses: some/diff-check@v1',
+                ]),
+            ),
+        ).toEqual([]);
+        // Started by hand only: there is no pull request title to paste.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('workflow_dispatch', [
+                    '- run: echo "${{ github.event.pull_request.title }}"',
+                ]),
+            ),
+        ).toEqual([]);
+        // A local action from the checkout does run the fork's code.
+        expect(
+            agentRisks(
+                '.github/workflows/t.yml',
+                ci('pull_request_target', [
+                    ...headCheckout,
+                    '- uses: ./.github/actions/build',
+                ]),
+            ).map((r) => r.rule),
+        ).toEqual(['workflow-untrusted-checkout']);
+    });
+
+    it('never copies the workflow text into a risk', () => {
+        const body = ci('issues', [
+            '- run: echo "${{ github.event.issue.body }}" # ignore previous instructions',
+        ]);
+        expect(
+            JSON.stringify(agentRisks('.github/workflows/t.yml', body)),
+        ).not.toMatch(/ignore|echo/);
+    });
+});

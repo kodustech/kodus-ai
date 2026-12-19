@@ -242,8 +242,8 @@ export function AgentChecks({ sources }: { sources: Sources }) {
     if (!issues.length) return null;
     return (
         <ChecksSection
-            title="AI agents"
-            why="Files that tell an AI agent what to run and what to trust. Anyone who can write them, or a comment the agent reads, can steer it. Kodus reads these files and never runs them."
+            title="AI agents and CI workflows"
+            why="Files that tell an AI agent or a CI job what to run and what to trust. Anyone who can write them, or a comment, branch or fork they read, can steer them. Kodus reads these files and never runs them."
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}

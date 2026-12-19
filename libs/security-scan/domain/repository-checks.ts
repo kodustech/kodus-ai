@@ -77,6 +77,16 @@ export const AGENT_RULES: RuleCopy = {
         source: 'A comment, issue or fork can carry instructions the agent follows',
         fix: "Give the job only what the agent needs: permissions limited to what it posts (for example pull-requests: write, contents: read), only the model's key as a secret, and no shell or network tools. Keep it off pull_request_target with a checkout of the pull request's code, and start it only for people with write access.",
     },
+    'workflow-untrusted-checkout': {
+        title: "Privileged workflow runs a fork's code",
+        source: "A pull request from a fork runs its own code with this repository's secrets and a token that can write",
+        fix: "Do not check out the pull request's code in a pull_request_target or workflow_run job that runs steps after it. Build and test it in a pull_request job, which gets no secrets, and keep the privileged job to labelling or commenting from the base branch. If you need its output, pass it as an artifact and treat it as data.",
+    },
+    'workflow-script-injection': {
+        title: 'Workflow pastes text someone else wrote into a script',
+        source: 'A title, comment, branch name or commit message becomes a command on the runner',
+        fix: 'Pass the value through env: (for example TITLE: ${{ github.event.issue.title }}) and use "$TITLE" in the script, quoted. Inside ${{ }} in run: the text is pasted into the script before it runs.',
+    },
     'hook-remote-script': {
         title: 'Agent hook runs a script from the internet',
         source: "Whoever controls that URL runs code on every developer's machine",
@@ -223,6 +233,8 @@ export const CONTAINER_RULES: RuleCopy = {
  */
 export const STANDARDS: Record<string, string[]> = {
     'workflow-untrusted-input': ['CWE-1427', 'LLM01:2025'],
+    'workflow-untrusted-checkout': ['CWE-829'],
+    'workflow-script-injection': ['CWE-78'],
     'hook-remote-script': ['CWE-494', 'LLM03:2025'],
     'agent-unrestricted-shell': ['CWE-250', 'LLM06:2025'],
     'mcp-unpinned': ['CWE-829', 'LLM03:2025'],

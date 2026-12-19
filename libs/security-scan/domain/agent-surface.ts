@@ -11,6 +11,8 @@ import { firstCredential } from './credential-shapes';
  */
 export type AgentRule =
     | 'workflow-untrusted-input'
+    | 'workflow-untrusted-checkout'
+    | 'workflow-script-injection'
     | 'hook-remote-script'
     | 'agent-unrestricted-shell'
     | 'mcp-unpinned'
@@ -140,12 +142,190 @@ function writes(permissions: unknown): boolean | undefined {
     return false;
 }
 
+// Event fields whose text the person who opened the issue, comment, pull
+// request, branch or commit chose. Inside `${{ }}` in a run script they are
+// pasted into the shell before it runs.
+const ATTACKER_FIELD =
+    /github\.event\.(?:issue|pull_request|discussion)\.(?:title|body)\b|github\.event\.(?:comment|review|review_comment)\.body\b|github\.event\.pull_request\.head\.(?:ref|label)\b|github\.head_ref\b|github\.event\.(?:workflow_run\.)?head_commit\.(?:message|author\.(?:name|email))\b|github\.event\.commits\b[^}]*?\.(?:message|author)|github\.event\.workflow_run\.head_branch\b|github\.event\.pages\b[^}]*?\.page_name\b|toJSON\(\s*github\.event\s*\)/;
+const FIELD_WORDS: [RegExp, string][] = [
+    [/\.(?:title|body)\b/, 'issue, pull request or comment text'],
+    [/head\.(?:ref|label)|head_ref|head_branch/, 'branch name'],
+    [/message|author|commits/, 'commit message or author'],
+    [/page_name/, 'wiki page name'],
+    [/toJSON/, 'the whole event payload'],
+];
+const EXPRESSION = /\$\{\{([^}]*)\}\}/g;
+// Events that run with the base repository's secrets and a token that can
+// write, while what they act on comes from a fork.
+const PRIVILEGED = new Set(['pull_request_target', 'workflow_run']);
+// A checkout of the code the pull request or the triggering run brings.
+const HEAD_REF =
+    /github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref|github\.event\.workflow_run\.head_(?:sha|branch)|refs\/pull\//;
+const HEAD_REPO =
+    /github\.event\.pull_request\.head\.repo|github\.event\.workflow_run\.head_repository/;
+
+/** What a script pastes from text someone else wrote, in our words. */
+function pastedFields(
+    script: string,
+): { field: string; words: string } | undefined {
+    for (const [, inner] of script.matchAll(EXPRESSION)) {
+        const m = ATTACKER_FIELD.exec(inner);
+        if (m)
+            return {
+                field: m[0],
+                words:
+                    FIELD_WORDS.find(([re]) => re.test(m[0]))?.[1] ??
+                    'text someone else wrote',
+            };
+    }
+    return undefined;
+}
+
+// Events that never carry an issue, pull request, comment or commit someone
+// else wrote: a field pasted under them only is empty.
+const OWN_EVENTS = new Set([
+    'workflow_dispatch',
+    'schedule',
+    'repository_dispatch',
+    'release',
+    'create',
+    'delete',
+    'deployment',
+    'deployment_status',
+    'registry_package',
+    'page_build',
+]);
+/** Some trigger can fill the field; unknown triggers count as able to. */
+function carried(field: string, on: string[]): boolean {
+    if (!on.length) return true;
+    const live = on.filter((t) => !OWN_EVENTS.has(t));
+    if (!live.length) return false;
+    // Commit messages and authors come with pushes and runs that follow them.
+    if (/head_commit|commits/.test(field)) return true;
+    // Push events carry no pull request or issue text.
+    return live.some((t) => t !== 'push');
+}
+
+function tokenFact(write: boolean | undefined) {
+    return write === undefined
+        ? 'token permissions not set (repository default)'
+        : write
+          ? 'token can write'
+          : 'token is read-only';
+}
+
+/**
+ * CI risks on any job, agent or not: a privileged workflow that runs the
+ * code a fork brings, and a script that pastes text someone else chose.
+ */
+function ciRisks(
+    path: string,
+    body: string,
+    doc: any,
+    on: string[],
+): AgentRisk[] {
+    const risks: AgentRisk[] = [];
+    // workflow_run also follows deploys after CI on a branch: only flagged
+    // when the file shows the triggering run can come from a pull request.
+    const privileged = on.filter(
+        (t) =>
+            t === 'pull_request_target' ||
+            (t === 'workflow_run' && /\bpull_request/.test(body)),
+    );
+    const secrets = /\$\{\{\s*secrets\./.test(body);
+    for (const [id, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {
+        const steps: any[] = Array.isArray(job?.steps)
+            ? job.steps.slice(0, 100)
+            : [];
+        const write = writes(job?.permissions ?? doc.permissions);
+        if (privileged.length) {
+            const at = steps.findIndex(
+                (s) =>
+                    typeof s?.uses === 'string' &&
+                    /^actions\/checkout@/i.test(s.uses) &&
+                    (HEAD_REF.test(String(s.with?.ref ?? '')) ||
+                        HEAD_REPO.test(String(s.with?.repository ?? ''))),
+            );
+            // The checkout alone reads files; a script after it, or an
+            // action from the checkout itself, runs them.
+            if (
+                at >= 0 &&
+                steps
+                    .slice(at + 1)
+                    .some(
+                        (s) =>
+                            typeof s?.run === 'string' ||
+                            (typeof s?.uses === 'string' &&
+                                s.uses.startsWith('./')),
+                    )
+            ) {
+                const ref = String(
+                    steps[at].with?.ref ?? steps[at].with?.repository,
+                );
+                const field = HEAD_REF.exec(ref) ?? HEAD_REPO.exec(ref);
+                risks.push({
+                    rule: 'workflow-untrusted-checkout',
+                    severity: 'high',
+                    path,
+                    line:
+                        (field && lineOf(body, new RegExp(escape(field[0])))) ??
+                        lineOf(
+                            body,
+                            new RegExp('^\\s*' + escape(id) + ':', 'm'),
+                        ),
+                    name: named(id),
+                    facts: [
+                        'runs on ' + privileged.join(', '),
+                        "checks out the pull request's code, then runs steps",
+                        secrets
+                            ? 'secrets in the workflow'
+                            : 'no secrets in the workflow',
+                        tokenFact(write),
+                    ],
+                });
+            }
+        }
+        for (const step of steps) {
+            const script =
+                typeof step?.run === 'string'
+                    ? step.run
+                    : typeof step?.uses === 'string' &&
+                        /^actions\/github-script@/i.test(step.uses) &&
+                        typeof step.with?.script === 'string'
+                      ? step.with.script
+                      : undefined;
+            const pasted = script && pastedFields(script);
+            if (!pasted || !carried(pasted.field, on)) continue;
+            const exposed = on.some(
+                (t) => UNTRUSTED.has(t) || PRIVILEGED.has(t),
+            );
+            risks.push({
+                rule: 'workflow-script-injection',
+                // From a fork on pull_request the token reads only and
+                // secrets stay out: the runner is still the attacker's.
+                severity: exposed ? 'high' : 'medium',
+                path,
+                line: lineOf(body, new RegExp(escape(pasted.field))),
+                name: named(id),
+                facts: [
+                    'pastes the ' + pasted.words + ' into a script',
+                    'runs on ' + (on.join(', ') || 'unknown events'),
+                    tokenFact(write),
+                ],
+            });
+            break;
+        }
+    }
+    return risks;
+}
+
 function workflowRisks(path: string, body: string): AgentRisk[] {
     const doc = yaml.load(body, { json: true }) as any;
-    const untrusted = triggers(doc).filter((t) => UNTRUSTED.has(t));
-    if (!untrusted.length || !doc?.jobs || typeof doc.jobs !== 'object')
-        return [];
-    const risks: AgentRisk[] = [];
+    if (!doc?.jobs || typeof doc.jobs !== 'object') return [];
+    const on = triggers(doc);
+    const untrusted = on.filter((t) => UNTRUSTED.has(t));
+    const risks = ciRisks(path, body, doc, on);
+    if (!untrusted.length) return risks;
     for (const [id, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {
         const steps: any[] = Array.isArray(job?.steps) ? job.steps : [];
         const agent = steps.find(
