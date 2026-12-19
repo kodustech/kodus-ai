@@ -248,3 +248,20 @@ it('keeps real places before test files when there are more than it lists, and s
     expect(few.more).toBeUndefined();
     expect(withSecrets({}, few)).not.toHaveProperty('secretsMore');
 });
+
+it('ranks a key in a benchmark or a samples file below one in real code', async () => {
+    const risks = await sweepSecrets(
+        sandboxWith(
+            [
+                `/repo/scripts/security-benchmark/secret-samples.mjs:46:${AWS}`,
+                `/repo/benchmarks/run.ts:3:${GH}`,
+                `/repo/src/deploy.ts:7:${GH}`,
+            ].join('\n'),
+        ) as any,
+    );
+    expect(risks.map((r) => [r.path, r.severity])).toEqual([
+        ['src/deploy.ts', 'high'],
+        ['scripts/security-benchmark/secret-samples.mjs', 'medium'],
+        ['benchmarks/run.ts', 'medium'],
+    ]);
+});

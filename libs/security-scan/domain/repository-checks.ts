@@ -58,7 +58,7 @@ export type RuleCopy = Record<
  * list for the sweep, which keeps real places first, and for the report.
  */
 export const SAMPLE_PATH =
-    /(^|\/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)\/|\.(spec|test|e2e|integration)\.|_test\.\w+$|(^|\/)test_[^/]+\.py$|\.example$|\.sample$/i;
+    /(^|\/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)\/|\.(spec|test|e2e|integration)\.|_test\.\w+$|(^|\/)test_[^/]+\.py$|\.example$|\.sample$|(^|\/)benchmarks?\/|[-_.](samples?|fixtures?)\.\w+$/i;
 
 const rank: Record<Severity, number> = {
     critical: 0,

@@ -42,6 +42,24 @@ it.each([
     expect(credentialKind(value)).toBeUndefined();
 });
 
+it.each([
+    key('postgres://runtime:', 'Rt7kq2Lm9w', '@localhost:5442/kodus_runtime'),
+    key('amqp://dev:', 'Rt7kq2Lm9w', '@127.0.0.1:5672/kodus-ai'),
+    key('mongodb://kodusdev:', 'Rt7kq2Lm9w', '@host.docker.internal:27017/db'),
+    key('redis://app:', 'Rt7kq2Lm9w', '@[::1]:6379'),
+])('leaves %s alone: it opens a database on the same machine', (value) => {
+    expect(new RegExp(KNOWN_KEY_FORMAT).test(value)).toBe(true);
+    expect(credentialKind(value)).toBeUndefined();
+});
+
+it.each([
+    key('postgres://runtime:', 'Rt7kq2Lm9w', '@localhost.attacker.net/db'),
+    key('postgres://runtime:', 'Rt7kq2Lm9w', '@db.internal.acme.io/db'),
+    key('postgres://runtime:', 'Rt7kq2Lm9w', '@127.0.0.1.nip.io/db'),
+])('still reports %s: the host is another machine', (value) => {
+    expect(credentialKind(value)).toBe('database URL with a password');
+});
+
 it('names the first credential of a text by kind and line only', () => {
     const body = 'a\nAKIAIOSFODNN7EXAMPLE\n' + key('AKIA', 'Z3K9QW7XTRB2M4PL');
     expect(firstCredential(body)).toEqual({ kind: 'AWS access key', line: 3 });

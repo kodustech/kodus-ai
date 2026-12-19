@@ -20,7 +20,7 @@ export const CREDENTIAL_SHAPES: ReadonlyArray<readonly [string, RegExp]> = [
     ['Azure storage key', /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
     [
         'database URL with a password',
-        /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):[/][/][^\s:@'"/]{1,64}:[^\s:@'"/$<{]{6,128}@/,
+        /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):[/][/][^\s:@'"/]{1,64}:[^\s:@'"/$<{]{6,128}@(\[[0-9a-fA-F:]{2,39}\]|[^\s:@'"/?#\[]{1,253})/,
     ],
     ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
 ];
@@ -32,13 +32,20 @@ export const KNOWN_KEY_FORMAT = CREDENTIAL_SHAPES.map(
 
 /**
  * Documentation placeholders (AKIAIOSFODNN7EXAMPLE, ghp_xxxx…, a password
- * of "password") are not credentials.
+ * of "password") are not credentials, and neither is a database URL that
+ * only opens a database on the same machine: a developer's local password.
  */
 export function isPlaceholder(value: string): boolean {
-    return /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@/i.test(
-        value,
+    return (
+        /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@/i.test(
+            value,
+        ) || LOCAL_HOST.test(value)
     );
 }
+
+/** The host of a database URL when it is this machine. */
+const LOCAL_HOST =
+    /:[/][/][^\s]*@(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?![\w.-])/i;
 
 /** The kind of a matched value, or nothing when it is a placeholder. */
 export function credentialKind(value: string): string | undefined {
