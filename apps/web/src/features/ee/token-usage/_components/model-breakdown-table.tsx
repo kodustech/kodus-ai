@@ -122,6 +122,15 @@ function PricingTooltip({
                     flips, and the flip ran off the left edge. */}
                 <TooltipContent
                     side="top"
+                    // Several recorded rates stack four rows each: cap the
+                    // height to the room Radix measured and let it scroll.
+                    // Inline, so it beats the shared `overflow-hidden`.
+                    tabIndex={0}
+                    style={{
+                        maxHeight:
+                            "var(--radix-tooltip-content-available-height)",
+                        overflowY: "auto",
+                    }}
                     className="max-w-[min(20rem,calc(100vw-1rem))] p-3 text-xs">
                     {ownKeyCostUsd !== undefined && (
                         <p className="text-pretty">

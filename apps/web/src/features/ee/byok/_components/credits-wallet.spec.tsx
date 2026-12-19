@@ -197,7 +197,7 @@ describe("top-up quote", () => {
             screen.getByRole("button", { name: "Top up $53.50" }),
         ).toBeEnabled();
         expect(
-            screen.getByText(/Adds \$50\.00 in credits · 7% fee included/),
+            screen.getByText("Adds $50.00 in credits · 7% fee included"),
         ).toBeInTheDocument();
         client.clear();
     });
