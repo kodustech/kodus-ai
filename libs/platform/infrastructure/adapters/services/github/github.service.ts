@@ -45,11 +45,7 @@ import {
     devPatDownloadAllowed,
     COMMIT_SHA_PATTERN,
 } from './repository-download-token';
-import {
-    hunkNewRanges,
-    keepHunksWithin,
-    prOwnedLines,
-} from './pr-owned-hunks';
+import { hunkNewRanges, keepHunksWithin, prOwnedLines } from './pr-owned-hunks';
 import { ConfigService } from '@nestjs/config';
 import { createAppAuth } from '@octokit/auth-app';
 import { INTEGRATION_REQUEST_TIMEOUT_MS } from '@libs/core/infrastructure/http/integration-timeouts';
@@ -5764,9 +5760,14 @@ export class GithubService
         // hunks, a line the PR diff shows as context is not the PR's change
         // even when the base merge changed it since the review.
         //
+        // A deletion is the PR's own when the PR diff makes it, or when it
+        // reworks a line the PR had added at the reviewed commit, which the
+        // PR diff at that commit shows.
+        //
         // Implementation tracking reads the compare as it is: a push can
         // revert a reviewed change back to base, and that hunk is no longer
         // in the current PR diff (#2838).
+        let patchesAtReview: Promise<Map<string, string>> | undefined;
         const files: Array<{
             filename: string;
             status: string;
@@ -5787,10 +5788,20 @@ export class GithubService
                 const prPatch = patchOf(prFilesByName.get(file.filename) ?? {});
                 const ranges = hunkNewRanges(prPatch);
                 if (ranges.length) {
+                    patchesAtReview ??= this.prPatchesAtCommit(octokit, {
+                        owner: this.ownerOf(repository, githubAuthDetail),
+                        repo: repository.name,
+                        prNumber,
+                        sha: baseSha,
+                        organizationAndTeamData,
+                    });
+                    const patchAtReview = (await patchesAtReview).get(
+                        file.filename,
+                    );
                     const restricted = keepHunksWithin(
                         patch,
                         ranges,
-                        prOwnedLines(prPatch),
+                        prOwnedLines(prPatch, patchAtReview),
                     );
                     if (restricted === null) {
                         // Every hunk this compare reported came from the
@@ -5812,6 +5823,58 @@ export class GithubService
         }
 
         return files;
+    }
+
+    /**
+     * The PR's patch per file as of `sha`, a commit already reviewed: the
+     * diff from the base branch's merge base to it. Empty when it cannot be
+     * read, so a deletion the current PR diff does not make is dropped.
+     */
+    private async prPatchesAtCommit(
+        octokit: any,
+        params: {
+            owner: string;
+            repo: string;
+            prNumber: number;
+            sha: string;
+            organizationAndTeamData: OrganizationAndTeamData;
+        },
+    ): Promise<Map<string, string>> {
+        const { owner, repo, prNumber, sha, organizationAndTeamData } = params;
+        try {
+            const { data: pr } = await octokit.pulls.get({
+                owner,
+                repo,
+                pull_number: prNumber,
+            });
+            const { data: comparison } =
+                await octokit.repos.compareCommitsWithBasehead({
+                    owner,
+                    repo,
+                    basehead: `${pr.base.ref}...${sha}`,
+                });
+            const patches = new Map<string, string>();
+            for (const file of comparison.files ?? []) {
+                if (file.patch) {
+                    patches.set(file.filename, file.patch);
+                }
+            }
+            return patches;
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read PR#${prNumber} patch at reviewed commit ${sha}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationId: organizationAndTeamData?.organizationId,
+                    teamId: organizationAndTeamData?.teamId,
+                    repository: repo,
+                    prNumber,
+                    sha,
+                },
+            });
+            return new Map();
+        }
     }
 
     async getPullRequestFilesAtCommit(
