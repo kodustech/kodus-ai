@@ -172,6 +172,12 @@ function setup(engineResult: any, scan = scanRecord()) {
         }),
     }));
 
+    const linkedRepositories = {
+        scope: jest.fn(async (..._args: unknown[]) => undefined as any),
+        prepare: jest.fn(async () => ({ snapshots: [], partial: false })),
+        compare: jest.fn(async () => ({ partial: false, serviceLinks: [] })),
+        access: jest.fn(async (..._args: unknown[]) => undefined as any),
+    };
     const processor = new SecurityScanJobProcessor(
         jobRepository as any,
         jobQueue as any,
@@ -183,11 +189,12 @@ function setup(engineResult: any, scan = scanRecord()) {
         spendLimitConfig as any,
         issuesService as any,
         kodyIssuesManagement as any,
-        { scope: jest.fn(async () => undefined) } as any,
+        linkedRepositories as any,
     );
 
     return {
         processor,
+        linkedRepositories,
         scans,
         jobQueue,
         issuesService,
@@ -587,6 +594,44 @@ describe('SecurityScanJobProcessor', () => {
             { filePath: '.env', vulnerabilityClass: 'secret_identity' },
         ]);
         expect(JSON.stringify(engine.run.mock.calls[0][0])).not.toContain(key);
+    });
+
+    it('lets the auditors read the linked repositories the owner may, when the scan includes them', async () => {
+        const { processor, linkedRepositories, sandbox } = setup(
+            { unitEvents: [], result: finishedResult() },
+            scanRecord({ includeLinkedRepositories: true }),
+        );
+        const scope = [
+            { id: 'repo-1', platform: 'GITHUB', host: 'github.com' },
+        ];
+        const access = { list: () => [] };
+        linkedRepositories.scope.mockResolvedValue(scope);
+        linkedRepositories.access.mockResolvedValue(access);
+
+        await processor.process('job-1');
+
+        const engine = (
+            SecurityScanEngine as unknown as jest.Mock
+        ).mock.results.at(-1)!.value;
+        expect(linkedRepositories.access.mock.calls[0].slice(0, 3)).toEqual([
+            expect.objectContaining({ uuid: 'scan-1' }),
+            scope,
+            sandbox,
+        ]);
+        expect(engine.run.mock.calls[0][0].linkedRepoAccess).toBe(access);
+    });
+
+    it('gives the auditors only the scanned repository by default', async () => {
+        const { processor, linkedRepositories } = setup({
+            unitEvents: [],
+            result: finishedResult(),
+        });
+        await processor.process('job-1');
+        const engine = (
+            SecurityScanEngine as unknown as jest.Mock
+        ).mock.results.at(-1)!.value;
+        expect(linkedRepositories.access).not.toHaveBeenCalled();
+        expect(engine.run.mock.calls[0][0].linkedRepoAccess).toBeUndefined();
     });
 
     it('stores each finding as an issue, resolves what was not seen again and completes', async () => {

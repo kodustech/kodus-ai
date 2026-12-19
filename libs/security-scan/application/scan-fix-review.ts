@@ -14,10 +14,7 @@ import { ScanFixJob } from '@libs/platformData/infrastructure/adapters/repositor
 import { SecurityScanModel } from '../infrastructure/security-scan.model';
 import { AdvisoryMonitorModel } from '../infrastructure/advisory-monitor.model';
 import { DeepScanGate } from './deep-scan.gate';
-import {
-    LinkedRabbitContracts,
-    sameContractRepo,
-} from './linked-rabbit-contracts';
+import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import { StartSecurityScanUseCase } from './start-security-scan.use-case';
 import { SecurityScanStatus } from '../domain/security-scan.types';
 import { scanFixVerdictSchema } from './scan-fix-verdict';
@@ -44,7 +41,7 @@ export class ScanFixReview {
         private readonly watches: Model<AdvisoryMonitorModel>,
         private readonly gate: DeepScanGate,
         private readonly start: StartSecurityScanUseCase,
-        private readonly access: LinkedRabbitContracts,
+        private readonly access: LinkedRepositories,
         private readonly git: CodeManagementService,
         private readonly permissionValidationService: PermissionValidationService,
         private readonly pricingResolver: PricingResolver,

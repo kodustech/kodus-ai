@@ -25,7 +25,7 @@ import {
 } from './infrastructure/cloud-signer';
 import { forwardRef, Module } from '@nestjs/common';
 import { CodebaseModule } from '@libs/code-review/modules/codebase.module';
-import { LinkedRabbitContracts } from './application/linked-rabbit-contracts';
+import { LinkedRepositories } from './application/linked-repositories';
 import { LicenseModule } from '@libs/ee/license/license.module';
 import { UserCoreModule } from '@libs/identity/modules/user-core.module';
 import { PermissionsModule } from '@libs/identity/modules/permissions.module';
@@ -128,7 +128,7 @@ import {
             provide: JOB_QUEUE_SERVICE_TOKEN,
             useClass: WorkflowJobQueueService,
         },
-        LinkedRabbitContracts,
+        LinkedRepositories,
         SecurityScanJobProcessor,
         {
             provide: SECURITY_SCAN_QUEUE_PROBE_TOKEN,

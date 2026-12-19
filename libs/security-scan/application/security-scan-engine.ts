@@ -40,6 +40,7 @@ import type {
     AgentLoopSecrets,
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
+import type { LinkedRepoAccess } from '@libs/ee/linked-repositories/domain/linked-repository.types';
 import { createLogger } from '@libs/core/log/logger';
 
 import type { ScanBudgetMeter } from '../domain/budget-meter';
@@ -65,6 +66,7 @@ import {
     type ScanVerifier,
 } from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
+import { runReadingExit } from './sandbox-run';
 import {
     heuristicUnits,
     isSourceFile,
@@ -81,6 +83,7 @@ import {
 } from '../domain/env-limits';
 import {
     coverageEntryOf,
+    emptyFilesOf,
     parseStagedListing,
     heldClasses,
     unchangedFiles,
@@ -231,6 +234,11 @@ export interface SecurityScanEngineParams {
     repositoryId: string;
     repositoryFullName: string;
     sandbox: SandboxInstance;
+    /**
+     * The repositories linked to this one, readable by the lenses and the
+     * verifier (cloned into the sandbox on first use). Unset: this one only.
+     */
+    linkedRepoAccess?: LinkedRepoAccess;
     model: SecurityScanModel;
     meter: ScanBudgetMeter;
     /** The job's signal; aborting it stops the scan at once. */
@@ -626,10 +634,13 @@ export class SecurityScanEngine {
             const readable = unchanged.size
                 ? new Set(listing.filter((f) => !unchanged.has(f)))
                 : existingFiles;
+            // An empty file (a bare `__init__.py`) holds nothing to audit:
+            // every lens on it was requests spent reading nothing.
+            const empty = emptyFilesOf(blobs);
             const mapped = await this.plan(
                 params,
                 toRead,
-                listing.filter((f) => readable.has(f)),
+                listing.filter((f) => readable.has(f) && !empty.has(f)),
                 readable,
                 languages,
             );
@@ -1176,10 +1187,7 @@ export class SecurityScanEngine {
                             [],
                             signal,
                         ),
-                        secrets: {
-                            remoteCommands: params.sandbox.remoteCommands,
-                            byokConfig: params.model.slot,
-                        },
+                        secrets: this.secretsOf(params),
                         systemPrompt,
                         userPrompt,
                         signal,
@@ -1257,10 +1265,7 @@ export class SecurityScanEngine {
                         hits,
                         signal,
                     ),
-                    secrets: {
-                        remoteCommands: params.sandbox.remoteCommands,
-                        byokConfig: params.model.slot,
-                    },
+                    secrets: this.secretsOf(params),
                     systemPrompt: VERIFY_SYSTEM_PROMPT,
                     userPrompt: buildVerifyUserPrompt({
                         vulnClass,
@@ -1283,6 +1288,7 @@ export class SecurityScanEngine {
                             unit.file,
                             ...unit.relatedFiles,
                         ]),
+                        linked: linkedLines(params.linkedRepoAccess),
                     }),
                     signal,
                 }),
@@ -1586,10 +1592,7 @@ export class SecurityScanEngine {
                 }
                 const run = () =>
                     scanAwait(
-                        this.runLens(input, {
-                            remoteCommands: params.sandbox.remoteCommands,
-                            byokConfig: params.model.slot,
-                        }),
+                        this.runLens(input, this.secretsOf(params)),
                         signal,
                     );
                 let output = await run();
@@ -1894,6 +1897,18 @@ export class SecurityScanEngine {
         return { findings, examinedClasses, sighted, refuted, readByClass };
     }
 
+    /** What every lens and verifier runs with: the scan's sandbox and model,
+     * and the linked repositories when the scan includes them. */
+    private secretsOf(params: SecurityScanEngineParams) {
+        return {
+            remoteCommands: params.sandbox.remoteCommands,
+            byokConfig: params.model.slot,
+            ...(params.linkedRepoAccess && {
+                linkedRepoAccess: params.linkedRepoAccess,
+            }),
+        };
+    }
+
     private lensInput(
         params: SecurityScanEngineParams,
         unit: ScanUnit,
@@ -1918,6 +1933,7 @@ export class SecurityScanEngine {
                     ...unit.relatedFiles,
                 ]),
                 skills: stackSkillLines(params.stacks ?? [], vulnClass),
+                linked: linkedLines(params.linkedRepoAccess),
             }),
             agentName: `security-scan-${vulnClass}`,
             usageRunName: `${SCAN_RUN_NAME}-${vulnClass}`,
@@ -2598,47 +2614,14 @@ function normalizeCwe(value?: string): string | undefined {
     return id ? `CWE-${id}` : undefined;
 }
 
-/**
- * A command's result, whatever its exit: E2B throws on any exit but 0
- * (CommandExitError, which carries the exit code and output); that is read
- * back as the result it is. A throw with no exit code (a timeout, a lost
- * sandbox) is 124, never success.
- */
-async function runCommand(
+/** `runReadingExit` with the engine's timeout argument. */
+function runCommand(
     sandbox: SandboxInstance,
     command: string,
     timeoutMs: number,
     opts: { asRoot?: boolean } = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    try {
-        const r = await sandbox.run(command, {
-            timeoutMs,
-            ...(opts.asRoot ? { asRoot: true } : {}),
-        });
-        return {
-            exitCode: r.exitCode,
-            stdout: r.stdout ?? '',
-            stderr: r.stderr ?? '',
-        };
-    } catch (error) {
-        const e = error as {
-            exitCode?: unknown;
-            stdout?: unknown;
-            stderr?: unknown;
-            message?: unknown;
-        };
-        return typeof e?.exitCode === 'number'
-            ? {
-                  exitCode: e.exitCode,
-                  stdout: typeof e.stdout === 'string' ? e.stdout : '',
-                  stderr: typeof e.stderr === 'string' ? e.stderr : '',
-              }
-            : {
-                  exitCode: 124,
-                  stdout: '',
-                  stderr: String(e?.message ?? error),
-              };
-    }
+    return runReadingExit(sandbox, command, { timeoutMs, ...opts });
 }
 
 /**
@@ -2852,4 +2835,16 @@ function scanAwait<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
     // Even when already aborted, the metered promise must have a rejection handler.
     void work.catch(() => undefined);
     return raceWithAbortSignal(work, signal);
+}
+
+/** The linked repositories a prompt names: those the tools may still read. */
+function linkedLines(access?: LinkedRepoAccess) {
+    return access
+        ?.list()
+        .filter((l) => l.status !== 'failed' && l.status !== 'skipped')
+        .map((l) => ({
+            repository: l.repository,
+            ref: l.preferredRef,
+            instructions: l.instructions,
+        }));
 }

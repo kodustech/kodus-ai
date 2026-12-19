@@ -100,12 +100,6 @@ it('checks both repositories for joint evidence on detail and listing', async ()
                     to: { repository: linked },
                 },
             ],
-            findings: [
-                {
-                    publisher: { repository },
-                    subscriber: { repository: linked },
-                },
-            ],
         },
     };
     scans.findById.mockResolvedValue(record);
@@ -116,13 +110,37 @@ it('checks both repositories for joint evidence on detail and listing', async ()
     ]) {
         expect(result.contractReport).toMatchObject({
             partial: true,
-            findings: [],
+            serviceLinks: [],
         });
         expect(JSON.stringify(result)).not.toContain('"other"');
     }
     await expect(
         useCase.get('org', id, undefined, null),
     ).resolves.toMatchObject(record);
+});
+
+it('drops what a scan stored from a check that no longer runs', async () => {
+    const { useCase, scans } = setup();
+    scans.findById.mockResolvedValue({
+        organizationId: 'org',
+        repository,
+        contractReport: {
+            partial: false,
+            serviceLinks: [],
+            findings: [
+                {
+                    publisher: { repository },
+                    subscriber: { repository },
+                },
+            ],
+        },
+    });
+    const scan = await useCase.get('org', id, undefined, null);
+    expect(scan.contractReport).toEqual({
+        partial: false,
+        serviceLinks: [],
+        repositoriesReviewed: undefined,
+    });
 });
 
 describe('linked evidence after a permission change', () => {
@@ -143,10 +161,11 @@ describe('linked evidence after a permission change', () => {
             contractReport: {
                 partial,
                 repositoriesReviewed: 2,
-                findings: [
+                serviceLinks: [
                     {
-                        publisher: { repository: linked },
-                        subscriber: { repository },
+                        kind: 'OpenAPI',
+                        from: { repository: linked },
+                        to: { repository },
                     },
                 ],
             },
@@ -169,7 +188,7 @@ describe('linked evidence after a permission change', () => {
                 ...(await service.list('org', scan, 20, issues)),
             ];
             for (const record of records) {
-                expect(record.contractReport?.findings).toHaveLength(count);
+                expect(record.contractReport?.serviceLinks).toHaveLength(count);
                 expect(record.contractReport?.partial).toBe(count === 0);
                 if (!count)
                     expect(JSON.stringify(record)).not.toContain('"456"');

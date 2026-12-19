@@ -485,6 +485,64 @@ describe('SecurityScanEngine', () => {
         },
     );
 
+    it('lets each lens read the linked repositories, and names only those still readable', async () => {
+        const runLens = fakeLens(() => []);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+        const linkedRepoAccess = {
+            list: () => [
+                {
+                    repository: 'acme/billing-gateway',
+                    preferredRef: 'main',
+                    instructions: 'Calls the orders API',
+                    status: 'pending',
+                },
+                {
+                    repository: 'acme/gone',
+                    preferredRef: 'main',
+                    status: 'failed',
+                },
+            ],
+            ensureCloned: jest.fn(),
+            getMetadata: jest.fn(),
+        };
+
+        await engine.run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            linkedRepoAccess,
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+
+        const [input, secrets] = runLens.mock.calls[0];
+        expect(secrets.linkedRepoAccess).toBe(linkedRepoAccess);
+        expect(input.userPrompt).toContain(
+            '- acme/billing-gateway (ref main): Calls the orders API',
+        );
+        expect(input.userPrompt).toContain('pass repo="<full name>"');
+        expect(input.userPrompt).not.toContain('acme/gone');
+    });
+
+    it('names no linked repository when the scan has none', async () => {
+        const runLens = fakeLens(() => []);
+        const engine = new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm({ units: [] }),
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+        await engine.run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+        } as any);
+        const [input, secrets] = runLens.mock.calls[0];
+        expect(secrets.linkedRepoAccess).toBeUndefined();
+        expect(input.userPrompt).not.toContain('Repositories linked');
+    });
+
     it('falls back to the pattern ranking when the planner fails', async () => {
         const engine = new SecurityScanEngine({
             runLens: fakeLens(() => []),

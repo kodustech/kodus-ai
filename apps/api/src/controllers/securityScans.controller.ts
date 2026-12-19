@@ -120,7 +120,7 @@ export class StartSecurityScanDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()
@@ -211,7 +211,7 @@ export class SaveSecurityScanScheduleDto {
 
     @ApiPropertyOptional({
         description:
-            'Review NestJS RabbitMQ contracts in configured linked repositories.',
+            "Let the code auditors read the repository's configured linked repositories, the other side of its boundaries.",
     })
     @IsOptional()
     @IsBoolean()
@@ -630,9 +630,13 @@ export class SecurityScansController {
     @AppliesConnectionScope()
     @CheckPolicies(canReadScans)
     async checks(
-        @Query('repository') repository?: string,
-        @Query('keys') keys?: string,
+        @Query('repository') repositoryParam?: unknown,
+        @Query('keys') keysParam?: unknown,
     ) {
+        // A repeated query parameter arrives as an array; only a string is read.
+        const repository =
+            typeof repositoryParam === 'string' ? repositoryParam : undefined;
+        const keys = typeof keysParam === 'string' ? keysParam : undefined;
         return this.getSecurityScans.checks(
             await this.organizationId(),
             (await this.visibleRepositories()) ?? undefined,

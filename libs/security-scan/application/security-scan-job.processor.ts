@@ -89,10 +89,7 @@ import {
     type SecurityScanModel,
 } from './security-scan-engine';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
-import {
-    LinkedRabbitContracts,
-    sameContractRepo,
-} from './linked-rabbit-contracts';
+import { LinkedRepositories, sameContractRepo } from './linked-repositories';
 import { boundedEnvInt, SCAN_MAX_UNITS } from '../domain/env-limits';
 import {
     consolidateOpenIssues,
@@ -165,7 +162,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly issuesService: IIssuesService,
         @Inject(KODY_ISSUES_MANAGEMENT_SERVICE_TOKEN)
         private readonly kodyIssuesManagement: IKodyIssuesManagementService,
-        private readonly linkedContracts?: LinkedRabbitContracts,
+        private readonly linkedRepositories?: LinkedRepositories,
         private readonly cloudConnections?: CloudConnections,
         @Optional()
         @InjectModel(AdvisoryMonitorModel.name)
@@ -579,11 +576,14 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             return { inventory: true, partial: report.partial };
         };
         let linked:
-            Awaited<ReturnType<LinkedRabbitContracts['prepare']>> | undefined;
+            Awaited<ReturnType<LinkedRepositories['prepare']>> | undefined;
+        let scope: Awaited<ReturnType<LinkedRepositories['scope']>> | undefined;
         if (scan.includeLinkedRepositories || scan.contextProfile) {
-            if (!this.linkedContracts)
-                throw new ScanFailure('Linked contract review is unavailable.');
-            const scope = await this.linkedContracts.scope(scan);
+            if (!this.linkedRepositories)
+                throw new ScanFailure(
+                    'Linked repository access is unavailable.',
+                );
+            scope = await this.linkedRepositories.scope(scan);
             if (
                 scope &&
                 !scope.some((key) => sameContractRepo(key, scan.repository))
@@ -593,7 +593,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 );
             }
             if (scan.includeLinkedRepositories && !scan.contractReport) {
-                linked = await this.linkedContracts.prepare(
+                linked = await this.linkedRepositories.prepare(
                     scan,
                     scope,
                     signal,
@@ -760,7 +760,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             );
         const contractReport =
             linked &&
-            (await this.linkedContracts.compare(scan, sandbox, linked, signal));
+            (await this.linkedRepositories.compare(
+                scan,
+                sandbox,
+                linked,
+                signal,
+            ));
         if (
             (commitSha && commitSha !== scan.commitSha) ||
             stalePlan ||
@@ -850,6 +855,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 );
             }
         };
+        // The auditors may read the linked repositories the owner can: the
+        // other side of this code's boundaries, in whatever stack it is.
+        const linkedRepoAccess =
+            scan.includeLinkedRepositories && this.linkedRepositories
+                ? await this.linkedRepositories.access(
+                      scan,
+                      scope,
+                      sandbox,
+                      signal,
+                  )
+                : undefined;
         const engine = new SecurityScanEngine();
         // What this job reported, beside what earlier jobs of the scan did.
         const jobReported: ScanReportedFinding[] = [];
@@ -859,6 +875,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             repositoryId: scan.repository.id,
             repositoryFullName: scan.repository.fullName,
             sandbox,
+            linkedRepoAccess,
             model,
             meter,
             signal,

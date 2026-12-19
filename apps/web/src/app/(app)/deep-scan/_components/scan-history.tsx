@@ -164,8 +164,8 @@ const ScanRow = ({
                           formatScanCoverage(scan.coverage),
                           scan.analyses?.includes("code") !== false &&
                               formatScanOutcome(scan.outcome),
-                          scan.contractReport &&
-                              `${scan.contractReport.findings.length} linked contract findings${scan.contractReport.partial ? " (partial coverage)" : ""}`,
+                          scan.includeLinkedRepositories &&
+                              `Linked repositories${scan.contractReport?.partial ? " (partial coverage)" : ""}`,
                       ]
                           .filter(Boolean)
                           .join(" · ")}

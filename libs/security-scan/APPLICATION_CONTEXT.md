@@ -8,7 +8,7 @@ Starts and schedule saves accept a nonempty, unique `analyses` array drawn from 
 
 A run or schedule can carry up to three business policies, one per line, with 400 characters per policy. The API accepts a `businessPolicies` array. Omit it to preserve a schedule or send an empty array to clear it. All policies share one extra AI request within the same budget.
 
-Each policy gets its own sample of up to eight recorded observations. This can include selected inventory labels, finding titles and, when linked repository review is enabled, existing RabbitMQ contract observations. The model sees source aliases. The server resolves numeric citations against that policy’s sample and attaches the recorded locations. The report shows the sources, limitations and evidence for each rule. No citation means inconclusive. A citation alone never establishes compliance. Linked repository review does not analyze arbitrary calls across services or test access between authenticated sessions.
+Each policy gets its own sample of up to eight recorded observations. This can include selected inventory labels and finding titles. The model sees source aliases. The server resolves numeric citations against that policy’s sample and attaches the recorded locations. The report shows the sources, limitations and evidence for each rule. No citation means inconclusive. A citation alone never establishes compliance. Linked repository review does not analyze arbitrary calls across services or test access between authenticated sessions.
 
 ### Existing report notes
 
@@ -87,9 +87,11 @@ These are report calls only. The final language prompt and ranking of inventory 
 
 ## Linked repository coverage
 
-With Code Security and linked repositories enabled, the worker compares the selected revision with each authorized linked checkout. Backstage Component declarations match consumers to providers by normalized API or component reference, including namespace. Identical OpenAPI, AsyncAPI and gRPC service documents are shared artifacts only. The comparison uses the file contents, so formatting changes can prevent a match. The report records paths and revisions and checks access to both sides again when displayed.
+With linked repositories enabled, the code auditors and the independent check can read the repository's configured linked repositories with the same tools as the scanned one, through the access the review agent uses. Only repositories the scan owner may read are offered, each matched to one connected repository with its clone URL verified; each is cloned into the scan's sandbox on first use, at its configured ref or default branch. Nothing assumes a framework, broker or language: the auditors read the other side of a boundary (a caller, a gateway, a consumer, a shared client) to confirm or refute a finding. A finding is always located in the scanned repository, with the linked file named as evidence.
 
-These links describe declared architecture. They do not establish runtime HTTP traffic, compatibility or tenant isolation. The existing NestJS RabbitMQ check is separate. Shared artifacts do not count as findings or feed policy conclusions. Each checkout has a shared budget of 200 files, 192 KiB per file and 8 MiB total. The report marks incomplete reads or truncation as partial.
+With Code Security and linked repositories enabled, the worker also compares the selected revision with each authorized linked checkout. Backstage Component declarations match consumers to providers by normalized API or component reference, including namespace. Identical OpenAPI, AsyncAPI and gRPC service documents are shared artifacts only. The comparison uses the file contents, so formatting changes can prevent a match. The report records paths and revisions and checks access to both sides again when displayed.
+
+These links describe declared architecture. They do not establish runtime HTTP traffic, compatibility or tenant isolation. Shared artifacts do not count as findings or feed policy conclusions. Each checkout has a shared budget of 200 files, 192 KiB per file and 8 MiB total. The report marks incomplete reads or truncation as partial.
 
 ## Pull request fixes
 

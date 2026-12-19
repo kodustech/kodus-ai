@@ -29,6 +29,11 @@ export interface MapCandidate {
     authChecks: number;
     sinks: number;
     classes: VulnClass[];
+    /**
+     * The classes are every class because the pattern scan saw nothing in
+     * the file to pick them by: a default, not evidence the planner must keep.
+     */
+    unknownClasses?: boolean;
     sample: string[];
     score: number;
 }
@@ -136,6 +141,9 @@ export function rankCandidates(
                 : sourceSet.has(file)
                   ? [...UNMAPPED_LENSES]
                   : [],
+            ...(!classes.size && sourceSet.has(file)
+                ? { unknownClasses: true }
+                : {}),
             sample,
             score,
         };
@@ -150,6 +158,7 @@ export function rankCandidates(
             authChecks: 0,
             sinks: 0,
             classes: [...UNMAPPED_LENSES],
+            unknownClasses: true,
             sample: [],
             score:
                 -10 - (isNonProductionPath(file) ? NON_PRODUCTION_PENALTY : 0),
@@ -221,10 +230,18 @@ export function mergeMapPlan(params: {
             continue;
         }
         // The model adds classes; it never drops what the pattern scan saw.
-        // VULN_CLASSES keeps the order.
+        // On a file the pattern scan saw nothing in, the planner's classes
+        // are the only reading there is: every class there ran seven lenses
+        // on a models file or a settings module. VULN_CLASSES keeps the order.
+        const candidate = candidateByFile.get(file);
+        const planned = (item.classes ?? []).filter((c) =>
+            (VULN_CLASSES as string[]).includes(c),
+        );
         const wanted = new Set<string>([
-            ...(item.classes ?? []),
-            ...(candidateByFile.get(file)?.classes ?? []),
+            ...planned,
+            ...(candidate?.unknownClasses && planned.length
+                ? []
+                : (candidate?.classes ?? [])),
         ]);
         const finalClasses = VULN_CLASSES.filter((c) => wanted.has(c));
         if (!finalClasses.length) {

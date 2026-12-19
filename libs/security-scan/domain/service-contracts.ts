@@ -1,6 +1,19 @@
 import { createHash } from 'node:crypto';
 import { JSON_SCHEMA, loadAll } from 'js-yaml';
-import type { ContractLocation } from './rabbit-contract';
+
+export interface ContractRepository {
+    id: string;
+    platform: string;
+    host: string;
+    fullName: string;
+    revision: string;
+}
+
+export interface ContractLocation {
+    repository: ContractRepository;
+    file: string;
+    line: number;
+}
 
 type FileRef = Omit<ContractLocation, 'line'>;
 type Format = 'OpenAPI' | 'AsyncAPI' | 'gRPC';
@@ -127,4 +140,12 @@ export function serviceLinks(
         }
     }
     return links;
+}
+
+/** The services a scan saw the repository and its linked ones declare to each
+ * other: OpenAPI, AsyncAPI and gRPC documents, and catalog references. */
+export interface ContractReport {
+    partial: boolean;
+    repositoriesReviewed?: number;
+    serviceLinks?: ServiceLink[];
 }
