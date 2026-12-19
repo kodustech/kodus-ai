@@ -187,16 +187,50 @@ export class SetRepositorySelectionUseCase {
 @Injectable()
 export class PreviewAllRepositoriesUseCase {
     constructor(
+        @Inject(INTEGRATION_SERVICE_TOKEN)
+        private readonly integrationService: IIntegrationService,
         private readonly syncAllRepositoriesUseCase: SyncAllRepositoriesUseCase,
     ) {}
 
-    execute(params: {
+    async execute(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         includeForksAndMirrors?: boolean;
     }) {
+        const { organizationAndTeamData } = params;
+        const connections =
+            (await this.integrationService.find({
+                organization: { uuid: organizationAndTeamData.organizationId },
+                team: { uuid: organizationAndTeamData.teamId },
+                integrationCategory: IntegrationCategory.CODE_MANAGEMENT,
+                status: true,
+            })) ?? [];
+        const named = organizationAndTeamData.integrationId;
+        const integration = named
+            ? connections.find((connection) => connection.uuid === named)
+            : connections.length === 1
+              ? connections[0]
+              : undefined;
+
+        if (!named && connections.length > 1) {
+            throw new BadRequestException(
+                'This workspace has several Git connections: choose the one whose repositories to preview.',
+            );
+        }
+        if (!integration?.uuid) {
+            throw new BadRequestException(
+                'Connect a git integration before previewing repositories to review.',
+            );
+        }
+
         return this.syncAllRepositoriesUseCase.preview(
-            params.organizationAndTeamData,
-            { includeForksAndMirrors: params.includeForksAndMirrors },
+            {
+                ...organizationAndTeamData,
+                integrationId: integration.uuid,
+            },
+            {
+                includeForksAndMirrors: params.includeForksAndMirrors,
+                platform: integration.platform,
+            },
         );
     }
 }

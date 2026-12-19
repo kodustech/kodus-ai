@@ -14,7 +14,6 @@ import { BcryptService } from '../infrastructure/adapters/services/bcrypt.servic
 import { UsersService } from '../infrastructure/adapters/services/users.service';
 
 import { GetUserUseCase } from '../application/use-cases/user';
-import { CheckUserWithEmailUserUseCase } from '../application/use-cases/user/check-user-email.use-case';
 import { DeleteUserUseCase } from '../application/use-cases/user/delete.use-case';
 import { GetInvitationTokenUseCase } from '../application/use-cases/user/get-invitation-token.use-case';
 import { InviteDataUserUseCase } from '../application/use-cases/user/invite-data.use-case';
@@ -27,7 +26,6 @@ import { InviteDataUserUseCase } from '../application/use-cases/user/invite-data
     ],
     providers: [
         DeleteUserUseCase,
-        CheckUserWithEmailUserUseCase,
         InviteDataUserUseCase,
         GetInvitationTokenUseCase,
         GetUserUseCase,
@@ -49,7 +47,6 @@ import { InviteDataUserUseCase } from '../application/use-cases/user/invite-data
         USER_SERVICE_TOKEN,
         PASSWORD_SERVICE_TOKEN,
         DeleteUserUseCase,
-        CheckUserWithEmailUserUseCase,
         InviteDataUserUseCase,
         GetInvitationTokenUseCase,
         GetUserUseCase,

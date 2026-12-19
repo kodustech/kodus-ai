@@ -30,6 +30,7 @@ import { SecurityScanStatus } from '../domain/security-scan.types';
 import { resolveReviewAgentModel } from '@libs/code-review/infrastructure/agents/collaborators/model-factory';
 import { SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
+    SCAN_MOSTLY_FAILED_MESSAGE,
     SCAN_NO_AREA_EXAMINED_MESSAGE,
     SCAN_NO_PROGRESS_MESSAGE,
 } from '../domain/scan-failure';
@@ -1380,6 +1381,110 @@ describe('SecurityScanJobProcessor', () => {
                 coverage: expect.objectContaining({
                     unitsDone: 0,
                     unitsFailed: 1,
+                }),
+            }),
+        );
+    });
+
+    it('fails, with what the provider said, a scan the provider stopped, and queues no continuation', async () => {
+        const examinedByClass = [
+            { vulnerabilityClass: 'authz', filePaths: ['src/a.ts'] },
+        ];
+        const { processor, scans, issuesService, jobQueue } = setup({
+            result: {
+                ...finishedResult({
+                    progress: [
+                        {
+                            unitId: 'u1',
+                            state: 'done',
+                            findings: 0,
+                            examinedByClass,
+                        },
+                        {
+                            unitId: 'u2',
+                            state: 'failed',
+                            findings: 0,
+                            error: 'every lens failed',
+                        },
+                        { unitId: 'u3', state: 'pending', findings: 0 },
+                    ],
+                    findings: [],
+                    examinedFiles: ['src/a.ts'],
+                    examinedByClass,
+                }),
+                finished: false,
+                stoppedByProvider: {
+                    category: 'RATE_LIMIT',
+                    status: 429,
+                    resetsAt: '2026-12-07T04:44:11Z',
+                },
+            },
+        });
+
+        await processor.process('job-1');
+
+        expect(jobQueue.enqueue).not.toHaveBeenCalled();
+        expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
+        const updates = scans.update.mock.calls.map((c: any[]) => c[1]);
+        // What was read is kept before the scan fails.
+        expect(updates).toContainEqual(
+            expect.objectContaining({
+                progress: expect.arrayContaining([
+                    expect.objectContaining({ unitId: 'u1', state: 'done' }),
+                ]),
+            }),
+        );
+        expect(lastUpdate(scans)).toEqual(
+            expect.objectContaining({
+                status: SecurityScanStatus.FAILED,
+                error: 'The model provider is refusing requests for this key (rate or usage limit). (HTTP 429, limit resets at 2026-12-07T04:44:11Z) The scan stopped instead of spending the budget on areas it could not read. Findings so far are kept; run it again once the provider answers.',
+            }),
+        );
+    });
+
+    it('fails, instead of completing, a scan most of whose areas read nothing', async () => {
+        const examinedByClass = [
+            { vulnerabilityClass: 'authz', filePaths: ['src/a.ts'] },
+        ];
+        const dead = (id: string) => ({
+            unitId: id,
+            state: 'failed',
+            findings: 0,
+            error: 'every lens failed',
+        });
+        const { processor, scans, issuesService } = setup({
+            result: finishedResult({
+                progress: [
+                    {
+                        unitId: 'u1',
+                        state: 'done',
+                        findings: 0,
+                        examinedByClass,
+                    },
+                    dead('u2'),
+                    dead('u3'),
+                ],
+                findings: [],
+                examinedFiles: ['src/a.ts'],
+                examinedByClass,
+            }),
+        });
+
+        await processor.process('job-1');
+
+        expect(issuesService.resolveUnseenScanFindings).not.toHaveBeenCalled();
+        expect(lastUpdate(scans)).toEqual(
+            expect.objectContaining({
+                status: SecurityScanStatus.FAILED,
+                error: SCAN_MOSTLY_FAILED_MESSAGE,
+            }),
+        );
+        const updates = scans.update.mock.calls.map((c: any[]) => c[1]);
+        expect(updates).toContainEqual(
+            expect.objectContaining({
+                coverage: expect.objectContaining({
+                    unitsDone: 1,
+                    unitsFailed: 2,
                 }),
             }),
         );

@@ -60,6 +60,9 @@ describe('CreateOrUpdateKodyRulesUseCase — inheritance toggle authz', () => {
     const centralizedConfigPrServiceMock = {
         createMutationPullRequestIfEnabled: jest.fn(),
         getCentralizedRepositoryIfEnabled: jest.fn().mockResolvedValue(null),
+        scopeToRepositoryConnection: jest.fn(
+            async (organizationAndTeamData) => organizationAndTeamData,
+        ),
         resolveRepositoryFolderName: jest.fn(),
         resolveDirectoryGroupFolderName: jest.fn().mockResolvedValue(null),
         buildCentralizedPath: jest.fn(),

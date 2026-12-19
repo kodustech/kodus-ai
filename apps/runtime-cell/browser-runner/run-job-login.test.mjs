@@ -1,0 +1,119 @@
+// The test-user login inside a round: signed in before recording, nothing of it recorded or returned.
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { test } from 'node:test';
+
+import { runJob } from './run-job.mjs';
+
+const EMAIL = 'qa@example.test';
+const PASSWORD = 'synthetic-pass-0001';
+const ORIGIN = 'http://app.kody.internal:3000';
+const login = { path: '/login', emailSelector: '#email', passwordSelector: '#password', submitSelector: 'button', signedInSelector: '#me', email: EMAIL, password: PASSWORD };
+const job = (extra = {}) => ({ evidence: 'full', steps: [{ goto: '/home' }, { screenshot: 'home' }], origin: ORIGIN, viewport: { width: 1280, height: 720 }, timeoutMs: 30_000, login, ...extra });
+
+function fake({ failSubmit = false } = {}) {
+    const calls = [];
+    const contexts = [];
+    const mk = (opts) => {
+        const page = new EventEmitter();
+        const context = new EventEmitter();
+        const rec = { opts, page, context, id: contexts.length };
+        page.goto = async (url) => { calls.push([rec.id, 'goto', url]); };
+        page.screenshot = async () => Buffer.from('png');
+        page.keyboard = { press: async () => {} };
+        page.locator = (sel) => ({ first: () => ({
+            fill: async (v) => { calls.push([rec.id, 'fill', sel, v]); },
+            click: async () => { calls.push([rec.id, 'click', sel]); if (failSubmit && sel === 'button') throw new Error(`boom ${PASSWORD}`); },
+            waitFor: async () => { calls.push([rec.id, 'waitFor', sel]); },
+        }) });
+        context.clock = { setFixedTime: async () => {} };
+        context.routeWebSocket = async () => {};
+        context.route = async () => {};
+        context.storageState = async () => ({ cookies: [{ name: 'sid', value: 'state' }], origins: [] });
+        context.tracing = { start: async () => calls.push([rec.id, 'trace.start']), stop: async ({ path }) => { calls.push([rec.id, 'trace.stop']); await writeFile(path, 'trace'); } };
+        context.newPage = async () => page;
+        context.close = async () => {
+            calls.push([rec.id, 'close']);
+            if (opts.recordVideo) { await mkdir(opts.recordVideo.dir, { recursive: true }); await writeFile(join(opts.recordVideo.dir, 'c.webm'), 'video'); }
+            if (opts.recordHar) await writeFile(opts.recordHar.path, JSON.stringify({ log: { entries: [{ request: { url: ORIGIN + '/home', headers: [{ name: 'Cookie', value: 'sid=state' }], cookies: [] }, response: { headers: [], cookies: [] } }] } }));
+        };
+        contexts.push(rec);
+        return context;
+    };
+    const browser = { newContext: async (o) => mk(o), close: async () => {} };
+    return { calls, contexts, chromium: { launch: async () => browser } };
+}
+
+async function run(f, j = job()) {
+    const root = await mkdtemp(join(tmpdir(), 'runner-login-'));
+    try {
+        const out = await runJob(j, { chromium: f.chromium, workRoot: root });
+        assert.deepEqual(await readdir(root), []);
+        return out;
+    } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+test('the login runs first on an unrecorded context and the recorded one starts from its state', async () => {
+    const f = fake();
+    const out = await run(f);
+    const [loginCtx, recorded] = f.contexts;
+    assert.equal(loginCtx.opts.recordVideo, undefined); assert.equal(loginCtx.opts.recordHar, undefined);
+    assert.ok(recorded.opts.recordVideo && recorded.opts.recordHar);
+    assert.deepEqual(recorded.opts.storageState.cookies.map((c) => c.name), ['sid']);
+    assert.deepEqual(f.calls.filter(([id]) => id === 0).map(([, k]) => k), ['goto', 'fill', 'fill', 'click', 'waitFor', 'close']);
+    assert.deepEqual(f.calls.filter(([id, k]) => id === 1 && k === 'goto'), [[1, 'goto', ORIGIN + '/home']]);
+    assert.ok(out.result.steps.every((s) => s.ok));
+});
+
+test('nothing recorded holds the credential: no trace, a scrubbed HAR, a result without it', async () => {
+    const f = fake();
+    const out = await run(f);
+    assert.ok(!f.calls.some(([id, k]) => id === 0 && k.startsWith('trace')));
+    assert.ok(!f.calls.some(([, k]) => k === 'trace.start'), 'a logged-in round keeps no trace: it holds the session cookie in a zip');
+    const names = out.files.map(([n]) => n).sort();
+    assert.deepEqual(names, ['har.json', 'screenshot-0.png', 'video.webm']);
+    const har = out.files.find(([n]) => n === 'har.json')[1].toString();
+    assert.ok(!har.includes('sid=state'));
+    const everything = JSON.stringify(out.result) + har;
+    assert.ok(!everything.includes(PASSWORD) && !everything.includes(EMAIL));
+});
+
+test('a result that echoes the credential is masked', async () => {
+    const f = fake();
+    const original = f.chromium.launch;
+    f.chromium.launch = async (o) => {
+        const b = await original(o);
+        const nc = b.newContext;
+        b.newContext = async (opts) => {
+            const c = await nc(opts);
+            const np = c.newPage;
+            c.newPage = async () => { const p = await np(); setTimeout(() => {}, 0); p.goto = async () => { p.emit('console', { type: () => 'log', text: () => `typed ${PASSWORD} for ${EMAIL}` }); }; return p; };
+            return c;
+        };
+        return b;
+    };
+    const out = await run(f);
+    assert.ok(!JSON.stringify(out.result).includes(PASSWORD));
+    assert.ok(!JSON.stringify(out.result).includes(EMAIL));
+});
+
+test('a failed login ends the round with its code, plays no step and leaks nothing', async () => {
+    const f = fake({ failSubmit: true });
+    const out = await run(f);
+    assert.match(out.result.failure, /login failed: submit/);
+    assert.ok(!JSON.stringify(out.result).includes(PASSWORD));
+    assert.deepEqual(out.result.steps.map((s) => s.ok), [false, false]);
+    assert.ok(!f.calls.some(([id, k]) => id === 1 && k === 'goto'));
+});
+
+test('a job without login is not touched: one context, the trace on', async () => {
+    const f = fake();
+    const { login: _l, ...plain } = job();
+    await run(f, plain);
+    assert.equal(f.contexts.length, 1);
+    assert.equal(f.contexts[0].opts.storageState, undefined);
+    assert.ok(f.calls.some(([, k]) => k === 'trace.start'));
+});

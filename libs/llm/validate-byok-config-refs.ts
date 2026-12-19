@@ -120,12 +120,13 @@ const TASK_LABEL: Record<LlmTask, string> = {
     codeReviewHeavy: 'the Heavy Code Review model',
     riskAssessment: 'the Risk Assessment model',
     kodyRulesReview: 'the Kody Rules review model',
-    ruleGeneration: 'the Kody Rules generation model',
+    ruleGeneration: 'the Rule Generation model',
     businessValidation: 'the Business Rules validation model',
     prSummary: 'the PR Summary model',
     conversation: 'the Chat model',
     customAgent: 'the Custom Agents model',
     securityScan: 'the Deep scan model',
+    runtime: 'the Kody Runtime model',
 };
 
 /**

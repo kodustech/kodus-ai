@@ -553,6 +553,8 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.modelId ? { modelId: o.modelId } : {}),
         ...(o.mode ? { mode: o.mode } : {}),
         ...(o.scheduleId ? { scheduleId: o.scheduleId } : {}),
+        ...(o.includeLinkedRepositories && { includeLinkedRepositories: true }),
+        ...(o.contractReport && { contractReport: o.contractReport }),
         requestedBy: o.requestedBy,
         error: o.error,
         startedAt: o.startedAt,

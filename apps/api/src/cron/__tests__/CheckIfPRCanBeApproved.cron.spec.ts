@@ -84,6 +84,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         } as any;
 
         const codeManagementService = {
+            connectionIdFor: jest.fn().mockResolvedValue(undefined),
             approvePullRequest: jest.fn().mockResolvedValue(undefined),
             getPullRequest: jest.fn(),
             getPullRequestReviewThreads: jest.fn(),
@@ -578,6 +579,61 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         },
     );
 
+    it('approves a named policy whose open thread is a finding the implementation check marked implemented', async () => {
+        const { input, deps, run } = namedPolicyCase();
+        Object.assign(input.pr, {
+            suggestions: [
+                {
+                    comment: { id: 'finding-1' },
+                    implementationStatus: 'implemented',
+                },
+                { comment: { id: 'finding-2' } },
+            ],
+        });
+        deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+            [
+                { id: 'finding-1', isResolved: false },
+                { id: 'finding-2', isResolved: true },
+            ],
+        );
+
+        expect(await run()).toBe(true);
+        expect(
+            deps.codeManagementService.approvePullRequest,
+        ).toHaveBeenCalledTimes(1);
+    });
+
+    it('holds a named approval while a partially implemented finding is open', async () => {
+        const { input, deps, run } = namedPolicyCase();
+        Object.assign(input.pr, {
+            suggestions: [
+                {
+                    comment: { id: 'finding-1' },
+                    implementationStatus: 'partially_implemented',
+                },
+            ],
+        });
+        deps.codeManagementService.getPullRequestReviewComments.mockResolvedValue(
+            [{ id: 'finding-1', isResolved: false }],
+        );
+
+        expect(await run()).toBe(false);
+        expect(
+            deps.codeManagementService.approvePullRequest,
+        ).not.toHaveBeenCalled();
+        expect(
+            deps.codeManagementService.createIssueComment,
+        ).toHaveBeenCalledWith(
+            expect.objectContaining({
+                body: formatApprovalReasonComment(
+                    'hold',
+                    'Review findings remain unresolved.',
+                ),
+            }),
+            PlatformType.GITLAB,
+        );
+    });
+
     it('holds a named approval when a delivered finding cannot be verified', async () => {
         const { input, deps, run } = namedPolicyCase();
         Object.assign(input.pr, {
@@ -671,6 +727,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                     deps.codeManagementService,
                     deps.pullRequestService,
                 ),
+                deps.pullRequestService,
             );
             const result = await stage.execute(
                 frozenContext({
@@ -1809,6 +1866,7 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
         const { cron, deps } = makeCron();
         deps.automationExecutionService.findLatestExecutionByFilters.mockResolvedValue(
             {
+                uuid: 'exec-sensitive',
                 dataExecution: {
                     lastAnalyzedCommit: 'same-sha',
                     approvalDecision: { kind: 'hold' },
@@ -1845,9 +1903,17 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
             }),
             PlatformType.GITLAB,
         );
-        expect(
-            deps.codeManagementService.checkIfPullRequestShouldBeApproved,
-        ).not.toHaveBeenCalled();
+        // The app shows the sensitive-path hold, not the review's stale one.
+        const [filter, written] =
+            deps.automationExecutionService.update.mock.calls.at(-1);
+        expect(filter).toEqual({ uuid: 'exec-sensitive' });
+        expect(written.dataExecution.approvalRecheck).toMatchObject({
+            kind: 'hold',
+            reason: expect.stringContaining('src/qa-approval/smoke.ts'),
+        });
+        expect(written.dataExecution.approvalDecision).toEqual({
+            kind: 'hold',
+        });
     });
 
     it('approves a clean zero-comment PR outside sensitive paths without requiring labels', async () => {
@@ -3187,6 +3253,63 @@ describe('CheckIfPRCanBeApprovedCronProvider', () => {
                 pullRequestApprovalActive: true,
             });
         }
+    });
+
+    it('reads each repository through the Git connection listing it', async () => {
+        const { cron, deps } = makeCron();
+        const connections: Record<string, string> = {
+            'repo-a': 'conn-a',
+            'repo-b': 'conn-b',
+        };
+        deps.codeManagementService.connectionIdFor.mockImplementation(
+            async (_workspace, repository) => connections[repository.id],
+        );
+        deps.automationExecutionService.findEligiblePullRequestRefsForApprovalByPeriodAndTeamAutomationId.mockResolvedValue(
+            [
+                { repositoryId: 'repo-a', pullRequestNumber: 1 },
+                { repositoryId: 'repo-a', pullRequestNumber: 2 },
+                { repositoryId: 'repo-b', pullRequestNumber: 3 },
+            ],
+        );
+        deps.pullRequestService.findPullRequestsWithDeliveredSuggestions.mockResolvedValue(
+            [
+                makeOpenPr(1, 'repo-a'),
+                makeOpenPr(2, 'repo-a'),
+                makeOpenPr(3, 'repo-b'),
+            ],
+        );
+        const shouldApproveSpy = jest
+            .spyOn(cron as any, 'shouldApprovePR')
+            .mockResolvedValue(false);
+
+        await cron.handleCron();
+
+        expect(deps.codeBaseConfigService.getConfig).toHaveBeenCalledWith(
+            {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'conn-a',
+            },
+            { id: 'repo-a', name: 'Repo A' },
+            [],
+        );
+        expect(deps.codeBaseConfigService.getConfig).toHaveBeenCalledWith(
+            {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+                integrationId: 'conn-b',
+            },
+            { id: 'repo-b', name: 'Repo B' },
+            [],
+        );
+        const scopes = (shouldApproveSpy.mock.calls as any[]).map(
+            ([args]) =>
+                `${args.pr.number}:${args.organizationAndTeamData.integrationId}`,
+        );
+        expect(scopes.sort()).toEqual(['1:conn-a', '2:conn-a', '3:conn-b']);
+        expect(
+            deps.codeManagementService.connectionIdFor,
+        ).toHaveBeenCalledTimes(2);
     });
 
     it('discovers zero-suggestion PRs when approval labels come from kodus-config.yml', async () => {

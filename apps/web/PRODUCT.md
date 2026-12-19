@@ -37,7 +37,7 @@ This is the mechanism a neighboring product cannot truthfully copy today, becaus
 
 ## Capabilities and Constraints
 
-Confirmed surfaces in `src/app/(app)`: cockpit, pull-requests, issues, review-suggestions, library, byok, token-usage, cli-reviews, settings, organization, choose-plan, user-logs, helpdesk — plus a `(setup)` wizard, `(auth)`, and states for forbidden and pending approval.
+Confirmed surfaces in `src/app/(app)`: cockpit, pull-requests, issues, review-suggestions, library, byok, token-usage, cli-reviews, settings, organization, choose-plan, user-logs — plus a `(setup)` wizard, `(auth)`, and states for forbidden and pending approval.
 
 **Durable constraints, confirmed with the team. These bind every future surface:**
 

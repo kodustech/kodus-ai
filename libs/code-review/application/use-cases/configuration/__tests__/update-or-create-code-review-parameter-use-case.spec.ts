@@ -59,6 +59,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -139,6 +140,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -237,6 +239,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const result = await useCase.execute({
@@ -335,6 +338,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -431,6 +435,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -543,6 +548,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await expect(
@@ -644,6 +650,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await expect(
@@ -729,6 +736,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await expect(
@@ -835,6 +843,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -944,6 +953,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -1047,6 +1057,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -1148,6 +1159,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const result = await useCase.execute({
@@ -1257,6 +1269,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const result = await useCase.execute({
@@ -1356,6 +1369,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const dtoShapedEmptyPayload = {
@@ -1475,6 +1489,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         const result = await useCase.execute({
@@ -1568,6 +1583,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -1658,6 +1674,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -1742,6 +1759,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         // The settings page writes the default into the form as editor JSON
@@ -1837,6 +1855,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -1918,6 +1937,7 @@ describe('UpdateOrCreateCodeReviewParameterUseCase', () => {
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
 
         await useCase.execute({
@@ -2017,6 +2037,7 @@ it.each(['sync', 'web'])(
                 }),
             } as any,
             { codeReviewSettingsUpdated: jest.fn() } as any,
+            { getTypeIntegration: jest.fn() } as any,
         );
         const operation = useCase.execute({
             actor: { source },

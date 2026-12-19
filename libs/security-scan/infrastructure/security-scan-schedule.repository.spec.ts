@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { SecurityScanScheduleRepository } from './security-scan-schedule.repository';
 
 const repository = { platform: 'GITHUB', host: 'github.com', id: 'repo-1' };
@@ -17,10 +18,13 @@ const FILTER = {
 };
 const OPTIONS = { upsert: true, returnDocument: 'after' };
 
-function withModel(write: jest.Mock) {
+function withModel(write: jest.Mock, stored: unknown = null) {
     const model = {
         findOneAndUpdate: jest.fn((...args: unknown[]) => ({
             lean: () => ({ exec: () => write(...args) }),
+        })),
+        findOne: jest.fn(() => ({
+            lean: () => ({ exec: async () => stored }),
         })),
     };
     const doc = {
@@ -111,6 +115,40 @@ describe('SecurityScanScheduleRepository.save', () => {
         const [, update] = model.findOneAndUpdate.mock.calls[0] as any;
         expect(update.$set).not.toHaveProperty('enabled');
         expect(update.$setOnInsert).toEqual({ enabled: true });
+    });
+
+    it('reports a conflict only when another owner holds the schedule', async () => {
+        const write = jest.fn();
+        const { schedules } = withModel(write, {
+            createdBy: { userId: 'someone-else' },
+        });
+        const dup = () => Object.assign(new Error('dup'), { code: 11000 });
+        write.mockRejectedValueOnce(dup()).mockRejectedValueOnce(dup());
+
+        await expect(
+            schedules.save('org-1', repository, {
+                ...settings,
+                createdBy: { userId: 'owner' },
+            }),
+        ).rejects.toEqual(
+            new ConflictException('The schedule changed. Reload it before saving.'),
+        );
+    });
+
+    it('rethrows a duplicate key that is no schedule conflict', async () => {
+        const write = jest.fn();
+        const { schedules } = withModel(write, null);
+        const other = Object.assign(new Error('E11000 other index'), {
+            code: 11000,
+        });
+        write.mockRejectedValueOnce(other).mockRejectedValueOnce(other);
+
+        await expect(
+            schedules.save('org-1', repository, {
+                ...settings,
+                createdBy: { userId: 'owner' },
+            }),
+        ).rejects.toBe(other);
     });
 
     it('lands a save that lost the insert race as the same upsert again', async () => {

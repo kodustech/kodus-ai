@@ -1,3 +1,6 @@
+import { kodusCall } from './providers/kodus/receipt';
+import { BYOKQueueTimeout, wasAbortedBeforeSlot } from './byok-limiter';
+import { type KodusAttempt, kodusAttempt, KodusRouteCooling, KodusRouteNotStarted, KodusWaitBudget } from './providers/kodus/route-error';
 /**
  * The AGENT-LOOP half of `LLM.run` — a tool-driven, multi-step model call.
  *
@@ -31,6 +34,8 @@ import {
     type LanguageModel,
     type ModelMessage,
 } from 'ai';
+
+import type { LanguageModelV4CallOptions, LanguageModelV4Usage } from '@ai-sdk/provider';
 
 import type { NormalizedModel } from '@libs/llm/byok-config';
 import { resolveModelConfig } from '@libs/llm/model-invocation';
@@ -154,6 +159,8 @@ function requestWithStepRetries<T>(
  *  in it: 180 s when the slot has a fallback to move to, so the failover is
  *  not held back by a busy queue. */
 interface StepLimit {
+    onInitialQueueTimeout?: () => void;
+    completed?: boolean;
     key: string | undefined;
     totalMs: number | undefined;
 }
@@ -167,6 +174,7 @@ async function stepRetries<T>(
     const errors: unknown[] = [];
     const budget = newWindowBudget(limit.key, limit.totalMs);
     let attempts = 0;
+    const cooldown = new KodusWaitBudget(RATE_LIMIT_WINDOW_BUDGET_MS);
     let backoffs = 0;
     let backoffMs = AGENT_STEP_FIRST_BACKOFF_MS;
     const attempt = async () => {
@@ -186,17 +194,40 @@ async function stepRetries<T>(
         });
     for (;;) {
         try {
-            return await retryThroughNamedWindows(attempt, {
+            const result = await retryThroughNamedWindows(attempt, {
                 signal,
                 provider,
                 budget,
             });
+            limit.completed = true;
+            return result;
         } catch (err) {
+            if (
+                limit.onInitialQueueTimeout &&
+                !limit.completed &&
+                (err instanceof BYOKQueueTimeout ||
+                    (signal?.reason?.name === 'TimeoutError' &&
+                        wasAbortedBeforeSlot(signal)))
+            ) {
+                limit.onInitialQueueTimeout();
+            }
             if (isAbortError(err) || signal?.aborted) throw err;
             if (retriesWereExhausted(err)) {
                 throw attempts > 1 ? exhausted(err) : err;
             }
             const { category } = classifyLLMError(err, provider);
+            // Only a proven pre-dispatch rejection is safe to replay. Once a
+            // step succeeded the loop can no longer move to another slot.
+            if (
+                err instanceof KodusRouteCooling &&
+                (limit.completed || limit.totalMs === undefined) &&
+                cooldown.take(err)
+            ) {
+                await waitRateLimitWindow(err.retryAfterMs, signal, err);
+                continue;
+            }
+            // Preserve the final slot decision even after a rate-limit wait.
+            if (category === LlmErrorCategory.GATEWAY_UNAVAILABLE) throw err;
             if (isTerminalCategory(category) || !sdkWouldRetry(err)) {
                 if (attempts === 1) throw err;
                 throw new RetryError({
@@ -248,9 +279,18 @@ function withStepRetries(
 
 /** The loop seams the harness runner builds from its policies. Forwarded VERBATIM
  *  to `generateText` — this file does not interpret them (no harness knowledge). */
+export interface ModelCallBudget {
+    before(call: Pick<LanguageModelV4CallOptions, 'prompt' | 'tools' | 'providerOptions' | 'maxOutputTokens' | 'responseFormat'> & { modelId?: string }): Promise<{
+        maxOutputTokens: number;
+        finish(result: { outcome: 'completed' | 'failed' | 'not_started'; usage?: LanguageModelV4Usage }): void | Promise<void>;
+    }>;
+}
+
 export interface AgentLoopSeams {
     /** AI SDK tool map (already converted by the runner). */
     tools: Record<string, unknown>;
+    /** Trusted product-side lease before every raw attempt, including retry and repair. */
+    modelCallBudget?: ModelCallBudget;
     /** Hard ceiling on steps — `stepCountIs(maxSteps)` is appended to stopWhen. */
     maxSteps: number;
     /** Extra stop conditions (policy `shouldStop`), OR-ed with the step ceiling. */
@@ -263,6 +303,11 @@ export interface AgentLoopSeams {
 }
 
 export interface AgentLoopParams {
+    /** Failures outside the model wrapper's reporting boundary. */
+    fallback?: {
+        onInitialQueueTimeout: () => void;
+        onSetupError: (error: unknown) => void;
+    };
     /** The resolved BYOK slot (or undefined → managed default). */
     byokConfig?: NormalizedModel;
     /** System prompt (cache-marked here when the provider honors inline markers). */
@@ -334,19 +379,66 @@ export async function runAgentLoopCall(
     // ── access + tuning + reasoning: the SAME montagem the one-shot uses ──
     // `reasoningEffortDefault: 'none'` preserves the "honor the slot, no extra
     // default" policy (an unset slot adds no reasoning).
-    const inv = resolveModelConfig(slot, {
-        runName,
-        organizationId,
-        reporter,
-        provider: params.provider,
-        queueTimeoutMs: params.queueTimeoutMs,
-        // Default reasoning effort matches what conversation / business / fetcher
-        // used before this primitive (resolveModelConfig's own 'low' default).
-        // The review finder never relies on it — it passes a providerOptions
-        // override — so leaving the default here changes nothing for the finder.
-        openrouterProviderOrder: (slot as any)?.openrouterProviderOrder,
-        openrouterAllowFallbacks: (slot as any)?.openrouterAllowFallbacks,
-    });
+    let inv: ReturnType<typeof resolveModelConfig>;
+    try {
+        inv = resolveModelConfig(slot, {
+            runName,
+            organizationId,
+            reporter,
+            provider: params.provider,
+            queueTimeoutMs: params.queueTimeoutMs,
+            // Default reasoning effort matches what conversation / business / fetcher
+            // used before this primitive (resolveModelConfig's own 'low' default).
+            // The review finder never relies on it — it passes a providerOptions
+            // override — so leaving the default here changes nothing for the finder.
+            openrouterProviderOrder: (slot as any)?.openrouterProviderOrder,
+            openrouterAllowFallbacks: (slot as any)?.openrouterAllowFallbacks,
+        });
+    } catch (error) {
+        try {
+            params.fallback?.onSetupError(error);
+        } catch {
+            // Reporting must never replace the model setup failure.
+        }
+        throw error;
+    }
+    // Optional: default callers retain the exact resolved model. The same
+    // wrapper reaches retries and repair, so neither can spend outside a lease.
+    const model = loop.modelCallBudget ? wrapLanguageModel({
+        model: inv.model as any,
+        middleware: {
+            specificationVersion: 'v4',
+            wrapGenerate: async ({ doGenerate, params, model }) => {
+                const lease = await loop.modelCallBudget!.before({ prompt: params.prompt, tools: params.tools, providerOptions: params.providerOptions, responseFormat: params.responseFormat, maxOutputTokens: params.maxOutputTokens, modelId: model.modelId });
+                if (!Number.isInteger(lease.maxOutputTokens) || lease.maxOutputTokens < 1) {
+                    await lease.finish({ outcome: 'not_started' });
+                    throw new Error('Invalid model-call budget lease');
+                }
+                params.maxOutputTokens = Math.min(params.maxOutputTokens ?? lease.maxOutputTokens, lease.maxOutputTokens);
+                if (params.abortSignal?.aborted) {
+                    await lease.finish({ outcome: 'not_started' });
+                    throw params.abortSignal.reason;
+                }
+                let result;
+                const attempt: KodusAttempt = { dispatched: false, localThrottle: false };
+                try { result = await kodusAttempt.run(attempt, () => doGenerate()); }
+                catch (e) {
+                    // Cooling is rejected before dispatch. Ambiguous failures
+                    // still retain the reservation for possible provider work.
+                    await lease.finish({
+                        outcome: !attempt.dispatched &&
+                            (e instanceof KodusRouteNotStarted || attempt.localThrottle ||
+                                attempt.stoppedBeforeDispatch)
+                            ? 'not_started' : 'failed',
+                    });
+                    throw e;
+                }
+                await lease.finish({ outcome: 'completed', usage: result.usage });
+                return result;
+            },
+            wrapStream: async () => { throw new Error('Budgeted model calls do not stream'); },
+        },
+    }) : inv.model;
     // The deadline, decided once and used twice: the signal asks the provider to
     // stop, the race below stops waiting for it.
     const hardTimeoutMs = params.hardTimeoutMs ?? AGENT_TIMEOUT_MS;
@@ -434,10 +526,15 @@ export async function runAgentLoopCall(
                   traced,
                   attrs: spanAttrs,
                   exec,
+                  signal,
                   usageOnError,
                   attrsOnError,
               })
-            : exec();
+            // A standalone loop still needs one supplier per call once
+            // the first step makes restarting on a fallback unsafe.
+            : slot?.provider === 'kodus'
+              ? kodusCall.run({ requests: 0, durationMs: 0 }, exec)
+              : exec();
 
     // The steps the provider already answered, so a loop that throws after them
     // (an abort) still reports their usage to its own span (#2389). Kept off the
@@ -465,11 +562,13 @@ export async function runAgentLoopCall(
 
     // The step retries live around the model, so the SDK's own are off. A
     // model handle that is only an id (no request of its own to wrap) keeps
-    // the SDK's retries, as before.
+    // the SDK's retries, as before. They wrap the budgeted model, so every
+    // retried request takes its own lease.
     const retrying = withStepRetries(
-        inv.model,
+        model,
         params.provider ?? slot?.provider,
         {
+            onInitialQueueTimeout: params.fallback?.onInitialQueueTimeout,
             key: rateLimitKey(slot, organizationId),
             totalMs: (slot as { fallback?: unknown } | undefined)?.fallback
                 ? RATE_LIMIT_WINDOW_BUDGET_MS
@@ -478,7 +577,7 @@ export async function runAgentLoopCall(
     );
     const exec = () =>
         generateText({
-            model: (retrying ?? inv.model) as any,
+            model: (retrying ?? model) as any,
             maxRetries: retrying ? 0 : AGENT_STEP_MAX_RETRIES,
             system: systemArg,
             messages: callMessages,
@@ -495,7 +594,7 @@ export async function runAgentLoopCall(
                 error: unknown;
             }) =>
                 repairInvalidToolInput({
-                    model: inv.model,
+                    model,
                     abortSignal: signal,
                     toolCall: opts.toolCall,
                     inputSchema: opts.inputSchema,
@@ -508,6 +607,7 @@ export async function runAgentLoopCall(
                                     repair,
                                     inv.modelName,
                                     `${runName}-tool-repair`,
+                                    signal,
                                 ),
                             false,
                         ),

@@ -163,6 +163,14 @@ describe('buildOrchestratorInput — context→agent wiring', () => {
             );
         });
 
+        it('carries the reason the sandbox stage recorded for having no sandbox', () => {
+            const input = buildOrchestratorInput(
+                makeContext({ sandboxUnavailableCause: 'git_host_blocked' }),
+                computed,
+            );
+            expect(input.repoLookup?.unavailableCause).toBe('git_host_blocked');
+        });
+
         it('an unavailable lookup raises from grep instead of answering empty', async () => {
             const input = buildOrchestratorInput(
                 makeContext({ sandboxHandle: NULL_SANDBOX_INSTANCE }),

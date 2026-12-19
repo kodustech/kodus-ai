@@ -1,4 +1,5 @@
 import { IntegrationConfigKey } from '@libs/core/domain/enums/Integration-config-key.enum';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import { IIntegrationConfigRepository } from './integration-config.repository.contracts';
@@ -15,6 +16,7 @@ export interface IIntegrationConfigService extends IIntegrationConfigRepository 
         integrationId: any,
         organizationAndTeamData: OrganizationAndTeamData,
         type?: 'replace' | 'append',
+        expectedRepositories?: unknown[],
     ): Promise<IntegrationConfigEntity>;
     findIntegrationConfigFormatted<T>(
         configKey: IntegrationConfigKey,
@@ -24,5 +26,6 @@ export interface IIntegrationConfigService extends IIntegrationConfigRepository 
     repositoryIdsListedByOtherConnections(
         organizationId: string,
         integrationId: string,
+        ownServer?: { platform: PlatformType; host?: string | null },
     ): Promise<Set<string>>;
 }

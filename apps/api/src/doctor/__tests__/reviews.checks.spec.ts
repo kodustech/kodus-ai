@@ -305,7 +305,7 @@ describe('recent reviews (#2066)', () => {
             expect(line(results, 'reviews.not_run')).toBeUndefined();
             expect(line(results, 'reviews.command_skipped')).toMatchObject({
                 status: 'info',
-                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true); the regular reviews were not affected.',
+                title: '4 `@kody -v` request(s) in the last 7 days did not run (4 custom agents need BETA_FEATURES=true or ALPHA_FEATURES=true); the regular reviews were not affected.',
             });
         });
 
@@ -404,6 +404,22 @@ describe('recent reviews (#2066)', () => {
             );
             expect(problems(results)).toEqual([]);
             expect(line(benign, 'reviews.full')?.status).toBe('ok');
+        });
+
+        it('a rule judged on the diff alone is a note, not a loss (#2947)', async () => {
+            const onDiff = (): ReviewRun => ({
+                ...full(),
+                warningKinds: ['RULE_JUDGED_ON_DIFF'],
+            });
+            const results = await recentReviewsCheck(
+                deps({ list: runs(4, onDiff) }),
+            ).run(ctx());
+
+            expect(line(results, 'reviews.kody_rules_on_diff')?.status).toBe(
+                'info',
+            );
+            expect(line(results, 'reviews.other_losses')).toBeUndefined();
+            expect(problems(results)).toEqual([]);
         });
     });
 

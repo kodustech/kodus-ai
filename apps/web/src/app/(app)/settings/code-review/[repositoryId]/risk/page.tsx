@@ -33,6 +33,7 @@ import { OverrideIndicatorForm } from "../../_components/override";
 import { useCodeReviewSettingsMutation } from "../../_hooks/use-code-review-settings-mutation";
 import type { CodeReviewFormType } from "../../_types";
 import { getCentralizedPrToastPayload } from "../../_utils/centralized-pr-feedback";
+import { reviewSettingsSaveErrorMessage } from "../../_utils/settings-save-conflict";
 import { useCodeReviewRouteParams } from "../../../_hooks";
 import { SettingToggleRow } from "../general/_components/setting-toggle-row";
 import { CriterionDialog } from "./_components/criterion-dialog";
@@ -123,9 +124,11 @@ function RiskSettings() {
                       )
                     : { description: "Settings saved", variant: "success" },
             );
-        } catch {
+        } catch (error) {
             toast({
-                description: "Could not save risk settings. Try again.",
+                description:
+                    reviewSettingsSaveErrorMessage(error) ??
+                    "Could not save risk settings. Try again.",
                 variant: "danger",
             });
         }

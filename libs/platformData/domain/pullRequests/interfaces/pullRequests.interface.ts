@@ -152,6 +152,11 @@ export interface IPullRequests {
     commits: ICommit[];
     syncedEmbeddedSuggestions?: boolean;
     syncedWithIssues?: boolean;
+    /**
+     * Saved while the code host refused the credential: the files and commits
+     * were not read. The pull request's next event reads them.
+     */
+    filesPending?: boolean;
     suggestionsByPR?: ISuggestionByPR[];
     prLevelSuggestions?: ISuggestionByPR[];
     isDraft: boolean;
@@ -239,6 +244,8 @@ export interface ISuggestion {
         name: string;
         color?: string;
     };
+    /** PR-level suggestion that delivered it, for a `single-comment` agent (#2964). */
+    singleCommentId?: string;
 }
 
 export interface ISuggestionToEmbed {
@@ -346,12 +353,15 @@ export interface ISuggestionByPR {
 }
 
 export interface IDeliveredSuggestion {
+    prLevel?: boolean;
     id: string;
     deliveryStatus: DeliveryStatus;
     comment: {
         id: number | string;
         pullRequestReviewId: number | null;
     };
+    /** Raw as stored: older documents may hold a legacy spelling. */
+    implementationStatus?: unknown;
 }
 
 export interface IPullRequestWithDeliveredSuggestions {

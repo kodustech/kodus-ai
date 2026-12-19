@@ -428,6 +428,8 @@ export interface ReviewPassShared {
 
 interface CallGraphBuild {
     callGraph: string;
+    /** Nodes/edges of the changed files, read from graph.json for ranking. */
+    callGraphJson?: { nodes: any[]; edges: any[] };
     failed: boolean;
 }
 
@@ -1072,6 +1074,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 customAgents,
                 context.onlyCustomAgent,
                 context.riskAssessment,
+                context.pullRequest,
             ),
             changedFiles,
             baseBranch:
@@ -1315,6 +1318,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                 stageWarnings.push(
                     buildSandboxUnavailableWarning({
                         modelName: effectiveModelName || 'unknown',
+                        reason: context.sandboxUnavailableReason,
                         cause: context.sandboxUnavailableDetail,
                     }),
                 );
@@ -1325,6 +1329,11 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     ? (pass.shared.callGraph ??= this.buildCallGraph(context))
                     : this.buildCallGraph(context));
                 callGraph = built.callGraph;
+                if (built.callGraphJson) {
+                    context = this.updateContext(context, (draft) => {
+                        draft.callGraphJson = built.callGraphJson;
+                    });
+                }
                 // Without a checkout the graph cannot build; that loss is
                 // already SANDBOX_UNAVAILABLE.
                 if (built.failed && hasCheckout) {
@@ -1427,6 +1436,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     agentScope: scope,
                     customAgents,
                     onlyCustomAgent: context.onlyCustomAgent,
+                    pullRequest: context.pullRequest,
                     ignoredChangedFiles,
                     knowledgeByTarget: reviewKnowledge.byTarget,
                     knowledgeReader: reviewKnowledge.reader,
@@ -2682,6 +2692,7 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                     draft.validSuggestionsByPR = [];
                 }
                 draft.validSuggestionsByPR.push(...singleComments.prLevel);
+                draft.singleCommentFindings = singleComments.grouped;
             }
 
             draft.dedupTrace = dedupTrace;
@@ -4229,7 +4240,16 @@ export class AgentReviewStage extends BasePipelineStage<CodeReviewPipelineContex
                           changedFiles,
                           baseBranch,
                       );
-            return { callGraph, failed: false };
+            // Ranking reads the graph.json the context build left in the
+            // sandbox. Mocks of an older service omit this method.
+            const callGraphJson = await this.graphContext.readGraphJson?.(
+                context.sandboxHandle,
+            );
+            return {
+                callGraph,
+                ...(callGraphJson ? { callGraphJson } : {}),
+                failed: false,
+            };
         } catch (err) {
             this.logger.warn({
                 message: `[AGENT] Call graph failed for PR#${context.pullRequest?.number}, proceeding without it`,

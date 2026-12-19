@@ -2629,6 +2629,50 @@ describe('CentralizedConfigService.synchronizeKodyRules — rejected rule files'
         expect(error).toContain('; ');
     });
 
+    it.each(['Low', 'Medium', 'High', 'CRITICAL'])(
+        'syncs a rule whose severity is written %s',
+        async (severity) => {
+            const { service, createOrUpdateKodyRulesUseCase } = makeService({
+                title: 'Add tests',
+                rule: 'Every defensive branch needs a test',
+                severity,
+            });
+
+            const result = await service.synchronizeKodyRules({
+                organizationAndTeamData,
+                ruleFiles: [ruleFile],
+                actor,
+            });
+
+            expect(result.failureDetails).toBeUndefined();
+            expect(
+                createOrUpdateKodyRulesUseCase.execute,
+            ).toHaveBeenCalledTimes(1);
+            expect(
+                createOrUpdateKodyRulesUseCase.execute.mock.calls[0][0]
+                    .severity,
+            ).toBe(severity.toLowerCase());
+        },
+    );
+
+    it('defaults a rule without severity to medium', async () => {
+        const { service, createOrUpdateKodyRulesUseCase } = makeService({
+            title: 'Add tests',
+            rule: 'Every defensive branch needs a test',
+        });
+
+        const result = await service.synchronizeKodyRules({
+            organizationAndTeamData,
+            ruleFiles: [ruleFile],
+            actor,
+        });
+
+        expect(result.failureDetails).toBeUndefined();
+        expect(
+            createOrUpdateKodyRulesUseCase.execute.mock.calls[0][0].severity,
+        ).toBe('medium');
+    });
+
     it('still syncs a rule that passes the schema', async () => {
         const { service, createOrUpdateKodyRulesUseCase } = makeService({
             title: 'Add tests',

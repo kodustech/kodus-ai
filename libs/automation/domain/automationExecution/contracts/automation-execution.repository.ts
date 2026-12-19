@@ -2,6 +2,10 @@ import { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/
 
 import { AutomationExecutionEntity } from '../entities/automation-execution.entity';
 import { IAutomationExecution } from '../interfaces/automation-execution.interface';
+import {
+    CheckRunRecord,
+    UnconcludedCheckFilter,
+} from '../interfaces/check-run-record.interface';
 import type { AutomationType } from '../../automation/enum/automation-type';
 
 export const AUTOMATION_EXECUTION_REPOSITORY_TOKEN = Symbol(
@@ -54,6 +58,28 @@ export interface IAutomationExecutionRepository {
         distinctPrTotal: number;
         teamAutomationIds?: string[];
     }>;
+    /**
+     * For each PR asked about, the approval decision the PR's newest finished
+     * run recorded (its re-check, else the review's own), whatever that run's
+     * status: the one the PR page's card reads. A run still pending or running
+     * is passed over, and so is one that stored neither. PRs with none are
+     * absent.
+     */
+    findStandingApprovalDecisions(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        pullRequests: Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+        }>;
+        teamAutomationIds?: string[];
+    }): Promise<
+        Array<{
+            repositoryId: string;
+            pullRequestNumber: number;
+            approvalRecheck?: Record<string, any>;
+            approvalDecision?: Record<string, any>;
+        }>
+    >;
     getDistinctReviewedPullRequestKeys(params: {
         organizationAndTeamData: OrganizationAndTeamData;
         repositoryIds?: string[];
@@ -117,6 +143,20 @@ export interface IAutomationExecutionRepository {
     // the "review already running" gate can tell a live run from one whose
     // process died without a terminal update.
     touchInProgress(uuid: string): Promise<void>;
+    // Finished PR reviews whose platform check never got its conclusion,
+    // leaving out any check a newer run on the same PR may still own.
+    findUnconcludedChecks(
+        filter: UnconcludedCheckFilter,
+    ): Promise<AutomationExecutionEntity[]>;
+    // Whether a newer run owns this row's check (the scan above skips such
+    // rows): the stale-review reaper must not conclude it.
+    isCheckRunSuperseded(uuid: string): Promise<boolean>;
+    // Merges into `dataExecution.checkRun` in one statement, so no other key
+    // is rewritten. Leaves `updatedAt` alone. False when the row is missing.
+    mergeCheckRun(
+        uuid: string,
+        patch: Partial<CheckRunRecord>,
+    ): Promise<boolean>;
     findByPeriodAndTeamAutomationId(
         startDate: Date,
         endDate: Date,

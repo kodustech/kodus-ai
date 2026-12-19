@@ -16,6 +16,9 @@ export const REVIEW_SETTINGS_INHERITABLE_FIELDS = [
     'humanReviewLabelEnabled',
     'humanReviewLabelName',
     'reviewMode',
+    'runtimeEnabled',
+    'runtimePolicy.mode',
+    'runtimePolicy.riskUnavailable',
     'riskReviewRouting.noRisk',
     'riskReviewRouting.riskFound',
 ] as const;

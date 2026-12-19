@@ -91,14 +91,14 @@ export const PerRepositoryPanel = ({
             color="lv1"
             role="region"
             aria-label="Repository overrides"
-            className="scroll-mt-64 md:scroll-mt-32">
-            <CardHeader>
+            className="border-card-lv3/60 scroll-mt-64 border md:scroll-mt-32">
+            <CardHeader className="border-card-lv3/45 border-b px-5 py-4 sm:px-6">
                 <Heading variant="h3">Repository overrides</Heading>
                 <p className="text-text-secondary text-sm">
                     Models set for repositories, folders and custom agents.
                 </p>
             </CardHeader>
-            <CardContent>
+            <CardContent className="px-5 py-4 sm:px-6">
                 {!teamId ? (
                     <p className="text-text-secondary text-sm">
                         Select a team to view overrides.

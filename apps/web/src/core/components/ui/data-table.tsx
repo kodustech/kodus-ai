@@ -194,7 +194,10 @@ export function DataTable<TData extends RowData>({
         ...tableProps,
     });
 
-    const filteredCount = table.getFilteredRowModel().rows.length;
+    const filteredCount =
+        tableProps.manualPagination && tableProps.rowCount != null
+            ? tableProps.rowCount
+            : table.getFilteredRowModel().rows.length;
 
     const tableEl = (
         <Table>
@@ -356,7 +359,9 @@ export function DataTable<TData extends RowData>({
             {tableEl}
 
             {enablePagination && pageCount > 1 && (
-                <div className="text-text-tertiary flex items-center justify-between text-xs">
+                <div
+                    data-slot="pagination"
+                    className="text-text-tertiary flex items-center justify-between text-xs">
                     <span>
                         Page {pageIndex + 1} of {pageCount} · {filteredCount}{" "}
                         rows

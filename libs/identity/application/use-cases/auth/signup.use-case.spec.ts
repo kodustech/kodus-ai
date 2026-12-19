@@ -1,8 +1,14 @@
+import { ForbiddenException } from '@nestjs/common';
+
 import { environment } from '@libs/ee/configs/environment';
 import { STATUS } from '@libs/core/infrastructure/config/types/database/status.type';
 import { Role } from '@libs/identity/domain/permissions/enums/permissions.enum';
 
-import { SignUpUseCase } from './signup.use-case';
+import {
+    DISPOSABLE_EMAIL_ERROR_KEY,
+    DISPOSABLE_EMAIL_MESSAGE,
+    SignUpUseCase,
+} from './signup.use-case';
 
 describe('SignUpUseCase — user status when joining an existing org', () => {
     // Matrix: (CLOUD vs SELF-HOSTED) × (self-claim vs IdP-verified).
@@ -20,18 +26,17 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             },
             usersService: {
                 count: jest.fn().mockResolvedValue(0),
-                register: jest
-                    .fn()
-                    .mockImplementation(async (u) => ({
+                existsByEmailIgnoringCase: jest.fn().mockResolvedValue(false),
+                register: jest.fn().mockImplementation(async (u) => ({
+                    ...u,
+                    uuid: 'user-1',
+                    organization: org,
+                    toObject: () => ({
                         ...u,
                         uuid: 'user-1',
                         organization: org,
-                        toObject: () => ({
-                            ...u,
-                            uuid: 'user-1',
-                            organization: org,
-                        }),
-                    })),
+                    }),
+                })),
             },
             teamMembersService: {
                 create: jest.fn().mockResolvedValue({ uuid: 'tm-1' }),
@@ -298,6 +303,235 @@ describe('SignUpUseCase — user status when joining an existing org', () => {
             ).not.toHaveBeenCalled();
             const registered = deps.usersService.register.mock.calls[0][0];
             expect(registered.organization).not.toHaveProperty('firstTouch');
+        });
+    });
+
+    // Cloud signup refuses disposable email domains, in the API itself so
+    // every client gets the same rule.
+    describe('disposable email domains', () => {
+        const signUp = async (
+            cloudMode: boolean,
+            email: string,
+            options?: Parameters<SignUpUseCase['execute']>[1],
+        ) => {
+            environment.API_CLOUD_MODE = cloudMode;
+            const deps = buildDeps();
+            // Owner path: the generated org name must be free.
+            if (!options?.organizationId) {
+                deps.organizationService.findOne.mockResolvedValue(null);
+            }
+            const run = buildUseCase(deps).execute(
+                { email, name: 'Someone', password: 'Str0ngP@ss!' } as any,
+                options,
+            );
+            return { deps, run };
+        };
+
+        it.each([
+            'someone@mailinator.com',
+            'x@sub.mailinator.com',
+            'Someone@MAILINATOR.COM',
+        ])('cloud refuses %s before touching the database', async (email) => {
+            const { deps, run } = await signUp(true, email);
+
+            const err = await run.catch((e) => e);
+            expect(err.getStatus()).toBe(400);
+            // The web form keys off error_key to show this on the email field.
+            expect(err.getResponse()).toEqual({
+                message: DISPOSABLE_EMAIL_MESSAGE,
+                error_key: DISPOSABLE_EMAIL_ERROR_KEY,
+            });
+            expect(
+                deps.usersService.existsByEmailIgnoringCase,
+            ).not.toHaveBeenCalled();
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+        });
+
+        it('cloud still accepts an ordinary free mailbox', async () => {
+            const { deps, run } = await signUp(true, 'jane@gmail.com');
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'jane@gmail.com',
+            );
+        });
+
+        it('cloud refuses it even when an OAuth provider verified the address', async () => {
+            const { deps, run } = await signUp(true, 'a@mailinator.com', {
+                emailProven: true,
+            });
+
+            const err = await run.catch((e) => e);
+            expect(err.getResponse()).toEqual({
+                message: DISPOSABLE_EMAIL_MESSAGE,
+                error_key: DISPOSABLE_EMAIL_ERROR_KEY,
+            });
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+        });
+
+        it('cloud SSO (IdP-attested) is not checked', async () => {
+            const { deps, run } = await signUp(true, 'a@mailinator.com', {
+                preVerified: true,
+                organizationId: 'org-1',
+            });
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'a@mailinator.com',
+            );
+        });
+
+        it('self-hosted is not checked', async () => {
+            const { deps, run } = await signUp(false, 'a@mailinator.com');
+
+            await expect(run).resolves.toBeDefined();
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].email).toBe(
+                'a@mailinator.com',
+            );
+        });
+    });
+
+    it('answers a taken email with a 409 the sign-up form recognises', async () => {
+        const deps = buildDeps();
+        deps.usersService.existsByEmailIgnoringCase.mockResolvedValue(true);
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'dev@acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toMatchObject({
+            status: 409,
+            response: expect.objectContaining({
+                error_key: 'DUPLICATE_USER_EMAIL',
+            }),
+        });
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    it('asks for the account in any letter case, with the address as typed', async () => {
+        const deps = buildDeps();
+        // The stored dev@acme.com matches this input; the repository's
+        // integration spec covers the match itself against Postgres.
+        deps.usersService.existsByEmailIgnoringCase.mockImplementation(
+            async (email) => email.toLowerCase() === 'dev@acme.com',
+        );
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'DEV@Acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toMatchObject({ status: 409 });
+        expect(
+            deps.usersService.existsByEmailIgnoringCase,
+        ).toHaveBeenCalledWith('DEV@Acme.com');
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    it('stops when the account lookup fails, creating nothing', async () => {
+        const deps = buildDeps();
+        const outage = new Error('statement timeout');
+        deps.usersService.existsByEmailIgnoringCase.mockRejectedValue(outage);
+
+        await expect(
+            buildUseCase(deps).execute({
+                email: 'dev@acme.com',
+                name: 'Dev',
+                password: 'x',
+            } as any),
+        ).rejects.toBe(outage);
+        expect(
+            deps.organizationService.createOrganizationWithTenant,
+        ).not.toHaveBeenCalled();
+        expect(deps.usersService.register).not.toHaveBeenCalled();
+    });
+
+    describe('email proof', () => {
+        it('records the proof, without the SSO exemptions, for an OAuth-proven email', async () => {
+            const registered = await runWith(true, { emailProven: true });
+            expect(registered.emailVerifiedAt).toBeInstanceOf(Date);
+            expect(registered.status).toBe(STATUS.ACTIVE);
+        });
+
+        it('records the proof only for a caller that vouches for the email', async () => {
+            expect(
+                (await runWith(false, { preVerified: true })).emailVerifiedAt,
+            ).toBeInstanceOf(Date);
+            expect((await runWith(false)).emailVerifiedAt).toBeNull();
+        });
+    });
+
+    describe('invite-only instance (API_SIGNUP_INVITE_ONLY)', () => {
+        let saved: string | undefined;
+        beforeEach(() => {
+            saved = process.env.API_SIGNUP_INVITE_ONLY;
+            process.env.API_SIGNUP_INVITE_ONLY = 'true';
+        });
+        afterEach(() => {
+            if (saved === undefined) delete process.env.API_SIGNUP_INVITE_ONLY;
+            else process.env.API_SIGNUP_INVITE_ONLY = saved;
+        });
+
+        const selfSignUp = (deps: ReturnType<typeof buildDeps>) =>
+            buildUseCase(deps).execute({
+                email: 'outsider@acme.com',
+                name: 'Outsider',
+                password: 'x',
+            } as any);
+
+        it('refuses an open sign-up once the instance has an account', async () => {
+            const deps = buildDeps();
+            // No account with this email; the instance has one account.
+            deps.usersService.count.mockImplementation(async (filter) =>
+                filter?.email ? 0 : 1,
+            );
+
+            const refusal = await selfSignUp(deps).catch((e) => e);
+            expect(refusal).toBeInstanceOf(ForbiddenException);
+            expect(refusal.getResponse()).toEqual({
+                message:
+                    'Sign-up on this instance is by invitation only. Ask an admin of your organization for an invite.',
+                error_key: 'SIGNUP_INVITE_ONLY',
+            });
+            expect(deps.usersService.register).not.toHaveBeenCalled();
+            expect(
+                deps.organizationService.createOrganizationWithTenant,
+            ).not.toHaveBeenCalled();
+        });
+
+        it('lets the first account in, to create the organization', async () => {
+            const deps = buildDeps();
+            deps.organizationService.findOne.mockResolvedValue(null);
+
+            await selfSignUp(deps);
+
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
+            expect(
+                deps.organizationService.createOrganizationWithTenant,
+            ).toHaveBeenCalledTimes(1);
+            expect(deps.usersService.register.mock.calls[0][0].role).toBe(
+                Role.OWNER,
+            );
+        });
+
+        it('still provisions SSO accounts into their organization', async () => {
+            const deps = buildDeps();
+            deps.usersService.count.mockImplementation(async (filter) =>
+                filter?.email ? 0 : 5,
+            );
+
+            await buildUseCase(deps).execute(
+                { email: 'sso@acme.com', name: 'SSO', password: 'x' } as any,
+                { preVerified: true, organizationId: 'org-1' },
+            );
+
+            expect(deps.usersService.register).toHaveBeenCalledTimes(1);
         });
     });
 });

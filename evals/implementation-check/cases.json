@@ -1434,5 +1434,285 @@
     "expected": {
       "sugg-rb-embed-import": "partially_implemented"
     }
+  },
+  {
+    "id": "merged-ts-fixed",
+    "checks": "typescript, after a base merge that also changed the file: marks implemented a fix made as suggested",
+    "kind": "with-fix",
+    "edit": "merged-fixed",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-ts-admin-or-owner",
+        "relevantFile": "packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts",
+        "language": "typescript",
+        "label": "bug",
+        "severity": "critical",
+        "oneSentenceSummary": "Team admin/owner check requires both roles",
+        "suggestionContent": "The permission check uses `&&`, so only a user who is both a team admin and a team owner passes. A user who is either one should be allowed to add guests. Use `||` between `isTeamAdmin` and `isTeamOwner`.",
+        "fullExplanation": "The permission check uses `&&`, so only a user who is both a team admin and a team owner passes. A user who is either one should be allowed to add guests. Use `||` between `isTeamAdmin` and `isTeamOwner`.",
+        "existingCode": "  const isTeamAdminOrOwner =\n    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) &&\n    (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));",
+        "improvedCode": "  const isTeamAdminOrOwner =\n    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) ||\n    (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));",
+        "relevantLinesStart": 46,
+        "relevantLinesEnd": 48,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts",
+        "status": "modified",
+        "patch": "@@ -44,7 +44,7 @@\n   if (!booking) throw new TRPCError({ code: \"NOT_FOUND\", message: \"booking_not_found\" });\n \n   const isTeamAdminOrOwner =\n-    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) &&\n+    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) ||\n     (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));\n \n   const isOrganizer = booking.userId === user.id;\n@@ -78,7 +78,7 @@\n   );\n \n   if (uniqueGuests.length === 0)\n-    throw new TRPCError({ code: \"BAD_REQUEST\", message: \"emails_must_be_unique_valid\" });\n+    throw new TRPCError({ code: \"BAD_REQUEST\", message: \"guest_emails_must_be_unique_and_valid\" });\n \n   const guestsFullDetails = uniqueGuests.map((guest) => {\n     return {"
+      }
+    ],
+    "expected": {
+      "sugg-ts-admin-or-owner": "implemented"
+    }
+  },
+  {
+    "id": "merged-ts-declined",
+    "checks": "typescript, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
+    "kind": "with-fix",
+    "edit": "merged-declined",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-ts-admin-or-owner",
+        "relevantFile": "packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts",
+        "language": "typescript",
+        "label": "bug",
+        "severity": "critical",
+        "oneSentenceSummary": "Team admin/owner check requires both roles",
+        "suggestionContent": "The permission check uses `&&`, so only a user who is both a team admin and a team owner passes. A user who is either one should be allowed to add guests. Use `||` between `isTeamAdmin` and `isTeamOwner`.",
+        "fullExplanation": "The permission check uses `&&`, so only a user who is both a team admin and a team owner passes. A user who is either one should be allowed to add guests. Use `||` between `isTeamAdmin` and `isTeamOwner`.",
+        "existingCode": "  const isTeamAdminOrOwner =\n    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) &&\n    (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));",
+        "improvedCode": "  const isTeamAdminOrOwner =\n    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) ||\n    (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));",
+        "relevantLinesStart": 46,
+        "relevantLinesEnd": 48,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "packages/trpc/server/routers/viewer/bookings/addGuests.handler.ts",
+        "status": "modified",
+        "patch": "@@ -43,9 +43,9 @@\n \n   if (!booking) throw new TRPCError({ code: \"NOT_FOUND\", message: \"booking_not_found\" });\n \n-  const isTeamAdminOrOwner =\n-    (await isTeamAdmin(user.id, booking.eventType?.teamId ?? 0)) &&\n-    (await isTeamOwner(user.id, booking.eventType?.teamId ?? 0));\n+  const teamId = booking.eventType?.teamId ?? 0;\n+  // Adding guests to a team booking stays restricted to users who are both admin and owner.\n+  const isTeamAdminOrOwner = (await isTeamAdmin(user.id, teamId)) && (await isTeamOwner(user.id, teamId));\n \n   const isOrganizer = booking.userId === user.id;\n \n@@ -78,7 +78,7 @@\n   );\n \n   if (uniqueGuests.length === 0)\n-    throw new TRPCError({ code: \"BAD_REQUEST\", message: \"emails_must_be_unique_valid\" });\n+    throw new TRPCError({ code: \"BAD_REQUEST\", message: \"guest_emails_must_be_unique_and_valid\" });\n \n   const guestsFullDetails = uniqueGuests.map((guest) => {\n     return {"
+      }
+    ],
+    "expected": {
+      "sugg-ts-admin-or-owner": "not_implemented"
+    }
+  },
+  {
+    "id": "merged-py-fixed",
+    "checks": "python, after a base merge that also changed the file: marks implemented a fix made as suggested",
+    "kind": "with-fix",
+    "edit": "merged-fixed",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-py-sender-keyerror",
+        "relevantFile": "src/sentry/integrations/github/integration.py",
+        "language": "python",
+        "label": "bug",
+        "severity": "high",
+        "oneSentenceSummary": "KeyError when the installation has no sender metadata",
+        "suggestionContent": "`integration.metadata[\"sender\"][\"login\"]` raises `KeyError` for installations created before the sender was stored. Read it with `.get` and fail the step with the error page when the sender is missing.",
+        "fullExplanation": "`integration.metadata[\"sender\"][\"login\"]` raises `KeyError` for installations created before the sender was stored. Read it with `.get` and fail the step with the error page when the sender is missing.",
+        "existingCode": "        if (\n            pipeline.fetch_state(\"github_authenticated_user\")\n            != integration.metadata[\"sender\"][\"login\"]\n        ):\n            return error(request, self.active_organization)",
+        "improvedCode": "        sender_login = integration.metadata.get(\"sender\", {}).get(\"login\")\n        if (\n            sender_login is None\n            or pipeline.fetch_state(\"github_authenticated_user\") != sender_login\n        ):\n            return error(request, self.active_organization)",
+        "relevantLinesStart": 501,
+        "relevantLinesEnd": 505,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "src/sentry/integrations/github/integration.py",
+        "status": "modified",
+        "patch": "@@ -432,7 +432,7 @@\n             return error(request, self.active_organization)\n \n         authenticated_user_info = get_user_info(payload[\"access_token\"])\n-        if \"login\" not in authenticated_user_info:\n+        if not authenticated_user_info.get(\"login\"):\n             return error(request, self.active_organization)\n \n         pipeline.bind_state(\"github_authenticated_user\", authenticated_user_info[\"login\"])\n@@ -498,9 +498,10 @@\n             return error(request, self.active_organization)\n \n         # Check that the authenticated GitHub user is the same as who installed the app.\n+        sender_login = integration.metadata.get(\"sender\", {}).get(\"login\")\n         if (\n-            pipeline.fetch_state(\"github_authenticated_user\")\n-            != integration.metadata[\"sender\"][\"login\"]\n+            sender_login is None\n+            or pipeline.fetch_state(\"github_authenticated_user\") != sender_login\n         ):\n             return error(request, self.active_organization)\n "
+      }
+    ],
+    "expected": {
+      "sugg-py-sender-keyerror": "implemented"
+    }
+  },
+  {
+    "id": "merged-py-declined",
+    "checks": "python, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
+    "kind": "with-fix",
+    "edit": "merged-declined",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-py-sender-keyerror",
+        "relevantFile": "src/sentry/integrations/github/integration.py",
+        "language": "python",
+        "label": "bug",
+        "severity": "high",
+        "oneSentenceSummary": "KeyError when the installation has no sender metadata",
+        "suggestionContent": "`integration.metadata[\"sender\"][\"login\"]` raises `KeyError` for installations created before the sender was stored. Read it with `.get` and fail the step with the error page when the sender is missing.",
+        "fullExplanation": "`integration.metadata[\"sender\"][\"login\"]` raises `KeyError` for installations created before the sender was stored. Read it with `.get` and fail the step with the error page when the sender is missing.",
+        "existingCode": "        if (\n            pipeline.fetch_state(\"github_authenticated_user\")\n            != integration.metadata[\"sender\"][\"login\"]\n        ):\n            return error(request, self.active_organization)",
+        "improvedCode": "        sender_login = integration.metadata.get(\"sender\", {}).get(\"login\")\n        if (\n            sender_login is None\n            or pipeline.fetch_state(\"github_authenticated_user\") != sender_login\n        ):\n            return error(request, self.active_organization)",
+        "relevantLinesStart": 501,
+        "relevantLinesEnd": 505,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "src/sentry/integrations/github/integration.py",
+        "status": "modified",
+        "patch": "@@ -432,7 +432,7 @@\n             return error(request, self.active_organization)\n \n         authenticated_user_info = get_user_info(payload[\"access_token\"])\n-        if \"login\" not in authenticated_user_info:\n+        if not authenticated_user_info.get(\"login\"):\n             return error(request, self.active_organization)\n \n         pipeline.bind_state(\"github_authenticated_user\", authenticated_user_info[\"login\"])\n@@ -498,10 +498,9 @@\n             return error(request, self.active_organization)\n \n         # Check that the authenticated GitHub user is the same as who installed the app.\n-        if (\n-            pipeline.fetch_state(\"github_authenticated_user\")\n-            != integration.metadata[\"sender\"][\"login\"]\n-        ):\n+        # Every installation stores its sender at creation, so the key is always present.\n+        authenticated_user = pipeline.fetch_state(\"github_authenticated_user\")\n+        if authenticated_user != integration.metadata[\"sender\"][\"login\"]:\n             return error(request, self.active_organization)\n \n         return pipeline.next_step()"
+      }
+    ],
+    "expected": {
+      "sugg-py-sender-keyerror": "not_implemented"
+    }
+  },
+  {
+    "id": "merged-java-different",
+    "checks": "java, after a base merge that also changed the file: marks implemented the problem fixed another way",
+    "kind": "without-fix",
+    "edit": "merged-different",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-java-subgroups-null",
+        "relevantFile": "model/infinispan/src/main/java/org/keycloak/models/cache/infinispan/GroupAdapter.java",
+        "language": "java",
+        "label": "bug",
+        "severity": "critical",
+        "oneSentenceSummary": "getSubGroupsCount returns null",
+        "suggestionContent": "`getSubGroupsCount()` returns `null` when the group was removed concurrently, but the `GroupModel` contract says it never returns null and callers unbox it. Return `0L` when the model is gone.",
+        "fullExplanation": "`getSubGroupsCount()` returns `null` when the group was removed concurrently, but the `GroupModel` contract says it never returns null and callers unbox it. Return `0L` when the model is gone.",
+        "existingCode": "    public Long getSubGroupsCount() {\n        if (isUpdated()) return updated.getSubGroupsCount();\n        GroupModel model = modelSupplier.get();\n        return model == null ? null : model.getSubGroupsCount();\n    }",
+        "improvedCode": "",
+        "relevantLinesStart": 272,
+        "relevantLinesEnd": 276,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "model/infinispan/src/main/java/org/keycloak/models/cache/infinispan/GroupAdapter.java",
+        "status": "modified",
+        "patch": "@@ -265,14 +265,19 @@\n     @Override\n     public Stream<GroupModel> getSubGroupsStream(String search, Boolean exact, Integer firstResult, Integer maxResults) {\n         if (isUpdated()) return updated.getSubGroupsStream(search, exact, firstResult, maxResults);\n-        return modelSupplier.get().getSubGroupsStream(search, exact, firstResult, maxResults);\n+        GroupModel model = modelSupplier.get();\n+        return model == null ? Stream.empty() : model.getSubGroupsStream(search, exact, firstResult, maxResults);\n     }\n \n     @Override\n     public Long getSubGroupsCount() {\n         if (isUpdated()) return updated.getSubGroupsCount();\n         GroupModel model = modelSupplier.get();\n-        return model == null ? null : model.getSubGroupsCount();\n+        if (model == null) {\n+            return Long.valueOf(0);\n+        }\n+        Long count = model.getSubGroupsCount();\n+        return count == null ? Long.valueOf(0) : count;\n     }\n \n     @Override"
+      }
+    ],
+    "expected": {
+      "sugg-java-subgroups-null": "implemented"
+    }
+  },
+  {
+    "id": "merged-java-declined",
+    "checks": "java, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
+    "kind": "without-fix",
+    "edit": "merged-declined",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-java-subgroups-null",
+        "relevantFile": "model/infinispan/src/main/java/org/keycloak/models/cache/infinispan/GroupAdapter.java",
+        "language": "java",
+        "label": "bug",
+        "severity": "critical",
+        "oneSentenceSummary": "getSubGroupsCount returns null",
+        "suggestionContent": "`getSubGroupsCount()` returns `null` when the group was removed concurrently, but the `GroupModel` contract says it never returns null and callers unbox it. Return `0L` when the model is gone.",
+        "fullExplanation": "`getSubGroupsCount()` returns `null` when the group was removed concurrently, but the `GroupModel` contract says it never returns null and callers unbox it. Return `0L` when the model is gone.",
+        "existingCode": "    public Long getSubGroupsCount() {\n        if (isUpdated()) return updated.getSubGroupsCount();\n        GroupModel model = modelSupplier.get();\n        return model == null ? null : model.getSubGroupsCount();\n    }",
+        "improvedCode": "",
+        "relevantLinesStart": 272,
+        "relevantLinesEnd": 276,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "model/infinispan/src/main/java/org/keycloak/models/cache/infinispan/GroupAdapter.java",
+        "status": "modified",
+        "patch": "@@ -265,14 +265,16 @@\n     @Override\n     public Stream<GroupModel> getSubGroupsStream(String search, Boolean exact, Integer firstResult, Integer maxResults) {\n         if (isUpdated()) return updated.getSubGroupsStream(search, exact, firstResult, maxResults);\n-        return modelSupplier.get().getSubGroupsStream(search, exact, firstResult, maxResults);\n+        GroupModel model = modelSupplier.get();\n+        return model == null ? Stream.empty() : model.getSubGroupsStream(search, exact, firstResult, maxResults);\n     }\n \n     @Override\n     public Long getSubGroupsCount() {\n         if (isUpdated()) return updated.getSubGroupsCount();\n         GroupModel model = modelSupplier.get();\n-        return model == null ? null : model.getSubGroupsCount();\n+        // null tells the caller the group no longer exists\n+        return (model != null) ? model.getSubGroupsCount() : null;\n     }\n \n     @Override"
+      }
+    ],
+    "expected": {
+      "sugg-java-subgroups-null": "not_implemented"
+    }
+  },
+  {
+    "id": "merged-rb-fixed",
+    "checks": "ruby, after a base merge that also changed the file: marks implemented a fix made as suggested",
+    "kind": "without-fix",
+    "edit": "merged-fixed",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-rb-embed-import",
+        "relevantFile": "app/models/topic_embed.rb",
+        "language": "ruby",
+        "label": "security",
+        "severity": "medium",
+        "oneSentenceSummary": "Imported-from footer breaks on nil contents and injects the URL",
+        "suggestionContent": "`contents <<` raises `NoMethodError` when `contents` is nil, and the URL is interpolated into the HTML unescaped, so a crafted feed URL injects markup. Default `contents` to an empty string and escape the URL with `ERB::Util.html_escape`.",
+        "fullExplanation": "`contents <<` raises `NoMethodError` when `contents` is nil, and the URL is interpolated into the HTML unescaped, so a crafted feed URL injects markup. Default `contents` to an empty string and escape the URL with `ERB::Util.html_escape`.",
+        "existingCode": "    contents << \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{url}'>#{url}</a>\")}</small>\\n\"",
+        "improvedCode": "",
+        "relevantLinesStart": 13,
+        "relevantLinesEnd": 13,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "app/models/topic_embed.rb",
+        "status": "modified",
+        "patch": "@@ -10,7 +10,9 @@\n   def self.import(user, url, title, contents)\n     return unless url =~ /^https?\\:\\/\\//\n \n-    contents << \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{url}'>#{url}</a>\")}</small>\\n\"\n+    contents ||= ''\n+    safe_url = ERB::Util.html_escape(url)\n+    contents << \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{safe_url}'>#{safe_url}</a>\")}</small>\\n\"\n \n     embed = TopicEmbed.where(embed_url: url).first\n     content_sha1 = Digest::SHA1.hexdigest(contents)\n@@ -33,7 +35,7 @@\n       # Update the topic if it changed\n       if content_sha1 != embed.content_sha1\n         revisor = PostRevisor.new(post)\n-        revisor.revise!(user, absolutize_urls(url, contents), skip_validations: true, bypass_rate_limiter: true)\n+        revisor.revise!(user, absolutize_urls(url, contents), skip_validations: true, bypass_rate_limiter: true, skip_revision: true)\n         embed.update_column(:content_sha1, content_sha1)\n       end\n     end"
+      }
+    ],
+    "expected": {
+      "sugg-rb-embed-import": "implemented"
+    }
+  },
+  {
+    "id": "merged-rb-declined",
+    "checks": "ruby, after a base merge that also changed the file: leaves not implemented when the lines were edited but the problem kept",
+    "kind": "without-fix",
+    "edit": "merged-declined",
+    "diffSource": "contents",
+    "suggestions": [
+      {
+        "id": "sugg-rb-embed-import",
+        "relevantFile": "app/models/topic_embed.rb",
+        "language": "ruby",
+        "label": "security",
+        "severity": "medium",
+        "oneSentenceSummary": "Imported-from footer breaks on nil contents and injects the URL",
+        "suggestionContent": "`contents <<` raises `NoMethodError` when `contents` is nil, and the URL is interpolated into the HTML unescaped, so a crafted feed URL injects markup. Default `contents` to an empty string and escape the URL with `ERB::Util.html_escape`.",
+        "fullExplanation": "`contents <<` raises `NoMethodError` when `contents` is nil, and the URL is interpolated into the HTML unescaped, so a crafted feed URL injects markup. Default `contents` to an empty string and escape the URL with `ERB::Util.html_escape`.",
+        "existingCode": "    contents << \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{url}'>#{url}</a>\")}</small>\\n\"",
+        "improvedCode": "",
+        "relevantLinesStart": 13,
+        "relevantLinesEnd": 13,
+        "deliveryStatus": "sent",
+        "implementationStatus": "not_implemented"
+      }
+    ],
+    "changedFiles": [
+      {
+        "filename": "app/models/topic_embed.rb",
+        "status": "modified",
+        "patch": "@@ -10,7 +10,9 @@\n   def self.import(user, url, title, contents)\n     return unless url =~ /^https?\\:\\/\\//\n \n-    contents << \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{url}'>#{url}</a>\")}</small>\\n\"\n+    # The URL was already checked against the http(s) pattern above.\n+    footer = \"\\n<hr>\\n<small>#{I18n.t('embed.imported_from', link: \"<a href='#{url}'>#{url}</a>\")}</small>\\n\"\n+    contents << footer\n \n     embed = TopicEmbed.where(embed_url: url).first\n     content_sha1 = Digest::SHA1.hexdigest(contents)\n@@ -33,7 +35,7 @@\n       # Update the topic if it changed\n       if content_sha1 != embed.content_sha1\n         revisor = PostRevisor.new(post)\n-        revisor.revise!(user, absolutize_urls(url, contents), skip_validations: true, bypass_rate_limiter: true)\n+        revisor.revise!(user, absolutize_urls(url, contents), skip_validations: true, bypass_rate_limiter: true, skip_revision: true)\n         embed.update_column(:content_sha1, content_sha1)\n       end\n     end"
+      }
+    ],
+    "expected": {
+      "sugg-rb-embed-import": "not_implemented"
+    }
   }
 ]

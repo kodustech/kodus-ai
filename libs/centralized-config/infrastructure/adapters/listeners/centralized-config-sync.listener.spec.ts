@@ -27,6 +27,7 @@ describe('CentralizedConfigSyncListener', () => {
             getCentralizedConfigRepository: jest.fn(),
             getCentralizedSource: jest.fn(),
             discoverConfigFiles: jest.fn(),
+            readRepositoryTree: jest.fn(),
             fetchConfigFile: jest.fn(),
             synchronizeConfigs: jest.fn(),
             removeStaleConfigs: jest.fn(),

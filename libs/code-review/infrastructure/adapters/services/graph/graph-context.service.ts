@@ -162,25 +162,7 @@ export class GraphContextService {
                 outPath: GRAPH_PATH,
             });
 
-            const graphContent = await sandbox.readFile(
-                `${sandbox.repoDir}/${GRAPH_PATH}`,
-                { timeoutMs: 10_000 },
-            );
-            const json = JSON.parse(graphContent || '{}');
-            const nodes = json?.nodes ?? [];
-            const edges = json?.edges ?? [];
-
-            this.logger.log({
-                message: `[KODUS-GRAPH] Graph JSON extracted: ${nodes.length} nodes, ${edges.length} edges`,
-                context: GraphContextService.name,
-                metadata: {
-                    fileCount: filePaths.length,
-                    nodeCount: nodes.length,
-                    edgeCount: edges.length,
-                },
-            });
-
-            return nodes.length > 0 ? { nodes, edges } : null;
+            return await this.readGraphJson(sandbox);
         } catch (error) {
             this.logger.warn({
                 message: `[KODUS-GRAPH] Failed to parse graph JSON, skipping`,
@@ -188,6 +170,29 @@ export class GraphContextService {
                 error,
                 metadata: { fileCount: filePaths.length },
             });
+            return null;
+        }
+    }
+
+    /**
+     * Read the graph.json the last parse wrote into the sandbox, for the
+     * file-priority scorer. No CLI run: the context build already parsed the
+     * changed files. Returns null when no non-empty graph is there.
+     */
+    async readGraphJson(
+        sandbox: SandboxInstance,
+    ): Promise<{ nodes: any[]; edges: any[] } | null> {
+        if (!sandbox?.run) return null;
+        try {
+            const graphContent = await sandbox.readFile(
+                `${sandbox.repoDir}/${GRAPH_PATH}`,
+                { timeoutMs: 10_000 },
+            );
+            const json = JSON.parse(graphContent || '{}');
+            const nodes = json?.nodes ?? [];
+            const edges = json?.edges ?? [];
+            return nodes.length > 0 ? { nodes, edges } : null;
+        } catch {
             return null;
         }
     }
@@ -227,6 +232,31 @@ export class GraphContextService {
 
         try {
             await this.cli.install(sandbox);
+
+            // Drop any graph.json from a previous run before parsing: if the
+            // parse below fails, readGraphJson must not pick up the stale
+            // graph and rank files against it as if it were current.
+            await sandbox.run(
+                `cd ${sandbox.repoDir} && rm -f ${shSingleQuote(GRAPH_PATH)}`,
+                { timeoutMs: 5_000 },
+            );
+
+            // File ranking (computeFileScores) reads graph.json for the
+            // changed files. `context` writes only context.xml, so parse the
+            // changed files here as best effort; a missing JSON falls back to
+            // size/status ranking alone.
+            try {
+                await this.cli.parseFiles(sandbox, filePaths, {
+                    outPath: GRAPH_PATH,
+                });
+            } catch (parseError) {
+                this.logger.warn({
+                    message: `[KODUS-GRAPH] Failed to parse changed files for ranking, continuing without graph JSON`,
+                    context: GraphContextService.name,
+                    error: parseError,
+                    metadata: { fileCount: filePaths.length },
+                });
+            }
 
             const diffPath = await this.writeDiffToSandbox(
                 sandbox,

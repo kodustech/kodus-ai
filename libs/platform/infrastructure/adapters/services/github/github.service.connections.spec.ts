@@ -1,3 +1,4 @@
+import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { BadRequestException } from '@nestjs/common';
 
 import { GithubService } from './github.service';
@@ -225,20 +226,32 @@ describe('GitHub connections in one workspace', () => {
         expect(svc.addAccessToken).not.toHaveBeenCalled();
     });
 
-    it('creates a new token connection when asked to', async () => {
+    const tokenService = (
+        logins: string[],
+        reachableRepositories: Array<{
+            private: boolean;
+            owner: { login: string; type: string };
+        }> = [],
+    ) => {
         const svc: any = Object.create(GithubService.prototype);
+        const paginate: any = jest
+            .fn()
+            .mockResolvedValue(logins.map((login) => ({ login })));
+        paginate.iterator = jest.fn().mockReturnValue(
+            (async function* () {
+                yield { data: reachableRepositories };
+            })(),
+        );
         svc.createUserOctokitClient = jest.fn().mockReturnValue({
+            paginate,
             rest: {
                 users: {
                     getAuthenticated: jest
                         .fn()
                         .mockResolvedValue({ data: { login: 'someone' } }),
                 },
-                orgs: {
-                    listForAuthenticatedUser: jest
-                        .fn()
-                        .mockResolvedValue({ data: [] }),
-                },
+                orgs: { listForAuthenticatedUser: jest.fn() },
+                repos: { listForAuthenticatedUser: jest.fn() },
             },
         });
         svc.checkRepositoryPermissions = jest
@@ -251,14 +264,168 @@ describe('GitHub connections in one workspace', () => {
         svc.addAccessToken = jest.fn().mockResolvedValue({ uuid: 'new-pat' });
         svc.updateAuthIntegration = jest.fn();
 
-        const result = await svc.authenticateWithToken({
+        return svc;
+    };
+
+    const team = { organizationId: ORG, teamId: 't1' };
+    const second = { login: 'Second', type: 'Organization' };
+    const privateOf = (owner: { login: string; type: string }) => ({
+        private: true,
+        owner,
+    });
+
+    it.each([
+        // what the token lists, what it reaches, what was asked → what is stored
+        [[], [], undefined, 'someone', 'user'],
+        [['first', 'Second'], [], undefined, 'first', 'organization'],
+        [['first', 'Second'], [], ' second ', 'Second', 'organization'],
+        // a fine-grained token lists no organizations
+        [[], [privateOf(second)], 'second', 'Second', 'organization'],
+    ] as const)(
+        'stores a separate token connection under the resolved account',
+        async (orgs, reachable, organizationLogin, org, accountType) => {
+            const svc = tokenService([...orgs], [...reachable]);
+            const result = await svc.authenticateWithToken({
+                token: 'ghp_x',
+                organizationLogin,
+                newConnection: true,
+                organizationAndTeamData: team,
+            });
+
+            expect(svc.integrationService.findOne).not.toHaveBeenCalled();
+            expect(result.integrationId).toBe('new-pat');
+            expect(svc.addAccessToken).toHaveBeenCalledTimes(1);
+            expect(svc.addAccessToken).toHaveBeenCalledWith(team, {
+                authToken: expect.any(String),
+                org,
+                authMode: AuthMode.TOKEN,
+                host: undefined,
+                accountType,
+            });
+        },
+    );
+
+    it.each([
+        ['unknown', ['first'], []],
+        // a user account of that name is not the organization
+        ['second', [], [privateOf({ login: 'second', type: 'User' })]],
+        // a public repository is readable by any token
+        ['second', [], [{ private: false, owner: second }]],
+        [42, ['first'], []],
+    ] as const)(
+        'rejects organization %p the token does not reach before writing a connection',
+        async (organizationLogin, orgs, reachable) => {
+            const svc = tokenService([...orgs], [...reachable]);
+            await expect(
+                svc.authenticateWithToken({
+                    token: 'test',
+                    organizationLogin,
+                    organizationAndTeamData: team,
+                }),
+            ).rejects.toThrow(BadRequestException);
+            expect(svc.addAccessToken).not.toHaveBeenCalled();
+        },
+    );
+    it.each([null, '', '  '])(
+        'treats organizationLogin %p as not given',
+        async (organizationLogin) => {
+            const svc = tokenService(['first']);
+            await svc.authenticateWithToken({
+                token: 'ghp_x',
+                organizationLogin,
+                newConnection: true,
+                organizationAndTeamData: team,
+            });
+
+            expect(svc.addAccessToken).toHaveBeenCalledWith(team, {
+                authToken: expect.any(String),
+                org: 'first',
+                authMode: AuthMode.TOKEN,
+                host: undefined,
+                accountType: 'organization',
+            });
+        },
+    );
+
+    const reconnecting = (
+        logins: string[],
+        held: { org: string; accountType: string },
+        reachable: Parameters<typeof tokenService>[1] = [],
+    ) => {
+        const svc = tokenService(logins, reachable);
+        svc.integrationService.findOne = jest.fn().mockResolvedValue({
+            uuid: 'existing-gh',
+            authIntegration: { uuid: 'auth-1', authDetails: held },
+        });
+        return svc;
+    };
+    const reconnect = (svc: any) =>
+        svc.authenticateWithToken({
             token: 'ghp_x',
-            newConnection: true,
-            organizationAndTeamData: { organizationId: ORG, teamId: 't1' },
+            organizationAndTeamData: { ...team, integrationId: 'existing-gh' },
         });
 
-        expect(svc.integrationService.findOne).not.toHaveBeenCalled();
-        expect(result.integrationId).toBe('new-pat');
+    it.each([
+        // what the token lists, what it reaches, what the connection holds → what is stored
+        [
+            ['first', 'Second'],
+            [],
+            { org: 'Second', accountType: 'organization' },
+            'Second',
+            'organization',
+        ],
+        [
+            [],
+            [privateOf(second)],
+            { org: 'second', accountType: 'organization' },
+            'Second',
+            'organization',
+        ],
+        [
+            ['first'],
+            [],
+            { org: 'someone', accountType: 'user' },
+            'someone',
+            'user',
+        ],
+    ] as const)(
+        'keeps the account a reconnected connection holds',
+        async (logins, reachable, held, org, accountType) => {
+            const svc = reconnecting([...logins], held, [...reachable]);
+            await reconnect(svc);
+
+            expect(svc.addAccessToken).not.toHaveBeenCalled();
+            expect(svc.updateAuthIntegration).toHaveBeenCalledWith({
+                organizationAndTeamData: {
+                    ...team,
+                    integrationId: 'existing-gh',
+                },
+                authIntegrationId: 'auth-1',
+                integrationId: 'existing-gh',
+                authDetails: {
+                    authToken: expect.any(String),
+                    org,
+                    authMode: AuthMode.TOKEN,
+                    host: undefined,
+                    accountType,
+                },
+            });
+        },
+    );
+
+    it("refuses a reconnect of a user connection with another user's token", async () => {
+        const svc = reconnecting([], { org: 'another', accountType: 'user' });
+        await expect(reconnect(svc)).rejects.toThrow(BadRequestException);
+        expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
+    });
+
+    it('refuses a reconnect whose token no longer reaches the held organization', async () => {
+        const svc = reconnecting(['first'], {
+            org: 'Second',
+            accountType: 'organization',
+        });
+        await expect(reconnect(svc)).rejects.toThrow(BadRequestException);
+        expect(svc.updateAuthIntegration).not.toHaveBeenCalled();
     });
 });
 

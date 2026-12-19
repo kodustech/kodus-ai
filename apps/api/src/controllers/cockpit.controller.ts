@@ -7,6 +7,7 @@ import {
     Param,
     Post,
     Query,
+    Req,
     UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -24,6 +25,7 @@ import {
     SuggestionsExplorerQuery,
 } from '@libs/cockpit';
 import { GetKodyRulesHealthUseCase } from '@libs/cockpit/application/use-cases/get-kody-rules-health.use-case';
+import { GetTimelineMarkersUseCase } from '@libs/cockpit/application/use-cases/get-timeline-markers.use-case';
 import { CockpitTierGuard } from '@libs/cockpit/infrastructure/guards/cockpit-tier.guard';
 import {
     CockpitConnectionScopeGuard,
@@ -233,6 +235,7 @@ export class CockpitReviewAnalyticsController {
         @Inject(COCKPIT_REVIEW_ANALYTICS_SERVICE_TOKEN)
         private readonly reviewAnalytics: ICockpitReviewAnalyticsService,
         private readonly kodyRulesHealth: GetKodyRulesHealthUseCase,
+        private readonly getTimelineMarkers: GetTimelineMarkersUseCase,
     ) {}
 
     @Get('/charts/implementation-rate-weekly')
@@ -249,6 +252,28 @@ export class CockpitReviewAnalyticsController {
     implementationRateByCategory(@Query() q: CockpitRangeQuery) {
         requireRange(q);
         return this.reviewAnalytics.getImplementationRateByCategory(q);
+    }
+
+    @Get('/charts/implementation-rate-by-custom-agent')
+    @ApiOperation({
+        summary: 'Implementation rate, volume and votes per custom agent',
+    })
+    implementationRateByCustomAgent(@Query() q: CockpitRangeQuery) {
+        requireRange(q);
+        return this.reviewAnalytics.getImplementationRateByCustomAgent(q);
+    }
+
+    @Get('/charts/timeline-markers')
+    @ApiOperation({
+        summary:
+            'Changes to how the rate is measured and to the review setup, in the window',
+    })
+    timelineMarkers(
+        @Query() q: CockpitRangeQuery,
+        @Req() req: { user?: Record<string, any> },
+    ) {
+        requireRange(q);
+        return this.getTimelineMarkers.execute(q, req.user);
     }
 
     @Get('/charts/implementation-rate-by-severity')
@@ -302,8 +327,7 @@ export class CockpitReviewAnalyticsController {
 
     @Get('/highlights/ignored-criticals')
     @ApiOperation({
-        summary:
-            'Critical suggestions left unimplemented on merged/closed PRs',
+        summary: 'Critical suggestions left unimplemented on merged/closed PRs',
     })
     ignoredCriticals(@Query() q: CockpitRangeQuery) {
         requireRange(q);
@@ -312,8 +336,7 @@ export class CockpitReviewAnalyticsController {
 
     @Get('/tables/repositories-health')
     @ApiOperation({
-        summary:
-            'Per-repository review health (impl rate + weakest category)',
+        summary: 'Per-repository review health (impl rate + weakest category)',
     })
     repositoriesHealth(@Query() q: CockpitRangeQuery) {
         requireRange(q);
@@ -329,6 +352,20 @@ export class CockpitReviewAnalyticsController {
     kodyRulesHealthTable(@Query() q: CockpitRangeQuery) {
         requireRange(q);
         return this.kodyRulesHealth.execute(q);
+    }
+
+    @Get('/suggestions/custom-agents')
+    @ApiOperation({
+        summary:
+            'The custom agents with suggestions in the explorer window, for its filter',
+    })
+    suggestionsCustomAgents(@Query() q: SuggestionsExplorerQuery) {
+        if (!q.organizationId || !q.startDate || !q.endDate) {
+            throw new BadRequestException(
+                'Missing required parameters: organizationId, startDate, endDate',
+            );
+        }
+        return this.reviewAnalytics.listExplorerCustomAgents(q);
     }
 
     @Get('/suggestions')
@@ -423,7 +460,9 @@ export class CockpitProductivityController {
     }
 
     @Get('/charts/lead-time-breakdown')
-    @ApiOperation({ summary: 'Lead time broken down into coding/pickup/review' })
+    @ApiOperation({
+        summary: 'Lead time broken down into coding/pickup/review',
+    })
     leadTimeBreakdown(@Query() q: CockpitRangeQuery) {
         requireRange(q);
         return this.productivity.getLeadTimeBreakdown(q);
@@ -438,7 +477,8 @@ export class CockpitProductivityController {
 
     @Get('/dashboard/company')
     @ApiOperation({
-        summary: 'Company dashboard (use ?complete=true for derived highlights)',
+        summary:
+            'Company dashboard (use ?complete=true for derived highlights)',
     })
     companyDashboard(
         @Query() q: CockpitRangeQuery,

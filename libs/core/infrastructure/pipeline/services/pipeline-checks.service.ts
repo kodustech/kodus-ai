@@ -1,7 +1,10 @@
 import { createLogger } from '@libs/core/log/logger';
 import { retryWithBackoff } from '@libs/common/utils/polling';
 import { CodeReviewPipelineContext } from '@libs/code-review/pipeline/context/code-review-pipeline.context';
-import { IPipelineChecksService } from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
+import {
+    CheckFinalization,
+    IPipelineChecksService,
+} from '@libs/core/infrastructure/pipeline/interfaces/pipeline-checks-service.interface';
 import { Injectable } from '@nestjs/common';
 import {
     CheckConclusion,
@@ -10,11 +13,9 @@ import {
 import { PipelineObserverContext } from '../interfaces/pipeline-observer.interface';
 import { ChecksAdapterFactory } from './checks-adapter.factory';
 
-// Single stable check-run name for every pipeline execution. The platform
-// groups check runs by (name, head_sha) and only surfaces the most recent
-// one, so a stable name guarantees one check per commit whose status is
-// always the latest run's outcome — state lives in title/summary instead.
-export const KODY_CHECK_RUN_NAME = 'Kody Code Review';
+import { KODY_CHECK_RUN_NAME } from '../interfaces/checks-adapter.interface';
+
+export { KODY_CHECK_RUN_NAME };
 
 export const checkStageMap = {
     _pipelineStart: {
@@ -414,9 +415,9 @@ export class PipelineChecksService implements IPipelineChecksService {
         conclusion: CheckConclusion,
         stageName?: string,
         reason?: string,
-    ): Promise<void> {
+    ): Promise<CheckFinalization | null> {
         const data = this.getContextData(observerContext, context);
-        if (!data) return;
+        if (!data) return null;
 
         const {
             checkRunId,
@@ -431,7 +432,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: 'No checkRunId found in context for finalizeCheck',
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         const adapter = this.checksAdapterFactory.getAdapter(platformType);
@@ -440,7 +441,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 message: `No checks adapter found for platform type: ${platformType}`,
                 context: PipelineChecksService.name,
             });
-            return;
+            return null;
         }
 
         let title: string | undefined;
@@ -466,6 +467,10 @@ export class PipelineChecksService implements IPipelineChecksService {
             }
         }
 
+        const output = summary
+            ? { title: title ?? 'Code Review', summary }
+            : undefined;
+
         try {
             await retryWithBackoff(
                 async () => {
@@ -475,9 +480,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                         repository,
                         status: CheckStatus.COMPLETED,
                         conclusion,
-                        output: summary
-                            ? { title: title ?? 'Code Review', summary }
-                            : undefined,
+                        output,
                     });
 
                     // Adapters also signal a failed write by returning false.
@@ -489,6 +492,7 @@ export class PipelineChecksService implements IPipelineChecksService {
             );
 
             observerContext.checkRunId = undefined;
+            return { checkRunId, conclusion, output, written: true };
         } catch (error) {
             this.logger.error({
                 message: 'Failed to finalize check',
@@ -496,6 +500,7 @@ export class PipelineChecksService implements IPipelineChecksService {
                 context: PipelineChecksService.name,
                 metadata: { checkRunId, platformType, conclusion },
             });
+            return { checkRunId, conclusion, output, written: false };
         }
     }
 }

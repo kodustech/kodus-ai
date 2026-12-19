@@ -1,4 +1,8 @@
-import { ConnectionBillingService } from '@libs/platform/application/services/billing/connection-billing.service';
+import {
+    ConnectionBillingService,
+    NEXT_CONNECTION,
+    PrimaryHandover,
+} from '@libs/platform/application/services/billing/connection-billing.service';
 import { createLogger } from '@libs/core/log/logger';
 import {
     BadRequestException,
@@ -9,6 +13,7 @@ import {
 import { REQUEST } from '@nestjs/core';
 
 import { IntegrationCategory } from '@libs/core/domain/enums/integration-category.enum';
+import { OrganizationParametersKey } from '@libs/core/domain/enums/organization-parameters-key.enum';
 import { ParametersKey } from '@libs/core/domain/enums/parameters-key.enum';
 import { ActionType } from '@libs/core/infrastructure/config/types/general/codeReviewSettingsLog.type';
 import { AuditLogEvents } from '@libs/ee/codeReviewSettingsLog/events/audit-log.events';
@@ -23,6 +28,10 @@ import {
     MCPManagerService,
 } from '@libs/mcp-server/services/mcp-manager.service';
 import { CreateOrUpdateParametersUseCase } from '@libs/organization/application/use-cases/parameters/create-or-update-use-case';
+import {
+    IOrganizationParametersService,
+    ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
+} from '@libs/organization/domain/organizationParameters/contracts/organizationParameters.service.contract';
 import {
     IParametersService,
     PARAMETERS_SERVICE_TOKEN,
@@ -54,15 +63,23 @@ export class DeleteIntegrationUseCase {
             };
         },
         private readonly connectionBilling: ConnectionBillingService,
+        @Inject(ORGANIZATION_PARAMETERS_SERVICE_TOKEN)
+        private readonly organizationParametersService: IOrganizationParametersService,
         @Optional()
         @Inject(PARAMETERS_SERVICE_TOKEN)
         private readonly parametersService?: IParametersService,
     ) {}
 
+    /**
+     * `workspacePlanTo`: where the workspace plan goes when this connection
+     * holds it and others remain: another connection of the workspace, or
+     * `next` (the default), the next connection added.
+     */
     async execute(params: {
         organizationId: string;
         teamId: string;
         connectionId?: string;
+        workspacePlanTo?: string;
     }): Promise<void> {
         const workspaceScope = {
             organization: { uuid: params.organizationId },
@@ -92,6 +109,24 @@ export class DeleteIntegrationUseCase {
             return;
         }
 
+        if (
+            params.workspacePlanTo != null &&
+            params.workspacePlanTo !== NEXT_CONNECTION
+        ) {
+            const others =
+                (await this.integrationService.find(workspaceScope)) ?? [];
+            const target = others.find(
+                (connection) =>
+                    connection.uuid === params.workspacePlanTo &&
+                    connection.uuid !== integration.uuid,
+            );
+            if (!target) {
+                throw new BadRequestException(
+                    'The workspace plan can only go to another Git connection of this workspace.',
+                );
+            }
+        }
+
         const organizationAndTeamData = {
             organizationId: params.organizationId,
             teamId: params.teamId,
@@ -101,6 +136,14 @@ export class DeleteIntegrationUseCase {
             organizationId: params.organizationId,
             teamId: params.teamId,
         };
+
+        // Recorded before anything is removed: a reset whose choice could
+        // not be stored stops here instead of handing the plan elsewhere.
+        await this.connectionBilling.reservePlanBeforeRemoving(
+            workspace,
+            integration.uuid,
+            params.workspacePlanTo,
+        );
 
         // Self-hosted seats stop naming the connection, or its seat holders
         // would lose their seats once it reconnects under a new id.
@@ -203,6 +246,16 @@ export class DeleteIntegrationUseCase {
             );
         }
 
+        // Done before the integration row goes, and not swallowed: a
+        // transient failure aborts the reset while the connection still
+        // exists, so a retry removes its auto-license entries instead of
+        // returning early.
+        await this.removeAutoLicenseConnection(
+            integration.uuid,
+            params.organizationId,
+            params.teamId,
+        );
+
         this.eventEmitter.emit(AuditLogEvents.INTEGRATION, {
             organizationAndTeamData: {
                 organizationId: params.organizationId,
@@ -222,11 +275,20 @@ export class DeleteIntegrationUseCase {
             integration.authIntegration.uuid,
         );
 
-        // Frees a primary that just left and names the connection that keeps
-        // the plan when two or more remain. Billing never holds up a reset:
-        // a blip here is completed by the next pass (another connection
-        // added, the daily seat sweep).
-        await this.connectionBilling.ensurePrimary(workspace);
+        // Hands the plan over now that the connection is gone. Billing never
+        // holds up a reset: a blip here is completed by the next pass
+        // (another connection added, the daily seat sweep).
+        const handover = await this.connectionBilling
+            .ensurePrimary(workspace)
+            .catch((error): PrimaryHandover => {
+                this.logger.error({
+                    message: 'connection_reset_workspace_plan_failed',
+                    context: DeleteIntegrationUseCase.name,
+                    error,
+                    metadata: { ...organizationAndTeamData },
+                });
+                return { status: 'failed' };
+            });
 
         this.logger.log({
             message: 'connection_reset',
@@ -235,9 +297,40 @@ export class DeleteIntegrationUseCase {
                 ...organizationAndTeamData,
                 platform: integration.platform,
                 remainingConnectionsInOrganization: otherConnections.length,
+                workspacePlan: handover.status,
                 actorUserId: this.request?.user?.uuid,
             },
         });
+    }
+
+    /**
+     * Drops the PR author lists and seeded bots of the reset connection from
+     * the organization's auto-license settings; other connections stay. Only
+     * that map key is removed, in one statement, so a concurrent author-filter
+     * or bot-seeding write to another connection is not overwritten.
+     */
+    private async removeAutoLicenseConnection(
+        connectionId: string,
+        organizationId: string,
+        teamId: string,
+    ): Promise<void> {
+        if (!this.organizationParametersService) return;
+        try {
+            await this.organizationParametersService.removeConfigValueConnection(
+                OrganizationParametersKey.AUTO_LICENSE_ASSIGNMENT,
+                organizationId,
+                connectionId,
+            );
+        } catch (error) {
+            this.logger.error({
+                message:
+                    'Error removing the reset connection from auto-license settings',
+                context: DeleteIntegrationUseCase.name,
+                error,
+                metadata: { organizationId, teamId, connectionId },
+            });
+            throw error;
+        }
     }
 
     /** Whether the workspace's centralized config repository is on this connection. */

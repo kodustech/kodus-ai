@@ -1,10 +1,27 @@
+import { codeHostCredentialRefusal } from './code-host-credential-refusal';
 import { isTransientProviderError } from './transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
 import { connectionScope } from '@libs/integrations/domain/integrations/utils/connection-scope';
 import { assertGitServerUrlAllowed } from './git-server-url.guard';
-import { integrationRequestGuard } from '@libs/llm/gateway-address-guard';
+import {
+    integrationGuardedFetch,
+    integrationRequestGuard,
+} from '@libs/llm/gateway-address-guard';
+import {
+    COMMIT_SHA_PATTERN,
+    RepositoryDownloadTokenError,
+} from './github/repository-download-token';
+import type {
+    RepositoryArchiveAnswer,
+    RepositoryArchiveRequest,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
 import { forgejoConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    ConflictException,
+    Inject,
+    Injectable,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v4 as uuidv4 } from 'uuid';
 import { isAxiosError } from 'axios';
@@ -150,6 +167,7 @@ import {
     repoEditHook,
     repoEditPullRequest,
     repoGet,
+    repoGetBranch,
     repoGetAllCommits,
     repoGetContents,
     repoGetLanguages,
@@ -251,12 +269,35 @@ function throwIfForgejoFailed(result: ForgejoResult): void {
     );
 }
 
+/** The HTTP status of a Forgejo client result: an axios error carries it on `response`, a success on itself. */
+function forgejoStatusOf(result: unknown): number | undefined {
+    const r = result as { status?: unknown; response?: { status?: unknown } };
+    const status = r?.response?.status ?? r?.status;
+    return typeof status === 'number' ? status : undefined;
+}
+
 function isForgejoServerError(error: unknown): boolean {
     const status = (error as { status?: unknown } | null)?.status;
     return typeof status === 'number' && status >= 500;
 }
 
+/**
+ * The list a link-time call answered with. A 200 is not proof that Forgejo
+ * answered: a sign-in page in front of it answers 200 too, and its text once
+ * read as a list of repositories.
+ */
+function forgejoLinkList<T>(data: T[] | undefined): T[] {
+    if (!Array.isArray(data)) {
+        throw new BadRequestException(
+            'Forgejo did not answer with a repository list. Check that the URL points at the Forgejo server itself, not a sign-in page in front of it.',
+        );
+    }
+    return data;
+}
+
 const FORGEJO_REACTIONS_CONCURRENCY = 5;
+/** Object storage (SERVE_DIRECT) answers with one redirect; a chain longer than this is refused. */
+const FORGEJO_ARCHIVE_MAX_REDIRECTS = 3;
 
 const TREE_PAGE_SIZE = 1000;
 const MAX_TREE_PAGES = 100;
@@ -1084,7 +1125,9 @@ export class ForgejoService implements Omit<
                 ref: pr.base?.ref ?? '',
                 sha: pr.base?.sha,
                 repo: {
-                    id: repoWithDefaults.id,
+                    // The repository that answered, not the one asked for: a
+                    // name reused after a rename must not look like a match.
+                    id: pr.base?.repo?.id?.toString() ?? repoWithDefaults.id,
                     name: baseRepositoryName,
                     defaultBranch: repoWithDefaults.default_branch,
                     fullName: repositoryFullName,
@@ -1216,61 +1259,54 @@ export class ForgejoService implements Omit<
         }
     }
 
+    /**
+     * Whether the token sees a repository. A host error is thrown, not read
+     * as "no repositories": the Forgejo client returns a failed call instead
+     * of throwing unless told to, and the link words what the host said.
+     */
     private async checkRepositoryPermissions(params: {
         authDetails: ForgejoAuthDetail;
     }): Promise<CreateAuthIntegrationResult> {
-        try {
-            const client = this.createForgejoClient(params.authDetails);
+        const client = this.createForgejoClient(params.authDetails);
 
-            const userReposResult = await userCurrentListRepos({
+        const userReposResult = await userCurrentListRepos({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        if (forgejoLinkList(userReposResult.data).length > 0) {
+            return {
+                success: true,
+                status: CreateAuthIntegrationStatus.SUCCESS,
+            };
+        }
+
+        const orgsResult = await orgListCurrentUserOrgs({
+            client,
+            query: { limit: 50 },
+            throwOnError: true,
+        });
+
+        for (const org of forgejoLinkList(orgsResult.data)) {
+            const orgReposResult = await orgListRepos({
                 client,
-                query: { limit: 50 },
+                path: { org: org.name! },
+                query: { limit: 10 },
+                throwOnError: true,
             });
-
-            const userRepos = userReposResult.data ?? [];
-            if (userRepos.length > 0) {
+            if (forgejoLinkList(orgReposResult.data).length > 0) {
                 return {
                     success: true,
                     status: CreateAuthIntegrationStatus.SUCCESS,
                 };
             }
-
-            const orgsResult = await orgListCurrentUserOrgs({
-                client,
-                query: { limit: 50 },
-            });
-
-            const orgs = orgsResult.data ?? [];
-            for (const org of orgs) {
-                const orgReposResult = await orgListRepos({
-                    client,
-                    path: { org: org.name! },
-                    query: { limit: 10 },
-                });
-                const orgRepos = orgReposResult.data ?? [];
-                if (orgRepos.length > 0) {
-                    return {
-                        success: true,
-                        status: CreateAuthIntegrationStatus.SUCCESS,
-                    };
-                }
-            }
-
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
-        } catch (error) {
-            this.logger.error({
-                message: 'Failed to check repository permissions',
-                context: ForgejoService.name,
-                error,
-            });
-            return {
-                success: false,
-                status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
-            };
         }
+
+        return {
+            success: false,
+            status: CreateAuthIntegrationStatus.NO_REPOSITORIES,
+        };
     }
 
     private async addAccessToken(
@@ -1344,6 +1380,7 @@ export class ForgejoService implements Omit<
          * of against each partially-persisted chunk.
          */
         deferWebhooks?: boolean;
+        expectedRepositories?: unknown[];
     }): Promise<any> {
         try {
             const integration = await this.integrationService.findOne({
@@ -1355,6 +1392,11 @@ export class ForgejoService implements Omit<
                 platform: PlatformType.FORGEJO,
             });
 
+            if (!integration && params.expectedRepositories) {
+                throw new ConflictException(
+                    'Git connection no longer available.',
+                );
+            }
             if (!integration) {
                 return;
             }
@@ -1365,6 +1407,9 @@ export class ForgejoService implements Omit<
                 integration?.uuid,
                 params.organizationAndTeamData,
                 params.type,
+                ...(params.expectedRepositories
+                    ? [params.expectedRepositories]
+                    : []),
             );
 
             // Skipped for an intermediate chunk of a chunked save: the
@@ -1379,6 +1424,7 @@ export class ForgejoService implements Omit<
                 });
             }
         } catch (err) {
+            if (err instanceof ConflictException) throw err;
             throw new BadRequestException(err);
         }
     }
@@ -1719,7 +1765,7 @@ export class ForgejoService implements Omit<
      */
     async userCanWrite(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id: string; name?: string };
+        repository: { id: string; name?: string; owner?: string };
         login?: string;
     }): Promise<boolean | undefined> {
         if (!params.login || !params.repository.name) {
@@ -1731,14 +1777,17 @@ export class ForgejoService implements Omit<
         if (!authDetail) {
             return undefined;
         }
-        const repoInfo = this.extractRepoInfo(
-            params.repository.name,
-            'userCanWrite',
-        );
-        if (!repoInfo) {
-            return undefined;
-        }
         try {
+            // A failed lookup of the configured repository is not an answer
+            // either: it lands in the warning below, undefined.
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
+                'userCanWrite',
+            );
+            if (!repoInfo) {
+                return undefined;
+            }
             const result = await repoGetRepoPermissions({
                 client: this.createForgejoClient(authDetail),
                 path: {
@@ -1766,6 +1815,257 @@ export class ForgejoService implements Omit<
             });
             return undefined;
         }
+    }
+
+    /**
+     * owner/repo of a repository the caller named either way: the product
+     * stores Forgejo repositories as `owner/repo`, the Runtime hands the owner
+     * apart (code-management-git.adapter.ts splitFullName), and some callers
+     * pass the bare name with the id only, which the team's configured
+     * repositories resolve. A failed lookup of those is thrown, never read
+     * as a repository that is not there.
+     */
+    private async resolveRepoPath(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: {
+            id?: string;
+            name?: string;
+            owner?: string;
+            fullName?: string;
+        },
+        methodName: string,
+    ): Promise<{ owner: string; repo: string } | null> {
+        const name = repository?.name ?? '';
+        if (repository?.owner && name && !name.includes('/')) {
+            return { owner: repository.owner, repo: name };
+        }
+        const named = repository?.fullName?.includes('/')
+            ? repository.fullName
+            : name.includes('/')
+              ? name
+              : undefined;
+        if (named) {
+            return this.extractRepoInfo(named, methodName);
+        }
+        if (!repository?.id) {
+            return null;
+        }
+        const configured =
+            await this.findOneByOrganizationAndTeamDataAndConfigKey(
+                organizationAndTeamData,
+                IntegrationConfigKey.REPOSITORIES,
+            );
+        const match = Array.isArray(configured)
+            ? configured.find(
+                  (r: any) => String(r?.id) === String(repository.id),
+              )
+            : undefined;
+        return match?.name
+            ? this.extractRepoInfo(match.name, methodName)
+            : null;
+    }
+
+    /**
+     * The connection's API host (lowercase, no scheme), read from the stored
+     * connection only: the Runtime source scope binds a staged archive to it,
+     * so a reconnection to another server never reuses one.
+     */
+    async repositorySourceApiHost(
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<string> {
+        return this.forgejoSourceOf(
+            await this.getAuthDetails(organizationAndTeamData),
+        ).apiHost;
+    }
+
+    /** The API base and host of a source download, or `unsupported_auth` without a stored token. */
+    private forgejoSourceOf(authDetail: ForgejoAuthDetail | null): {
+        apiBase: string;
+        apiHost: string;
+        origin: string;
+    } {
+        let url: URL | undefined;
+        try {
+            url = authDetail?.host ? new URL(authDetail.host) : undefined;
+        } catch {
+            url = undefined;
+        }
+        if (
+            !authDetail?.accessToken ||
+            !url ||
+            (url.protocol !== 'https:' && url.protocol !== 'http:')
+        ) {
+            throw new RepositoryDownloadTokenError(
+                'unsupported_auth',
+                'A source archive needs a Forgejo connection with a stored access token',
+            );
+        }
+        const path = url.pathname.replace(/\/+$/, '');
+        return {
+            apiBase: `${url.origin}${path}/api/v1`,
+            apiHost: url.host.toLowerCase(),
+            origin: url.origin,
+        };
+    }
+
+    /**
+     * One commit's `.tar.gz` for the Kody Runtime source ticket
+     * (`GET /repos/{owner}/{repo}/archive/{sha}.tar.gz`), one top-level
+     * directory. The token goes in the Authorization header to the
+     * connection's own server only, dialed through the guard every org-typed
+     * Git server goes through. Redirects are followed by hand: Forgejo may
+     * answer with object storage (SERVE_DIRECT) on another host, which gets
+     * no Authorization header. Neither the token nor Forgejo's answer text is
+     * logged or returned.
+     */
+    async streamRepositoryArchive(
+        params: RepositoryArchiveRequest,
+    ): Promise<RepositoryArchiveAnswer> {
+        const { organizationAndTeamData, sha } = params;
+        if (!COMMIT_SHA_PATTERN.test(sha)) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs a full commit SHA',
+            );
+        }
+        const authDetail = await this.getAuthDetails(organizationAndTeamData);
+        const { apiBase, apiHost, origin } = this.forgejoSourceOf(authDetail);
+        const repoInfo = await this.resolveRepoPath(
+            organizationAndTeamData,
+            params.repository,
+            'streamRepositoryArchive',
+        );
+        if (!repoInfo) {
+            throw new RepositoryDownloadTokenError(
+                'invalid_repository_id',
+                'A source archive needs the repository as owner/repo',
+            );
+        }
+        const token = decrypt(authDetail!.accessToken);
+        const send = integrationGuardedFetch(undefined, 'Git server');
+        let url = `${apiBase}/repos/${encodeURIComponent(repoInfo.owner)}/${encodeURIComponent(repoInfo.repo)}/archive/${sha}.tar.gz`;
+        let response: Response | undefined;
+        for (let hop = 0; hop <= FORGEJO_ARCHIVE_MAX_REDIRECTS; hop++) {
+            // The token rides only to the connection's own origin.
+            const sameOrigin = new URL(url).origin === origin;
+            response = await send(url, {
+                headers: sameOrigin ? { Authorization: `token ${token}` } : {},
+                redirect: 'manual',
+                signal: params.signal,
+            });
+            const location = response.headers.get('location');
+            if (response.status < 300 || response.status >= 400 || !location) {
+                break;
+            }
+            await response.body?.cancel().catch(() => undefined);
+            const next = new URL(location, url);
+            if (next.protocol !== 'https:' && next.protocol !== 'http:') {
+                return { status: 502 };
+            }
+            url = next.toString();
+            response = undefined;
+        }
+        if (!response) {
+            return { status: 508 };
+        }
+        if (response.status !== 200 || !response.body) {
+            await response.body?.cancel().catch(() => undefined);
+            return { status: response.status === 200 ? 502 : response.status };
+        }
+        const length = Number(response.headers.get('content-length'));
+        return {
+            status: 200,
+            body: response.body,
+            contentLength:
+                Number.isSafeInteger(length) && length > 0 ? length : undefined,
+            format: 'tar.gz',
+            apiHost,
+        };
+    }
+
+    /**
+     * The default branch and the commit at its head, straight from the API
+     * (`GET /repos/{owner}/{repo}`, then `/branches/{branch}`). Null on 404
+     * or an empty repository.
+     */
+    async getDefaultBranchHead(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+    }): Promise<{ branch: string; sha: string } | null> {
+        const authDetail = await this.getAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (!authDetail) throw new Error('Forgejo credential not found');
+        const repoInfo = await this.resolveRepoPath(
+            params.organizationAndTeamData,
+            params.repository,
+            'getDefaultBranchHead',
+        );
+        if (!repoInfo) return null;
+        const client = this.createForgejoClient(authDetail);
+        const path = { owner: repoInfo.owner, repo: repoInfo.repo };
+        const info = await repoGet({ client, path });
+        if (forgejoStatusOf(info) === 404) return null;
+        throwIfForgejoFailed(info);
+        const branch = info.data?.default_branch;
+        if (!branch || info.data?.empty) return null;
+        const head = await repoGetBranch({ client, path: { ...path, branch } });
+        if (forgejoStatusOf(head) === 404) return null;
+        throwIfForgejoFailed(head);
+        const sha = head.data?.commit?.id;
+        return sha ? { branch, sha } : null;
+    }
+
+    /**
+     * One file at an exact commit (contents API with `ref` = the SHA, no
+     * fallback to another ref). Null on 404 or a non-file; larger than
+     * maxBytes is an error, never a truncation.
+     */
+    async getFileContentAtRef(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: { id: string; name: string; owner?: string };
+        path: string;
+        ref: string;
+        maxBytes: number;
+    }): Promise<string | null> {
+        const authDetail = await this.getAuthDetails(
+            params.organizationAndTeamData,
+        );
+        if (!authDetail) throw new Error('Forgejo credential not found');
+        const repoInfo = await this.resolveRepoPath(
+            params.organizationAndTeamData,
+            params.repository,
+            'getFileContentAtRef',
+        );
+        if (!repoInfo) return null;
+        const result = await repoGetContents({
+            client: this.createForgejoClient(authDetail),
+            path: {
+                owner: repoInfo.owner,
+                repo: repoInfo.repo,
+                filepath: params.path,
+            },
+            query: { ref: params.ref },
+        });
+        if (forgejoStatusOf(result) === 404) return null;
+        throwIfForgejoFailed(result);
+        const data = result.data;
+        if (!data || Array.isArray(data) || data.type !== 'file') return null;
+        if (typeof data.size === 'number' && data.size > params.maxBytes) {
+            throw new Error(
+                `${params.path} is ${data.size} bytes, more than ${params.maxBytes}`,
+            );
+        }
+        const text = Buffer.from(
+            String(data.content ?? ''),
+            data.encoding === 'base64' ? 'base64' : 'utf8',
+        ).toString('utf8');
+        if (Buffer.byteLength(text) > params.maxBytes) {
+            throw new Error(
+                `${params.path} is larger than ${params.maxBytes} bytes`,
+            );
+        }
+        return text;
     }
 
     async getListMembers(params: {
@@ -1904,7 +2204,7 @@ export class ForgejoService implements Omit<
 
     async getPullRequests(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository?: { id: string; name: string };
+        repository?: { id: string; name: string; owner?: string };
         filters?: {
             startDate?: Date;
             endDate?: Date;
@@ -1934,8 +2234,9 @@ export class ForgejoService implements Omit<
             }
 
             for (const repo of repositories) {
-                const repoInfo = this.extractRepoInfo(
-                    repo.name,
+                const repoInfo = await this.resolveRepoPath(
+                    params.organizationAndTeamData,
+                    repo,
                     'getPullRequests',
                 );
                 if (!repoInfo) continue;
@@ -2034,8 +2335,13 @@ export class ForgejoService implements Omit<
                 return null;
             }
 
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name!,
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository as {
+                    id?: string;
+                    name?: string;
+                    owner?: string;
+                },
                 'getPullRequest',
             );
             if (!repoInfo) {
@@ -2349,7 +2655,7 @@ export class ForgejoService implements Omit<
 
     async getFilesByPullRequestId(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { name: string };
+        repository: { id?: string; name: string; owner?: string };
         prNumber: number;
     }): Promise<any[] | null> {
         const logMetadata = {
@@ -2365,8 +2671,9 @@ export class ForgejoService implements Omit<
             );
             if (!authDetail) return null;
 
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name,
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
                 'getFilesByPullRequestId',
             );
             if (!repoInfo) return null;
@@ -2713,6 +3020,7 @@ export class ForgejoService implements Omit<
                         },
                         query: { page, limit },
                     });
+                    throwIfForgejoFailed(result);
                     return result.data ?? [];
                 },
             );
@@ -2729,7 +3037,21 @@ export class ForgejoService implements Omit<
                 message: 'Error getting commits for PR',
                 context: ForgejoService.name,
                 error,
+                metadata: {
+                    organizationAndTeamData: params.organizationAndTeamData,
+                    repository: params.repository?.name,
+                    prNumber: params.prNumber,
+                },
             });
+            // Couldn't read the commits is not "the PR has no commits":
+            // callers would skip the review as if nothing changed.
+            if (
+                is429Error(error) ||
+                isTransientFetchError(error) ||
+                codeHostCredentialRefusal(error)
+            ) {
+                throw error;
+            }
             return null;
         }
     }
@@ -2897,8 +3219,11 @@ export class ForgejoService implements Omit<
 
             const client = this.createForgejoClient(authDetail);
 
+            // A 4xx/5xx must throw: without it the result carries no data and
+            // the caller takes the call for an approval that landed.
             const result = await repoCreatePullReview({
                 client,
+                throwOnError: true,
                 path: {
                     owner: repoInfo.owner,
                     repo: repoInfo.repo,
@@ -3403,6 +3728,8 @@ export class ForgejoService implements Omit<
                 async (page, limit) => {
                     const result = await repoListPullReviews({
                         client,
+                        // A 429/5xx must read as unknown (null), not as an empty list.
+                        throwOnError: true,
                         path: {
                             owner: repoInfo.owner,
                             repo: repoInfo.repo,
@@ -3417,7 +3744,7 @@ export class ForgejoService implements Omit<
             // Kody's own state: the token user's reviews that still count. A
             // human's approval is not Kody's, and a later comment review does
             // not undo an approval on Forgejo.
-            const me = await userGetCurrent({ client });
+            const me = await userGetCurrent({ client, throwOnError: true });
             if (!me.data?.id) return null;
             const own = reviews.filter(
                 (review) => review.user?.id === me.data.id && !review.dismissed,
@@ -3759,18 +4086,28 @@ export class ForgejoService implements Omit<
         repository: { name: string };
         commentId: number;
         body: string;
+        /** Throw the failure (with its HTTP status) instead of answering null. */
+        failOnError?: boolean;
     }): Promise<any | null> {
         try {
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail) return null;
+            if (!authDetail) {
+                if (params.failOnError)
+                    throw new Error('Forgejo authentication unavailable');
+                return null;
+            }
 
             const repoInfo = this.extractRepoInfo(
                 params.repository.name,
                 'updateIssueComment',
             );
-            if (!repoInfo) return null;
+            if (!repoInfo) {
+                if (params.failOnError)
+                    throw new Error('Forgejo repository unavailable');
+                return null;
+            }
 
             const client = this.createForgejoClient(authDetail);
             const result = await issueEditComment({
@@ -3781,6 +4118,10 @@ export class ForgejoService implements Omit<
                     id: params.commentId,
                 },
                 body: { body: params.body },
+                // The client answers an HTTP error with `{ error }` unless
+                // told to throw; thrown, it carries `response.status`, which
+                // tells a deleted comment (404) from an outage.
+                throwOnError: params.failOnError === true,
             });
 
             return result.data;
@@ -3790,11 +4131,13 @@ export class ForgejoService implements Omit<
                 context: ForgejoService.name,
                 error,
             });
+            if (params.failOnError) throw error;
             return null;
         }
     }
 
     async getAllCommentsInPullRequest(params: {
+        signal?: AbortSignal;
         organizationAndTeamData: OrganizationAndTeamData;
         repository: { name: string };
         prNumber: number;
@@ -3818,6 +4161,7 @@ export class ForgejoService implements Omit<
         try {
             const client = this.createForgejoClient(authDetail);
             const result = await issueGetComments({
+                ...(params.signal && { signal: params.signal }),
                 client,
                 path: {
                     owner: repoInfo.owner,
@@ -4212,8 +4556,9 @@ export class ForgejoService implements Omit<
                     'Forgejo authentication details not found',
                 );
 
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name,
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
                 'getRepositoryAllFiles',
             );
             if (!repoInfo)
@@ -4957,7 +5302,12 @@ export class ForgejoService implements Omit<
 
     async addReactionToComment(params: {
         organizationAndTeamData: OrganizationAndTeamData;
-        repository: { id?: string; name?: string };
+        repository: {
+            id?: string;
+            name?: string;
+            owner?: string;
+            fullName?: string;
+        };
         prNumber: number;
         commentId: number;
         reaction: Reaction;
@@ -4966,10 +5316,12 @@ export class ForgejoService implements Omit<
             const authDetail = await this.getAuthDetails(
                 params.organizationAndTeamData,
             );
-            if (!authDetail || !params.repository.name) return;
+            if (!authDetail) return;
 
-            const repoInfo = this.extractRepoInfo(
-                params.repository.name,
+            // The Runtime sends { owner, name }; the chat sends the full name.
+            const repoInfo = await this.resolveRepoPath(
+                params.organizationAndTeamData,
+                params.repository,
                 'addReactionToComment',
             );
             if (!repoInfo) return;
@@ -5073,6 +5425,8 @@ export class ForgejoService implements Omit<
     }
 
     async countReactions(params: {
+        signal?: AbortSignal;
+        prLevel?: boolean;
         organizationAndTeamData: OrganizationAndTeamData;
         comments: Array<{ id?: number; pull_request_review_id?: number }>;
         pr: {
@@ -5121,6 +5475,9 @@ export class ForgejoService implements Omit<
                             let result;
                             try {
                                 result = await issueGetCommentReactions({
+                                    ...(params.signal && {
+                                        signal: params.signal,
+                                    }),
                                     client,
                                     path: {
                                         owner: repoInfo.owner,
@@ -5171,7 +5528,12 @@ export class ForgejoService implements Omit<
                                 }
                             }
 
-                            if (thumbsUp === 0 && thumbsDown === 0) {
+                            if (result?.error) return null;
+                            if (
+                                !params.prLevel &&
+                                thumbsUp === 0 &&
+                                thumbsDown === 0
+                            ) {
                                 return null;
                             }
 

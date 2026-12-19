@@ -107,6 +107,7 @@ function setup(
     const permissions = {
         shouldLimitResources: async () => false,
         gateKodusCreditsForSlot: async () => null,
+        validateExecutionPermissions: async () => ({ allowed: true }),
     };
     const config = new CodeBaseConfigService(
         {} as any,
@@ -143,6 +144,7 @@ function setup(
         { findOne: async () => null } as any,
         parameters as any,
         {} as any,
+        { report: async () => undefined } as any,
     );
     const riskService = new PrRiskAssessmentService(
         host as any,
@@ -170,6 +172,11 @@ function setup(
         {} as any,
         messages as any,
         { record: jest.fn().mockResolvedValue(undefined) } as any,
+        {
+            findPullRequestsWithDeliveredSuggestions: jest
+                .fn()
+                .mockResolvedValue([]),
+        } as any,
     );
     const context = {
         organizationAndTeamData: org,

@@ -189,6 +189,103 @@ describe('FetchChangedFilesStage', () => {
         ).toHaveBeenCalledTimes(1);
     });
 
+    describe('a custom agent with a spec (#2921)', () => {
+        const SPEC = 'openspec/changes/add-refunds/specs/refunds/spec.md';
+        const withSpec = () => {
+            context.codeReviewConfig.customAgents = [
+                { id: 'refunds', name: 'Refunds', enabled: true } as any,
+            ];
+            context.codeReviewConfig.knowledge = [
+                {
+                    path: 'openspec/changes/**',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'refunds' }],
+                },
+            ];
+        };
+        const code = {
+            filename: 'src/refunds/refunds.ts',
+            status: 'modified',
+            patch: '',
+        };
+
+        it('lists every file of the pull request, earlier rounds included, without touching the PR-rule listing', async () => {
+            withSpec();
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata
+                .mockResolvedValueOnce([code])
+                .mockResolvedValueOnce([{ filename: SPEC }, code]);
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([SPEC, code.filename]);
+            expect(result.prFilePaths).toBeUndefined();
+        });
+
+        it('takes the files of a first round, ignored ones included, without a second listing', async () => {
+            withSpec();
+            context.codeReviewConfig.ignorePaths = ['openspec/**'];
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                [{ filename: SPEC, status: 'added', patch: '' }, code],
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([SPEC, code.filename]);
+            expect(
+                mockPullRequestManagerService.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+        });
+
+        it("falls back to this round's files when the full listing fails", async () => {
+            withSpec();
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata
+                .mockResolvedValueOnce([code])
+                .mockRejectedValueOnce(new Error('rate limited'));
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toEqual([code.filename]);
+        });
+
+        it('lists nothing more without a spec linked to an agent', async () => {
+            context.codeReviewConfig.customAgents = [
+                { id: 'refunds', name: 'Refunds', enabled: true } as any,
+            ];
+            context.codeReviewConfig.knowledge = [
+                {
+                    path: 'openspec/changes/**',
+                    kind: 'spec',
+                    linkedTo: [{ agentId: 'someone-else' }],
+                },
+            ];
+            context.lastExecution = { lastAnalyzedCommit: 'sha-prev' };
+            mockPullRequestManagerService.getChangedFilesMetadata.mockResolvedValue(
+                [code],
+            );
+            mockPullRequestManagerService.enrichFilesWithContent.mockResolvedValue(
+                [code],
+            );
+
+            const result = await stage.execute(context);
+
+            expect(result.specPullRequestFiles).toBeUndefined();
+            expect(
+                mockPullRequestManagerService.getChangedFilesMetadata,
+            ).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('reuses preliminaryFiles from the context instead of fetching', async () => {
         const files = [{ filename: 'src/a.ts', status: 'modified', patch: '' }];
         context.preliminaryFiles = files as any;

@@ -46,6 +46,7 @@ export const CODE_MANAGEMENT_API_PATHS = {
     GET_SELECTED_REPOSITORIES: pathToApiUrl(
         "/code-management/repositories/selected",
     ),
+    REMOVE_REPOSITORY: pathToApiUrl("/code-management/repositories/remove"),
     CREATE_OR_UPDATE_REPOSITORIES_CONFIG: pathToApiUrl(
         "/code-management/repositories",
     ),
@@ -78,6 +79,8 @@ export type RepositoryUploadResult = {
     success: number;
     failed: number;
     errors: string[];
+    /** The API's reasons for refusing a chunk; retrying cannot change them. */
+    refusals: string[];
 };
 
 export const AZURE_REPOS_API_PATHS = {} as const;

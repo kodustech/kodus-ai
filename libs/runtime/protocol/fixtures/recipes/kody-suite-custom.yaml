@@ -1,0 +1,6 @@
+version: 1
+suite:
+  runner: custom
+  command: npm --prefix tests/e2e run matrix -- matrix/fast.yml --junit results/matrix.xml --scenarios {specs}
+  specs: "tests/e2e/scenarios/*.ts"
+  results: { junit: tests/e2e/results/matrix.xml }
