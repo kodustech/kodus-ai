@@ -9,9 +9,9 @@ name: "Runtime: cell base image"
 # that pins cell_base_image by digest. Nothing here holds the agent37 key: the
 # template is saved later by the stack's cell base task
 # (runtime-cell-base.yml), which reads the fleet's key inside AWS.
-# Run by hand, or called by runtime-cell-base-release.yml when a release's cell
-# is not the applied image's; production needs the production environment's
-# approval either way.
+# Run by hand (prod: the production environment's approval), or called by
+# runtime-cell-base-release.yml when a release's cell is not the applied
+# image's (prod: environment production-runtime, after that run's one approval).
 
 on:
     workflow_call:
@@ -19,12 +19,17 @@ on:
             environment:
                 type: string
                 required: true
+            github_environment:
+                description: "GitHub environment of the job, prod only: production-runtime (a caller that approved already, or one that changes nothing live) or empty (production, which asks for an approval)"
+                type: string
+                required: false
+                default: ""
             installer_commit:
                 description: "kodus-installer commit (full SHA); empty: DEFAULT_INSTALLER_COMMIT"
                 type: string
                 required: false
                 default: ""
-        # Environment secrets (qa, production): the caller passes them by name, and the job's environment gives their value.
+        # Environment secrets (qa, production, production-runtime): the caller passes them by name, and the job's environment gives their value.
         secrets:
             RUNTIME_IMAGE_PUBLISHER_ROLE_ARN:
                 required: true
@@ -70,7 +75,7 @@ jobs:
         name: Pack the cell, build/push the image and open the infra PR
         runs-on: ubuntu-latest
         timeout-minutes: 60
-        environment: ${{ inputs.environment == 'prod' && 'production' || 'qa' }}
+        environment: ${{ inputs.environment == 'prod' && inputs.github_environment == 'production-runtime' && 'production-runtime' || (inputs.environment == 'prod' && 'production' || 'qa') }}
         permissions:
             contents: read
             id-token: write
@@ -81,6 +86,7 @@ jobs:
             changed: ${{ steps.tfvars.outputs.changed }}
         env:
             STACK_ENV: ${{ inputs.environment }}
+            GITHUB_ENVIRONMENT_INPUT: ${{ inputs.github_environment }}
             INSTALLER_COMMIT: ${{ inputs.installer_commit }}
             # Branches the commit must be on.
             INSTALLER_BRANCHES: main kody-runtime/self-hosted
@@ -91,6 +97,9 @@ jobs:
               run: |
                   set -euo pipefail
                   [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
+                  # Only production-runtime, and only for prod: any other name would be a new environment with no rule.
+                  [ -z "$GITHUB_ENVIRONMENT_INPUT" ] || { [ "$GITHUB_ENVIRONMENT_INPUT" = production-runtime ] && [ "$STACK_ENV" = prod ]; } ||
+                    { echo "::error::github_environment: empty, or production-runtime with environment prod"; exit 1; }
                   INSTALLER_COMMIT="${INSTALLER_COMMIT:-$DEFAULT_INSTALLER_COMMIT}"
                   echo "INSTALLER_COMMIT=$INSTALLER_COMMIT" >> "$GITHUB_ENV"
                   [[ $INSTALLER_COMMIT =~ ^[0-9a-f]{40}$ ]] ||
