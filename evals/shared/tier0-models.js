@@ -131,6 +131,9 @@ const TIER0 = {
     // (`--byok-reasoning`, which builds an `open_router` slot), not on the env
     // route.
     'gpt-6-sol@openrouter': { provider: 'openai_compatible', doModel: 'openai/gpt-6-sol', openrouterProviderOrder: ['openai'], keyEnvs: ['BYOK_OPENROUTER_API_KEY', 'OPENROUTER_API_KEY'], baseURL: 'https://openrouter.ai/api/v1' },
+    // DeepSeek V4.1 Flash through Kodus's LiteLLM gateway (dev key: 1Password
+    // vault LiteLLM, item "dev").
+    'deepseek-v4.1-flash@litellm': { provider: 'openai_compatible', doModel: 'opencode_go/deepseek-v4.1-flash', keyEnvs: ['KODUS_LITELLM_API_KEY'], baseURL: 'https://litellm.kodus.io/v1' },
     'claude-sonnet-5-5@openrouter': { provider: 'openai_compatible', doModel: 'anthropic/claude-sonnet-5.5', openrouterProviderOrder: ['anthropic'], keyEnvs: ['BYOK_OPENROUTER_API_KEY', 'OPENROUTER_API_KEY'], baseURL: 'https://openrouter.ai/api/v1' },
 
     // Not a model to pick: what an org with no model config gets, Kodus's default

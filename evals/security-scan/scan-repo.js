@@ -79,10 +79,41 @@ async function openSandbox(c, sandboxKind) {
 }
 
 /**
+ * Production's lazy linked-repository access over the scan's sandbox:
+ * `linked` is [{ repo: 'owner/name', ref, instructions?, token? }], cloned from
+ * GitHub on first use exactly as the job's access clones it.
+ */
+function linkedAccess(sandbox, linked) {
+    const { LazyLinkedRepoAccess } = lib('ee/linked-repositories/infrastructure/linked-repo-access.ts');
+    const { linkedRepoRootPath, slugifyRepo } = lib('ee/linked-repositories/domain/resolve-linked-repositories.ts');
+    const byName = new Map(linked.map((l) => [l.repo, l]));
+    return new LazyLinkedRepoAccess({
+        sandbox,
+        warnings: [],
+        resolved: linked.map((l) => ({
+            repository: l.repo,
+            fullName: l.repo,
+            id: l.repo,
+            name: l.repo.split('/').pop(),
+            instructions: l.instructions,
+            preferredRef: l.ref ?? 'main',
+            refCandidates: [{ fetchRef: l.ref ?? 'main', displayRef: l.ref ?? 'main', source: 'config-pin' }],
+            defaultBranch: l.ref ?? 'main',
+            rootPath: linkedRepoRootPath(sandbox.repoDir, slugifyRepo(l.repo)),
+            status: 'pending',
+        })),
+        getCloneParams: async (repo) => {
+            const l = byName.get(repo.fullName);
+            return l ? { url: `https://github.com/${l.repo}.git`, authToken: l.token ?? '', platform: 'GITHUB' } : null;
+        },
+    });
+}
+
+/**
  * Scans `c` within `budgetUsd` and returns the engine's result, the meter's
  * spend and `shipped`: one finding per issue identity, as the job stores them.
  */
-async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKind = 'local', signal }) {
+async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKind = 'local', signal, linked }) {
     const { SecurityScanEngine } = lib('security-scan/application/security-scan-engine.ts');
     const { resolveScanModel } = lib('security-scan/application/scan-model.ts');
     const { ScanBudgetMeter } = lib('security-scan/domain/budget-meter.ts');
@@ -107,6 +138,9 @@ async function scanRepository({ c, route, pricing, budgetUsd, sandbox: sandboxKi
             repositoryId,
             repositoryFullName: repositoryId,
             sandbox,
+            // The access the job builds for a scan that includes linked
+            // repositories (LinkedRepositories.access), over this sandbox.
+            linkedRepoAccess: linked?.length ? linkedAccess(sandbox, linked) : undefined,
             model,
             meter,
             signal,

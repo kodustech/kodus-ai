@@ -234,7 +234,7 @@ function linkedBlock(linked?: LinkedRepositoryLine[]): string {
         )
         .join('\n');
     return `
-Repositories linked to this one, readable with grep, readFile and listDir (pass repo="<full name>"):
+Repositories linked to this one, readable with grep, readFile and listDir (pass repo="<full name>", and a path relative to that repository's root, never prefixed with its name). You don't know their file names: start with listDir or grep on the linked repository before reading a file.
 ${fenced(lines)}
 They hold the other side of this code's boundaries: who calls an entry point here, what a caller or gateway already checks, what a message, request or response carries, what a shared client does. Read the other side when a finding depends on it, to confirm or refute it. Report only what is located in this repository's files; name the linked file as evidence in the description.
 `;
