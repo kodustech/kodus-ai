@@ -40,27 +40,11 @@ func (d *Driver) diskShort(ctx context.Context) error {
 // Build monitoring must never wait for Docker image removal. Admission
 // and the periodic sweep can reclaim space before deciding.
 func (d *Driver) checkDiskMargin(ctx context.Context, reclaim bool) error {
-	floor := d.cfg.DiskMinFreeBytes
-	if floor <= 0 {
+	if d.cfg.DiskMinFreeBytes <= 0 {
 		return nil
 	}
-	free := buildstate.FreeBytes
-	if d.hooks != nil && d.hooks.freeBytes != nil {
-		free = d.hooks.freeBytes
-	}
 	margin := d.diskMargin()
-	disks := []struct{ what, path string }{{"the cell's work disk", d.workDir()}}
-	if root := d.dataRootOf(ctx); root != "" {
-		disks = append(disks, struct{ what, path string }{"Docker's disk", root})
-	}
-	short := func() (string, int64) {
-		for _, disk := range disks {
-			if n, err := free(disk.path); err == nil && n < margin {
-				return disk.what, n
-			}
-		}
-		return "", 0
-	}
+	short := func() (string, int64) { return d.diskUnder(ctx, margin) }
 	what, n := short()
 	if what != "" && reclaim {
 		if err := d.waitForBakeReclaim(ctx, func() bool { disk, _ := short(); return disk != "" }); err != nil {
@@ -72,6 +56,81 @@ func (d *Driver) checkDiskMargin(ctx context.Context, reclaim bool) error {
 		return fmt.Errorf("%w: %s has %d MiB free, under the %d MiB margin above the cell's floor", driver.ErrDiskCapacity, what, n>>20, margin>>20)
 	}
 	return nil
+}
+
+// diskUnder names the first of the cell's disks (the work disk, then
+// Docker's) with less than limit free, and its free bytes; "" when none is.
+// A disk that cannot be read is not under: the watchdog reads it too.
+func (d *Driver) diskUnder(ctx context.Context, limit int64) (string, int64) {
+	free := buildstate.FreeBytes
+	if d.hooks != nil && d.hooks.freeBytes != nil {
+		free = d.hooks.freeBytes
+	}
+	disks := []struct{ what, path string }{{"the cell's work disk", d.workDir()}}
+	if root := d.dataRootOf(ctx); root != "" {
+		disks = append(disks, struct{ what, path string }{"Docker's disk", root})
+	}
+	for _, disk := range disks {
+		if n, err := free(disk.path); err == nil && n < limit {
+			return disk.what, n
+		}
+	}
+	return "", 0
+}
+
+// buildDiskReclaimGrace bounds how long a build under the margin runs on
+// while the reclaim it started frees space (reclaimFirst).
+const buildDiskReclaimGrace = 3 * time.Minute
+
+// diskRescue is one running build's wait for a reclaim, from the first
+// tick its watch found the disk under the margin.
+type diskRescue struct {
+	since   time.Time
+	started bool
+}
+
+// reclaimFirst says whether a build its watch found under the margin runs on
+// for now instead of being stopped. Before, the build that wrote the most was
+// stopped within one tick, before anything was freed: the sweep's reclaim
+// runs once a minute, and the eviction floor of the BuildKit states sits
+// below the margin. On a host made from a template, whose disk still holds
+// the template's tarballs of images Docker already loaded and the previous
+// cache export, every incremental setup of a busy main died that way, and
+// the template stopped following main. Now the first tick under the margin
+// starts ReclaimDisk (the reclaim the sweep runs: exported caches, idle
+// states, then the template's tarballs and bake images), and the build runs
+// on while that reclaim runs, for at most buildDiskReclaimGrace, and while
+// every disk is above halfway between the floor and the margin: under that,
+// or once the reclaim ended with the disk still under the margin, it is
+// stopped as before, so the claim that wrote takes the disk_capacity and not
+// the agent's floor watchdog, which stops every claim of the cell.
+func (d *Driver) reclaimFirst(ctx context.Context, r *diskRescue) bool {
+	floor := d.cfg.DiskMinFreeBytes
+	if what, _ := d.diskUnder(ctx, floor+(d.diskMargin()-floor)/2); what != "" {
+		return false
+	}
+	now := d.clock.Now()
+	if r.since.IsZero() {
+		r.since = now
+	}
+	if now.Sub(r.since) >= buildDiskReclaimGrace {
+		return false
+	}
+	if !r.started {
+		// One reclaim at a time: while the sweep's runs, this build waits for
+		// it and starts its own once it ended.
+		r.started = d.reclaim.start(d.bg, d.reclaimDisk, d.log())
+		return true
+	}
+	return d.reclaim.busy.Load()
+}
+
+// reclaimDisk is ReclaimDisk, through the test hook when set.
+func (d *Driver) reclaimDisk() error {
+	if d.hooks != nil && d.hooks.reclaimDisk != nil {
+		return d.hooks.reclaimDisk()
+	}
+	return d.ReclaimDisk()
 }
 
 // reclaimKeptImages removes the template's tarballs (bake_keep.go) of the

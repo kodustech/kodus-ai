@@ -417,6 +417,9 @@ type testHooks struct {
 	// freeBytes measures the free space evictCaches keeps above the floor;
 	// nil: buildstate.FreeBytes.
 	freeBytes func(path string) (int64, error)
+	// reclaimDisk replaces ReclaimDisk where a build's disk watch starts it
+	// (reclaimFirst); nil: ReclaimDisk.
+	reclaimDisk func() error
 	// buildStallAfter and buildStallEvery replace how long a builder may print
 	// nothing outside the project's steps and how often that is looked at
 	// (watchBuildStall); zero: the defaults.
