@@ -1,4 +1,4 @@
-import { LOGIN_SESSION_LIMITS, SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
+import { isLoginPathFailure, LOGIN_SESSION_LIMITS, SessionOpenRequestSchema } from '@libs/runtime/contracts/login-session';
 import type { EnvironmentRuntime } from '@libs/runtime/environment';
 
 import type { LoginScope, LoginScripts } from './pg-login-scripts';
@@ -41,13 +41,18 @@ export async function precheckLogins(a: {
         if (!known.has(role)) continue;
         const base = await a.roles.ensureSession(a.env, a.claims.base, role, 'precheck');
         const pr = await a.roles.ensureSession(a.env, a.claims.pr, role, 'precheck');
-        if (base.ok && pr.ok) continue;
+        if (base.ok && pr.ok) {
+            await a.scripts.clearUnavailable({ ...a.scope, role });
+            continue;
+        }
         const bad = !base.ok ? base : pr;
         if (!('code' in bad)) continue;
         a.roles.withholdSession(role, bad);
         failures.push({ role, code: bad.code, ...(bad.step !== undefined ? { step: bad.step } : {}) });
         // A failure on the base side: the saved script no longer signs in; the next Run learns again.
-        if (!base.ok) await a.scripts.markFailed({ ...a.scope, role }, a.recipeDigest, { code: bad.code as never, ...(bad.step !== undefined ? { step: bad.step } : {}) });
+        // Only the sign-in's own failures send the next Run back to learning; an unreadable credential is noted for the screen (the account must be saved again).
+        if (bad.code === 'credential_unavailable') await a.scripts.markUnavailable({ ...a.scope, role }, a.recipeDigest);
+        else if (!base.ok && isLoginPathFailure(bad.code)) await a.scripts.markFailed({ ...a.scope, role }, a.recipeDigest, { code: bad.code as never, ...(bad.step !== undefined ? { step: bad.step } : {}) });
         a.log?.info({ msg: 'login.session.withheld', runId: a.runId, role, code: bad.code });
     }
     return failures;

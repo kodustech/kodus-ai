@@ -32,7 +32,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 
 ## Module map
 
-Files (8, tests apart): `browser.go`, `capture.go`, `explore.go`, `login.go`, `network.go`, `pixeldiff.go`, `refusal.go`, `subresources.go`
+Files (9, tests apart): `browser.go`, `capture.go`, `explore.go`, `login.go`, `network.go`, `pixeldiff.go`, `refusal.go`, `rotated.go`, `subresources.go`
 
 Imports these Runtime modules:
 

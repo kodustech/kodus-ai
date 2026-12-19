@@ -15,7 +15,8 @@ export class PgLoginScriptsReader implements LoginScriptsReader {
         const out: Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number }> = {};
         for (const r of rows as Array<{ role: string; state: 'learned' | 'failed'; verified_at: Date | string | null; failure_code: string | null; failure_step: number | null }>) {
             out[r.role] = {
-                state: r.state,
+                // A learned script whose account cannot be read is shown as failed: the account must be saved again.
+                state: r.state === 'learned' && r.failure_code === 'credential_unavailable' ? 'failed' : r.state,
                 ...(r.verified_at ? { at: new Date(r.verified_at).toISOString() } : {}),
                 ...(r.failure_code ? { code: r.failure_code } : {}),
                 ...(r.failure_step !== null ? { step: r.failure_step } : {}),

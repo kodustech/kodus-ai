@@ -53,6 +53,8 @@ export async function runPlannedTests(args: {
      * steered by its diff, and the base machine holds the org's secrets and approved egress. The base side is not_run.
      */
     unreviewed?: boolean;
+    /** The Run's roles: a reset drops the cell's login sessions of the claim, so the worker's cache of them goes too. */
+    roles?: { invalidateSessions(claimId: string): void };
 }): Promise<TestRun[]> {
     const { run, env, step } = args;
     const out: TestRun[] = [];
@@ -73,6 +75,7 @@ export async function runPlannedTests(args: {
                 if (claimFailure) return { claimFailure };
                 // Same start state on both sides, like a probe round.
                 const snapshotId = args.rounds?.[s];
+                args.roles?.invalidateSessions(args.claims[s]);
                 const reset = await (snapshotId ? env.reset(args.claims[s], args.pinnedImageId, snapshotId) : env.reset(args.claims[s], args.pinnedImageId));
                 if (isSecurityViolation(reset)) return { outcome: 'not_run', leaked: false, violation: reset.signature };
                 if (reset && 'code' in reset) return { outcome: 'not_run', leaked: false };

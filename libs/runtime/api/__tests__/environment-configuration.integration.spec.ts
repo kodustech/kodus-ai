@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { CreateRuntimeProductSettings2026103000000001 } from '@libs/core/infrastructure/database/typeorm/migrations/2026103000000001-CreateRuntimeProductSettings';
 import { CreateRuntimeSecrets2026111200000010 } from '@libs/core/infrastructure/database/typeorm/migrations/2026111200000010-CreateRuntimeSecrets';
 import { EnvironmentConfiguration2026120500000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026120500000000-EnvironmentConfiguration';
+import { AddRuntimeLoginEmailRef2026122000000000 } from '@libs/core/infrastructure/database/typeorm/migrations/2026122000000000-AddRuntimeLoginEmailRef';
 import { EnvironmentConfigurationUseCase } from '../application/use-cases/environment-configuration.use-case';
 import { EnvironmentBindingInputs } from '../application/environment-binding-inputs.service';
 import { TypeOrmEnvironmentConfigurationStore } from '../infrastructure/typeorm-environment-configuration.store';
@@ -36,6 +37,7 @@ const url = process.env.RUNTIME_IT_DATABASE_URL;
                 await new CreateRuntimeProductSettings2026103000000001().up(runner);
                 await new CreateRuntimeSecrets2026111200000010().up(runner);
                 await new EnvironmentConfiguration2026120500000000().up(runner);
+                await new AddRuntimeLoginEmailRef2026122000000000().up(runner);
             } finally {
                 await runner.release();
             }

@@ -1,6 +1,6 @@
 # Environment login (test user for probes)
 
-> Status (checked against code 2026-12-19): partial. "Learned login" below is implemented and unit-tested, not run live.
+> Status (checked against code 2026-12-20): partial. "Learned login" below is implemented and unit-tested, not run live.
 > The recipe `login:` form (sections "Declared in the recipe" to "Limits") is implemented and unit-tested, not run live,
 > and still reads its values in the worker.
 
@@ -21,6 +21,7 @@ password. Nothing else. Kody learns how to sign in, the cell signs in, and probe
 - A placeholder is accepted only as the whole value of a `fill` step, on the app's own origin. `.password` only fills an
   `input[type=password]` (the runner checks the element before typing). Anywhere else (a URL, a click, text, a header,
   another field) the step is refused with a closed code.
+- An account configured on the environment wins over a recipe role of the same name (`roles:` in the recipe): the Run signs in with the account's session and the recipe role is left out (log `run.roles.login_wins`).
 - Kody learns only on the base side of a Run, never on the PR side: the PR's code could show a fake login page. The PR side
   only replays the saved script. A Run of a fork or bot PR gets no account (as roles today).
 
@@ -49,7 +50,7 @@ sequenceDiagram
    account's email entry (destination `<role>.email`), next to `suite`, only for a trusted Run
    (`environment-binding-inputs.service.ts`). The email itself is in no Run request. The worker turns the pointers into a
    claim binding `{ consumer: 'login', name: <role>, ref, version, emailRef }` for the runtime claims of both sides
-   (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`).
+   (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`), and the cell accepts them on a runtime claim of the base or PR side only, never on a suite, preview or setup claim (`agent/acquire.go`). The hub has no bot flag on a claim (`forkPullRequest` is set on the PR side for a fork or a bot); a bot's base claim gets no binding because the product pins logins for a trusted Run only.
 2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
    worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
    two exploration rounds). The learner is a model loop through the product's model-turn gateway with two tools:
@@ -68,15 +69,15 @@ sequenceDiagram
      never seen.
 5. **Failure.** A role whose session fails to open on either side is withheld on both sides: one side signed in and the
    other not would read as a regression. Its probes are not sent; their entry points are inconclusive with cause
-   `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`). There is no separate `login_failed` cause. A replay that fails on base marks the script stale; the next Run learns again.
+   `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`). There is no separate `login_failed` cause. A replay that fails on base marks the script stale and the next Run learns again, but only when the failure is the sign-in's own (`login_page`, `field_missing`, `not_a_password_field`, `step_failed`, `not_signed_in`). A `timeout`, `unavailable` or `runner_failed` leaves the script alone, and `credential_unavailable` is noted for the screen without touching it.
 
 ### Stored
 
 | What | Where |
 | --- | --- |
-| Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account, named by the account and its version (`loginEmailCredential`; an edit makes a new entry and retires the old one). The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
+| Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit makes a new entry and retires the old one, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
-| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker; the product reads it to show the account's status |
+| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began); the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
 
 The security hardening branch also needs a migration number above 87; whichever lands second renumbers.
@@ -163,7 +164,7 @@ check (`checkPlanSubmission`) and by `prepareRole`, and neither message repeats 
 | Hub | Sees `spec.login` in the probe frame, as it sees a role's header (see probe-roles.md "Limits"). |
 | Runner result (console, step values, network URLs) | Masked by `maskerOf(login)` (raw, URL-encoded, base64 forms) as `[redacted:login]`. |
 | Cell | `Capture.Run` adds both values to the round's redactor (`withLogin`), so the console, step values, network URLs, HAR and trace are read through it as well as through the claim's redactor. |
-| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike, and it replaces the email (case-insensitive) and its local part (from 4 characters) with `••••••` in text nodes, `title`, `value`, `placeholder`, `aria-label` and `alt` attributes, input values and open shadow roots, then keeps doing so through a `MutationObserver` that runs before paint. The list comes from the cell (`job.privacyMask`, the claim's known `login` values, plus the login's own email); it is never logged. See "Residual risk" below. |
+| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike, and it replaces the email (case-insensitive, in its URL-encoded forms too) and its local part (from 4 characters) with `••••••` in text nodes, `document.title` and every attribute (the structural ones aside), and in open and a closed shadow root made by declarative shadow DOM (`<template shadowrootmode="closed">`), which never calls `attachShadow`. An input or textarea whose value holds one keeps its real value and is hidden by style (the dots of a password field), so a form that submits it still works; values set by property are caught by the setters and a per-frame check. It keeps doing so through a `MutationObserver` that runs before paint. The list comes from the cell (`job.privacyMask`: the claim's known `login` values, which are the email and its local part in the case as saved, lower and upper; up to 32 values; plus the login's own email), on browser probes and on explorations alike; it is never logged. The cell's redactor reads the same values in any letter case. See "Residual risk" below. |
 
 ### Residual risk
 
@@ -196,10 +197,18 @@ Like roles, the login is withheld from a Run whose PR comes from a fork or whose
 - One login per environment, one form (email, password, one submit). SSO, magic links, MFA and OAuth are not covered
   (`login_command` and `storageState` in the proposal).
 - The session lives in one round: each browser round signs in again. Nothing is shared between sides or Runs.
-- The exploration pass (`browser-runner/explore-job.mjs`) does not sign in yet.
+- The exploration pass (`browser-runner/explore-job.mjs`) signs in only through a role's open session; it applies the same privacy mask.
 - A login failure ends the round as a runner failure; reporting it as missing authenticated coverage in the comment (as
   `not_authenticated` does for http probes) is not wired.
 
+
+### Rotated session values
+
+A token the app rotates during a signed-in round (a `Set-Cookie`, a header such as `X-Auth-Token`, a token field of a response body, the storage the context ends with) joins the claim's redactor before the round's text, network list or HAR leaves the cell, for browser rounds (`capture.Rotated`; the runner reports `sessionEnd`) as for HTTP probes. An exploration with a role does not do this yet.
+
+### Browser probes on a login claim
+
+A claim with login bindings plays browser probes (the runner gets the session and the mask, never a binding) and keeps their evidence when every binding is a login; a claim that also holds `probe` bindings plays them without uploaded evidence, and one with an `app` binding refuses them (`credential_scope`).
 
 ### Learner budget
 

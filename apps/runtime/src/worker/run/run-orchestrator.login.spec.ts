@@ -1,3 +1,4 @@
+import { ConfiguredLoginsSchema, type ConfiguredLogins } from '@libs/runtime/contracts/environment-bindings';
 import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
 import { shopRunRequest } from '../../e2e/fixtures';
 import type { LoginModelLoop } from '../agent/login-learner';
@@ -9,7 +10,8 @@ const script = {
     steps: [{ goto: '/login' }, { fill: ['#e', loginPlaceholder('admin', 'email')] }, { fill: ['#p', loginPlaceholder('admin', 'password')] }, { click: 'button' }],
     signedIn: '#avatar',
 };
-const logins = { admin: { email: 'a@example.test', reference: 'sealed-ref-xxxxxxxx', loginPath: '/login' } };
+// The real shape: parsed by the contract's own schema (sealed pointers, no email).
+const logins: ConfiguredLogins = ConfiguredLoginsSchema.parse({ admin: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } });
 
 async function planWithRole() {
     const first = inMemoryRunDeps();
@@ -31,10 +33,10 @@ async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, sn
     const store = new Map<string, unknown>();
     if (seeded) store.set('admin', script);
     const marked: unknown[] = [];
-    h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
+    h.deps.loginScripts = { get: async (s) => store.get(s.role) as never, saveLearned: async (s, _d, sc) => void store.set(s.role, sc), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f) } as LoginScripts;
     h.deps.loginLoop = () => loop;
     const sides: string[] = [];
-    const base = shopRunRequest({ configuredLogins: logins } as never);
+    const base = shopRunRequest({ configuredLogins: logins });
     const req = { ...base, pullRequest: { ...base.pullRequest, ...pullRequest } };
     const canary = h.deps.canaries.forRun(req)[0].value;
     const exploreClaims: string[] = [];

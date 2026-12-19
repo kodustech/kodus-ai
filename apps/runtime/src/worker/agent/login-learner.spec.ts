@@ -16,9 +16,12 @@ const script = { steps, signedIn: '[data-testid=avatar]' };
 function harness(open: SessionOpenResult[]) {
     const saved: unknown[] = [];
     const failed: unknown[] = [];
+    const unavailable: boolean[] = [];
     const store: LoginScripts = {
         get: async () => undefined,
         saveLearned: async (_s, _d, sc) => void saved.push(sc),
+        markUnavailable: async () => void unavailable.push(true),
+        clearUnavailable: async () => undefined,
         markFailed: async (_s, _d, f) => void failed.push(f),
     };
     const wire: string[] = [];
@@ -38,7 +41,7 @@ function harness(open: SessionOpenResult[]) {
         return out;
     };
     const run = (loop: LoginModelLoop) =>
-        learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard, log: { info: () => undefined } }).then((r) => ({ r, saved, failed, wire, modelSaw }));
+        learnLogin({ env, loop, store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard, log: { info: () => undefined } }).then((r) => ({ r, saved, failed, unavailable, wire, modelSaw }));
     return { run, modelSaw };
 }
 
@@ -87,7 +90,7 @@ describe('login learner', () => {
     });
     it('a canary thrown by the guard aborts with nothing stored as learned', async () => {
         const saved: unknown[] = [];
-        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markFailed: async () => undefined };
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, s) => void saved.push(s), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
         const r = await learnLogin({
             env: { exploreBrowser: async () => ({ status: 'ok', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never,
             loop: async (_p, handle) => void (await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 })),
@@ -106,7 +109,7 @@ describe('login learner', () => {
         const h = harness([{ status: 'open', durationMs: 1 }]);
         const claims = new Set<string>();
         const env = { exploreBrowser: async (c: string) => (claims.add(c), { status: 'observed', snapshot: 'x', candidates: [], actionsCompleted: 1, durationMs: 1, cliCalls: 1, truncated: false }), openSession: async (c: string) => (claims.add(c), { status: 'open', durationMs: 1 }) } as never;
-        await learnLogin({ env, loop: async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, store: { get: async () => undefined, saveLearned: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'the-base', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
+        await learnLogin({ env, loop: async (_p, handle) => { await handle('explore', { steps: [{ goto: '/login' }], viewport: { width: 1280, height: 800 }, timeoutMs: 20_000 }); await handle('save_login', script); }, store: { get: async () => undefined, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'the-base', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
         expect([...claims]).toEqual(['the-base']);
         void h;
     });
@@ -115,5 +118,43 @@ describe('login learner', () => {
         expect(r.status).toBe('skipped');
         expect(explorePlaceholderProblem('admin', { steps: [{ fill: ['#p', loginPlaceholder('admin', 'password')] }] })).toBeDefined();
         expect(explorePlaceholderProblem('admin', { steps: [{ goto: '/login' }] })).toBeUndefined();
+    });
+    it('an unreadable credential is the account\'s to fix: no script is marked failed and the model is not asked again', async () => {
+        const h = harness([{ status: 'failed', code: 'credential_unavailable', durationMs: 1 }, { status: 'open', durationMs: 1 }]);
+        const texts: string[] = [];
+        const { r, failed, unavailable, saved } = await h.run(async (_p, handle) => {
+            texts.push(await handle('save_login', script));
+            texts.push(await handle('save_login', script));
+        });
+        expect(r).toMatchObject({ status: 'failed', code: 'credential_unavailable' });
+        expect(failed).toEqual([]);
+        expect(unavailable).toEqual([true]);
+        expect(saved).toEqual([]);
+        expect(texts[1]).toBe('The login is already settled.');
+    });
+    it.each(['timeout', 'unavailable', 'runner_failed'] as const)('a transient failure (%s) does not mark a script failed', async (code) => {
+        const h = harness([{ status: 'failed', code, durationMs: 1 }, { status: 'failed', code, durationMs: 1 }]);
+        const { failed, unavailable } = await h.run(async (_p, handle) => {
+            await handle('save_login', script);
+            await handle('save_login', script);
+        });
+        expect(failed).toEqual([]);
+        expect(unavailable).toEqual([]);
+    });
+    it('a sign-in that fails on its own path marks the script failed', async () => {
+        const h = harness([{ status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 }, { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 }]);
+        const { failed } = await h.run(async (_p, handle) => {
+            await handle('save_login', script);
+            await handle('save_login', script);
+        });
+        expect(failed).toEqual([{ code: 'not_signed_in', step: 3 }]);
+    });
+    it('a save passes when the learning began, so a newer script from another Run is not overwritten', async () => {
+        let since: Date | undefined;
+        const store: LoginScripts = { get: async () => undefined, saveLearned: async (_s, _d, _sc, at) => void (since = at), markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
+        const before = Date.now();
+        const env = { exploreBrowser: async () => ({}), openSession: async () => ({ status: 'open', durationMs: 1 }) } as never;
+        await learnLogin({ env, loop: async (_p, handle) => void (await handle('save_login', script)), store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
+        expect(since!.getTime()).toBeGreaterThanOrEqual(before);
     });
 });

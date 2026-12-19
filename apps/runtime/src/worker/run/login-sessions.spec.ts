@@ -11,19 +11,20 @@ const script = {
 const logins = { admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never;
 const probe = { id: 'p1', spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/me', role: 'admin' } } as never;
 
-function setup(results: Record<string, 'open' | 'fail'>) {
+function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in') {
     const calls: string[] = [];
     const marked: unknown[] = [];
-    const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f) };
+    const notes: string[] = [];
+    const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async () => void notes.push('cleared'), markFailed: async (_s, _d, f) => void marked.push(f) };
     const env = {
         openSession: async (claimId: string) => {
             calls.push(claimId);
-            return results[claimId] === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 };
+            return results[claimId] === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code, ...(code === 'not_signed_in' ? { step: 3 } : {}), durationMs: 1 };
         },
     } as never;
     const roles = new RunRoles({}, {}, undefined, logins);
     attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
-    return { roles, env, calls, marked, scripts };
+    return { roles, env, calls, marked, scripts, notes };
 }
 const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
 
@@ -41,7 +42,7 @@ describe('login sessions in a Run', () => {
             },
         } as never;
         const roles = new RunRoles({}, {}, undefined, logins);
-        const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markFailed: async () => undefined };
+        const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined };
         attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
         const failures = await precheckLogins({ env, roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
         expect(failures).toEqual([]);
@@ -60,6 +61,22 @@ describe('login sessions in a Run', () => {
             expect(r).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
         }
         expect(s.marked).toHaveLength(0);
+    });
+    it('an unreadable credential is noted for the screen and never marks the script failed', async () => {
+        const s = setup({ base: 'fail', pr: 'fail' }, 'credential_unavailable');
+        expect(await precheckLogins(common(s))).toEqual([{ role: 'admin', code: 'credential_unavailable' }]);
+        expect(s.marked).toEqual([]);
+        expect(s.notes).toEqual(['unavailable']);
+    });
+    it.each(['timeout', 'unavailable', 'runner_failed'])('a transient base failure (%s) does not mark the script stale', async (code) => {
+        const s = setup({ base: 'fail', pr: 'open' }, code);
+        await precheckLogins(common(s));
+        expect(s.marked).toEqual([]);
+    });
+    it('both sides opening clears an earlier credential note', async () => {
+        const s = setup({ base: 'open', pr: 'open' });
+        await precheckLogins(common(s));
+        expect(s.notes).toEqual(['cleared']);
     });
     it('a base failure marks the script stale for the next Run', async () => {
         const s = setup({ base: 'fail', pr: 'open' });
@@ -113,7 +130,7 @@ describe('login sessions in a Run', () => {
             const execs: unknown[] = [];
             const opened: string[] = [];
             const env = { exec: async (...a: unknown[]) => (execs.push(a), { ok: true }), openSession: async (c: string) => (opened.push(c), { status: 'open', durationMs: 1 }) } as never;
-            attachLoginSessions({ roles, scripts: { get: async () => script as never, saveLearned: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+            attachLoginSessions({ roles, scripts: { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => undefined, clearUnavailable: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
             expect(roles.loginOverrides).toEqual(['admin']);
             expect(roles.sessionRoleNames()).toEqual(['admin']);
             expect(Object.keys(roles.roles)).toEqual([]);

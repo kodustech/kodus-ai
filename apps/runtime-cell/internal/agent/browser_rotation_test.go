@@ -41,9 +41,11 @@ func (r *rotatingRunner) Run(_ context.Context, _ browser.RunSpec, job []byte, o
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": r.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
 		"request": map[string]any{"method": "GET", "url": "http://app.kody.internal:3000/orders?next=" + rotatedBody},
-		"response": map[string]any{"status": 200,
+		"response": map[string]any{
+			"status":  200,
 			"headers": []map[string]string{{"name": "X-Auth-Token", "value": rotatedHeader}, {"name": "Content-Type", "value": "application/json"}},
-			"content": map[string]any{"mimeType": "application/json", "text": `{"data":{"refresh_token":"` + rotatedBody + `","name":"plain-name-here"}}`}},
+			"content": map[string]any{"mimeType": "application/json", "text": `{"data":{"refresh_token":"` + rotatedBody + `","name":"plain-name-here"}}`},
+		},
 	}}}})
 	tw := tar.NewWriter(out)
 	for _, f := range []struct {

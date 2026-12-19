@@ -71,4 +71,21 @@ const scriptFor = (role: string, path = '/login') => ({
         expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
         expect((await pool.query('SELECT failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ failure_code: null }]);
     });
+    it('a script verified after this learning began is not overwritten by it', async () => {
+        const began = new Date(Date.now() - 60_000);
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/newer') as never);
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/older') as never, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/newer'));
+        // A learning that began after the stored one was verified replaces it.
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/fresh') as never, new Date(Date.now() + 1_000));
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/fresh'));
+    });
+    it('an unreadable credential is noted on a learned row without taking the script out of use, and clears', async () => {
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markUnavailable(scope, 'd1');
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: 'credential_unavailable' }]);
+        await store.clearUnavailable(scope);
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+    });
 });

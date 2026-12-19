@@ -149,3 +149,25 @@ describe('runPlannedTests on a PR nobody in the org wrote or reviewed', () => {
         expect(run).toMatchObject({ base: 'pass', pr: 'pass' });
     });
 });
+
+describe('runPlannedTests and login sessions', () => {
+    it('drops the worker cache of a claim\'s login sessions before the test resets it', async () => {
+        const env = new FakeEnvironmentRuntime(SCENARIOS);
+        const claims = await shopClaims(env);
+        const order: string[] = [];
+        const reset = env.reset.bind(env);
+        env.reset = async (...a: Parameters<typeof env.reset>) => {
+            order.push('reset:' + (a[0] === claims.base ? 'base' : 'pr'));
+            return reset(...a);
+        };
+        await runPlannedTests({
+            run: RUN,
+            tests,
+            claims,
+            env,
+            step,
+            roles: { invalidateSessions: (claimId) => void order.push('invalidate:' + (claimId === claims.base ? 'base' : 'pr')) },
+        });
+        expect(order).toEqual(['invalidate:base', 'reset:base', 'invalidate:pr', 'reset:pr']);
+    });
+});
