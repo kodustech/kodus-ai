@@ -11,7 +11,7 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     hasReviewMarker,
     isForceReviewCommand,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
@@ -744,7 +744,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
                             pullRequest: payload?.pull_request,
                             commenter: { id: payload?.sender?.id?.toString(), login: payload?.sender?.login },
                             commentId: payload?.comment?.id,
-                            ...(isRuntimeAllCommand(comment.body) ? { flows: true as const } : {}),
+                            ...runtimeCommandOptions(comment.body),
                             correlationId: params.correlationId,
                         });
                     }
@@ -1006,6 +1006,8 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
         commentId?: unknown;
         /** `@kody proof --all`: a Proof Flows run is asked beside the Proof Run. */
         flows?: true;
+        /** `@kody proof legacy`: the environments the comment names. */
+        environments?: string[];
         /** The webhook job's correlation id: the Run's trace continues it (traceparentFor). */
         correlationId?: string;
     }): Promise<void> {
@@ -1022,6 +1024,7 @@ export class GitHubPullRequestHandler implements IWebhookEventHandler {
             commenter: input.commenter,
             commentId: input.commentId,
             flows: input.flows,
+            environments: input.environments,
             correlationId: input.correlationId,
         });
     }

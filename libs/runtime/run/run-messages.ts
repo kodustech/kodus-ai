@@ -435,6 +435,8 @@ export const RuntimePullRequestObservedSchema = z.strictObject({
     commentId: z.string().min(1).max(128).optional(),
     /** For `comment`: `@kody proof --all` also asked for a Proof Flows run (the e2e suite, its own lifecycle and check). */
     flows: z.literal(true).optional(),
+    /** For `comment`: `@kody proof legacy mobile` named these environments of the repository (lower case); absent: the PR's changes choose. */
+    environments: z.array(z.string().regex(/^[\w.-]{1,128}$/)).min(1).max(8).optional(),
     observedAt: z.iso.datetime(),
     /** The webhook's trace (W3C): the trigger and the Run it starts continue it. */
     traceparent: TraceparentSchema.optional(),

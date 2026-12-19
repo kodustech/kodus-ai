@@ -786,6 +786,9 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
   `@kody proof` stays agent-only.
+- Several environments on one repository (2026-12-19): CI mode asks every environment of the repository whose switch is
+  on, oldest first. An environment with a `scope` skips a PR it does not cover (`outside_scope`, unless asked by hand),
+  and publishes its own check, `Kody Proof Flows (<name>)`. `@kody proof --all <name>` asks only the named environments.
 - Capacity: a suite holds shard hosts for tens of minutes; the fleet serves a Run's demand before a suite shard's
   (host-providers.md 6.3), so a Proof Run still gets room beside a running suite.
 - A canary found in a suite artifact is the suite's own: the engine ends the suite `failed` (`concludeLeaked`) in its check.

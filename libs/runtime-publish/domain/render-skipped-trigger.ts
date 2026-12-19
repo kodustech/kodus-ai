@@ -33,6 +33,9 @@ export const SKIPPED_TRIGGER_REPLIES = {
     fork_pull_requests_skipped: `Kody Proof did not run because this environment does not run pull requests from forks. A maintainer can allow them in the environment's settings in Kodus.`,
     comment_runs_per_day_reached: ASKED_RUNS_REACHED_REPLY,
     already_running: 'Kody Proof is already running on this commit. Follow it in the Kody Proof comment on this pull request.',
+    // Several environments of one repository (environment-scope.ts): none is for what this PR changes, or none has the name asked.
+    not_in_scope: `Kody Proof did not run because this pull request changes nothing the repository's environments cover. To run one anyway, comment \`@kody proof <environment>\` with its name from the environments page in Kodus.`,
+    environment_not_found: `Kody Proof did not run because no environment of this repository has the name in the comment. Check the names on the environments page in Kodus, or comment \`@kody proof\` alone to run the environments this pull request needs.`,
     // The Git connection itself (libs/runtime/api/domain/ports.ts RepositoryAccessProblem): only an admin fixes it.
     repository_unreachable: `Kody Proof did not run because Kodus cannot reach this repository on the Git provider. An admin must reconnect it in the Git settings in Kodus, or reinstall the Kodus GitHub App if it was removed, then ${AGAIN}.`,
     git_connection_unresolved: `Kody Proof did not run because Kodus could not tell which of the organization's Git connections serves this repository. An admin must check the Git settings in Kodus, then ${AGAIN}.`,
@@ -55,6 +58,8 @@ export const SKIPPED_TRIGGER_REPLIES = {
     rule_not_matched: null,
     bot_author: null,
     new_pushes_off: null,
+    // Silent: another environment of the repository was named in the comment and ran.
+    environment_not_named: null,
 } as const satisfies Record<string, string | null>;
 
 export type SkippedTriggerReason = keyof typeof SKIPPED_TRIGGER_REPLIES;
@@ -81,6 +86,8 @@ const LINKED_PHRASE: Partial<Record<string, readonly [phrase: string, link: keyo
     repository_unreachable: ['the Git settings in Kodus', 'git'],
     pat_connection: ['the Git settings in Kodus', 'git'],
     git_connection_unresolved: ['the Git settings in Kodus', 'git'],
+    not_in_scope: ['the environments page in Kodus', 'environments'],
+    environment_not_found: ['the environments page in Kodus', 'environments'],
 };
 
 export function renderSkippedTriggerReply(reason: string, setup?: SkippedSetupState, links: SkippedTriggerLinks = {}): string | null {

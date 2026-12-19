@@ -15,7 +15,7 @@ import {
     parseReviewDirective,
     requestedReviewModeOf,
     parseCustomAgentCommand,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
 } from '@libs/common/utils/codeManagement/codeCommentMarkers';
 import {
@@ -602,9 +602,7 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
                             login: author?.uniqueName || author?.displayName,
                         },
                         commentId: azureRuntimeCommentId(payload),
-                        ...(isRuntimeAllCommand(comment.body)
-                            ? { flows: true as const }
-                            : {}),
+                        ...runtimeCommandOptions(comment.body),
                         correlationId: params.correlationId,
                     });
                 }
@@ -789,6 +787,8 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
         commenter?: { id?: string; login?: string };
         commentId?: string;
         flows?: true;
+        /** `@kody proof legacy`: the environments the comment names. */
+        environments?: string[];
         correlationId?: string;
     }): Promise<void> {
         const pr = input.pullRequest;
@@ -819,6 +819,7 @@ export class AzureReposPullRequestHandler implements IWebhookEventHandler {
             commenter: input.commenter,
             commentId: input.commentId,
             flows: input.flows,
+            environments: input.environments,
             correlationId: input.correlationId,
         });
     }

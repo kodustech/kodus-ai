@@ -159,6 +159,8 @@ export interface EnvironmentSource {
     poolSize?: number | null;
     /** Set only for an environment of the product table: the org's secrets in its previews. */
     previewSecrets?: PreviewSecrets;
+    /** Set only for an environment of the product table: which PRs of its repository need it (null: every PR). */
+    scope?: ProductEnvironment['scope'];
     /** The product table's pool state (policy, activity, applied size, usage), for the pool view. */
     pool?: Pick<ProductEnvironment, 'poolSize' | 'poolPolicy' | 'poolActivityAt' | 'poolAppliedSize' | 'poolUsage'> & Pick<ProductEnvironment, 'environmentId' | 'organizationId'>;
     createdAt?: string;
@@ -478,6 +480,7 @@ export class EnvironmentViewBuilder {
                 ? { forkPullRequests: env.forkPullRequests, effectiveForkPullRequests: effectiveForkPolicy(env.forkPullRequests, repositories?.length ?? 1) }
                 : {}),
             ...(env.previewSecrets !== undefined ? { previewSecrets: env.previewSecrets } : {}),
+            ...(env.scope !== undefined ? { scope: env.scope } : {}),
             // Only an environment of the product table has settings to change.
             ...(this.config && env.pool
                 ? { pool: this.poolView(env.pool as ProductEnvironment) }
@@ -603,6 +606,7 @@ const fromProduct = (e: ProductEnvironment): EnvironmentSource => ({
     machineSize: e.machineSize ?? null,
     forkPullRequests: forkPolicyOf(e.forkPullRequests),
     previewSecrets: e.previewSecrets === 'run' ? 'run' : 'none',
+    scope: e.scope ?? null,
     poolSize: e.poolSize ?? null,
     pool: {
         environmentId: e.environmentId,

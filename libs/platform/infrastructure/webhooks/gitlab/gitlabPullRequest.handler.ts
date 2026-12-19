@@ -17,7 +17,7 @@ import {
     hasReviewMarker,
     isForceReviewCommand,
     isKodyMentionNonReview,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isReviewCommand,
     parseReviewDirective,
@@ -886,7 +886,7 @@ export class GitLabMergeRequestHandler implements IWebhookEventHandler {
                     : {}),
             },
             commentId: payload?.object_attributes?.id,
-            ...(isRuntimeAllCommand(body) ? { flows: true as const } : {}),
+            ...runtimeCommandOptions(body),
             correlationId: params.correlationId,
         });
     }

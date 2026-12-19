@@ -155,6 +155,7 @@ export class RuntimeEnvironmentsController {
             repositoryId: body.repositoryId,
             repositories: body.repositories,
             recipe: body.recipe,
+            ...(body.scope !== undefined ? { scope: body.scope } : {}),
         });
     }
 
@@ -260,7 +261,7 @@ export class RuntimeEnvironmentsController {
     updateEnvironmentSettings(@Req() req: UserRequest, @Param('id') id: string, @Body() body: UpdateEnvironmentSettingsDto) {
         // Only the fields sent: an absent field is left as it is, a null pool size is the plan's default.
         // The validated DTO carries every declared field, undefined when not sent: those are absent.
-        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+        const fields = Object.fromEntries((['name', 'diagnosticHold', 'machineSize', 'forkPullRequests', 'poolSize', 'poolPolicy', 'previewSecrets', 'suiteCi', 'suiteCiEvents', 'suiteCiPolicy', 'suiteSelection', 'scope'] as const).filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
         return this.updateEnvironmentSettingsUseCase.execute({ user: req.user, environmentId: id, body: fields });
     }
 

@@ -107,12 +107,17 @@ describe('the CI trigger', () => {
         expect(w.asked).toEqual([{ environment: { ...environment, environmentId: 'env-2' }, prNumber: 42, askedBy: 'c-9' }]);
     });
 
-    it('runs the oldest environment of the repository whose switch is on, not whichever row the lookup returns first', async () => {
+    it("runs every environment of the repository whose switch is on, oldest first, never one that is off or another repository's", async () => {
+        // Several environments of one repository (environment-scope.ts): each has its own suite and check; the requester
+        // drops the ones whose scope the PR does not touch.
         const env = (id: string, createdAt: string, suiteCi: boolean | null, repositoryId = REPO) => ({ ...environment, environmentId: id, createdAt, suiteCi, repositoryId });
         const all = [env('off', '2026-12-08T00:00:00.000Z', null), env('newer-on', '2026-12-07T00:00:00.000Z', true), env('on', '2026-12-06T00:00:00.000Z', true), env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')];
         const w = world({ suiteCi: false, all });
         expect(await w.trigger.onPullRequest(event())).toMatchObject({ status: 'requested' });
-        expect(w.asked).toEqual([{ environment: all[2], prNumber: 42 }]);
+        expect(w.asked).toEqual([
+            { environment: all[2], prNumber: 42 },
+            { environment: all[1], prNumber: 42 },
+        ]);
         const none = world({ suiteCi: false, all: [env('off', '2026-12-08T00:00:00.000Z', null), env('off-2', '2026-12-09T00:00:00.000Z', false)] });
         expect(await none.trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'disabled' });
         expect(await world({ all: [env('other-repo', '2026-12-01T00:00:00.000Z', true, 'other')] }).trigger.onPullRequest(event())).toEqual({ status: 'skipped', reason: 'no_environment' });

@@ -18,7 +18,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisionCommands?: boolean; exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
+function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisionCommands?: boolean; exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; siblings?: ProductEnvironment[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -32,7 +32,7 @@ function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisio
     } as unknown as RuntimeGitPort;
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
     const setups = { get: async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) }) };
-    const store = { get: async () => env() };
+    const store = { get: async () => env(), listByRepository: async () => o.siblings ?? [env()] };
     const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config({ revisionCommands: o.revisionCommands ?? true }), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true), undefined, undefined, o.exists ? { exists: o.exists } : undefined, o.mergeCheck);
     return { step, outbox, targets, issued, compared };
 }
@@ -130,6 +130,18 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         for (const fixture of [{}, { truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
             expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
         }
+    });
+
+    it("an environment sharing its repository runs its suite only for the PRs its scope covers, under its own check; a person who asked always gets it", async () => {
+        const scoped = env({ name: 'mobile', scope: { paths: ['apps/mobile/**'] } });
+        const outside = world({ diff: [{ path: 'legacy/app/a.ts' }] });
+        expect(await outside.step.requestCi({ environment: scoped, prNumber: 42 })).toEqual({ status: 'skipped', reason: 'outside_scope' });
+        expect(outside.issued).toHaveLength(0);
+        expect(await outside.step.requestCi({ environment: scoped, prNumber: 42, askedBy: '22' })).toMatchObject({ status: 'requested' });
+        const inside = world({ diff: [{ path: 'apps/mobile/waiter/a.tsx' }], siblings: [env({ environmentId: 'env-old', createdAt: '2026-01-01T00:00:00.000Z' }), scoped] });
+        const result = await inside.step.requestCi({ environment: scoped, prNumber: 42 });
+        expect(result).toMatchObject({ status: 'requested' });
+        expect((await inside.targets.get((result as { suiteRunId: string }).suiteRunId))!.publishEnvironment).toEqual({ key: expect.stringMatching(/^[0-9a-f]{16}$/), name: 'mobile' });
     });
 
     it('pins the approved revision, deduplicates repeated reviews and reruns after a base change', async () => {

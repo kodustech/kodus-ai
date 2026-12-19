@@ -1,3 +1,4 @@
+import type { EnvironmentScope } from './environment-scope';
 import type { SuiteCiEvent, SuiteCiPolicy } from '@libs/runtime/contracts/suite-ci-events';
 import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { KeptCheckOutcomeKind, KeptCheckProbe, KeptCheckStaleReason } from '@libs/runtime/contracts/kept-check';
@@ -913,6 +914,11 @@ export interface ProductEnvironment {
      * uses this bundle until it is changed or removed.
      */
     submittedRecipe?: SubmittedRecipe | null;
+    /**
+     * Which PRs of its repository need this environment (environment-scope.ts): a repository can be the primary of
+     * several environments (a monorepo's apps, one product in two shapes). Null or absent: every PR, as before.
+     */
+    scope?: EnvironmentScope | null;
     createdAt: string;
     updatedAt: string;
 }
@@ -952,6 +958,7 @@ export type ProductEnvironmentSettings = Partial<{
     suiteCi: boolean | null;
     suiteCiEvents: SuiteCiEvent[] | null;
     suiteCiPolicy: SuiteCiPolicy | null;
+    scope: EnvironmentScope | null;
 }>;
 
 /** Every read and write names the org: another org's environment reads as absent and is never written. */
@@ -965,7 +972,12 @@ export interface ProductEnvironmentStore {
     getMany?(organizationId: string, environmentIds: readonly string[]): Promise<ProductEnvironment[]>;
     /** findByRepository() of several repositories of one org, in one read: at most one environment per repository. */
     findByRepositories?(organizationId: string, repositoryIds: readonly string[]): Promise<ProductEnvironment[]>;
-    /** Idempotent on (organizationId, repositoryId): returns the existing row when there is one. */
+    /** Every environment the repository is the primary of, the oldest first (the one findByRepository answers). */
+    listByRepository?(organizationId: string, repositoryId: string): Promise<ProductEnvironment[]>;
+    /**
+     * A new environment row. The repository's first environment is made through ensureEnvironment (idempotent on the
+     * repository); another one of the same repository (`additional`) always makes a row.
+     */
     create(input: Omit<ProductEnvironment, 'environmentId' | 'createdAt' | 'updatedAt' | 'state' | 'setupRequestedAt'>): Promise<ProductEnvironment>;
     markSetupRequested(organizationId: string, environmentId: string, at: Date): Promise<void>;
     /** Keeps the recipe a developer's agent sent (env_recipe_submit); the next setup reads it. */

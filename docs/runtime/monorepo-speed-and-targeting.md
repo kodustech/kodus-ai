@@ -1,6 +1,6 @@
 # Monorepo speed and targeting
 
-> Status (checked against code 2026-11-28): partial. Only section 3 (the leaf diff of the described change) is built (`libs/runtime/run/leaf-changes.ts`, `gate/stated-intent.ts`); the faster PR side (1) and the per-app environments with prebuild (2, `appPath`, `prebuildOnPush`) are not; the old "design, no code" header was stale.
+> Status (checked against code 2026-11-28): partial. Only section 3 (the leaf diff of the described change) is built (`libs/runtime/run/leaf-changes.ts`, `gate/stated-intent.ts`); the faster PR side (1) and per-app environments (2) are built as several environments per repository with a `scope` each (2026-12-19), without `appPath` or `prebuildOnPush`; the old "design, no code" header was stale.
 
 Written 2026-11-22 from a customer test on a large monorepo (a Nuxt app, Firebase functions and
 a dashboard). Three product problems, one design each:
@@ -259,13 +259,14 @@ Success measure: the PR-side median and p90 per environment on the Run page, tak
 
 ### 2.1 Today
 
-- **One environment per repository.** `runtime_environments` has `UQ_runtime_environments_org_repo` on
-  `(organizationId, repositoryId)` (`libs/runtime/api/infrastructure/runtime-product.models.ts:17`); `create` is
-  "idempotent on (organizationId, repositoryId)" (`ports.ts:724`; `create-environment.use-case.ts`, `findByRepository`).
-  An environment has one primary repository holding the recipe and members booted beside it, each in `ws/<alias>`
-  (`glossary.md`, `multi-repo.md`); `UQ_runtime_environment_repositories_env_repo` allows a repository once per
-  environment (`runtime-product.models.ts:80`). So a monorepo is one environment, one recipe
-  (`.kodus/workspace.runtime.yaml`, `libs/runtime/contracts/enums.ts:119`), one public service.
+- **Several environments per repository (2026-12-19).** The unique index on `(organizationId, repositoryId)` is gone
+  (since 2026-12-04; the standalone create makes extra environments). Each environment can carry a `scope`
+  (`libs/runtime/api/domain/environment-scope.ts`: changed-path globs, ignore globs, diff mention words) that says which
+  PRs it runs on; the trigger fans out per environment and skips with `not_in_scope`, the suite CI trigger asks every
+  environment whose switch is on and the requester skips with `outside_scope`. `@kody proof <name>` runs only the named
+  environments. Each scoped environment publishes its own comment and check (`application/publish-slot.ts`). Not built:
+  a variant inheriting another's recipe, booting only the touched part of one environment, and a model picking the
+  environment when the rules do not decide.
 - **The recipe author picks the app.** Rules: "Build only the app under test", "Leave out frontends and workers the API
   does not need", "boot that example" for a framework repository (`recipe-author.agent.ts:383-388,404-408`). Nothing
   says which app. The Facts block lists the workspace globs and nothing about which workspace changed (`repository-facts.ts:108-120`).
@@ -273,8 +274,7 @@ Success measure: the PR-side median and p90 per environment on the Run page, tak
   chooses the app that boots first. That is the test's web app.
 - **The trigger already fans out per environment.** A repository that is in several environments gets one outcome per
   environment that triggers on it (`pull-request-trigger.use-case.ts:300-366`, `per_environment`); the run id adds the
-  environment's id for a non-primary one (`scope` near the run id in `pull-request-trigger.use-case.ts`). The same repository as **primary** of several environments is
-  what the unique index forbids.
+  environment's id for a non-primary one (`scope` near the run id in `pull-request-trigger.use-case.ts`). The same repository as **primary** of several environments gets a distinct run id per environment (`sharedPrimary`).
 - **Everything is keyed by `environmentId`:** setup, bake (recipe digest and commit), the build state (`EnvKey(cell, org,
   env)`, `buildstate/store.go:199`), the exported and remote caches, pool size, kept checks (`IDX_runtime_kept_checks_scope`),
   the screens (`libs/runtime/contracts/views/environments.ts`). A second environment is therefore a second of all of
