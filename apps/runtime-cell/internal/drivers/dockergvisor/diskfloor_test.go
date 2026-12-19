@@ -45,18 +45,53 @@ func TestABuildIsStoppedOnceTheDiskIsUnderTheMarginAboveTheFloor(t *testing.T) {
 }
 
 // An incremental setup on a host made from a template went under the margin
-// beside the template's tarballs and old cache export, and was stopped within
-// one tick, before the sweep's reclaim ran: every push setup of a busy main
-// died at disk_capacity and the template stopped following main. Now the
-// watch starts the reclaim first, and a build whose disk it frees runs on.
-func TestABuildUnderTheMarginRunsOnWhenTheReclaimFreesTheDisk(t *testing.T) {
+// and was stopped within one tick, while the fstrim the agent's watchdog ran
+// seconds later gave Docker's disk 15-20 GB back (what the build had deleted
+// inside the work file): every push setup of a busy main died at
+// disk_capacity and the template stopped following main. Now the watch trims
+// first, and a build whose disk the trim frees runs on without a reclaim.
+func TestABuildUnderTheMarginRunsOnWhenTheTrimFreesTheDisk(t *testing.T) {
 	d, docker := bakeDriver(t)
 	d.cfg.DiskMinFreeBytes = 5 << 30
-	var free, reclaims atomic.Int64
+	var free, reclaims, trims atomic.Int64
 	free.Store(100 << 30)
 	d.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
 	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
+	d.hooksForTest().reclaimDisk = func() error { reclaims.Add(1); return nil }
+	d.cfg.DiskTrim = func(context.Context) (uint64, error) {
+		trims.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		free.Store(30 << 30)
+		return 20 << 30, nil
+	}
+	f := &fillingBuilder{memDocker: docker, fill: func(b dockercli.BuildRun) string {
+		free.Store(9 << 30)
+		return filepath.Join(b.Out, "small")
+	}}
+	d.d = f
+	_, _, err := d.runBuild(context.Background(), machine("claim-fill", bakeEnv), sandbox.Build{Service: "api", Context: project(t), Dockerfile: "Dockerfile"}, "kodus-build/m-api:claim", "net", "resolv", bakeSubnet, nil)
+	if errors.Is(err, driver.ErrDiskCapacity) || f.stopped {
+		t.Fatalf("err %v, stopped while it ran %v", err, f.stopped)
+	}
+	if trims.Load() != 1 || reclaims.Load() != 0 {
+		t.Fatalf("trims %d, reclaims %d, want 1 and 0", trims.Load(), reclaims.Load())
+	}
+}
+
+// What the trim does not give back, the reclaim may: the template's tarballs
+// of images Docker already loaded, exported caches, idle states.
+func TestABuildUnderTheMarginRunsOnWhenTheReclaimFreesTheDisk(t *testing.T) {
+	d, docker := bakeDriver(t)
+	d.cfg.DiskMinFreeBytes = 5 << 30
+	var free, reclaims, trims atomic.Int64
+	free.Store(100 << 30)
+	d.hooksForTest().freeBytes = func(string) (int64, error) { return free.Load(), nil }
+	d.hooksForTest().buildDiskEvery = 10 * time.Millisecond
+	d.cfg.DiskTrim = func(context.Context) (uint64, error) { trims.Add(1); return 0, nil }
 	d.hooksForTest().reclaimDisk = func() error {
+		if trims.Load() != 1 {
+			t.Errorf("reclaim ran after %d trims, want after the first", trims.Load())
+		}
 		reclaims.Add(1)
 		time.Sleep(50 * time.Millisecond)
 		free.Store(40 << 30)

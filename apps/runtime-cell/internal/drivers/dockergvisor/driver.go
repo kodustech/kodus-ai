@@ -107,6 +107,12 @@ type Config struct {
 	// (-disk-per-run-free-gb): under DiskMinFreeBytes+DiskPerRunBytes no
 	// workload is created. Zero: one floor, twice the floor in all.
 	DiskPerRunBytes int64
+	// DiskTrim discards the unused blocks of the cell's disks (fstrim of the
+	// work directory and Docker's data root) and returns the bytes it
+	// discarded; nil: no trim. The work directory is a sparse file on
+	// Docker's disk: what a build deletes inside it reaches Docker's disk
+	// only once trimmed.
+	DiskTrim func(ctx context.Context) (uint64, error)
 	// PruneHostBuildCache lets the disk watchdog prune the host Docker's own
 	// build cache (docker builder prune) after the cell's BuildKit states
 	// (-gvisor-prune-host-build-cache). The cell never builds with the host's
