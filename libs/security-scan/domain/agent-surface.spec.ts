@@ -289,3 +289,29 @@ it('flags agent settings that widen the agent beyond the project (OWASP agent pl
         ['agent-metadata-address', 'high'],
     ]);
 });
+
+it('flags an agent allowed to install packages or clone code without asking, and only that', () => {
+    const rules = (allow: string[]) =>
+        agentRisks(
+            '.claude/settings.json',
+            JSON.stringify({ permissions: { allow } }, null, 2),
+        ).map((r) => [r.rule, r.line]);
+    expect(rules(['Bash(pnpm test:*)', 'Bash(npm install:*)'])).toEqual([
+        ['agent-install-allowed', 5],
+    ]);
+    for (const rule of [
+        'Bash(npx:*)',
+        'Bash(pip install:*)',
+        'Bash(git clone:*)',
+        'Bash(uv tool install:*)',
+    ])
+        expect(rules([rule])).toEqual([['agent-install-allowed', 4]]);
+    // Running the project's own scripts and reading git history install nothing.
+    expect(
+        rules([
+            'Bash(pnpm test:*)',
+            'Bash(npm run build:*)',
+            'Bash(git log:*)',
+        ]),
+    ).toEqual([]);
+});

@@ -23,7 +23,8 @@ export type AgentRule =
     | 'agent-destructive-allowed'
     | 'agent-exfiltration-path'
     | 'agent-metadata-address'
-    | 'mcp-shell-command';
+    | 'mcp-shell-command'
+    | 'agent-install-allowed';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -319,6 +320,21 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
             path,
             line: at(new RegExp('"' + escape(destructive) + '"')),
             facts: named(destructive) ? [destructive] : undefined,
+        });
+    // Code from outside the repository without a prompt: an injected step
+    // installs a package or clones a repository, and its install scripts run.
+    const install = rules.find((r) =>
+        /^Bash\((npm (i|install|exec)\b|npx\b|pnpm (add|install|dlx)\b|yarn (add|dlx)\b|bunx?\b|pip3? install\b|pipx\b|uv (pip install|tool install)\b|go (install|get)\b|cargo install\b|gem install\b|brew install\b|(sudo )?apt(-get)? install\b|git clone\b)/.test(
+            r,
+        ),
+    );
+    if (install)
+        risks.push({
+            rule: 'agent-install-allowed',
+            severity: 'medium',
+            path,
+            line: at(new RegExp('"' + escape(install) + '"')),
+            facts: named(install) ? [install] : undefined,
         });
     // Network without a prompt, and secret files it may read: a prompt
     // injection can send them out.
