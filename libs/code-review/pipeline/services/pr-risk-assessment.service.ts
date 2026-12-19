@@ -35,7 +35,16 @@ import type {
 } from '@libs/core/infrastructure/config/types/general/codeReview.type';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 import { hasCompletePrFileList } from '@libs/code-review/domain/review-files';
-import { riskCriteriaSchema } from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import {
+    riskCriteriaSchema,
+    type RiskCriterion,
+} from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import {
+    hasAuthorScope,
+    riskRulesOutOfAuthorScope,
+    type RiskAuthorScope,
+} from '@libs/code-review/domain/risk/risk-rule-authors';
+import { memoizeTeamMembership } from '@libs/code-review/domain/author-condition';
 
 export interface PrRiskAssessmentRequest {
     organizationAndTeamData: OrganizationAndTeamData;
@@ -210,6 +219,12 @@ export class PrRiskAssessmentService {
                 organizationId,
                 repository.id,
             );
+            const authorScope = await this.authorScope(
+                context,
+                criteria.data,
+                files,
+                live.user?.login,
+            );
             const assessmentInput = {
                 organizationId,
                 repositoryId: repository.id,
@@ -223,6 +238,7 @@ export class PrRiskAssessmentService {
                 language: context.codeReviewConfig.languageResultPrompt,
                 areaMap,
                 modelSlot: slot,
+                authorScope,
             };
             if (
                 matchesRiskSnapshot(
@@ -274,6 +290,49 @@ export class PrRiskAssessmentService {
                 fullPrFiles,
             };
         }
+    }
+
+    /** Which rules the PR's opener puts out of play, read from the provider. */
+    private async authorScope(
+        context: PrRiskAssessmentRequest,
+        criteria: RiskCriterion[],
+        files: FileChange[],
+        author: string | undefined,
+    ): Promise<RiskAuthorScope> {
+        let teamLookups = 0;
+        const membership = memoizeTeamMembership((team, login) => {
+            teamLookups += 1;
+            return this.codeManagement.getApprovalTeamMembership({
+                organizationAndTeamData: context.organizationAndTeamData,
+                repository: context.repository,
+                team,
+                author: login,
+            });
+        });
+        const scope = await riskRulesOutOfAuthorScope(
+            criteria,
+            files,
+            author,
+            membership,
+        );
+        if (criteria.some(hasAuthorScope))
+            this.logger[scope.unverified.length ? 'warn' : 'log']({
+                message: 'Risk rules scoped by PR author',
+                context: this.stageName,
+                metadata: {
+                    organizationId:
+                        context.organizationAndTeamData.organizationId,
+                    teamId: context.organizationAndTeamData.teamId,
+                    repositoryId: context.repository.id,
+                    prNumber: context.pullRequest.number,
+                    origin: context.origin,
+                    outOfScopeRuleIds: scope.outOfScope,
+                    unverifiedRuleIds: scope.unverified,
+                    authorKnown: !!author?.trim(),
+                    teamLookups,
+                },
+            });
+        return scope;
     }
 
     /**

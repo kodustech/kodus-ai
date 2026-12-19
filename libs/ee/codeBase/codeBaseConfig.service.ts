@@ -75,7 +75,10 @@ import {
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
 import { KodyRulesValidationService } from '../kodyRules/service/kody-rules-validation.service';
-import { approvalPolicyProviderError } from '@libs/code-review/domain/approval/approval-policy-provider';
+import {
+    approvalPolicyProviderError,
+    riskCriteriaProviderError,
+} from '@libs/code-review/domain/approval/approval-policy-provider';
 import { approvalPoliciesSchema } from '@libs/core/infrastructure/config/types/general/approval-policies';
 
 const IP_E2B_CACHE_KEY = 'global:ip_e2b';
@@ -978,6 +981,13 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                 approvalPoliciesSchema.parse(
                     kodusConfigYMLfile.approvalPolicies,
                 ),
+                hasIntegration,
+            );
+            if (providerError) settingsError = providerError;
+        }
+        if (!settingsError && kodusConfigYMLfile.riskCriteria !== undefined) {
+            const providerError = riskCriteriaProviderError(
+                riskCriteriaInputSchema.parse(kodusConfigYMLfile.riskCriteria),
                 hasIntegration,
             );
             if (providerError) settingsError = providerError;

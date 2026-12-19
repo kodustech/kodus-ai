@@ -13,6 +13,12 @@ import {
 import { approvalPathsOf, type ApprovalDecision } from './approval-decision';
 import { publicName } from '../public-name';
 import {
+    matchAuthor,
+    memoizeTeamMembership,
+    type ResolveTeamMembership,
+    type TeamMembership,
+} from '../author-condition';
+import {
     evaluateApprovalFileConditions,
     type ApprovalChangedFile,
     type ApprovalConditionDetail,
@@ -141,7 +147,7 @@ const undecidedInstruction: Record<
     'error': { status: 'unavailable', reason: 'instruction-check-failed' },
 };
 
-export type TeamMembership = 'member' | 'not-member' | 'unavailable';
+export type { TeamMembership };
 
 export interface ApprovalPolicyInput {
     approvalActive: boolean;
@@ -157,10 +163,7 @@ export interface ApprovalPolicyInput {
     labels?: string[];
     files?: readonly ApprovalChangedFile[];
     sensitivePaths?: string[];
-    resolveTeamMembership?: (
-        team: string,
-        author: string,
-    ) => Promise<TeamMembership>;
+    resolveTeamMembership?: ResolveTeamMembership;
     judgeEligibility?: (
         policy: NamedApprovalPolicy,
     ) => Promise<PolicyEligibility>;
@@ -219,7 +222,7 @@ export const policyReasonText: Record<PolicyReason, string> = {
 async function fixedConditions(
     policy: NamedApprovalPolicy,
     input: ApprovalPolicyInput,
-    membership: (team: string, author: string) => Promise<TeamMembership>,
+    membership: ResolveTeamMembership,
 ): Promise<
     { reason: PolicyReason; detail?: ApprovalConditionDetail } | undefined
 > {
@@ -240,29 +243,17 @@ async function fixedConditions(
             : 'labels-mismatch';
     };
     if (policy.authors?.length || policy.authorTeams?.length) {
-        const author = normalize(input.author ?? '');
-        let authorReason: PolicyReason | undefined;
-        if (!author) authorReason = 'author-unavailable';
-        else if (
-            !policy.authors?.some(
-                (candidate) => normalize(candidate) === author,
-            )
-        ) {
-            let unknown = false;
-            let matched = false;
-            for (const team of policy.authorTeams ?? []) {
-                const result = await membership(team, author);
-                if (result === 'member') {
-                    matched = true;
-                    break;
-                }
-                unknown ||= result === 'unavailable';
-            }
-            if (!matched)
-                authorReason = unknown
-                    ? 'author-unavailable'
-                    : 'author-mismatch';
-        }
+        const match = await matchAuthor(
+            { authors: policy.authors, teams: policy.authorTeams },
+            input.author,
+            membership,
+        );
+        const authorReason: PolicyReason | undefined =
+            match === 'unknown'
+                ? 'author-unavailable'
+                : match === 'no-match'
+                  ? 'author-mismatch'
+                  : undefined;
         if (authorReason === 'author-unavailable') {
             const labels = labelsReason();
             return {
@@ -357,22 +348,7 @@ export async function evaluateApprovalPolicies(
             ...hold('No approval policies are enabled.'),
             requiresHumanApproval: true,
         };
-    const membershipCache = new Map<string, Promise<TeamMembership>>();
-    const membership = (team: string, author: string) => {
-        const key = `${normalize(team)}\0${author}`;
-        if (!membershipCache.has(key))
-            membershipCache.set(
-                key,
-                input.resolveTeamMembership
-                    ? Promise.resolve()
-                          .then(() =>
-                              input.resolveTeamMembership!(team, author),
-                          )
-                          .catch(() => 'unavailable')
-                    : Promise.resolve('unavailable'),
-            );
-        return membershipCache.get(key)!;
-    };
+    const membership = memoizeTeamMembership(input.resolveTeamMembership);
     // Check every policy's cheap conditions before any eligibility instruction.
     for (const [index, policy] of policies.entries()) {
         if (!policy.enabled) continue;

@@ -15,6 +15,12 @@ export type RiskCriterion = {
     instructions?: string;
     includedFiles?: string[];
     excludedFiles?: string[];
+    /** Applies only to PRs opened by these logins or team members. */
+    authors?: string[];
+    authorTeams?: string[];
+    /** Never applies to PRs opened by these logins or team members. */
+    excludedAuthors?: string[];
+    excludedAuthorTeams?: string[];
 };
 
 export type DefaultRiskCriterion = RiskCriterion & {

@@ -132,7 +132,10 @@ import {
 import { ultraSaveRefusalMessage } from '@libs/ee/ultra-review/ultra-review-messages';
 import { TelemetryService } from '@libs/telemetry/application/services/telemetry.service';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
-import { approvalPolicyProviderError } from '@libs/code-review/domain/approval/approval-policy-provider';
+import {
+    approvalPolicyProviderError,
+    riskCriteriaProviderError,
+} from '@libs/code-review/domain/approval/approval-policy-provider';
 import {
     migratedReviewSettings,
     resolveReviewSettings,
@@ -143,7 +146,10 @@ import {
     approvalPoliciesSchema,
     type NamedApprovalPolicy,
 } from '@libs/core/infrastructure/config/types/general/approval-policies';
-import { REVIEW_SETTINGS_INHERITABLE_FIELDS } from '@libs/core/infrastructure/config/types/general/risk-assessment';
+import {
+    REVIEW_SETTINGS_INHERITABLE_FIELDS,
+    riskCriteriaSchema,
+} from '@libs/core/infrastructure/config/types/general/risk-assessment';
 import {
     hasRetiredSuggestionControl,
     withoutRetiredSuggestionControl,
@@ -260,9 +266,13 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     configValue.runtimePolicy !== undefined ||
                     body.inheritFields?.includes('runtimeEnabled') ||
                     body.inheritFields?.includes('runtimePolicy.mode') ||
-                    body.inheritFields?.includes('runtimePolicy.riskUnavailable'))
+                    body.inheritFields?.includes(
+                        'runtimePolicy.riskUnavailable',
+                    ))
             ) {
-                throw new BadRequestException('Runtime is configured at the global or repository scope.');
+                throw new BadRequestException(
+                    'Runtime is configured at the global or repository scope.',
+                );
             }
             let directoryPath = body.directoryPath;
             let directoryId = body.directoryId;
@@ -367,10 +377,21 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                 organizationAndTeamData,
             );
 
+            // The DTO already refused an invalid list; this only reads it.
+            const riskCriteria =
+                configValue.riskCriteria !== undefined
+                    ? riskCriteriaSchema.safeParse(configValue.riskCriteria)
+                          .data
+                    : undefined;
             if (
                 approvalPolicies?.some(
                     (policy) =>
                         policy.labels?.length || policy.authorTeams?.length,
+                ) ||
+                riskCriteria?.some(
+                    (criterion) =>
+                        criterion.authorTeams?.length ||
+                        criterion.excludedAuthorTeams?.length,
                 )
             ) {
                 // At a repository its id picks the connection that lists
@@ -386,10 +407,14 @@ export class UpdateOrCreateCodeReviewParameterUseCase {
                     organizationAndTeamData,
                     repository,
                 );
-                const error = approvalPolicyProviderError(
-                    approvalPolicies,
-                    provider,
-                );
+                const error =
+                    (approvalPolicies &&
+                        approvalPolicyProviderError(
+                            approvalPolicies,
+                            provider,
+                        )) ||
+                    (riskCriteria &&
+                        riskCriteriaProviderError(riskCriteria, provider));
                 if (error) throw new BadRequestException(error);
             }
 

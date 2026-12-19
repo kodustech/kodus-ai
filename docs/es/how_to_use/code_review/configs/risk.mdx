@@ -55,9 +55,11 @@ Kody encuentra riesgo cuando un PR cae dentro de una regla activada. Kodus inclu
 - `kodus-ai-behavior` **Production prompts and model behavior:** los prompts, la elección de modelo o los ajustes de modelo con los que se ejecuta una funcionalidad en producción.
 - `kodus-broad-change` **Broad or mixed changes:** una reescritura amplia de rutas centrales, o un PR que mezcla varios cambios con consecuencias.
 
-Puedes desactivar una regla de Kodus o editar su nombre, sus instrucciones o sus filtros de archivos. Tus ediciones reemplazan la versión de Kodus hasta que haces clic en **Reset**; lo que no cambies sigue las actualizaciones de Kodus. Agrega tus propias reglas para dar contexto del equipo, como las consecuencias de cambiar permisos de cuentas o eliminar datos de clientes.
+Puedes desactivar una regla de Kodus o editar su nombre, sus instrucciones, sus filtros de archivos o sus filtros de autores. Tus ediciones reemplazan la versión de Kodus hasta que haces clic en **Reset**; lo que no cambies sigue las actualizaciones de Kodus. Agrega tus propias reglas para dar contexto del equipo, como las consecuencias de cambiar permisos de cuentas o eliminar datos de clientes.
 
-Una regla tiene un nombre, instrucciones, un interruptor y patrones de archivos incluidos/excluidos opcionales. Los ajustes guardan hasta 50 entradas, contando tus reglas y las reglas de Kodus que cambiaste. Un nombre admite hasta 120 caracteres y las instrucciones hasta 4.000; en un archivo, cada `id` debe ser único. Una regla con filtros de archivos se aplica solo a los cambios en los archivos que coinciden; Kody sigue evaluando el resto del PR con las demás reglas. Cuando ninguna regla activada se aplica a los archivos modificados, Kody no encuentra riesgo sin llamar al modelo, así que una revisión limpia puede aprobar.
+Una regla tiene un nombre, instrucciones, un interruptor, y patrones de archivos y autores incluidos/excluidos opcionales. Los ajustes guardan hasta 50 entradas, contando tus reglas y las reglas de Kodus que cambiaste. Un nombre admite hasta 120 caracteres y las instrucciones hasta 4.000; en un archivo, cada `id` debe ser único. Una regla con filtros de archivos se aplica solo a los cambios en los archivos que coinciden; Kody sigue evaluando el resto del PR con las demás reglas. Cuando ninguna regla activada se aplica a los archivos modificados, Kody no encuentra riesgo sin llamar al modelo, así que una revisión limpia puede aprobar.
+
+Una regla también puede depender de quién abrió el PR. **Included authors** la limita a los PRs abiertos por los usuarios o bots listados, o por miembros de los equipos listados. **Excluded authors** la desactiva para ellos y tiene prioridad sobre una inclusión. Kody nunca evalúa un PR con una regla de la que su autor queda fuera. Las reglas de Kodus también admiten filtros de autores, por ejemplo para excluir un bot de dependencias de `kodus-ci-build`. Los equipos funcionan en GitHub, GitLab y Azure Repos; en Bitbucket y Forgejo, lista usuarios. Cuando Kody no puede leer si el autor pertenece a un equipo, la regla se aplica.
 
 Las instrucciones de riesgo guardadas antes de que existieran las reglas de riesgo aparecen como **Team context**. Kody las lee como contexto y no como una regla: pueden decir que un cambio necesita a una persona o que no la necesita. Cuando piden a una persona, el comentario de aprobación nombra **Team context**.
 
@@ -72,10 +74,12 @@ riskAssessmentActive: true
 riskCriteria:
   - id: kodus-shared-contract # A Kodus rule, turned off
     enabled: false
-  - id: kodus-ci-build # A Kodus rule, limited to release workflows
+  - id: kodus-ci-build # A Kodus rule, limited to release workflows, not for a bot
     enabled: true
     includedFiles:
       - '.github/workflows/release*.yml'
+    excludedAuthors:
+      - 'dependabot[bot]'
   - id: access-control
     name: Access control
     enabled: true
@@ -84,8 +88,16 @@ riskCriteria:
       - 'src/access/**'
     excludedFiles:
       - '**/*.test.ts'
+  - id: payments
+    name: Payments
+    enabled: true
+    instructions: 'Check changes to how customers are charged.'
+    authorTeams: # Only for PRs opened by this team on your Git provider
+      - payments
+    excludedAuthors:
+      - 'renovate[bot]'
 ```
 
-Una regla de Kodus se lista por su `id`, solo con lo que cambias. Una entrada cuyo `id` no coincide con ninguna regla de Kodus necesita un nombre e instrucciones. `riskCriteria: []` aplica las reglas de Kodus tal como vienen. Un repositorio o directorio que define `riskCriteria` reemplaza la lista que hereda, así que enumera ahí todos los cambios que necesita, incluidas las reglas propias de la organización. `kodus config remote risk-rules .` lista las reglas vigentes, con sus ids. Para detener la evaluación, define `riskAssessmentActive: false`.
+Una regla de Kodus se lista por su `id`, solo con lo que cambias. Una entrada cuyo `id` no coincide con ninguna regla de Kodus necesita un nombre e instrucciones. `authors`, `authorTeams`, `excludedAuthors` y `excludedAuthorTeams` admiten hasta 50 entradas cada uno. `riskCriteria: []` aplica las reglas de Kodus tal como vienen. Un repositorio o directorio que define `riskCriteria` reemplaza la lista que hereda, así que enumera ahí todos los cambios que necesita, incluidas las reglas propias de la organización. `kodus config remote risk-rules .` lista las reglas vigentes, con sus ids. Para detener la evaluación, define `riskAssessmentActive: false`.
 
 Una configuración que nunca definió **Risk assessment** mantiene su comportamiento de riesgo de aprobación existente hasta que cambies este ajuste. Activar o desactivar la aprobación automática no cambia el interruptor **Risk assessment**.

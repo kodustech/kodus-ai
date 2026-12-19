@@ -925,6 +925,76 @@ describe('reviewSettingsService', () => {
             ]);
         });
 
+        it('calls a Kodus rule scoped by author edited, and one with empty author lists Kodus', async () => {
+            configApi.getDefaultRiskCriteria.mockResolvedValueOnce({
+                criteria: KODUS_RULES,
+                retiredIds: [],
+            });
+            configApi.getFormattedCodeReviewParameter.mockResolvedValueOnce({
+                configValue: {
+                    configs: {
+                        riskAssessmentActive: leaf(true, 'global'),
+                        riskCriteria: leaf(
+                            [
+                                {
+                                    ...KODUS_RULES[0],
+                                    authors: [],
+                                    excludedAuthorTeams: [],
+                                },
+                                {
+                                    id: 'kodus-shared-contract',
+                                    enabled: true,
+                                    excludedAuthors: ['renovate[bot]'],
+                                },
+                            ],
+                            'global',
+                        ),
+                    },
+                    repositories: [],
+                },
+            } as any);
+            const { rules } = await reviewSettingsService.riskRules({
+                repository: 'global',
+            });
+            expect(rules.map(({ id, source }) => ({ id, source }))).toEqual([
+                { id: 'kodus-security', source: 'kodus' },
+                { id: 'kodus-shared-contract', source: 'edited' },
+            ]);
+        });
+
+        it('keeps author scopes on a Kodus rule when risk-rules --json is set back, and drops empty ones', async () => {
+            configApi.getDefaultRiskCriteria.mockResolvedValueOnce({
+                criteria: KODUS_RULES,
+                retiredIds: [],
+            });
+            const listed = [
+                {
+                    ...KODUS_RULES[0],
+                    authors: [],
+                    authorTeams: [],
+                    source: 'kodus',
+                },
+                {
+                    ...KODUS_RULES[1],
+                    excludedAuthors: ['dependabot[bot]'],
+                    excludedAuthorTeams: [],
+                    source: 'edited',
+                },
+            ];
+            const result = await reviewSettingsService.set(
+                { repository: 'global' },
+                'riskCriteria',
+                JSON.stringify(listed),
+            );
+            expect(result.value).toEqual([
+                {
+                    id: 'kodus-shared-contract',
+                    enabled: true,
+                    excludedAuthors: ['dependabot[bot]'],
+                },
+            ]);
+        });
+
         it('says the API is too old for risk rules instead of passing its 404 on', async () => {
             configApi.getDefaultRiskCriteria.mockRejectedValueOnce(
                 new ApiError(
