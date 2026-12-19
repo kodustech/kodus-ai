@@ -56,7 +56,7 @@ env:
     # A commit, moved by a change of this line. On kody-runtime/self-hosted
     # (scripts/runtime/cell-host.sh is not on the installer's main yet): the
     # runsc wait after Docker's reload (kodus-installer#104).
-    DEFAULT_INSTALLER_COMMIT: eb0b34e685b6b46688b480b2bf968bd688f5fc8f
+    DEFAULT_INSTALLER_COMMIT: 70b6d47acc87470869de45647badf09239d2a188
 
 concurrency:
     group: runtime-cell-base-image-${{ inputs.environment }}
