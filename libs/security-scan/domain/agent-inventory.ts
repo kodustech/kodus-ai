@@ -68,7 +68,7 @@ export type AgentChange = {
     details?: AgentChangeDetail[];
 };
 
-export const MAX_AGENT_ENTRIES = 200;
+export const MAX_AGENT_ENTRIES = 300;
 export const MAX_AGENT_CHANGES = 100;
 const MAX_NAMES = 30;
 

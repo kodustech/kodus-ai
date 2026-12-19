@@ -3,6 +3,7 @@
 import { useState } from "react";
 import {
     AGENT_KIND_LABEL,
+    agentCoverageText,
     agentDetails,
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
@@ -31,7 +32,6 @@ import {
 } from "lucide-react";
 
 import { AgentChanges } from "./agent-changes";
-import { ReportChanges } from "./report-changes";
 import { AttackChains } from "./attack-chains";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
@@ -42,6 +42,7 @@ import {
     SecretChecks,
     TerraformChecks,
 } from "./image-checks";
+import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
@@ -681,6 +682,9 @@ export function ScanReport({
                                 {infrastructure && s.agents && (
                                     <>
                                         <AgentChanges source={s} />
+                                        <p className="text-text-secondary text-xs">
+                                            {agentCoverageText([s]).line}
+                                        </p>
                                         <EvidenceTable
                                             title={
                                                 s.agents.length +

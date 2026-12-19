@@ -223,6 +223,18 @@ export type SecurityScan = {
             agentsSince?: { scanId: string; at: string; incomplete?: true };
             /** An agent file was not read or did not parse. */
             agentsIncomplete?: true;
+            /** Agent files found and read, per kind. Absent on older scans. */
+            agentCoverage?: Partial<
+                Record<
+                    | "workflows"
+                    | "skills"
+                    | "mcp"
+                    | "settings"
+                    | "instructions"
+                    | "catalogs",
+                    { found: number; read: number }
+                >
+            >;
             /** How the repository runs its containers. */
             containerRisks?: {
                 rule: string;

@@ -6,6 +6,7 @@ import {
     useAcceptedRisks,
     type AcceptedRisk,
 } from "@services/security-scans/accepted-risks";
+import { agentCoverageText } from "@services/security-scans/agent-inventory";
 import { agentIssues } from "@services/security-scans/agent-issues";
 import { fixPrompt } from "@services/security-scans/agent-prompt";
 import type { Issue } from "@services/security-scans/cloud-issues";
@@ -52,12 +53,15 @@ function ChecksSection({
     count,
     clean,
     issues: found,
+    notes = [],
 }: {
     title: string;
     why: string;
     count: string;
     clean: string;
     issues: Issue[];
+    /** Lines under the explanation: what was read, and what was not. */
+    notes?: string[];
 }) {
     const { marks, decide } = useContext(Accepted);
     // Past its review date, a check is back in the list until decided again.
@@ -88,6 +92,11 @@ function ChecksSection({
                     </span>
                 </h4>
                 <p className="text-text-secondary text-xs">{why}</p>
+                {notes.map((note) => (
+                    <p key={note} className="text-xs">
+                        {note}
+                    </p>
+                ))}
             </header>
             <FixFirst
                 issues={issues.filter(
@@ -233,20 +242,27 @@ export function ImageChecks({ sources }: { sources: Sources }) {
 
 /**
  * What the repository lets its AI agents do: CI jobs that hand text anyone
- * can write to an agent, hooks, MCP servers and hidden instructions. Shown
- * only when the scan found something: a clean result proves little, since
- * only the files it knows are read.
+ * can write to an agent, hooks, MCP servers and hidden instructions. Always
+ * shown, with how many agent files were read, so no risks found is never
+ * said without the numbers it holds for.
  */
 export function AgentChecks({ sources }: { sources: Sources }) {
     const issues = agentIssues(sources);
-    if (!issues.length) return null;
+    const coverage = agentCoverageText(sources);
+    const notes = [coverage.line, ...coverage.notes];
+    if (!issues.length && !coverage.none)
+        notes.push(
+            "No risks found in what was read." +
+                (coverage.caveat ? " " + coverage.caveat : ""),
+        );
     return (
         <ChecksSection
             title="AI agents and CI workflows"
             why="Files that tell an AI agent or a CI job what to run and what to trust. Anyone who can write them, or a comment, branch or fork they read, can steer them. Kodus reads these files and never runs them."
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
-            clean=""
+            clean={coverage.none ? "No agent files" : "None found"}
             issues={issues}
+            notes={notes}
         />
     );
 }

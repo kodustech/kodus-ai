@@ -5,6 +5,7 @@ import { anchor } from "src/app/(app)/settings/plugins/_components/cloud-account
 
 import {
     AcceptedChecksProvider,
+    AgentChecks,
     ContainerChecks,
     ImageChecks,
     SecretChecks,
@@ -226,4 +227,69 @@ it("keeps accepted checks apart until their review date, and accepts one with a 
         "internal only",
         new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10),
     );
+});
+
+describe("AgentChecks", () => {
+    const withAgents = (extra: object) =>
+        ({
+            repository: { id: "1", fullName: "acme/api" },
+            packages: [],
+            resources: [],
+            partial: false,
+            ...extra,
+        }) as never;
+
+    it("shows what was read and says no risks were found, never an empty section", () => {
+        const { container } = render(
+            <AgentChecks
+                sources={[
+                    withAgents({
+                        agents: [],
+                        agentCoverage: {
+                            workflows: { found: 55, read: 55 },
+                            instructions: { found: 189, read: 20 },
+                        },
+                        agentsIncomplete: true,
+                    }),
+                ]}
+            />,
+        );
+        expect(container.textContent).toContain("AI agents and CI workflows");
+        expect(container.textContent).toContain(
+            "Read 75 of 244 agent files: workflows 55 of 55, instructions 20 of 189.",
+        );
+        expect(container.textContent).toContain(
+            "169 instruction files were not read (limit 20, shallowest first).",
+        );
+        expect(container.textContent).toContain(
+            "No risks found in what was read. Instructions were read only in part, so risks in the other 169 may be missing.",
+        );
+    });
+
+    it("says a repository has no agent files, without a no-risks claim", () => {
+        const { container } = render(
+            <AgentChecks sources={[withAgents({ agents: [] })]} />,
+        );
+        expect(container.textContent).toContain("No agent files found");
+        expect(container.textContent).not.toContain("No risks found");
+    });
+
+    it("tells an old scan apart: it did not record how many files exist", () => {
+        const { container } = render(
+            <AgentChecks
+                sources={[
+                    withAgents({
+                        agents: Array.from({ length: 40 }, (_, i) => ({
+                            kind: "instructions",
+                            path: "a/" + i + "/AGENTS.md",
+                        })),
+                        agentsIncomplete: true,
+                    }),
+                ]}
+            />,
+        );
+        expect(container.textContent).toContain(
+            "Read 40 agent files (instructions 40). This scan did not record how many exist, and it read no workflows or skills. Run a new scan to see them.",
+        );
+    });
 });

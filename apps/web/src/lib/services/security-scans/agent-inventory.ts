@@ -1,4 +1,4 @@
-import type { AgentChange, AgentEntry, AgentKind } from "./types";
+import type { AgentChange, AgentEntry, AgentKind, SecurityScan } from "./types";
 
 export const AGENT_KIND_LABEL: Record<AgentKind, string> = {
     instructions: "Instructions",
@@ -68,4 +68,115 @@ export function changeText(change: AgentChange): string {
                 : `${FIELD_LABEL[d.field] ?? d.field}: ${d.before ?? "none"} → ${d.after ?? "none"}`,
         )
         .join(" · ");
+}
+
+type AgentSources = NonNullable<SecurityScan["applicationReport"]>["sources"];
+type Class =
+    "workflows" | "skills" | "mcp" | "settings" | "catalogs" | "instructions";
+
+const CLASS_LABEL: Record<Class, string> = {
+    workflows: "workflows",
+    skills: "skills",
+    mcp: "MCP servers",
+    settings: "settings",
+    catalogs: "plugin catalogs",
+    instructions: "instructions",
+};
+const CLASS_ORDER: Class[] = [
+    "workflows",
+    "skills",
+    "mcp",
+    "settings",
+    "catalogs",
+    "instructions",
+];
+const INSTRUCTION_LIMIT = 20;
+
+/**
+ * What the agent checks read, in the coverage vocabulary: how many agent
+ * files exist, how many were read, per kind. `none` is a repository with no
+ * agent files at all; `caveat` is said next to "no risks found" when part
+ * of the surface was not read.
+ */
+export function agentCoverageText(sources: AgentSources): {
+    line: string;
+    notes: string[];
+    caveat?: string;
+    none: boolean;
+} {
+    const total: Partial<Record<Class, { found: number; read: number }>> = {};
+    let recorded = false;
+    for (const s of sources)
+        for (const [cls, c] of Object.entries(s.agentCoverage ?? {})) {
+            recorded = true;
+            const t = (total[cls as Class] ??= { found: 0, read: 0 });
+            t.found += c.found;
+            t.read += c.read;
+        }
+    if (!recorded) {
+        const entries = sources.flatMap((s) => s.agents ?? []);
+        if (!entries.length && !sources.some((s) => s.agentsIncomplete))
+            return {
+                line: "No agent files found: no workflows, skills, MCP servers, agent settings or instruction files in this repository.",
+                notes: [],
+                none: true,
+            };
+        const count = (kinds: AgentKind[]) =>
+            entries.filter((e) => kinds.includes(e.kind)).length;
+        const parts = [
+            ["workflows", count(["workflow"])],
+            ["skills", count(["skill", "command", "subagent"])],
+            ["MCP servers", count(["mcp"])],
+            ["settings", count(["settings"])],
+            ["instructions", count(["instructions"])],
+        ].filter(([, n]) => n);
+        const none = !count(["workflow", "skill", "command", "subagent"]);
+        return {
+            line:
+                `Read ${entries.length} agent files` +
+                (parts.length
+                    ? " (" + parts.map(([k, n]) => `${k} ${n}`).join(", ") + ")"
+                    : "") +
+                ". This scan did not record how many exist" +
+                (none ? ", and it read no workflows or skills" : "") +
+                ". Run a new scan to see them.",
+            notes: [],
+            caveat: "Not every agent file was read, so risks in the others may be missing.",
+            none: false,
+        };
+    }
+    const classes = CLASS_ORDER.filter((c) => total[c]?.found);
+    const found = classes.reduce((n, c) => n + total[c]!.found, 0);
+    const read = classes.reduce((n, c) => n + total[c]!.read, 0);
+    const cut = classes.filter((c) => total[c]!.read < total[c]!.found);
+    const notes = cut.map((c) => {
+        const missed = total[c]!.found - total[c]!.read;
+        return c === "instructions" && total[c]!.found > INSTRUCTION_LIMIT
+            ? `${missed} instruction files were not read (limit ${INSTRUCTION_LIMIT}, shallowest first).`
+            : `${missed} ${CLASS_LABEL[c]} files were not read.`;
+    });
+    const names = cut.map((c) => CLASS_LABEL[c]);
+    const others = cut.reduce(
+        (n, c) => n + total[c]!.found - total[c]!.read,
+        0,
+    );
+    const label = names.join(" and ");
+    return {
+        line:
+            `Read ${read} of ${found} agent files: ` +
+            classes
+                .map(
+                    (c) =>
+                        `${CLASS_LABEL[c]} ${total[c]!.read} of ${total[c]!.found}`,
+                )
+                .join(", ") +
+            ".",
+        notes,
+        ...(cut.length
+            ? {
+                  caveat: `${label.charAt(0).toUpperCase() + label.slice(1)} were read only in part, so risks in the other ${others} may be missing.`,
+              }
+            : {}),
+        none: false,
+    };
 }

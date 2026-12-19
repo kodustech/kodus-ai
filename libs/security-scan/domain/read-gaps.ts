@@ -5,7 +5,7 @@
  * type imports only: the web bundles it.
  */
 export type ReadGap =
-    'cloud' | 'advisories' | 'alerts-off' | 'files' | 'secrets';
+    'cloud' | 'advisories' | 'alerts-off' | 'files' | 'agents' | 'secrets';
 
 export function readGaps(report: {
     partial: boolean;
@@ -16,6 +16,9 @@ export function readGaps(report: {
         advisoriesChecked?: boolean;
         advisoriesFailed?: boolean;
         secretsMore?: boolean;
+        agentsMore?: boolean;
+        agentsIncomplete?: boolean;
+        agentCoverage?: Record<string, { found: number; read: number }>;
     }[];
     accounts?: { status: string }[];
 }): ReadGap[] {
@@ -31,6 +34,17 @@ export function readGaps(report: {
     else if (unchecked.length) gaps.push('alerts-off');
     if (report.partial || report.sources.some((s) => s.partial))
         gaps.push('files');
+    if (
+        report.sources.some(
+            (s) =>
+                s.agentsIncomplete ||
+                s.agentsMore ||
+                Object.values(s.agentCoverage ?? {}).some(
+                    (c) => c.read < c.found,
+                ),
+        )
+    )
+        gaps.push('agents');
     if (report.sources.some((s) => s.secretsMore)) gaps.push('secrets');
     return gaps;
 }
@@ -43,6 +57,8 @@ export const READ_GAP_TEXT: Record<ReadGap, string> = {
     'alerts-off':
         'packages were not checked for vulnerabilities: turn on Dependency alerts for this repository to check them',
     'files': 'some files were not read',
+    'agents':
+        'some AI agent files were not read, so the agent checks may be incomplete',
     'secrets':
         'more possible secrets were found than the report lists: search the repository for the rest',
 };
@@ -60,5 +76,6 @@ export const READ_GAP_AREAS: Record<
     'advisories': ['supply'],
     'alerts-off': ['supply'],
     'files': ['supply', 'infrastructure'],
+    'agents': ['infrastructure'],
     'secrets': ['infrastructure'],
 };

@@ -27,6 +27,7 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'advisories',
         'alerts-off',
         'files',
+        'agents',
         'secrets',
     ]);
 });
@@ -74,4 +75,30 @@ it('places every gap on at least one overview area', () => {
         expect(
             READ_GAP_AREAS[gap as keyof typeof READ_GAP_AREAS]?.length,
         ).toBeGreaterThan(0);
+});
+
+it('names agent files that were cut, and only then', () => {
+    const base = { partial: false, catalog: true };
+    const src = (extra: object) => ({ ...source(0), ...extra });
+    expect(
+        readGaps({ ...base, sources: [src({ agentsIncomplete: true })] }),
+    ).toEqual(['agents']);
+    expect(
+        readGaps({
+            ...base,
+            sources: [
+                src({ agentCoverage: { skills: { found: 5, read: 4 } } }),
+            ],
+        }),
+    ).toEqual(['agents']);
+    expect(
+        readGaps({
+            ...base,
+            sources: [
+                src({ agentCoverage: { skills: { found: 4, read: 4 } } }),
+            ],
+        }),
+    ).toEqual([]);
+    expect(READ_GAP_AREAS.agents).toEqual(['infrastructure']);
+    expect(READ_GAP_TEXT.agents).toContain('agent files were not read');
 });

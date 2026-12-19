@@ -142,7 +142,7 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
         path +
         '\0';
     const tree =
-        Array.from({ length: 65 }, (_, i) =>
+        Array.from({ length: 135 }, (_, i) =>
             entry('.github/workflows/' + i + '.yaml', 2),
         ).join('') +
         entry('docker/Dockerfile', 1) +
@@ -176,11 +176,14 @@ it('prioritizes lockfiles and infrastructure over a long CI directory', async ()
     );
     expect(output.packages[0]?.name).toBe('lib');
     expect(output.resources[0]?.name).toBe('node:24');
-    expect(output.partial).toBe(true);
+    // Workflows left out of their own budget are an agents gap, not a
+    // generic files gap.
+    expect(output.partial).toBe(false);
+    expect(output.agentCoverage?.workflows).toEqual({ found: 135, read: 128 });
     // Agent files have their own budget: the CI directory does not push the
     // MCP config out of the read.
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
-    expect(run).toHaveBeenCalledTimes(6);
+    expect(run).toHaveBeenCalledTimes(13);
 });
 it('reads the MCP config before a long list of skills', async () => {
     const hash = 'c'.repeat(40);
@@ -197,7 +200,7 @@ it('reads the MCP config before a long list of skills', async () => {
         path +
         '\0';
     const tree =
-        Array.from({ length: 45 }, (_, i) =>
+        Array.from({ length: 65 }, (_, i) =>
             entry('.claude/skills/s' + i + '/SKILL.md', 0),
         ).join('') + entry('.mcp.json', 1);
     const run = jest.fn(async (cmd: string) => ({
@@ -222,8 +225,10 @@ it('reads the MCP config before a long list of skills', async () => {
         repository,
     );
     expect(output.agentRisks?.map((r) => r.rule)).toEqual(['mcp-unpinned']);
-    // 41 files fit the agent budget of 40 only by leaving skills out.
-    expect(output.partial).toBe(true);
+    // 65 skills exceed the skills budget of 60: the config is read, five
+    // skills are not, and only the agents gap says so.
+    expect(output.partial).toBe(false);
+    expect(output.agentCoverage?.skills).toEqual({ found: 65, read: 60 });
     // Skills left out must not read as removed agents.
     expect(output.agentsIncomplete).toBe(true);
 });
@@ -638,5 +643,117 @@ describe('advisories during the scan', () => {
         expect(report.sources[0].advisoriesChecked).toBeUndefined();
         // Not "turn on Dependency alerts": they may already be on.
         expect(report.sources[0].advisoriesFailed).toBe(true);
+    });
+});
+
+describe('the agent surface read plan', () => {
+    const bodies = {
+        a: '# Rules\nUse pnpm.',
+        b: 'name: ci\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: anthropics/claude-code-action@v1\n',
+        c: '---\nname: s\n---\nRun the tests.',
+        d: JSON.stringify({
+            mcpServers: { a: { command: 'npx', args: ['a'] } },
+        }),
+        e: JSON.stringify({ permissions: { allow: [] } }),
+    } as Record<string, string>;
+    const entry = (path: string, kind: string, size = bodies[kind].length) =>
+        '100644 blob ' + kind.repeat(40) + '  ' + size + '\t' + path + '\0';
+    const sandboxFor = (paths: [string, string, number?][]) => {
+        const tree = paths.map(([p, k, n]) => entry(p, k, n)).join('');
+        const run = jest.fn(async (cmd: string) => ({
+            exitCode: 0,
+            stdout: cmd.includes('rev-parse')
+                ? 'f'.repeat(40)
+                : cmd.includes('ls-tree')
+                  ? tree
+                  : Buffer.from(
+                        (cmd.match(/[a-f]{40}/g) ?? [])
+                            .map((h) => {
+                                const body = bodies[h[0]];
+                                return (
+                                    h +
+                                    ' blob ' +
+                                    body.length +
+                                    '\n' +
+                                    body +
+                                    '\n'
+                                );
+                            })
+                            .join(''),
+                    ).toString('base64'),
+        }));
+        return { repoDir: '/repo', run } as unknown as SandboxInstance;
+    };
+    const big = (): [string, string, number?][] => [
+        ...Array.from({ length: 189 }, (_, i): [string, string] => [
+            'apps/x/' + i + '/AGENTS.md',
+            'a',
+        ]),
+        ['AGENTS.md', 'a'],
+        ...Array.from({ length: 55 }, (_, i): [string, string] => [
+            '.github/workflows/w' + i + '.yml',
+            'b',
+        ]),
+        ...Array.from({ length: 4 }, (_, i): [string, string] => [
+            '.claude/skills/s' + i + '/SKILL.md',
+            'c',
+        ]),
+        ['.mcp.json', 'd'],
+        ['.claude/settings.json', 'e'],
+    ];
+
+    it('reads workflows, skills and config before nested instruction files, and says what it left out', async () => {
+        const out = await readContext(sandboxFor(big()), repository);
+        const kinds = (k: string) => out.agents!.filter((a) => a.kind === k);
+        expect(kinds('workflow')).toHaveLength(55);
+        expect(kinds('skill')).toHaveLength(4);
+        expect(kinds('mcp')).toHaveLength(1);
+        expect(kinds('settings')).toHaveLength(1);
+        expect(kinds('instructions').length).toBeLessThanOrEqual(20);
+        expect(out.agents!.some((a) => a.path === 'AGENTS.md')).toBe(true);
+        expect(out.agentCoverage).toMatchObject({
+            instructions: { found: 190, read: 20 },
+            workflows: { found: 55, read: 55 },
+            skills: { found: 4, read: 4 },
+            mcp: { found: 1, read: 1 },
+            settings: { found: 1, read: 1 },
+        });
+        expect(out.agentsIncomplete).toBe(true);
+        expect(out.partial).toBe(false);
+    });
+    it('reads the same files whatever order git lists them in', async () => {
+        const list = big();
+        const paths = async (t: typeof list) =>
+            (await readContext(sandboxFor(t), repository))
+                .agents!.map((a) => a.path)
+                .sort();
+        expect(await paths([...list].reverse())).toEqual(await paths(list));
+    });
+    it('is complete, with equal counts, when nothing was cut', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['AGENTS.md', 'a'],
+                ['a/AGENTS.md', 'a'],
+                ['b/AGENTS.md', 'a'],
+                ['.github/workflows/ci.yml', 'b'],
+                ['.mcp.json', 'd'],
+            ]),
+            repository,
+        );
+        expect(out.agentsIncomplete).toBeUndefined();
+        for (const c of Object.values(out.agentCoverage!))
+            expect(c.read).toBe(c.found);
+    });
+    it('counts a workflow over 256 KiB as found, not read, without marking the scan partial', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['.github/workflows/huge.yml', 'b', 300 * 1024],
+                ['.github/workflows/ci.yml', 'b'],
+            ]),
+            repository,
+        );
+        expect(out.agentCoverage?.workflows).toEqual({ found: 2, read: 1 });
+        expect(out.agentsIncomplete).toBe(true);
+        expect(out.partial).toBe(false);
     });
 });

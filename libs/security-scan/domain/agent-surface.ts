@@ -65,6 +65,20 @@ export const isAgentFile = (path: string) =>
     MARKETPLACE.test(path) ||
     SKILLS_LOCK.test(path);
 
+/** What an agent file is, for the read plan and the coverage counts. */
+export type AgentClass =
+    'workflows' | 'skills' | 'mcp' | 'settings' | 'instructions' | 'catalogs';
+
+export function agentClassOf(path: string): AgentClass | undefined {
+    if (WORKFLOW.test(path)) return 'workflows';
+    if (MCP.test(path)) return 'mcp';
+    if (SETTINGS.test(path)) return 'settings';
+    if (MARKETPLACE.test(path) || SKILLS_LOCK.test(path)) return 'catalogs';
+    if (SKILL.test(path)) return 'skills';
+    if (INSTRUCTIONS.test(path)) return 'instructions';
+    return undefined;
+}
+
 export const named = (s: unknown): string | undefined =>
     typeof s === 'string' && /^[\w@./:+-]{1,100}$/.test(s) ? s : undefined;
 

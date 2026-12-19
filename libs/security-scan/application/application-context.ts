@@ -9,7 +9,11 @@ import {
     type Source,
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/service-contracts';
-import { isAgentFile, SKILL } from '../domain/agent-surface';
+import {
+    agentClassOf,
+    isAgentFile,
+    type AgentClass,
+} from '../domain/agent-surface';
 import { resolveCloud, type CloudConnections } from './cloud-connections';
 import { readStorage } from './cloud-read';
 import { checkKeys } from './leaked-keys';
@@ -78,6 +82,7 @@ export async function readContext(
     // file must never look like a removed agent.
     const agentsInScope = !analyses || analyses.includes('infrastructure');
     let agentsUnread = false;
+    const agentFound: Partial<Record<AgentClass, number>> = {};
     try {
         const dir = shSingleQuote(sandbox.repoDir);
         const git = (args: string) =>
@@ -100,7 +105,10 @@ export async function readContext(
             path: string;
             rank: number;
         }[] = [];
-        const agentCandidates: typeof candidates = [];
+        const agentCandidates: ((typeof candidates)[number] & {
+            cls: AgentClass;
+        })[] = [];
+        const found = agentFound;
         for (const line of entries) {
             const match =
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
@@ -110,23 +118,17 @@ export async function readContext(
                 continue;
             }
             const [, hash, size, path] = match;
-            // Agent files have their own budget: a repository's dozens of CI
+            // Agent files have their own budgets: a repository's dozens of CI
             // workflows must not push its MCP config out of the read.
-            if (
-                (!analyses || analyses.includes('infrastructure')) &&
-                isAgentFile(path)
-            ) {
+            const cls = agentsInScope ? agentClassOf(path) : undefined;
+            if (cls) {
+                found[cls] = (found[cls] ?? 0) + 1;
                 agentCandidates.push({
                     hash,
                     size: Number(size),
                     path,
-                    // Few config files, maybe many skills and workflows:
-                    // configs first, so a long list cannot crowd them out.
-                    rank: path.startsWith('.github/workflows/')
-                        ? 2
-                        : SKILL.test(path)
-                          ? 1
-                          : 0,
+                    rank: 0,
+                    cls,
                 });
                 continue;
             }
@@ -177,23 +179,46 @@ export async function readContext(
             remaining -= size;
             selected.push(candidate);
         }
-        let agentBytes = 1024 * 1024,
-            agentFiles = 40;
-        agentCandidates.sort((a, b) => a.rank - b.rank);
-        for (const candidate of agentCandidates) {
-            if (
-                agentFiles <= 0 ||
-                candidate.path.length > 200 ||
-                candidate.size > 256 * 1024 ||
-                candidate.size > agentBytes
-            ) {
-                partial = true;
-                agentsUnread = true;
-                continue;
+        // Read order: config, skills, workflows, instructions. Inside a
+        // class the shallowest path wins, so the result does not depend on
+        // the order git lists the tree, and the root files are always read.
+        const plan: {
+            classes: AgentClass[];
+            files: number;
+            bytes: number;
+        }[] = [
+            {
+                classes: ['mcp', 'settings', 'catalogs'],
+                files: 30,
+                bytes: 256 * 1024,
+            },
+            { classes: ['skills'], files: 60, bytes: 512 * 1024 },
+            { classes: ['workflows'], files: 128, bytes: 1024 * 1024 },
+            { classes: ['instructions'], files: 20, bytes: 512 * 1024 },
+        ];
+        const depth = (path: string) => path.split('/').length;
+        for (const { classes, files: limit, bytes: budget } of plan) {
+            let bytes = budget,
+                count = limit;
+            const group = agentCandidates
+                .filter((c) => classes.includes(c.cls))
+                .sort(
+                    (a, b) =>
+                        depth(a.path) - depth(b.path) ||
+                        (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+                );
+            for (const candidate of group) {
+                if (
+                    count <= 0 ||
+                    candidate.path.length > 200 ||
+                    candidate.size > 256 * 1024 ||
+                    candidate.size > bytes
+                )
+                    continue;
+                bytes -= candidate.size;
+                count--;
+                selected.push(candidate);
             }
-            agentBytes -= candidate.size;
-            agentFiles--;
-            selected.push(candidate);
         }
         for (const group of blobGroups(selected)) {
             readSignal.throwIfAborted();
@@ -221,8 +246,8 @@ export async function readContext(
                         files.set(file.path, recovered.get(file.path)!);
                     } catch {
                         readSignal.throwIfAborted();
-                        partial = true;
                         if (isAgentFile(file.path)) agentsUnread = true;
+                        else partial = true;
                         if (file.path.endsWith('.tf'))
                             terraformIncomplete = true;
                     }
@@ -238,7 +263,22 @@ export async function readContext(
     const source = inventory({ ...repo, revision }, files, catalog());
     if (agentsInScope) {
         source.agents ??= [];
-        if (agentsUnread) source.agentsIncomplete = true;
+        const coverage: NonNullable<Source['agentCoverage']> = {};
+        for (const [cls, n] of Object.entries(agentFound) as [
+            AgentClass,
+            number,
+        ][])
+            coverage[cls] = { found: n, read: 0 };
+        for (const path of files.keys()) {
+            const cls = agentClassOf(path);
+            if (cls && coverage[cls]) coverage[cls]!.read++;
+        }
+        if (Object.keys(coverage).length) source.agentCoverage = coverage;
+        if (
+            agentsUnread ||
+            Object.values(coverage).some((c) => c.read < c.found)
+        )
+            source.agentsIncomplete = true;
     }
     if (terraformIncomplete) source.terraformIncomplete = true;
     source.partial ||= partial;

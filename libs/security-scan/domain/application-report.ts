@@ -60,6 +60,18 @@ export type Source = {
     agentsMore?: true;
     /** An agent file was not read or did not parse: absent is not removed. */
     agentsIncomplete?: true;
+    /** Agent files found and read, per kind. Absent on scans before it. */
+    agentCoverage?: Partial<
+        Record<
+            | 'workflows'
+            | 'skills'
+            | 'mcp'
+            | 'settings'
+            | 'instructions'
+            | 'catalogs',
+            { found: number; read: number }
+        >
+    >;
     /** What changed since the last scan of this repository that recorded agents. */
     agentChanges?: AgentChange[];
     /** That scan's id, so the change list says what it compares against. */
