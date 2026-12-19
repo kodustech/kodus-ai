@@ -218,7 +218,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };
-    let output;
+    let output; let sessionEnd;
     try {
         let failure; let closeFailure;
         try { await Promise.race([execute(), expired, denied]); } catch (e) { failure = e; }
@@ -228,6 +228,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             if (finishNetwork) { network = finishNetwork(); finishNetwork = undefined; }
             for (const remove of listeners) remove();
             if (context && traceStarted) await stopTrace(context, join(work, 'trace.zip'), log);
+            // The storage the signed-in context ends with: the cell reads it only to mask what the app rotated.
+            if (context && job.storageState) { try { sessionEnd = await context.storageState(); } catch { sessionEnd = undefined; } }
             try { if (context) await context.close(); } catch (e) { closeFailure ??= e; }
             try { if (browser) await browser.close(); } catch (e) { closeFailure ??= e; }
         }
@@ -255,8 +257,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const hard = /deadline/.test(String(failure?.message)) ? 'timeout' : 'error';
             consoleLines.push({ level: 'error', text: failureText(failure), at: now() });
             log('runner.partial', { err: String(failure?.message ?? failure).slice(0, 200), files: files.length });
-            output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
-        } else output = { result: mask({ t0Epoch, ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
+            output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
+        } else output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
     } finally {
         try{await rm(work, { recursive: true, force: true });}
         finally{await networkGuard?.finish();}
