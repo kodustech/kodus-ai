@@ -85,4 +85,21 @@ describe('login sessions in a Run', () => {
         expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
         expect(s.calls).toEqual(['base', 'pr']);
     });
+    it('a role name in both the configured logins and the recipe roles: the configured login wins, never the printenv path', async () => {
+        const yaml = { admin: { service: 'web', header: 'Authorization', env: 'ADMIN_TOKEN' } } as never;
+        const cell = { admin: { service: 'web', header: 'X-Cell' } } as never;
+        for (const configured of [{}, cell]) {
+            const roles = new RunRoles(yaml, configured, undefined, logins);
+            const execs: unknown[] = [];
+            const opened: string[] = [];
+            const env = { exec: async (...a: unknown[]) => (execs.push(a), { ok: true }), openSession: async (c: string) => (opened.push(c), { status: 'open', durationMs: 1 }) } as never;
+            attachLoginSessions({ roles, scripts: { get: async () => script as never, saveLearned: async () => undefined, markFailed: async () => undefined }, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
+            expect(roles.loginOverrides).toEqual(['admin']);
+            expect(roles.sessionRoleNames()).toEqual(['admin']);
+            expect(Object.keys(roles.roles)).toEqual([]);
+            expect(await prepareRole(roles, { env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+            expect(execs).toEqual([]);
+            expect(opened).toEqual(['base', 'pr']);
+        }
+    });
 });

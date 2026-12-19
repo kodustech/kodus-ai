@@ -56,18 +56,24 @@ export class RunRoles {
     private readonly login: RecipeLogin | undefined;
     /** Learned-login roles (kind 'session'): the cell holds the session, the worker holds no value and no header. */
     private readonly sessionRoles: Set<string>;
+    /** Role names defined both as a configured login and as a recipe or header role: the login won. */
+    readonly loginOverrides: string[];
     private readonly sessionFailures = new Map<string, { code: string; step?: number }>();
     constructor(yaml: Record<string, RecipeRole>, configured: ConfiguredRoles = {}, login?: RecipeLogin, logins: ConfiguredLogins = {}) {
         this.login = login;
-        this.sessionRoles = new Set(Object.keys(logins).filter((n) => !(n in yaml) && !(n in configured)));
+        // A role name in both the environment's configured logins and the recipe's `roles:` (or the configured header roles) is a
+        // conflict: the configured login wins, explicitly. The other definition is dropped for this Run, so a probe of the role signs
+        // in through the cell's session and never through the recipe's printenv path (`loginOverrides` lists the names, for the log).
+        this.sessionRoles = new Set(Object.keys(logins));
+        this.loginOverrides = Object.keys(logins).filter((n) => n in yaml || n in configured);
         // A literal email is known from the start: it is masked like any value read from a service.
         if (login && 'value' in login.email && login.email.value.length >= ROLE_VALUE_MIN_CHARS) {
             this.values.add(login.email.value);
             this.envOf.set(login.email.value, 'E2E_EMAIL');
         }
-        this.cellRoles = new Set(Object.keys(configured));
-        this.roles = { ...yaml };
-        for (const [name, { service, header, scheme }] of Object.entries(configured)) {
+        this.cellRoles = new Set(Object.keys(configured).filter((n) => !this.sessionRoles.has(n)));
+        this.roles = Object.fromEntries(Object.entries(yaml).filter(([n]) => !this.sessionRoles.has(n)));
+        for (const [name, { service, header, scheme }] of Object.entries(configured).filter(([n]) => !this.sessionRoles.has(n))) {
             this.roles[name] = { service, header, ...(scheme ? { scheme } : {}), env: 'CELL_MANAGED' };
         }
     }

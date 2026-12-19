@@ -998,6 +998,7 @@ async function startRun(req: RuntimeRunRequested, deps: RunDeps, opts: RunOption
     const withheld = (!!declared || !!req.configuredRoles || !!req.configuredLogins || !!login) && unreviewedPullRequest(req);
     if (withheld) deps.log?.info({ msg: 'run.roles.withheld', runId: req.runId, reason: req.pullRequest.fork ? 'fork' : 'bot_author' });
     const roles = withheld ? undefined : runRolesOf(declared, req.configuredRoles, login, req.configuredLogins);
+    if (roles?.loginOverrides.length) deps.log?.info({ msg: 'run.roles.login_wins', runId: req.runId, roles: roles.loginOverrides });
     return { req, deps, opts, span, startedAt, canaries, ...(roles ? { roles } : {}), ctx: { steps: [] }, tally: newTally(), leases: new RunLeaseHolds(deps.leases) };
 }
 
