@@ -49,6 +49,15 @@ function file(overrides: Partial<FileChange> = {}): FileChange {
     } as FileChange;
 }
 
+function testFileSlice(filename: string) {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${filename}`,
+        content: `- ${filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+    };
+}
+
 function lookup(overrides: Partial<RepoLookup> = {}): RepoLookup {
     return {
         available: true,
@@ -416,7 +425,7 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
         ]);
     });
 
-    it('retrieves nothing for a file that is itself a test', async () => {
+    it('names a file that is itself a test, with no lookup', async () => {
         const repo = lookup();
 
         const result = await retrieveForShard({
@@ -425,7 +434,10 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
             lookup: repo,
         });
 
-        expect(result).toEqual({ slices: [], unmet: [] });
+        expect(result).toEqual({
+            slices: [testFileSlice('src/invoice.spec.ts')],
+            unmet: [],
+        });
         expect(repo.exists).not.toHaveBeenCalled();
     });
 
@@ -521,21 +533,41 @@ describe('retrieveForShard - sibling-file, pytest layouts', () => {
         );
     });
 
-    it.each(['tests/test_main.py', 'app/test_main.py', 'conftest.py'])(
-        'does not ask a pytest test file for its own companion: %s',
-        async (filename) => {
+    it.each([
+        ['modified', 'tests/test_main.py'],
+        ['modified', 'app/test_main.py'],
+        ['modified', 'conftest.py'],
+        ['modified', 'app/conftest.py'],
+        ['added', 'conftest.py'],
+        ['added', 'app/conftest.py'],
+    ])(
+        'tells the judge a %s pytest test file needs no companion: %s',
+        async (status, filename) => {
             const repo = lookup();
 
             const result = await retrieveForShard({
-                file: file({ filename }),
+                file: file({ filename, status }),
                 rules: [rule('sibling-file')],
                 lookup: repo,
             });
 
-            expect(result).toEqual({ slices: [], unmet: [] });
+            expect(result).toEqual({
+                slices: [testFileSlice(filename)],
+                unmet: [],
+            });
             expect(repo.exists).not.toHaveBeenCalled();
         },
     );
+
+    it('adds no test-file slice to an added module', async () => {
+        const result = await retrieveForShard({
+            file: file({ filename: 'app/main.py', status: 'added' }),
+            rules: [rule('sibling-file')],
+            lookup: lookup(),
+        });
+
+        expect(result).toEqual({ slices: [], unmet: [] });
+    });
 });
 
 describe('retrieveForShard — mixed needs in one shard', () => {
