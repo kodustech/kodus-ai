@@ -122,6 +122,7 @@ describe('environment credentials do not outlive their binding', () => {
 describe('a test account keeps its email in the vault beside its password', () => {
     function rig() {
         const bindings: EnvironmentBindings = { variables: [], accounts: [] };
+        const failAudit = { times: 0 };
         const tx: ConfigurationTransaction = {
             bindings,
             sharedNames: [],
@@ -131,36 +132,72 @@ describe('a test account keeps its email in the vault beside its password', () =
             remove: jest.fn(async (_c, id) => {
                 bindings.accounts = bindings.accounts.filter((r) => (r as { id: string }).id !== id);
             }),
-            audit: jest.fn(),
+            audit: jest.fn(async () => {
+                if (failAudit.times-- > 0) throw new Error('audit down');
+            }),
             queueSetup: jest.fn(),
         };
-        const writeEnvironment = jest.fn();
-        const deleteEnvironment = jest.fn();
+        // The vault creates an entry once (cas 0): a name already taken is refused.
+        const entries = new Set<string>();
+        const writeEnvironment = jest.fn(async (_o: string, _e: string, ref: string, version: number) => {
+            if (entries.has(ref + ':' + version)) throw new Error('entry exists');
+            entries.add(ref + ':' + version);
+        });
+        const deleteEnvironment = jest.fn(async (_o: string, _e: string, ref: string, version: number) => void entries.delete(ref + ':' + version));
         const useCase = new EnvironmentConfigurationUseCase(
             { ensure: jest.fn() } as never,
             {} as never,
             undefined as never,
-            { list: async () => bindings, change: async (_owner, fn) => fn(tx) },
+            {
+                list: async () => bindings,
+                // A failed change rolls back: the rows it saved are not kept.
+                change: async (_owner, fn) => {
+                    const snapshot = [...bindings.accounts];
+                    try {
+                        return await fn(tx);
+                    } catch (e) {
+                        bindings.accounts = snapshot;
+                        throw e;
+                    }
+                },
+            },
             { get: async () => ({ repositoryId: 'r' }) } as never,
             { get: async () => undefined } as never,
             { list: async () => [] } as never,
             { writeEnvironment, deleteEnvironment } as never,
         );
         const caller = { organizationId: 'org', environmentId: 'env', actor: 'owner', credentials: true, user: {} };
-        return { useCase, caller, writeEnvironment, deleteEnvironment };
+        return { useCase, caller, writeEnvironment, deleteEnvironment, bindings, failAudit };
     }
     const body = { method: 'email_password', role: 'admin', email: 'qa@example.test', loginUrl: '/login', value: 'fixture-password' };
 
-    it('writes the email as its own vault entry named by the account and its version, and retires it on an edit and a delete', async () => {
-        const { useCase, caller, writeEnvironment, deleteEnvironment } = rig();
+    it('writes the email as its own vault entry with a random id kept on the account, and retires it on an edit and a delete', async () => {
+        const { useCase, caller, writeEnvironment, deleteEnvironment, bindings } = rig();
         const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
-        const entry = loginEmailCredential('org', 'env', created.id, 1);
-        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', entry.secretRef, entry.secretVersion, 'qa@example.test');
+        const first = bindings.accounts[0].emailSecretRef!;
+        expect(first).toMatch(/^[0-9a-f-]{36}$/);
+        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', first, 1, 'qa@example.test');
         await useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, email: 'other@example.test' });
-        const next = loginEmailCredential('org', 'env', created.id, 2);
-        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', next.secretRef, 1, 'other@example.test');
-        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', entry.secretRef, 1);
+        const next = bindings.accounts[0].emailSecretRef!;
+        expect(next).not.toBe(first);
+        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', next, 1, 'other@example.test');
+        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', first, 1);
         await useCase.change(caller, 'accounts', 'delete', created.id, { version: 2 });
-        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', next.secretRef, 1);
+        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', next, 1);
+    });
+
+    it('a change that fails after the vault write leaves no entry behind, and the same edit succeeds on retry', async () => {
+        const { useCase, caller, writeEnvironment, deleteEnvironment, bindings, failAudit } = rig();
+        const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
+        const before = bindings.accounts[0].emailSecretRef!;
+        failAudit.times = 1;
+        await expect(useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, email: 'other@example.test' })).rejects.toThrow('audit down');
+        const orphan = writeEnvironment.mock.calls.at(-1)![2];
+        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', orphan, 1);
+        await useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, email: 'other@example.test' });
+        const retried = writeEnvironment.mock.calls.at(-1)![2];
+        expect(retried).not.toBe(orphan);
+        expect(bindings.accounts[0].emailSecretRef).toBe(retried);
+        expect(before).not.toBe(retried);
     });
 });

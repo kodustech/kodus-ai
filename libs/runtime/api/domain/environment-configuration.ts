@@ -12,7 +12,8 @@ import { InvalidRuntimeSecretError, normalizeSecretName } from './secrets';
 export type BindingCollection = 'variables' | 'accounts';
 export type CredentialPointer = { secretRef: string | null; secretVersion: number | null };
 export type VariableRecord = VariableFields & BindingMetadata & CredentialPointer;
-export type AccountRecord = AccountFields & BindingMetadata & CredentialPointer;
+/** `emailSecretRef`: the vault entry that holds an email_password account's email, a random id per write (null: an account saved before the email moved to the vault). */
+export type AccountRecord = AccountFields & BindingMetadata & CredentialPointer & { emailSecretRef?: string | null };
 export interface EnvironmentBindings {
     setupRevision?: string;
     previousSuiteOverrides?: Record<string, string | null>;
@@ -44,14 +45,20 @@ export interface EnvironmentConfigurationStore {
 export class MissingConfigurationEnvironment extends Error {}
 export class ConfigurationConflict extends Error {}
 /**
- * Where an email_password account keeps its email in the vault: beside its password, at an entry named by the account
- * and its version (an edit makes a new version, so a new entry; the old one is retired). A pure function, so no column
- * holds it and the cell reads it from OpenBao, never from a frame, a Run request or a workflow input.
+ * Where an email_password account saved BEFORE `emailSecretRef` existed would keep its email: an entry named by the
+ * account and its version that was never written, so the cell answers credential_unavailable and the screen asks to save
+ * the account again. A new write names its entry with a random id kept in `emailSecretRef` (a deterministic name could
+ * collide with the entry of a change that rolled back, or of a concurrent change).
  */
 export const loginEmailCredential = (organizationId: string, environmentId: string, accountId: string, accountVersion: number) => ({
     secretRef: uuidV5From(sha256(`login-email:${organizationId}:${environmentId}:${accountId}:${accountVersion}`)),
     secretVersion: 1,
 });
+/** The vault entry of an account's email: the stored random one, or the legacy name that holds nothing. */
+export const emailCredentialOf = (organizationId: string, environmentId: string, account: { id: string; version: number; emailSecretRef?: string | null }) =>
+    account.emailSecretRef
+        ? { secretRef: account.emailSecretRef, secretVersion: 1 }
+        : loginEmailCredential(organizationId, environmentId, account.id, account.version);
 export const invalid = (message: string): never => {
     throw new InvalidRuntimeSecretError(message);
 };

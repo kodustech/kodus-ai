@@ -28,7 +28,7 @@ import {
     ConfigurationConflict,
     ENVIRONMENT_CONFIGURATION_STORE,
     invalid,
-    loginEmailCredential,
+    emailCredentialOf,
     MissingConfigurationEnvironment,
     validateDestinations,
     variableFields,
@@ -172,8 +172,10 @@ export class EnvironmentConfigurationUseCase {
         // The credential this change supersedes or removes: destroyed once the change is committed (never before, so a
         // change that rolls back still points at a credential that exists).
         const retired: { ref: string; version: number }[] = [];
-        const emailOf = (account: { id: string; version: number }) => {
-            const entry = loginEmailCredential(caller.organizationId, caller.environmentId, account.id, account.version);
+        // What this change wrote in the vault: removed again when the change fails, so no entry outlives a rollback.
+        const written: { ref: string; version: number }[] = [];
+        const emailOf = (account: { id: string; version: number; emailSecretRef?: string | null }) => {
+            const entry = emailCredentialOf(caller.organizationId, caller.environmentId, account);
             return { ref: entry.secretRef, version: entry.secretVersion };
         };
         try {
@@ -231,6 +233,12 @@ export class EnvironmentConfigurationUseCase {
                               ? (current?.secretVersion ?? null)
                               : null,
                     };
+                    // A random entry per write: a retry after a failed change, or a concurrent change, never meets a name already taken.
+                    const emailSecretRef =
+                        collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email
+                            ? randomUUID()
+                            : null;
+                    if (collection === 'accounts') (row as AccountRecord).emailSecretRef = emailSecretRef;
                     const bindings = { ...tx.bindings };
                     if (collection === 'variables')
                         bindings.variables = [...bindings.variables.filter((r) => r.id !== id), row as VariableRecord];
@@ -241,8 +249,9 @@ export class EnvironmentConfigurationUseCase {
                     if (collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email) {
                         // The email sits in the vault beside the password: the cell reads it there, so it never travels in a Run.
                         if (!this.vault.writeEnvironment) throw new RuntimeSecretVaultUnavailableError();
-                        const entry = loginEmailCredential(caller.organizationId, caller.environmentId, bindingId, nextVersion);
+                        const entry = { secretRef: emailSecretRef!, secretVersion: 1 };
                         await this.vault.writeEnvironment(caller.organizationId, caller.environmentId, entry.secretRef, entry.secretVersion, fields.email);
+                        written.push({ ref: entry.secretRef, version: entry.secretVersion });
                         if (current && 'method' in current && current.method === 'email_password') retired.push(emailOf(current));
                     }
                     if (write) {
@@ -256,6 +265,7 @@ export class EnvironmentConfigurationUseCase {
                             row.secretVersion!,
                             value!,
                         );
+                        written.push({ ref: row.secretRef!, version: row.secretVersion! });
                         if (current?.secretRef && current.secretVersion) retired.push({ ref: current.secretRef, version: current.secretVersion });
                     }
                 }
@@ -280,6 +290,8 @@ export class EnvironmentConfigurationUseCase {
             for (const credential of retired) await this.retire(caller, credential);
             return result;
         } catch (e) {
+            // The change did not commit: what it wrote in the vault points at nothing.
+            for (const credential of written) await this.retire(caller, credential);
             if (e instanceof InvalidRuntimeSecretError) throw new BadRequestException(e.message);
             if (e instanceof ConfigurationConflict) throw new ConflictException(e.message);
             if (e instanceof MissingConfigurationEnvironment) throw new NotFoundException('Environment not found');
