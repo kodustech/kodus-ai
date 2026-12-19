@@ -179,11 +179,13 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
                 repositoryId: 'repo-1',
                 pullRequestNumber: '7',
                 mayAllowNoComments: true,
+                kodyApproved: true,
             },
             {
                 repositoryId: 'repo-1',
                 pullRequestNumber: 8,
                 mayAllowNoComments: null,
+                kodyApproved: null,
             },
             { repositoryId: '', pullRequestNumber: '56' },
             { repositoryId: 'repo-c', pullRequestNumber: 'NaN' },
@@ -200,11 +202,13 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
                 repositoryId: 'repo-1',
                 pullRequestNumber: 7,
                 mayAllowNoComments: true,
+                kodyApproved: true,
             },
             {
                 repositoryId: 'repo-1',
                 pullRequestNumber: 8,
                 mayAllowNoComments: false,
+                kodyApproved: false,
             },
         ]);
 
@@ -221,6 +225,11 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefsForApprovalBy
         expect(queryBuilder.addSelect).toHaveBeenCalledWith(
             expect.stringContaining("'approvalDecision'->>'kind'"),
             'mayAllowNoComments',
+        );
+        // #3101: any run in the window whose approval was Kody's own.
+        expect(queryBuilder.addSelect).toHaveBeenCalledWith(
+            `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+            'kodyApproved',
         );
         expect(queryBuilder.setParameters).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -247,6 +256,7 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefForApproval', 
                 repositoryId: 'repo-1',
                 pullRequestNumber: '7',
                 mayAllowNoComments: true,
+                kodyApproved: true,
             },
         ]);
 
@@ -260,7 +270,23 @@ describe('AutomationExecutionRepository.findEligiblePullRequestRefForApproval', 
             repositoryId: 'repo-1',
             pullRequestNumber: 7,
             mayAllowNoComments: true,
+            kodyApproved: true,
         });
+
+        expect(queryBuilder.select.mock.calls).toEqual([
+            ['"success"."repositoryId"', 'repositoryId'],
+        ]);
+        expect(queryBuilder.addSelect.mock.calls).toEqual([
+            ['"success"."pullRequestNumber"', 'pullRequestNumber'],
+            [
+                `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
+                'mayAllowNoComments',
+            ],
+            [
+                `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+                'kodyApproved',
+            ],
+        ]);
 
         expect(queryBuilder.where.mock.calls).toEqual([
             ['success.team_automation_id = :teamAutomationId'],

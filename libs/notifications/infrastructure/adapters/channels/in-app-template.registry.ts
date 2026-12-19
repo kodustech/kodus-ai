@@ -3,7 +3,10 @@ import {
     autoPauseHistoryLink,
     rulesPageLink,
 } from '../../../domain/catalog/app-links';
-import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
+import {
+    codeHostRefusalLink,
+    describeCodeHostRefusal,
+} from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -207,7 +210,7 @@ export const IN_APP_TEMPLATE_REGISTRY: Partial<
 
     [NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED]: (m) => ({
         ...describeCodeHostRefusal(m),
-        ctaUrl: APP_LINKS.gitSettings,
+        ctaUrl: codeHostRefusalLink(m),
     }),
 
     [NotificationEvent.BUSINESS_LOGIC_SOURCE_UNAVAILABLE]: (m) => ({

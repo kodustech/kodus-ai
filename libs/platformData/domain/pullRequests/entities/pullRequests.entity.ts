@@ -17,6 +17,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
     private readonly _status: string;
     private readonly _merged: boolean;
     private readonly _heavy?: boolean;
+    private readonly _filesPending?: boolean;
     private readonly _number: number;
     private readonly _url: string;
     private readonly _baseBranchRef: string;
@@ -56,6 +57,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
         this._status = pullRequest.status;
         this._merged = pullRequest.merged;
         this._heavy = pullRequest.heavy;
+        this._filesPending = pullRequest.filesPending;
         this._number = pullRequest.number;
         this._url = pullRequest.url;
         this._baseBranchRef = pullRequest.baseBranchRef;
@@ -92,6 +94,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
             status: this._status,
             merged: this._merged,
             heavy: this._heavy,
+            filesPending: this._filesPending,
             number: this._number,
             url: this._url,
             baseBranchRef: this._baseBranchRef,
@@ -128,6 +131,7 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
             status: this._status,
             merged: this._merged,
             heavy: this._heavy,
+            filesPending: this._filesPending,
             number: this._number,
             url: this._url,
             baseBranchRef: this._baseBranchRef,
@@ -183,6 +187,10 @@ export class PullRequestsEntity implements Entity<IPullRequests> {
 
     get heavy(): boolean | undefined {
         return this._heavy;
+    }
+
+    get filesPending(): boolean | undefined {
+        return this._filesPending;
     }
 
     get number(): number {

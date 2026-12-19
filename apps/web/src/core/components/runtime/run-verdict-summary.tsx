@@ -15,7 +15,7 @@ import {
     checkConclusionLabel,
     checkConclusionTone,
     isTerminalRunState,
-    runStateTone,
+    runOutcomeTone,
     verdictChipLabel,
 } from "@services/runtime/labels";
 import {
@@ -180,11 +180,11 @@ export const RunVerdictSummary = ({
                             tone={
                                 noComparisonRecorded
                                     ? "neutral"
-                                    : runStateTone(state)
+                                    : runOutcomeTone({ state, check })
                             }>
                             {noComparisonRecorded
                                 ? "No comparison recorded"
-                                : verdictChipLabel(state, stats.tested)}
+                                : verdictChipLabel(state, stats.tested, check)}
                         </StatusChip>
                         <span className="text-text-secondary text-sm">
                             {check ? (

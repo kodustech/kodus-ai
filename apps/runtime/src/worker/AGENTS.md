@@ -59,6 +59,7 @@ Imports these Runtime modules:
 - [`apps/runtime/src/worker/commands`](commands/AGENTS.md)
 - [`apps/runtime/src/worker/consumer`](consumer/AGENTS.md)
 - [`apps/runtime/src/worker/dbos`](dbos/AGENTS.md)
+- [`apps/runtime/src/worker/drain`](drain/AGENTS.md)
 - [`apps/runtime/src/worker/env`](env/AGENTS.md)
 - [`apps/runtime/src/worker/env-session`](env-session/AGENTS.md)
 - [`apps/runtime/src/worker/evidence`](evidence/AGENTS.md)

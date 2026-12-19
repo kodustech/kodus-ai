@@ -8,7 +8,15 @@ import { bootFailureOf } from "./boot-failure";
 
 const LIVE = new Set(["queued", "booting", "testing"]);
 
-export const runDiagnosisOf = (run: RuntimeRun): RunDiagnosis | undefined => {
+/**
+ * `testedCount` is the paths the page counts as tested (run-paths testedCount),
+ * the number its verdict chip reads: at 0 a partly tested Run reads "Nothing
+ * tested" in both. Absent: unknown, so "Partly tested".
+ */
+export const runDiagnosisOf = (
+    run: RuntimeRun,
+    testedCount?: number,
+): RunDiagnosis | undefined => {
     if (LIVE.has(run.state)) return undefined;
     const failure = bootFailureOf(run);
     return diagnoseRun({
@@ -36,5 +44,8 @@ export const runDiagnosisOf = (run: RuntimeRun): RunDiagnosis | undefined => {
         errorCause: run.errorCause,
         budgetCause: run.budgetCause,
         providerQuota: run.providerQuota,
+        testedEntryPoints: testedCount,
+        // The Run's check: "Review as code" where it says no request reaches what is left, as the chip reads it.
+        check: run.check,
     });
 };

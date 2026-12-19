@@ -8,8 +8,11 @@ import { templateSetupKey } from '@libs/runtime/placement/candidate-pools';
 import { checkReadOptions, PgRunProjectionStore, RUN_COLUMNS, RUNTIME_RUNS_TABLE } from '@libs/runtime/run/adapters/pg-run-projection.store';
 import type { SqlQuery } from '@libs/runtime/run/adapters/pg-sql';
 
+import { pickEach } from './pg-pull-request-runs.reader';
+
 import type {
     EnvironmentSetupStatus,
+    RunReportEachFields,
     RunSummaryReader,
     RuntimeBuildStateEvictionReader,
     RuntimeTemplateReader,
@@ -78,8 +81,10 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
     /**
      * list() with only `reportFields` of each report: Postgres still reads
      * the report, but only those keys reach the API to be parsed (WP10).
+     * `eachFields` adds, of each object of those report arrays, only the keys
+     * named (the list's tested count reads entryPoint and verdict).
      */
-    async listSummaries(filter: RunListFilter, reportFields: readonly string[]): Promise<RuntimeRunProjection[]> {
+    async listSummaries(filter: RunListFilter, reportFields: readonly string[], eachFields: RunReportEachFields = {}): Promise<RuntimeRunProjection[]> {
         const where = ['organization_id = $1'];
         const values: unknown[] = [filter.organizationId];
         const param = (value: unknown) => {
@@ -95,8 +100,14 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
         const fields = param([...reportFields]);
         const limit = param(Math.min(filter.limit ?? 50, MAX_RUN_LIST_LIMIT));
         const columns = RUN_COLUMNS.specs.map(([, c]) => c).join(', ');
+        const picked = Object.entries(eachFields).filter(([, keys]) => keys?.length);
+        const named = `(SELECT jsonb_object_agg(k, report->k) FROM unnest(${fields}::text[]) AS k WHERE report ? k)`;
+        const report = picked.length
+            ? // NULL when neither the named fields nor the arrays are there, as without eachFields.
+              `NULLIF(COALESCE(${named}, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(${picked.map(([array, keys]) => `'${eachName(array)}', ${pickEach(`report->'${eachName(array)}'`, keys!.map(eachName))}`).join(', ')})), '{}'::jsonb)`
+            : named;
         const res = await this.db.query(
-            `SELECT ${columns}, (SELECT jsonb_object_agg(k, report->k) FROM unnest(${fields}::text[]) AS k WHERE report ? k) AS report
+            `SELECT ${columns}, ${report} AS report
              FROM ${RUNTIME_RUNS_TABLE} WHERE ${where.join(' AND ')}
              ORDER BY requested_at DESC NULLS LAST LIMIT ${limit}`,
             values,
@@ -104,6 +115,12 @@ export class ReadOnlyRunProjectionStore implements RunSummaryReader {
         return res.rows.map((r) => RUN_COLUMNS.read(r));
     }
 }
+
+/** A report key written into the SQL text (pickEach): code chooses it, and anything but a plain name is refused. */
+const eachName = (name: string): string => {
+    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) throw new Error('report key must be a plain name');
+    return name;
+};
 
 /** runtime.runtime_environment_setups, written by the runtime-worker's setup workflow; read by org and environment. */
 export class PgEnvironmentSetupReader implements RuntimeEnvironmentSetupReader {
@@ -258,6 +275,7 @@ export class ProjectionEnvironmentReader implements RuntimeEnvironmentReader {
             ...(ready?.key && (ready.sha || ready.recipe) ? { servingRecipe: { sha: ready.sha, recipe: ready.recipe } } : {}),
             ...(imageId ? { imageId } : {}),
             ...(expose?.length ? { expose } : {}),
+            ...(ready?.services?.length ? { services: ready.services } : {}),
         };
     }
 }

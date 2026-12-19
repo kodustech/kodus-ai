@@ -168,6 +168,16 @@ const UNREACHABLE = new Set([
                 pullRequestNumber: 6,
                 status: 'in_progress',
             });
+            // PR 7: Kody approved it in an old review; a newer one did not.
+            await seed({
+                pullRequestNumber: 7,
+                status: 'success',
+                createdAt: daysAgo(20),
+                data: {
+                    kodyApproved: { headSha: 'head-a', baseSha: 'base-a' },
+                },
+            });
+            await seed({ pullRequestNumber: 7, status: 'success' });
         }, HOOK_TIMEOUT_MS);
 
         afterAll(async () => {
@@ -195,6 +205,7 @@ const UNREACHABLE = new Set([
                 repositoryId: REPO,
                 pullRequestNumber: 1,
                 mayAllowNoComments: false,
+                kodyApproved: false,
             });
         });
 
@@ -209,6 +220,7 @@ const UNREACHABLE = new Set([
                 repositoryId: REPO,
                 pullRequestNumber: 3,
                 mayAllowNoComments: true,
+                kodyApproved: true,
             });
         });
 
@@ -228,8 +240,19 @@ const UNREACHABLE = new Set([
                 repositoryId: REPO,
                 pullRequestNumber: 6,
                 mayAllowNoComments: false,
+                kodyApproved: false,
             });
             await expect(eligible(6, OTHER_REPO)).resolves.toBeNull();
+        });
+
+        it("reads an approval of Kody's own from any of the PR's reviews", async () => {
+            if (!canRun) return;
+            await expect(eligible(7)).resolves.toEqual({
+                repositoryId: REPO,
+                pullRequestNumber: 7,
+                mayAllowNoComments: false,
+                kodyApproved: true,
+            });
         });
     },
 );

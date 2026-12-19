@@ -267,6 +267,73 @@ function mountsRepository(volumes: unknown): boolean {
     return volumes.some((v) => (typeof v === 'string' ? local(v.split(':')[0]) : isMap(v) && (v.type === undefined || v.type === 'bind') && local(v.source)));
 }
 
+/** One compose service and the repository directories its code lives in (build context, its Dockerfile's directory, bind mounts). */
+export interface ComposeServiceRoots {
+    name: string;
+    sourceRoots: string[];
+}
+
+export const COMPOSE_SERVICES_MAX = 64;
+export const SOURCE_ROOTS_MAX = 8;
+const SOURCE_ROOT_MAX_CHARS = 200;
+
+/** A repository-relative directory from a compose path, or undefined: absolute, outside the repository, a URL, the root itself, or odd. Never the root: it would claim every file. */
+function repoDirectory(raw: unknown, base = ''): string | undefined {
+    if (typeof raw !== 'string' || !raw || raw.length > SOURCE_ROOT_MAX_CHARS || /[\\\0:$]/.test(raw)) return undefined;
+    if (raw.startsWith('/') || raw.startsWith('~')) return undefined;
+    const parts: string[] = [];
+    for (const part of `${base}/${raw}`.split('/')) {
+        if (part === '' || part === '.') continue;
+        if (part === '..') {
+            if (!parts.length) return undefined;
+            parts.pop();
+        } else parts.push(part);
+    }
+    const dir = parts.join('/');
+    return dir && /^[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*$/.test(dir) && dir.length <= SOURCE_ROOT_MAX_CHARS ? dir : undefined;
+}
+
+/**
+ * Every service of these compose files (merged by name, later files override a service's build) with the directories of the
+ * repository it runs code from, whether or not a profile switches it off. Paths are relative to the repository root, as the
+ * cell resolves them. A root context contributes nothing. Undefined: a file that cannot be read, so no claim is made.
+ */
+export function composeServiceRoots(files: ReadonlyArray<{ path: string; text: string }>): ComposeServiceRoots[] | undefined {
+    const merged = new Map<string, { build: Set<string>; mounts: Set<string> }>();
+    for (const file of files) {
+        // A file YAML cannot parse throws: the caller (compose-services.reader.ts) logs it and records no services.
+        const doc: unknown = yaml.load(file.text, { ...UNTRUSTED_YAML, schema: COMPOSE_SCHEMA });
+        if (!isMap(doc) || !isMap(doc.services)) continue;
+        for (const [name, raw] of Object.entries(doc.services)) {
+            if (!SERVICE.test(name) || !isMap(raw)) continue;
+            const entry = merged.get(name) ?? { build: new Set<string>(), mounts: new Set<string>() };
+            merged.set(name, entry);
+            if (raw.build !== undefined) {
+                entry.build.clear();
+                const context = typeof raw.build === 'string' ? raw.build : isMap(raw.build) ? raw.build.context : undefined;
+                const ctxDir = repoDirectory(context);
+                if (ctxDir) entry.build.add(ctxDir);
+                if (isMap(raw.build) && typeof raw.build.dockerfile === 'string') {
+                    const file = repoDirectory(raw.build.dockerfile, typeof context === 'string' && ctxDir !== undefined ? ctxDir : '');
+                    const dir = file?.includes('/') ? file.slice(0, file.lastIndexOf('/')) : undefined;
+                    if (dir && !dir.startsWith('.')) entry.build.add(dir);
+                }
+            }
+            if (Array.isArray(raw.volumes)) {
+                for (const v of raw.volumes) {
+                    const src = typeof v === 'string' ? v.split(':')[0] : isMap(v) && (v.type === undefined || v.type === 'bind') ? v.source : undefined;
+                    if (typeof src !== 'string' || !(src.startsWith('./') || src === '.')) continue;
+                    const dir = repoDirectory(src);
+                    if (dir) entry.mounts.add(dir);
+                }
+            }
+        }
+    }
+    return [...merged.entries()]
+        .slice(0, COMPOSE_SERVICES_MAX)
+        .map(([name, e]) => ({ name, sourceRoots: [...new Set([...e.build, ...e.mounts])].sort().slice(0, SOURCE_ROOTS_MAX) }));
+}
+
 function fromCompose(file: InferenceComposeFile, text: string, dockerfile: DockerfileFacts | undefined): RecipeInference {
     let doc: unknown;
     try {

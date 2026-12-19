@@ -14,6 +14,7 @@ import {
 } from '@libs/integrations/domain/integrationConfigs/contracts/integration-config.service.contracts';
 import { stripCurlyBracesFromUUIDs } from '@libs/platform/domain/platformIntegrations/types/webhooks/webhooks-bitbucket.type';
 import { CodeManagementService } from '@libs/platform/infrastructure/adapters/services/codeManagement.service';
+import { codeHostCredentialRefusal } from '@libs/platform/infrastructure/adapters/services/code-host-credential-refusal';
 import {
     IPullRequestsService,
     PULL_REQUESTS_SERVICE_TOKEN,
@@ -179,57 +180,60 @@ export class SavePullRequestUseCase {
                 };
 
                 // Files and commits come from the Git API only when they can
-                // have changed (opened, synchronize, ready_for_review). Any
-                // other event keeps the stored ones untouched.
-                const shouldFetchFromApi = this.shouldFetchFilesAndCommits(
-                    payload,
-                    platformType,
-                );
+                // have changed (opened, synchronize, ready_for_review), or
+                // when the PR was saved without them. Any other event keeps
+                // the stored ones untouched.
+                const shouldFetchFromApi =
+                    this.shouldFetchFilesAndCommits(payload, platformType) ||
+                    (await this.savedWithoutFiles({
+                        prNumber: pullRequestWithUserData.number,
+                        repository,
+                        organizationAndTeamData,
+                        platformType,
+                        event,
+                    }));
 
                 let changedFiles: any[] = [];
                 let pullRequestCommits: any[] = [];
+                // A refused credential still saves the PR, without files and
+                // commits: its run is listed on Reviews only with a record,
+                // marked so that its next event reads them.
+                let filesUnchanged = !shouldFetchFromApi;
+                let filesPending = false;
 
                 if (shouldFetchFromApi) {
-                    // Sequential + per-call 429 retry. Previously this was a
-                    // Promise.all of two parallel provider calls, which on
-                    // gitlab webhook bursts (post-2026-04-29 d51ece1a2) was
-                    // pinning the @gitbeaker retry budget — both calls would
-                    // race the same per-endpoint rate limit and 429 in
-                    // lockstep, causing webhook handler 500s and the review
-                    // pipeline never starting. Sequential cuts in-flight
-                    // calls from 2→1; with429Retry honours Retry-After and
-                    // recovers from transient bursts. The extra ~300ms of
-                    // wall time per webhook is below the human noise floor.
-                    changedFiles = await with429Retry(
-                        () =>
-                            this.codeManagement.getFilesByPullRequestId(
-                                {
-                                    organizationAndTeamData,
-                                    prNumber: pullRequest?.number,
-                                    repository,
-                                },
+                    try {
+                        ({ changedFiles, pullRequestCommits } =
+                            await this.fetchFilesAndCommits({
+                                organizationAndTeamData,
                                 platformType,
-                            ),
-                        {
-                            label: `saveSync:getFiles PR#${pullRequest?.number}`,
-                        },
-                    );
-                    pullRequestCommits = await with429Retry(
-                        () =>
-                            this.codeManagement.getCommitsForPullRequestForCodeReview(
-                                {
-                                    organizationAndTeamData,
-                                    repository: {
-                                        id: repository.id,
-                                        name: repository.name,
-                                    },
-                                    prNumber: pullRequestWithUserData.number,
-                                },
-                            ),
-                        {
-                            label: `saveSync:getCommits PR#${pullRequestWithUserData.number}`,
-                        },
-                    );
+                                repository,
+                                prNumber: pullRequestWithUserData.number,
+                            }));
+                    } catch (error) {
+                        const refusal = codeHostCredentialRefusal(error);
+                        if (!refusal) {
+                            throw error;
+                        }
+                        this.logger.warn({
+                            message:
+                                'Code host refused the credential; saving the pull request without files and commits',
+                            context: SavePullRequestUseCase.name,
+                            metadata: {
+                                status: refusal.status,
+                                repository: repository?.name,
+                                repositoryId: repository?.id,
+                                pullRequest: pullRequestWithUserData?.number,
+                                organizationAndTeamData,
+                                platformType,
+                                event,
+                            },
+                        });
+                        changedFiles = [];
+                        pullRequestCommits = [];
+                        filesUnchanged = true;
+                        filesPending = true;
+                    }
                 }
 
                 try {
@@ -249,7 +253,8 @@ export class SavePullRequestUseCase {
                             // the stored copy rewrote every file of the PR on
                             // every such event.
                             {
-                                filesUnchanged: !shouldFetchFromApi,
+                                filesUnchanged,
+                                ...(filesPending && { filesPending: true }),
                                 ...(this.isReopen(payload) && {
                                     reopened: true,
                                 }),
@@ -287,6 +292,90 @@ export class SavePullRequestUseCase {
                 });
             }
         }
+    }
+
+    /**
+     * Whether the stored PR was saved while the code host refused the
+     * credential, so this event reads its files and commits. A mark that
+     * can't be read saves as before.
+     */
+    private async savedWithoutFiles(params: {
+        prNumber: number;
+        repository: { id: string; name: string };
+        organizationAndTeamData: OrganizationAndTeamData;
+        platformType: PlatformType;
+        event: string;
+    }): Promise<boolean> {
+        const { prNumber, repository, organizationAndTeamData } = params;
+        const metadata = {
+            pullRequest: prNumber,
+            repository: repository?.name,
+            repositoryId: repository?.id,
+            organizationAndTeamData,
+            platformType: params.platformType,
+            event: params.event,
+        };
+        try {
+            const pending = await this.pullRequestsService.hasPendingFiles(
+                prNumber,
+                repository,
+                organizationAndTeamData,
+            );
+            if (pending) {
+                this.logger.log({
+                    message:
+                        'Reading the files of a pull request saved without them',
+                    context: SavePullRequestUseCase.name,
+                    metadata,
+                });
+            }
+            return pending;
+        } catch (error) {
+            this.logger.warn({
+                message:
+                    'Could not read whether a pull request was saved without its files',
+                context: SavePullRequestUseCase.name,
+                error,
+                metadata,
+            });
+            return false;
+        }
+    }
+
+    private async fetchFilesAndCommits(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        platformType: PlatformType;
+        repository: { id: string; name: string };
+        prNumber: number;
+    }): Promise<{ changedFiles: any[]; pullRequestCommits: any[] }> {
+        const { organizationAndTeamData, platformType, repository, prNumber } =
+            params;
+        // Sequential + per-call 429 retry. Previously this was a Promise.all
+        // of two parallel provider calls, which on gitlab webhook bursts
+        // (post-2026-04-29 d51ece1a2) was pinning the @gitbeaker retry budget
+        // — both calls would race the same per-endpoint rate limit and 429 in
+        // lockstep, causing webhook handler 500s and the review pipeline never
+        // starting. Sequential cuts in-flight calls from 2→1; with429Retry
+        // honours Retry-After and recovers from transient bursts. The extra
+        // ~300ms of wall time per webhook is below the human noise floor.
+        const changedFiles = await with429Retry(
+            () =>
+                this.codeManagement.getFilesByPullRequestId(
+                    { organizationAndTeamData, prNumber, repository },
+                    platformType,
+                ),
+            { label: `saveSync:getFiles PR#${prNumber}` },
+        );
+        const pullRequestCommits = await with429Retry(
+            () =>
+                this.codeManagement.getCommitsForPullRequestForCodeReview({
+                    organizationAndTeamData,
+                    repository: { id: repository.id, name: repository.name },
+                    prNumber,
+                }),
+            { label: `saveSync:getCommits PR#${prNumber}` },
+        );
+        return { changedFiles, pullRequestCommits };
     }
 
     private isValidPullRequestAction(params: {

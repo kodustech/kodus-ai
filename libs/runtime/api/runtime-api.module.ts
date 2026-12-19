@@ -233,7 +233,7 @@ import { PgSuiteReader } from './infrastructure/pg-suite.reader';
 import { RUNTIME_SUITE_READER } from './domain/suite';
 import { RuntimeSuiteRetrier } from './application/suite-retrier.service';
 import { RuntimeSuiteSelection } from './application/suite-selection.service';
-import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, RetryRuntimeRunSuiteUseCase } from './application/use-cases/suite.use-cases';
+import { GetRuntimeEnvironmentSuiteUseCase, GetRuntimeRunSuiteArtifactUseCase, GetRuntimeRunSuiteUseCase, ResumeSuiteSelectionUseCase, SuiteBenchmarkUseCase, RetryRuntimeRunSuiteUseCase } from './application/use-cases/suite.use-cases';
 import { RuntimeSuiteShadowRequests } from './application/suite-shadow-requests.service';
 import { PgTemplateSetupReader } from './infrastructure/pg-template-setup.reader';
 import { RuntimeSuiteBaselineRequests } from './application/suite-baseline-requests.service';
@@ -283,6 +283,7 @@ const useCases = [
     GetRuntimeRunSuiteArtifactUseCase,
     GetRuntimeEnvironmentSuiteUseCase,
     ResumeSuiteSelectionUseCase,
+    SuiteBenchmarkUseCase,
     SuiteCatalogUseCases,
     ApproveForkRunUseCase,
     ApproveEgressUseCase,

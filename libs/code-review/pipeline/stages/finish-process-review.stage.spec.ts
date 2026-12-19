@@ -323,6 +323,45 @@ describe('RequestChangesOrApproveStage — review.auto_approved emit', () => {
             expect(notificationService.emit).not.toHaveBeenCalled();
         });
 
+        // #3101: the approval check gives back an approval the host took away
+        // on a push only when Kody's own approval landed on this code.
+        it('records the snapshot its approval landed on', async () => {
+            const result = await (stage as any).executeStage(
+                plainContext({
+                    pullRequest: {
+                        number: 42,
+                        user: { username: 'alex' },
+                        head: { sha: 'head-1' },
+                        base: { sha: 'base-1' },
+                    },
+                }),
+            );
+
+            expect(codeManagement.approvePullRequest).toHaveBeenCalledTimes(1);
+            expect(result.kodyApproved).toEqual({
+                headSha: 'head-1',
+                baseSha: 'base-1',
+            });
+        });
+
+        it('records no snapshot when it did not approve', async () => {
+            delivered({ comment: { id: 100 } });
+            threads({ fullDatabaseId: '100', isResolved: false });
+
+            const result = await (stage as any).executeStage(
+                plainContext({
+                    pullRequest: {
+                        number: 42,
+                        user: { username: 'alex' },
+                        head: { sha: 'head-1' },
+                        base: { sha: 'base-1' },
+                    },
+                }),
+            );
+
+            expect(result.kodyApproved).toBeUndefined();
+        });
+
         it('approves a plain-approval PR with nothing delivered without reading the host', async () => {
             await (stage as any).executeStage(plainContext());
 

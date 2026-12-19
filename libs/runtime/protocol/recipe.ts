@@ -167,7 +167,22 @@ export const SUITE_RUNNERS = ['cypress', 'playwright', 'custom'] as const;
 /** The most submodules one recipe fetches (each is one more download and one more token per machine). */
 export const RECIPE_MAX_SUBMODULES = 16;
 
-export const SUITE_LIMITS = { commandBytes: 1024, env: 16, artifacts: 8, ignore: 32, unskippable: 32, fullRunFiles: 10_000, shards: 24, maxTimeoutSeconds: 7200, prSelectionHeaderLines: 200 } as const;
+export const SUITE_LIMITS = {
+    commandBytes: 1024,
+    env: 16,
+    artifacts: 8,
+    ignore: 32,
+    unskippable: 32,
+    fullRunFiles: 10_000,
+    shards: 24,
+    maxTimeoutSeconds: 7200,
+    prSelectionHeaderLines: 200,
+    /** `suite.batch.specs`: the most spec files one runner command may take. */
+    batchSpecs: 50,
+    /** `suite.batch.target`: the estimated work one runner command takes, from 30 s to 30 min. */
+    batchTargetMinSeconds: 30,
+    batchTargetMaxSeconds: 1800,
+} as const;
 /** `suite.pr_selection`: a tag name is letters, digits, `_` and `-`, starting with a letter; a value is one token. */
 export const SUITE_TAG_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 export const SUITE_TAG_VALUE_PATTERN = /^\S{1,128}$/;
@@ -188,6 +203,15 @@ export const SUITE_TOKENS_BESIDE_SHARDS = 2 + SUITE_MAIN_RERUN_HOSTS;
  */
 export function suiteShardCeiling(declared: number | undefined, declaredByCustomer: boolean): number {
     return declaredByCustomer && declared !== undefined ? declared : SUITE_LIMITS.shards;
+}
+/**
+ * `suite.batch` as the engine applies it: the customer's override of how many specs, or how much measured work, one runner command
+ * takes. Like `shards`, honored only in a committed or explicitly submitted recipe; a generated recipe never sets it and the engine
+ * sizes the batches itself (docs/runtime/e2e-suites.md section 6.2). Undefined: automatic.
+ */
+export function suiteBatchOf(declared: RecipeSuiteBatch | undefined, declaredByCustomer: boolean): RecipeSuiteBatch | undefined {
+    if (!declaredByCustomer || !declared || (declared.specs === undefined && declared.targetSeconds === undefined)) return undefined;
+    return { ...(declared.specs !== undefined ? { specs: declared.specs } : {}), ...(declared.targetSeconds !== undefined ? { targetSeconds: declared.targetSeconds } : {}) };
 }
 /** Where a runner writes its result files when the recipe names no `results.junit`. */
 export const DEFAULT_SUITE_RESULTS_GLOB = 'results/*.xml';
@@ -337,6 +361,19 @@ const RecipeSuiteSchema = z.strictObject({
     ci_result: z.enum(['tests', 'classified']).optional().describe('tests: in standalone CI, a failed test fails the check before regression analysis. Defaults to classified.'),
     gate: z.enum(['default', 'strict']).optional().describe('strict: any unclassified failure fails the check.'),
     fail_fast: z.boolean().optional().describe('false: the first pass never stops on a share of red specs in its first batch (default true; it also needs a main baseline). A dead local service still stops it.'),
+    batch: z
+        .strictObject({
+            specs: z
+                .number()
+                .int()
+                .min(1)
+                .max(SUITE_LIMITS.batchSpecs)
+                .optional()
+                .describe(`The most spec files one runner command takes (1 to ${SUITE_LIMITS.batchSpecs}). 1 runs every spec in its own command. Default: sized from measured durations.`),
+            target: duration.optional().describe('About how much measured work one runner command takes, from 30s to 30m (a longer spec still goes alone). Default: sized from measured durations.'),
+        })
+        .optional()
+        .describe('Optional tuning of how the specs are handed to the runner. Leave it out: Kodus sizes each command from the measured spec and runner start times. Coverage runs keep one spec per command.'),
 }).meta({
     if: { properties: { runner: { const: 'custom' } } },
     then: {
@@ -505,6 +542,14 @@ export interface RecipeSuite {
     gate: 'default' | 'strict';
     /** suite.fail_fast: false turns the ratio stop of the first pass off (the environment stop stays). */
     failFast: boolean;
+    /** suite.batch with the target in seconds; absent: the engine sizes every pull. */
+    batch?: RecipeSuiteBatch;
+}
+
+/** suite.batch resolved: the most specs, and the estimated seconds of work, one runner command takes. */
+export interface RecipeSuiteBatch {
+    specs?: number;
+    targetSeconds?: number;
 }
 
 /** suite.pr_selection resolved (the shape libs/runtime/suite PrSelectionRule reads). */
@@ -736,6 +781,8 @@ function suiteRules(s: RecipeSuite): string | undefined {
     if (s.results?.junit !== undefined && !insideRepo(s.results.junit)) return `suite.results.junit: ${JSON.stringify(s.results.junit)} must be a path inside the repo`;
     if ((s.results?.artifacts.length ?? 0) > SUITE_LIMITS.artifacts) return `suite.results.artifacts: at most ${SUITE_LIMITS.artifacts} paths`;
     for (const a of s.results?.artifacts ?? []) if (!insideRepo(a)) return `suite.results.artifacts: ${JSON.stringify(a)} must be a path inside the repo`;
+    const target = s.batch?.targetSeconds;
+    if (target !== undefined && !(target >= SUITE_LIMITS.batchTargetMinSeconds && target <= SUITE_LIMITS.batchTargetMaxSeconds)) return 'suite.batch.target: use a duration from 30s to 30m';
     return undefined;
 }
 
@@ -915,6 +962,15 @@ export function parseRecipe(text: string): RecipeParseResult {
             if (seconds === undefined) return fail(`suite.timeout.${k}: bad duration ${JSON.stringify(x.timeout[k])}`);
             timeoutSeconds[k] = seconds;
         }
+        let batch: RecipeSuiteBatch | undefined;
+        if (x.batch) {
+            let targetSeconds: number | undefined;
+            if (x.batch.target !== undefined) {
+                targetSeconds = recipeDurationSeconds(x.batch.target);
+                if (targetSeconds === undefined) return fail(`suite.batch.target: bad duration ${JSON.stringify(x.batch.target)}`);
+            }
+            batch = { ...(x.batch.specs !== undefined ? { specs: x.batch.specs } : {}), ...(targetSeconds !== undefined ? { targetSeconds } : {}) };
+        }
         suite = {
             runner: x.runner,
             command: x.command,
@@ -952,6 +1008,7 @@ export function parseRecipe(text: string): RecipeParseResult {
             ...(x.ci_result ? { ciResult: x.ci_result } : {}),
             gate: x.gate ?? 'default',
             failFast: x.fail_fast ?? true,
+            ...(batch ? { batch } : {}),
         };
         const refused = suiteRules(suite);
         if (refused) return fail(refused);

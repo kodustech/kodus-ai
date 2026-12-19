@@ -169,7 +169,7 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 		return st, err
 	}
 	req.Header.Set("Authorization", "Bearer "+o.Token)
-	resp, err := c.Do(req)
+	resp, err := downloadArchive(c, req)
 	if err != nil {
 		return st, err
 	}
@@ -178,6 +178,30 @@ func FetchExtractRevoke(ctx context.Context, o FetchOptions) (st Stats, err erro
 		return st, fmt.Errorf("tarball: download status %d", resp.StatusCode)
 	}
 	return saveExtract(ctx, resp.Body, o.Dest, o.WorkDir, o.MaxBytes, o.Extractor)
+}
+
+// Retry a transient forge response before writing anything or revoking the
+// token. Restart at the original URL, never at a redirect's signed URL.
+func downloadArchive(client *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		if resp.Header.Get("Retry-After") != "" {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(time.Second):
+			return client.Do(req.Clone(req.Context()))
+		}
+	default:
+		return resp, nil
+	}
 }
 
 // HubFetchOptions is a download from the hub (claim.acquire repoSource "hub",

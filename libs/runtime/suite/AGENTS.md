@@ -12,6 +12,8 @@ The pure part of running a repository's own e2e suite (docs/runtime/e2e-suites.m
 - `order.ts`: `orderBin` / `orderBins` (inside a shard: failed before, then specs covering the diff by number of changed files, then the rest longest first; the balance is untouched) and `failFast` (more than 25% of the first `max(5, 10%)` specs failed: stop the first pass and name the rest `not_run`; the classifier then sees a mass failure).
 
 - `queue.ts` (the dynamic spec queue, section 6): `queueEntries` (what a suite run's queue holds and the order it is handed out in: red before, then covering the diff, then longest first by the stored duration, the file size with none), `batchSize` (a pull takes specs until their estimates add up to `QUEUE_BATCH_TARGET_MS`, a long one alone, at most `QUEUE_BATCH_MAX_SPECS`) and the lease rules (`QUEUE_LEASE_MS`, `QUEUE_MAX_ATTEMPTS`, `afterLostClaim`, `leaseExpired`). `PgSuiteQueue` in the worker applies them.
+- `runners.ts` (section 6.4): `RUNNER_CAPABILITIES` (what the engine may assume of cypress, playwright and custom: the `{specs}` separator, in-order runs, results at spec end, short batches; the engine reads these, never the runner's name) and `withBatchOverride` (the recipe's `suite.batch` over the engine's pull size; `queuePlan` takes it too).
+- `tuning.ts` `suiteTuningHints` (section 6.4): what the stored durations say a recipe key would change (`shards_ceiling`, `spec_cap`, `shard_cap`, `batch_start`, `host_start`), with the numbers; nothing under `TUNING_MIN_SPECS`. The product reads it for Settings; nothing applies a hint.
 - `main-history.ts` (docs 7.2, lazy baseline): `mainSpecHistory` (pass, fail and flaky over the newest `MAIN_HISTORY_RUNS` runs of a spec on main; flaky = different outcomes on one commit), `mainOutcomeAt` (passed, failed, mixed or none at one commit: only an agreeing result is reusable) and `baselineDue` (a full run on main only when the suite digest, the coverage map or the cadence needs it). The classifier reads the history through `ClassifyInput.mainHistory`: a PR failure main's flake also produced is `flaky` with `flakyOnMain`.
 - `hosts.ts` `hostsToAsk` (one host per shard, at most the pool headroom, at least one) and `spreadOnto` (every spec onto the shards that got a host, balanced by the stored durations; the missing shards carry none).
 - `digest.ts` `suiteDigestOf`: the digest of a suite (the block's command, runner, directory, results glob and env, and the sorted spec list) that keys a baseline; timeouts and the shard ceiling do not move it.
@@ -44,7 +46,7 @@ The pure part of running a repository's own e2e suite (docs/runtime/e2e-suites.m
 
 ## Module map
 
-Files (25, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `flow-discovery.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `localhost-forward.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `pr-selection.ts`, `quarantine.ts`, `queue.ts`, `report.ts`, `repush.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `types.ts`, `verdict.ts`
+Files (27, tests apart): `artifacts.ts`, `balance.ts`, `classifier.ts`, `digest.ts`, `error-signature.ts`, `flow-discovery.ts`, `hosts.ts`, `index.ts`, `junit.ts`, `localhost-forward.ts`, `main-history.ts`, `mochawesome.ts`, `not-run-cause.ts`, `order.ts`, `plan.ts`, `pr-selection.ts`, `quarantine.ts`, `queue.ts`, `report.ts`, `repush.ts`, `runners.ts`, `select.ts`, `shadow.ts`, `spec-list.ts`, `tuning.ts`, `types.ts`, `verdict.ts`
 
 Imports these Runtime modules:
 

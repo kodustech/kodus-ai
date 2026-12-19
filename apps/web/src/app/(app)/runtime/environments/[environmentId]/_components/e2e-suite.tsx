@@ -17,19 +17,121 @@ import { runtimeErrorMessage } from "@services/runtime/model/errors";
 import {
     environmentSuiteFacts,
     selectionBanner,
+    SUITE_EXAMPLES,
+    SUITE_TUNING_EXAMPLE,
+    suiteTuningLines,
+    type SuiteTuningLine,
 } from "@services/runtime/model/suite";
 import {
     useEnvironmentSuite,
     useResumeSuiteSelection,
     useUpdateEnvironmentSettings,
 } from "@services/runtime/queries";
-import { TriangleAlertIcon } from "lucide-react";
+import { CopyIcon, LightbulbIcon, TriangleAlertIcon } from "lucide-react";
 
 import { SuiteCiEvents } from "../../../_components/suite-ci-events";
 
 // Settings, e2e suite (docs/runtime/e2e-suites.md section 13). The recipe owns what the command is, the shard ceiling and the gate: they are
 // shown here and edited in `.kodus/workspace.yaml`. The environment owns two switches. Selection is the Runtime's state (the shadow check can
 // pause it), so "Resume selection" and the selection switch ask the Runtime and this screen reads the answer back.
+
+const copyYaml = async (text: string) => {
+    try {
+        await navigator.clipboard.writeText(text);
+        toast({ variant: "success", title: "YAML copied" });
+    } catch {
+        toast({
+            variant: "danger",
+            title: "Couldn't copy",
+            description: "Select the text and copy it instead.",
+        });
+    }
+};
+
+const YamlBlock = ({ label, text }: { label: string; text: string }) => (
+    <div className="relative">
+        <pre
+            aria-label={label}
+            className="bg-card-lv2 text-text-primary overflow-x-auto rounded-lg p-3 pr-10 font-mono text-xs">
+            {text}
+        </pre>
+        <button
+            type="button"
+            aria-label={`Copy ${label}`}
+            onClick={() => void copyYaml(text)}
+            className="text-text-tertiary hover:text-text-primary absolute top-2 right-2 rounded p-1">
+            <CopyIcon aria-hidden className="size-4" />
+        </button>
+    </div>
+);
+
+/**
+ * An environment whose recipe declares no suite (docs/runtime/e2e-suites.md section 3): how Flows start. Kodus writes the block
+ * from the repository's CI during setup when it is sure; otherwise one block in the recipe turns it on, every tuning key optional.
+ */
+const SuiteSetupGuide = ({ environmentId }: { environmentId: string }) => {
+    const [runner, setRunner] = useState<(typeof SUITE_EXAMPLES)[number]["runner"]>("cypress");
+    const example = SUITE_EXAMPLES.find((e) => e.runner === runner) ?? SUITE_EXAMPLES[0];
+    return (
+        <RuntimeSection
+            id="e2e-suite"
+            title="Flows"
+            description="Run this repository's own e2e suite on every pull request, spread over several hosts, with failures compared against main.">
+            <ol className="text-text-secondary grid list-decimal gap-2 pl-5 text-sm">
+                <li>
+                    Kodus reads your CI workflow when it sets the environment up. When it finds one Cypress or Playwright job it adds
+                    the <code>suite:</code> block to the recipe for you, and the recipe page says which job it came from.
+                </li>
+                <li>
+                    No block yet? Add one to the recipe. Only the runner, the command and the spec glob are needed;{" "}
+                    <code>{"{specs}"}</code> is where Kodus puts each host&apos;s spec files.
+                </li>
+                <li>Save. The next pull request runs it; hosts and batches are sized from measured times.</li>
+            </ol>
+            <div role="radiogroup" aria-label="Runner" className="flex flex-wrap gap-2">
+                {SUITE_EXAMPLES.map((e) => (
+                    <button
+                        key={e.runner}
+                        type="button"
+                        role="radio"
+                        aria-checked={runner === e.runner}
+                        onClick={() => setRunner(e.runner)}
+                        className={`rounded-full border px-3 py-1 text-xs ${runner === e.runner ? "border-primary-light text-text-primary" : "border-card-lv3 text-text-secondary"}`}>
+                        {e.label}
+                    </button>
+                ))}
+            </div>
+            <YamlBlock label={`${example.label} suite block`} text={example.yaml} />
+            <RuntimeDisclosure title="Optional tuning" summary="hosts, batch size, time caps">
+                <p className="text-text-secondary pb-3 text-xs">
+                    Every key below is optional; left out, Kodus decides from measured spec and start times. Applied when the
+                    recipe is committed or saved in Kodus.
+                </p>
+                <YamlBlock label="Optional tuning keys" text={SUITE_TUNING_EXAMPLE} />
+            </RuntimeDisclosure>
+            <NextLink
+                href={environmentHref(environmentId, ENVIRONMENT_SECTION.recipe)}
+                className="text-primary-light text-sm font-medium underline-offset-2 hover:underline">
+                Add it to the recipe
+            </NextLink>
+        </RuntimeSection>
+    );
+};
+
+const TuningHints = ({ lines }: { lines: SuiteTuningLine[] }) => (
+    <ul className="flex flex-col gap-3" aria-label="Suggestions from measured runs">
+        {lines.map((l) => (
+            <li key={l.title} className="border-card-lv3 flex gap-3 rounded-xl border p-4">
+                <LightbulbIcon aria-hidden className="text-primary-light size-4 shrink-0" />
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <p className="text-text-primary text-sm font-semibold">{l.title}</p>
+                    <p className="text-text-secondary text-sm">{l.body}</p>
+                    {l.yaml && <YamlBlock label={`Suggested YAML: ${l.title}`} text={l.yaml} />}
+                </div>
+            </li>
+        ))}
+    </ul>
+);
 
 /** How long the screen waits, reading again, for the Runtime to apply a resume. */
 const RESUME_WAIT_MS = 30_000;
@@ -249,11 +351,15 @@ export const EnvironmentSuiteSection = ({
         return () => clearTimeout(timer);
     }, [awaiting, braked]);
 
-    // An environment whose recipe declares no suite has nothing to show; a read that failed does not break the page.
-    if (!suite?.recipe) return null;
+    // A read that failed does not break the page; an environment whose recipe declares no suite gets the guide to add one.
+    if (!suite) return null;
+    if (!suite.recipe) return <SuiteSetupGuide environmentId={environmentId} />;
     const banner = selectionBanner(suite.selection);
     const facts = environmentSuiteFacts(suite);
     const runner = facts[0]?.value;
+    const hosts = suite.recipe.maxHosts ?? suite.recipe.shards;
+    const automatic = suite.recipe.tuning === "automatic";
+    const hints = suiteTuningLines(suite.hints);
     return (
         <RuntimeSection
             id="e2e-suite"
@@ -278,13 +384,19 @@ export const EnvironmentSuiteSection = ({
                     canManage={canManage}
                 />
             </RuntimeSubsection>
+            {hints.length > 0 && (
+                <RuntimeSubsection
+                    title="Suggestions from measured runs"
+                    description="What the stored spec times say the recipe could change. Nothing changes until you edit the recipe.">
+                    <TuningHints lines={hints} />
+                </RuntimeSubsection>
+            )}
             <RuntimeDisclosure
                 title="From the recipe"
                 summary={[
                     runner,
-                    facts.find((f) => f.label === "Maximum hosts per run")
-                        ?.value
-                        ? `up to ${facts.find((f) => f.label === "Maximum hosts per run")?.value} hosts`
+                    hosts !== undefined
+                        ? `${automatic ? "automatic, " : ""}up to ${hosts} hosts`
                         : null,
                     facts.find((f) => f.label === "Last baseline on main")
                         ?.value,
@@ -294,7 +406,7 @@ export const EnvironmentSuiteSection = ({
                 <div className="flex items-center justify-between gap-2 pb-3">
                     <span className="text-text-tertiary text-xs">
                         Configured in the environment recipe (command, specs,
-                        shards and gate).
+                        shards, batch and gate).
                     </span>
                     <NextLink
                         href={environmentHref(

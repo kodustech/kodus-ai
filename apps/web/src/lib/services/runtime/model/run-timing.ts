@@ -78,6 +78,42 @@ export type RunTiming = {
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /**
+ * How many checks the test plans to send, from the stream of the Run's last
+ * attempt: the planner's probes and the repository's kept checks (phase
+ * `replay`) and the probes of the PR's stated intent (phase `intent_probes`,
+ * after it). Never fewer than the checks already sent, readiness apart.
+ * Undefined before the plan and before any check.
+ */
+export const plannedChecks = (
+    view: Pick<RunStreamView, "phases" | "steps">,
+): number | undefined => {
+    let replayAt = -1;
+    view.phases.forEach((p, i) => {
+        if (p.phase === "replay") replayAt = i;
+    });
+    const sent = new Set(
+        view.steps
+            .filter(
+                (s) =>
+                    s.kind === "probe.run" &&
+                    !!s.probeId &&
+                    s.probeId !== "run-ready",
+            )
+            .map((s) => s.probeId),
+    ).size;
+    const replay = view.phases[replayAt]?.counts;
+    if (replay?.probes === undefined) return sent || undefined;
+    const intent = view.phases
+        .slice(replayAt + 1)
+        .filter((p) => p.phase === "intent_probes")
+        .at(-1)?.counts;
+    return Math.max(
+        replay.probes + (replay.keptChecks ?? 0) + (intent?.probes ?? 0),
+        sent,
+    );
+};
+
+/**
  * The checks the test sent, from the recorded probes that ran (their step
  * ids), with attempts when they are the same everywhere; else the stream's
  * planned count. "1 check · 2 attempts on each version".
@@ -168,7 +204,10 @@ export const runTiming = (
         | "buildSteps"
     > &
         Partial<Pick<RuntimeRun, "probes" | "cellOwner">>,
-    view: Pick<RunStreamView, "states" | "phases" | "verdict" | "published">,
+    view: Pick<
+        RunStreamView,
+        "states" | "phases" | "steps" | "verdict" | "published"
+    >,
     now: number = Date.now(),
 ): RunTiming => {
     const baseLabel = baseVersionLabel(run);
@@ -239,9 +278,11 @@ export const runTiming = (
 
     if (testingAt) {
         const testEnd = verdictAt ?? endAt;
-        const planned = view.phases.find((p) => p.phase === "replay")?.counts
-            ?.probes;
-        const { checks, detail } = checksOf(run, planned, baseLabel);
+        const { checks, detail } = checksOf(
+            run,
+            plannedChecks(view),
+            baseLabel,
+        );
         phases.push({
             id: "test",
             label: "Test",

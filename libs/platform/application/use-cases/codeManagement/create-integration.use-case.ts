@@ -38,6 +38,11 @@ import {
     PARAMETERS_SERVICE_TOKEN,
 } from '@libs/organization/domain/parameters/contracts/parameters.service.contract';
 
+import {
+    credentialUpdateMismatch,
+    storedConnectionFields,
+} from './stored-connection-fields';
+
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 100;
 
@@ -83,6 +88,8 @@ export class CreateIntegrationUseCase implements IUseCase {
 
     public async execute(params: any): Promise<any> {
         const authMode = params?.authMode ?? AuthMode.OAUTH;
+        let request = params;
+        let keptStoredFields: Record<string, string> = {};
 
         const organizationAndTeamData: {
             organizationId: string;
@@ -111,7 +118,46 @@ export class CreateIntegrationUseCase implements IUseCase {
                     'This Git connection is not in the workspace.',
                 );
             }
+            const mismatch = credentialUpdateMismatch(
+                {
+                    integrationType: params?.integrationType,
+                    authMode: params?.authMode,
+                },
+                connection,
+            );
+            if (mismatch) {
+                this.logger.warn({
+                    message:
+                        'Refused a credential update that does not match the stored connection',
+                    context: CreateIntegrationUseCase.name,
+                    metadata: {
+                        organizationAndTeamData,
+                        connectionId,
+                        storedPlatform: connection.platform,
+                        requestedPlatform: params?.integrationType,
+                        storedAuthMode: mismatch.storedAuthMode,
+                        requestedAuthMode: authMode,
+                    },
+                });
+                throw new BadRequestException(mismatch.reason);
+            }
             organizationAndTeamData.integrationId = connectionId;
+            // A credential update sends the new secret; what the credential
+            // is bound to (Azure organization, Bitbucket account and server,
+            // GitHub Enterprise host) stays the connection's.
+            keptStoredFields = storedConnectionFields(
+                {
+                    integrationType: params?.integrationType,
+                    authMode: params?.authMode,
+                    orgName: params?.orgName,
+                    orgUrl: params?.orgUrl,
+                    username: params?.username,
+                    email: params?.email,
+                    host: params?.host,
+                },
+                connection,
+            );
+            request = { ...params, ...keptStoredFields };
         }
         // A GitHub App link carries the request in its sealed state, tied
         // to this flow; the request's own flag serves the token paths.
@@ -144,7 +190,7 @@ export class CreateIntegrationUseCase implements IUseCase {
 
         const result = await this.codeManagementService.createAuthIntegration(
             {
-                ...params,
+                ...request,
                 newConnection,
                 organizationAndTeamData,
                 authMode,
@@ -204,6 +250,8 @@ export class CreateIntegrationUseCase implements IUseCase {
                     platform: params.integrationType?.toUpperCase(),
                     authMode,
                     actorUserId: this.request.user?.uuid,
+                    // Names only: which bound fields the update kept.
+                    keptStoredFields: Object.keys(keptStoredFields),
                 },
             });
         }

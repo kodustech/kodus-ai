@@ -1,3 +1,4 @@
+import { checkConclusionFor } from './run-state';
 import { diagnoseRun, DIAGNOSIS_HOST_FAILURES, type RunDiagnosisInput } from './run-diagnosis';
 import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import { hostFailureMessage } from './host-failure-words';
@@ -38,11 +39,50 @@ describe('diagnoseRun', () => {
         expect(diagnoseRun(base({ state: 'partly_tested', bootFailure: { side: 'pr', signature: 'compose_up', title: 'x' } })).cause).toBe('partly_tested');
     });
 
+    it('names a Run whose check asks for a code review "Review as code", as its check and its chip do', () => {
+        const check = checkConclusionFor('partly_tested', { verdictState: 'partly_tested', findings: [], intendedFindings: [], forcedNeutral: [], unreachableOnly: true });
+        const review = diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0, check }));
+        expect(review).toMatchObject({ verdict: 'Review as code', cause: 'partly_tested' });
+        expect(review.fix).not.toMatch(/then run again/);
+        expect(ReportDiagnosisSchema.safeParse(review).success).toBe(true);
+        // The same title held at action_required (the org's fallback never applies, but a cause that needs action does) keeps its words.
+        expect(diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0, check: { ...check, conclusion: 'action_required' } })).verdict).toBe('Nothing tested');
+        // A halted Run keeps its own words, whatever its check.
+        expect(diagnoseRun(base({ state: 'halted', check })).verdict).toBe('Halted');
+    });
+
+    it('names a partly tested Run that compared none of the PR entry points "Nothing tested", as its check and its chip do', () => {
+        const nothing = diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0 }));
+        expect(nothing).toMatchObject({ verdict: 'Nothing tested', cause: 'partly_tested', causeText: 'no entry point of the pull request had a check that compared both versions' });
+        expect(ReportDiagnosisSchema.safeParse(nothing).success).toBe(true);
+        // A specific cause keeps its own code and words; only the verdict says nothing was compared.
+        const login = diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0, uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
+        expect(login).toMatchObject({ verdict: 'Nothing tested', cause: 'not_authenticated' });
+        const oom = diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 0, bootFailure: { side: 'pr', signature: 'build_out_of_memory', title: 'The build ran out of memory' } }));
+        expect(oom).toMatchObject({ verdict: 'Nothing tested', cause: 'out_of_memory' });
+        // Something compared, or a count nobody gave: still "Partly tested".
+        expect(diagnoseRun(base({ state: 'partly_tested', testedEntryPoints: 2 }))).toMatchObject({ verdict: 'Partly tested', causeText: 'some entry points had no check or no conclusive result' });
+        expect(diagnoseRun(base({ state: 'partly_tested' })).verdict).toBe('Partly tested');
+        // Only a partly tested Run: a halted one has no verdict to qualify and keeps its own words.
+        expect(diagnoseRun(base({ state: 'halted', testedEntryPoints: 0 })).verdict).toBe('Halted');
+        expect(diagnoseRun(base({ state: 'no_regressions', testedEntryPoints: 0 })).verdict).toBe('Tested: no regression found');
+    });
+
     it('explains a partly tested Run that lacked a login and says how to fix it', () => {
         const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
         expect(d.cause).toBe('not_authenticated');
+        // Only the PR side may have answered 401/403 (an intent probe on a route main does not serve): no claim about both.
+        expect(d.causeText).not.toMatch(/both/);
         expect(d.fix).toContain('roles:');
         expect(d.fix).toContain('probe-roles');
+    });
+
+    it('says the sent test account was refused, not to add one, when the walled probe carried a role', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'admin' }] }));
+        expect(d.cause).toBe('not_authenticated');
+        expect(d.causeText).toContain('`admin` test account was sent and refused');
+        expect(d.fix).toContain('Check the `admin` account');
+        expect(d.fix).not.toContain('Add a');
     });
 
     it('explains a partly tested Run whose browser probes could not play, with the cause the cell named and its fix', () => {
@@ -54,6 +94,12 @@ describe('diagnoseRun', () => {
         // A login wall and a browser cause together: the login wall (the developer's own fix) stays first.
         const both = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'inconclusive', inconclusiveCause: 'browser_not_played', browserRefusal: 'redirect' }, { reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }] }));
         expect(both.cause).toBe('not_authenticated');
+    });
+
+    it('names a compose service the environment does not boot when a changed file belongs to it', () => {
+        const d = diagnoseRun(base({ state: 'partly_tested', uncovered: [{ reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'web' }] }));
+        expect(d.causeText).toContain('`web` service');
+        expect(d.fix).toContain('compose profile');
     });
 
     it('explains a partly tested Run whose routes the booted app did not serve, and sends the developer to the setup', () => {
@@ -105,6 +151,17 @@ describe('diagnoseRun', () => {
         expect(diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: 't', errorLine: hostFailureMessage(reason) } })).cause).toBe(
             reason === 'template_failed' ? 'setup_failed' : `host_${reason}`,
         );
+    });
+
+    // The template the Run waited for could not be made for a reason on Kodus's side (its image bake failed): the Run says so,
+    // never that the environment's setup failed, and never asks the user to change anything.
+    it("says a template Kodus could not make is on Kodus's side, retried by itself, never the setup", () => {
+        const d = diagnoseRun(base({ state: 'could_not_boot', bootFailure: { signature: 'host_unavailable', title: "Kodus could not start a machine: the problem is on Kodus's side", logTail: [hostFailureMessage('template_unavailable')] } }));
+        expect(d.cause).toBe('host_template_unavailable');
+        expect(d.causeText).toContain("Kodus's side");
+        expect(d.fix).toMatch(/^Nothing to change on your side/);
+        expect(d.fix).toMatch(/automatically/);
+        expect(`${d.verdict} ${d.causeText} ${d.fix}`).not.toMatch(/setup failed|fix the setup|template_unavailable/i);
     });
 
     // The projection keeps a host failure's message in logTail, not errorLine (it has no "error" in it): before, every real

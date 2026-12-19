@@ -11,6 +11,7 @@ import type { AuthoredFile } from '@libs/runtime/contracts/authored-files';
 import type { Expose } from '@libs/runtime/contracts/enums';
 import type { MachineSize } from '@libs/runtime/contracts/machine-size';
 import type { RecipeInferenceGap, SetupRecipeOrigin } from '@libs/runtime/contracts/runtime-commands';
+import type { SetupService } from './service-attribution';
 import type { BootPhases, FailureBundle, MessageBody } from '@libs/runtime/protocol';
 
 export type EnvironmentSetupState = 'setting_up' | 'active' | 'blocked';
@@ -137,7 +138,7 @@ export interface EnvironmentSetupProgress {
 export interface EnvironmentSetupRecord {
     configurationRevision?: string;
     /** Immutable boot inputs from the last successful setup while a replacement is pending or blocked. */
-    serving?: Pick<EnvironmentSetupRecord, 'key' | 'configurationRevision' | 'sha' | 'recipe' | 'imageId' | 'expose' | 'machineSize' | 'steps'>;
+    serving?: Pick<EnvironmentSetupRecord, 'key' | 'configurationRevision' | 'sha' | 'recipe' | 'imageId' | 'expose' | 'services' | 'machineSize' | 'steps'>;
     environmentId: string;
     organizationId: string;
     repositoryId: string;
@@ -183,6 +184,12 @@ export interface EnvironmentSetupRecord {
     imageId?: string;
     /** The services the booted environment exposes (from the claim manifest). */
     expose?: Expose[];
+    /**
+     * Every compose service of the recipe's merged compose, booted or not, with the repository directories its code lives
+     * in, as the product read them at `sha` (a setup of one repository). A Run attributes a changed file no probe covers to a
+     * service that did not boot (service-attribution.ts). Absent on records that predate it: no claim, never an error.
+     */
+    services?: SetupService[];
     /**
      * What the cell collected when the setup failed (§11 runbook): service
      * states, the last log lines per service, ports, disk and denied egress,
@@ -409,6 +416,7 @@ export function servingSetup(record: EnvironmentSetupRecord | null | undefined):
         recipe: serving.recipe,
         imageId: serving.imageId,
         expose: serving.expose,
+        ...(serving.services ? { services: serving.services } : {}),
         machineSize: serving.machineSize,
         steps: serving.steps,
         state: 'active',
@@ -417,6 +425,6 @@ export function servingSetup(record: EnvironmentSetupRecord | null | undefined):
 
 export function servingBoot(record: EnvironmentSetupRecord | null) {
     if (!record || record.state !== 'active') return record?.serving;
-    const { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps } = record;
-    return { key, configurationRevision, sha, recipe, imageId, expose, machineSize, steps };
+    const { key, configurationRevision, sha, recipe, imageId, expose, services, machineSize, steps } = record;
+    return { key, configurationRevision, sha, recipe, imageId, expose, ...(services ? { services } : {}), machineSize, steps };
 }

@@ -684,6 +684,45 @@ describe('running a suite as a workflow', () => {
 });
 
 // docs/runtime/e2e-suites.md section 6.1 (Proof b) and D14, build-plan step 19: the shadow check of selection.
+describe('a benchmark (a private CI measurement on a pinned head)', () => {
+    const BENCH = { maxShards: 1, reuseRunner: false };
+    const bench = (over: Partial<RuntimeSuiteRequested> = {}) => request({ suiteRunId: 'bm-1', key: 'bm-1', manualCi: true, benchmark: BENCH, ...over });
+
+    it('runs the suite and stores the run as a benchmark, but publishes nothing, records no spec times and is no earlier run of the PR', async () => {
+        const w = world({ publisher: true });
+        expect(await w.service.run(bench(), passthrough)).toMatchObject({ status: 'ran' });
+        expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual(['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts']);
+        expect(w.published).toEqual([]);
+        expect(await w.runs.get(ORG, 'bm-1')).toMatchObject({ mode: 'ci', manualCi: true, benchmark: BENCH });
+        expect(await w.runs.latestForPr(ORG, ENV, 7)).toBeNull();
+        expect((w.deps.stats as InstanceType<typeof InMemorySuiteSpecStats>).rows.size).toBe(0);
+        // The same run as the PR's CI records them.
+        const ci = world();
+        await ci.service.run(request(), passthrough);
+        expect((ci.deps.stats as InstanceType<typeof InMemorySuiteSpecStats>).rows.size).toBeGreaterThan(0);
+    });
+
+    it('plans no more shards than the benchmark allows, whatever the recipe and the tokens', async () => {
+        const main = ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts', 'cypress/e2e/c.cy.ts', 'cypress/e2e/d.cy.ts'];
+        const shardsAsked = (demand: { requested: number[][] }) => [...new Set(demand.requested.flat())].filter((x) => x < LIST_HOST_SHARD).sort();
+        const tokens = { moreRepoTokens: Array.from({ length: 9 }, (_, i) => `sealed:v1:t${i + 1}`) };
+        const w = world({ recipe: RECIPE.replace('  shards: 1\n', ''), main });
+        await w.service.run(bench(tokens), passthrough);
+        expect(shardsAsked(w.demand)).toEqual([0]);
+        expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual(main);
+    });
+
+    it('runs only the specs it names when main lists them all, and none when one is not in the suite', async () => {
+        const w = world();
+        await w.service.run(bench({ specs: ['cypress/e2e/b.cy.ts'] }), passthrough);
+        expect(w.cell.starts.flatMap((x) => x.specs)).toEqual(['cypress/e2e/b.cy.ts']);
+        const unlisted = world({ publisher: true });
+        expect(await unlisted.service.run(bench({ specs: ['cypress/e2e/b.cy.ts', 'cypress/e2e/zz.cy.ts'] }), passthrough)).toMatchObject({ status: 'unavailable' });
+        expect(unlisted.cell.starts).toEqual([]);
+        expect(unlisted.published).toEqual([]);
+    });
+});
+
 describe('the shadow check of selection', () => {
     const recipe = parseRecipe(RECIPE);
     const names = ['cypress/e2e/a.cy.ts', 'cypress/e2e/b.cy.ts', 'cypress/e2e/c.cy.ts', 'cypress/e2e/d.cy.ts', 'cypress/e2e/e.cy.ts'];
@@ -715,6 +754,13 @@ describe('the shadow check of selection', () => {
     it('never counts a run the PR selection of the recipe chose', async () => {
         const shadow = kit();
         for (let n = 1; n <= 5; n++) await w(shadow).service.run(pr(n, { prSelection: { specs: ['cypress/e2e/a.cy.ts'], total: 5, areas: [] } }), passthrough);
+        expect(shadow.shadows.rows.size).toBe(0);
+        expect(shadow.selection.rows.get(ENV)?.selected ?? 0).toBe(0);
+    });
+
+    it('never counts a benchmark', async () => {
+        const shadow = kit();
+        for (let n = 1; n <= 5; n++) await w(shadow).service.run(pr(n, { manualCi: true, benchmark: { maxShards: 1, reuseRunner: false } }), passthrough);
         expect(shadow.shadows.rows.size).toBe(0);
         expect(shadow.selection.rows.get(ENV)?.selected ?? 0).toBe(0);
     });

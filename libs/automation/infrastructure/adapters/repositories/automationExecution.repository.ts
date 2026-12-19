@@ -1349,6 +1349,10 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 `BOOL_OR(("success"."dataExecution"->'approvalDecision'->>'kind') IN (:...allowNoCommentKinds))`,
                 'mayAllowNoComments',
             )
+            .addSelect(
+                `BOOL_OR(("success"."dataExecution"->'kodyApproved') IS NOT NULL OR ("success"."dataExecution"->'approvalDecision'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalDecision'->>'alreadyApproved') = 'true' OR ("success"."dataExecution"->'approvalRecheck'->>'kind') = 'approve' OR ("success"."dataExecution"->'approvalRecheck'->'lastApproved') IS NOT NULL)`,
+                'kodyApproved',
+            )
             .where(conditions[0]);
         for (const condition of conditions.slice(1)) {
             query.andWhere(condition);
@@ -1372,6 +1376,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 repositoryId: string;
                 pullRequestNumber: number | string;
                 mayAllowNoComments: boolean | null;
+                kodyApproved: boolean | null;
             }>();
 
         return (result ?? [])
@@ -1379,6 +1384,7 @@ export class AutomationExecutionRepository implements IAutomationExecutionReposi
                 repositoryId: item.repositoryId,
                 pullRequestNumber: Number(item.pullRequestNumber),
                 mayAllowNoComments: item.mayAllowNoComments === true,
+                kodyApproved: item.kodyApproved === true,
             }))
             .filter(
                 (item) =>

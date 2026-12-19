@@ -27,6 +27,8 @@ export interface EligibleApprovalRef {
     repositoryId: string;
     pullRequestNumber: number;
     mayAllowNoComments: boolean;
+    /** A run recorded an approval of Kody's own (#3101). */
+    kodyApproved: boolean;
 }
 
 export interface IAutomationExecutionRepository {

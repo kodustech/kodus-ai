@@ -4,6 +4,7 @@ import { userGetCurrent } from '@llamaduck/forgejo-ts';
 import { AuthMode } from '@libs/platform/domain/platformIntegrations/enums/codeManagement/authMode.enum';
 import { BitbucketDataCenterService } from './bitbucket/bitbucket-data-center.service';
 import { ForgejoService } from './forgejo.service';
+import { GithubService } from './github/github.service';
 import { GitlabService, deriveGitlabAuthMode } from './gitlab.service';
 
 jest.mock('@libs/mcp-server/services/mcp-manager.service', () => ({
@@ -91,6 +92,84 @@ describe('self-hosted connection status', () => {
         });
         expect(status.config).not.toHaveProperty('appPassword');
     });
+
+    // The settings card offers a credential update only on a token
+    // connection, and a Data Center update must keep its sign-in mode.
+    it.each([
+        [AuthMode.BASIC, AuthMode.BASIC],
+        [AuthMode.TOKEN, AuthMode.TOKEN],
+        [undefined, AuthMode.TOKEN],
+    ])(
+        'exposes the Bitbucket Data Center sign-in mode %s as %s',
+        async (stored, exposed) => {
+            const integrationService = {
+                findOne: jest.fn().mockResolvedValue({
+                    authIntegration: {
+                        authDetails: {
+                            appPassword: 'secret-token',
+                            host: 'https://bitbucket.example.com',
+                            ...(stored ? { authMode: stored } : {}),
+                        },
+                    },
+                }),
+            };
+            const service = new BitbucketDataCenterService(
+                integrationService as any,
+                {} as any,
+                {} as any,
+                configService,
+            );
+            jest.spyOn(
+                service as any,
+                'findOneByOrganizationAndTeamDataAndConfigKey',
+            ).mockResolvedValue({ configValue: [] });
+
+            const status = await service.verifyConnection({
+                organizationAndTeamData,
+            });
+
+            expect(status.config).toMatchObject({ authMode: exposed });
+        },
+    );
+
+    it.each([
+        [AuthMode.TOKEN, AuthMode.TOKEN],
+        [AuthMode.OAUTH, AuthMode.OAUTH],
+        // A GitHub record with no mode is the GitHub App.
+        [undefined, AuthMode.OAUTH],
+    ])(
+        'exposes the GitHub auth mode %s as %s without the token',
+        async (stored, exposed) => {
+            const integrationService = {
+                findOne: jest.fn().mockResolvedValue({
+                    authIntegration: {
+                        authDetails: {
+                            authToken: 'secret-token',
+                            ...(stored ? { authMode: stored } : {}),
+                        },
+                    },
+                }),
+            };
+            const service = new GithubService(
+                integrationService as any,
+                {} as any,
+                {} as any,
+                {} as any,
+                configService,
+            );
+            jest.spyOn(
+                service as any,
+                'findOneByOrganizationAndTeamDataAndConfigKey',
+            ).mockResolvedValue([]);
+
+            const status = await service.verifyConnection({
+                organizationAndTeamData,
+            });
+
+            expect(status.config).toMatchObject({ authMode: exposed });
+            expect(JSON.stringify(status.config)).not.toContain('secret-token');
+        },
+    );
 
     it('exposes the verified Forgejo host without exposing the token', async () => {
         const service = new ForgejoService(

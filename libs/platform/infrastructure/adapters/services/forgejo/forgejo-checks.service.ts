@@ -14,10 +14,21 @@ import {
 } from '@libs/core/infrastructure/pipeline/interfaces/checks-adapter.interface';
 import { Injectable } from '@nestjs/common';
 import {
+    type CommitStatus,
     repoCreateStatus,
     repoGetCombinedStatusByRef,
 } from '@llamaduck/forgejo-ts';
+import type { Client } from '@llamaduck/forgejo-ts/client';
 import { ForgejoService } from '../forgejo.service';
+
+/** One read of the review's status on a commit. */
+interface StatusRead {
+    client: Client;
+    repository: GetCheckRunParams['repository'];
+    sha: string;
+    context: string;
+    checkRunId: GetCheckRunParams['checkRunId'];
+}
 
 /**
  * Forgejo commit status states per the Forgejo API.
@@ -36,6 +47,21 @@ import { ForgejoService } from '../forgejo.service';
 const COMMIT_STATUS_CONTEXT = 'Kodus Code Review';
 
 const CHECK_ID_PREFIX = 'sha:';
+
+// Forgejo's default MAX_RESPONSE_ITEMS; a larger limit is capped to it.
+const STATUS_READ_PAGE_SIZE = 50;
+// 1000 contexts on one commit. Past that the read answers "cannot tell".
+const STATUS_READ_MAX_PAGES = 20;
+// Per read, so one commit cannot hold the watchdog pass past its lock.
+const STATUS_READ_BUDGET_MS = 30_000;
+// Forgejo's states other than `pending`; any other reads as "cannot tell".
+const FINAL_STATUS_STATES = new Set<string | undefined>([
+    'success',
+    'failure',
+    'error',
+    'warning',
+    'skipped',
+]);
 
 /** The commit status context a check name posts under. */
 const contextOf = (name: string | undefined): string =>
@@ -163,7 +189,9 @@ export class ForgejoChecksService implements IChecksAdapter {
     }
 
     // The latest status under the check's context, from every PR on the
-    // commit.
+    // commit. The combined status is paged newest first, and the review's
+    // status is posted when it starts, so CI contexts posted after it push
+    // it past the first page.
     async isCheckRunOpen(params: GetCheckRunParams): Promise<boolean | null> {
         const { organizationAndTeamData, repository, checkRunId } = params;
 
@@ -181,22 +209,68 @@ export class ForgejoChecksService implements IChecksAdapter {
             }
 
             const client = this.forgejoService.createForgejoClient(authDetail);
-
-            const { data } = await repoGetCombinedStatusByRef({
+            const read = {
                 client,
-                throwOnError: true,
-                path: {
-                    owner: repository.owner,
-                    repo: repository.name,
-                    ref: target.sha,
+                repository,
+                sha: target.sha,
+                context: target.context,
+                checkRunId,
+            };
+            const startedAt = Date.now();
+            let statusesRead = 0;
+
+            // Ends on an empty page, not a short one: a server with a lower
+            // MAX_RESPONSE_ITEMS returns short pages before the last.
+            for (let page = 1; page <= STATUS_READ_MAX_PAGES; page++) {
+                if (
+                    page > 1 &&
+                    Date.now() - startedAt > STATUS_READ_BUDGET_MS
+                ) {
+                    this.logger.warn({
+                        message:
+                            'Reading the Forgejo commit statuses ran out of time',
+                        context: ForgejoChecksService.name,
+                        metadata: {
+                            checkRunId,
+                            repository: repository.name,
+                            pagesRead: page - 1,
+                            statusesRead,
+                            budgetMs: STATUS_READ_BUDGET_MS,
+                        },
+                    });
+                    return null;
+                }
+
+                const statuses = await this.readStatusPage(read, page);
+                if (statuses === undefined) {
+                    return null;
+                }
+
+                const status = statuses.find(
+                    (entry) => entry.context === target.context,
+                );
+                if (status) {
+                    return this.isOpenState(status, read);
+                }
+
+                if (!statuses.length) {
+                    return page === 1 ? false : this.recheckFirstPage(read);
+                }
+                statusesRead += statuses.length;
+            }
+
+            this.logger.warn({
+                message:
+                    'Forgejo commit status not found within the pages read',
+                context: ForgejoChecksService.name,
+                metadata: {
+                    checkRunId,
+                    repository: repository.name,
+                    pagesRead: STATUS_READ_MAX_PAGES,
+                    statusesRead,
                 },
             });
-
-            const status = data?.statuses?.find(
-                (entry) => entry.context === target.context,
-            );
-
-            return status?.status === statusStateMap[CheckStatus.IN_PROGRESS];
+            return null;
         } catch (error) {
             this.logger.warn({
                 message: 'Failed to read the Forgejo commit status',
@@ -361,6 +435,87 @@ export class ForgejoChecksService implements IChecksAdapter {
         }
 
         return 'Code Review In Progress';
+    }
+
+    // Statuses are never deleted, so the context can only leave the pages
+    // already read by being re-posted, which moves it to page 1.
+    private async recheckFirstPage(read: StatusRead): Promise<boolean | null> {
+        const statuses = await this.readStatusPage(read, 1);
+        if (statuses === undefined) {
+            return null;
+        }
+        const status = statuses.find((entry) => entry.context === read.context);
+        return status ? this.isOpenState(status, read) : false;
+    }
+
+    private async readStatusPage(
+        read: StatusRead,
+        page: number,
+    ): Promise<CommitStatus[] | undefined> {
+        const { data } = await repoGetCombinedStatusByRef({
+            client: read.client,
+            throwOnError: true,
+            path: {
+                owner: read.repository.owner,
+                repo: read.repository.name,
+                ref: read.sha,
+            },
+            query: { page, limit: STATUS_READ_PAGE_SIZE },
+        });
+
+        const statuses = this.pageStatuses(data);
+        if (statuses === undefined) {
+            this.logger.warn({
+                message: 'Unreadable Forgejo combined status page',
+                context: ForgejoChecksService.name,
+                metadata: {
+                    checkRunId: read.checkRunId,
+                    repository: read.repository.name,
+                    page,
+                },
+            });
+        }
+        return statuses;
+    }
+
+    private isOpenState(
+        status: CommitStatus,
+        read: StatusRead,
+    ): boolean | null {
+        if (status.status === statusStateMap[CheckStatus.IN_PROGRESS]) {
+            return true;
+        }
+        if (FINAL_STATUS_STATES.has(status.status)) {
+            return false;
+        }
+        this.logger.warn({
+            message: 'Unknown Forgejo commit status state',
+            context: ForgejoChecksService.name,
+            metadata: {
+                checkRunId: read.checkRunId,
+                repository: read.repository.name,
+                state: status.status ?? null,
+            },
+        });
+        return null;
+    }
+
+    /**
+     * The statuses on one combined status page, or undefined when the body is
+     * not a combined status. A page past the end is an empty combined status:
+     * `statuses` is null on Forgejo 17 and an empty list on later versions.
+     */
+    private pageStatuses(data: unknown): CommitStatus[] | undefined {
+        if (typeof data !== 'object' || data === null) {
+            return undefined;
+        }
+        const { statuses } = data as { statuses?: unknown };
+        if (statuses === null) {
+            return [];
+        }
+        return Array.isArray(statuses)
+            ? (statuses as CommitStatus[])
+            : undefined;
     }
 
     /**

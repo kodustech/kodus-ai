@@ -20,9 +20,21 @@ export interface RunTally {
     applyMs?: number;
     testMs?: number;
     reportMs?: number;
+    /** Probes the Run set out to play, every kind: planner + intent + kept checks (`tallyProbeCounts`). */
     probesPlanned?: number;
-    /** Probes that reached a verdict other than inconclusive. */
+    /** Intent probes (written from the PR's text) that were replayed to a verdict. */
+    probesIntent?: number;
+    /** The repository's kept checks that were replayed to a verdict. */
+    probesKept?: number;
+    /** Probes of every kind that reached a verdict other than inconclusive. */
     probesDecided?: number;
+    /** The same two counts per kind, so planned is never below decided within a kind. */
+    plannerProbesPlanned?: number;
+    plannerProbesDecided?: number;
+    intentProbesPlanned?: number;
+    intentProbesDecided?: number;
+    keptChecksPlanned?: number;
+    keptChecksDecided?: number;
     findings?: number;
     explored?: number;
     exploreFailed?: number;
@@ -42,6 +54,27 @@ export function addTokens(t: RunTally, usage: { inputTokens: number; outputToken
     t.inputTokens += Math.max(0, usage.inputTokens || 0);
     t.outputTokens += Math.max(0, usage.outputTokens || 0);
     if (t.tokenMeasurement || usage.measurement) t.tokenMeasurement = t.inputTokens + t.outputTokens > 0 ? 'partial' : 'unknown';
+}
+
+/**
+ * Planned and decided probes per kind, from the verdicts' `source`: the planner's
+ * (no source), the intent author's ('intent') and the kept checks ('kept_check').
+ * Planned is what each kind set out to play; decided is its verdicts other than inconclusive.
+ */
+export function tallyProbeCounts(
+    t: RunTally,
+    planned: { planner: number; intent: number; kept: number },
+    verdicts: ReadonlyArray<{ verdict: string; source?: string }>,
+): void {
+    const decided = (source: string | undefined) => verdicts.filter((v) => v.source === source && v.verdict !== 'inconclusive').length;
+    t.plannerProbesPlanned = planned.planner;
+    t.plannerProbesDecided = decided(undefined);
+    t.intentProbesPlanned = planned.intent;
+    t.intentProbesDecided = decided('intent');
+    t.keptChecksPlanned = planned.kept;
+    t.keptChecksDecided = decided('kept_check');
+    t.probesPlanned = planned.planner + planned.intent + planned.kept;
+    t.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
 }
 
 type RunIds = Pick<RuntimeRunRequested, 'runId' | 'attempt' | 'organizationId' | 'correlationId'>;
@@ -74,7 +107,15 @@ export function finishedLine(
             testMs: t.testMs,
             reportMs: t.reportMs,
             probesPlanned: t.probesPlanned,
+            probesIntent: t.probesIntent,
+            probesKept: t.probesKept,
             probesDecided: t.probesDecided,
+            plannerProbesPlanned: t.plannerProbesPlanned,
+            plannerProbesDecided: t.plannerProbesDecided,
+            intentProbesPlanned: t.intentProbesPlanned,
+            intentProbesDecided: t.intentProbesDecided,
+            keptChecksPlanned: t.keptChecksPlanned,
+            keptChecksDecided: t.keptChecksDecided,
             findings: t.findings,
             explored: t.explored,
             exploreFailed: t.exploreFailed,

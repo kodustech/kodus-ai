@@ -33,6 +33,9 @@ import {
     perSpecOverheadMs,
     planReruns,
     queuePlan,
+    runnerCapabilities,
+    withBatchOverride,
+    type SuiteBatchOverride,
     QUEUE_BATCH_MAX_SPECS,
     QUEUE_BATCH_TARGET_MS,
     QUEUE_MIN_PULL_MS,
@@ -118,6 +121,12 @@ export interface SuiteConfig {
     ciTests?: boolean;
     /** `suite.fail_fast`: false turns the ratio stop off (the environment stop stays). Absent: on. */
     failFast?: boolean;
+    /**
+     * `suite.batch` of a committed or submitted recipe: the most specs, and the estimated work, one runner command takes. Absent:
+     * the engine sizes every pull from the measured durations (section 6.2). Coverage, a late runner and a pull near the shard's cap
+     * still take one spec.
+     */
+    batch?: SuiteBatchOverride;
 }
 
 export interface SuiteInputs {
@@ -414,8 +423,9 @@ export interface SuiteOutcome {
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 const answered = (r: StepResult | EnvError): r is StepResult => 'transport' in r && r.transport === 'ok';
 
-/** `{specs}` filled: Cypress takes a comma list, Playwright the files as arguments. */
-export const fillSpecs = (config: Pick<SuiteConfig, 'runner' | 'command'>, specs: readonly string[]): string => config.command.replace(/\{specs\}/g, specs.join(config.runner === 'cypress' ? ',' : ' '));
+/** `{specs}` filled by the runner's capability: Cypress takes a comma list, Playwright and custom runners the files as arguments. */
+export const fillSpecs = (config: Pick<SuiteConfig, 'runner' | 'command'>, specs: readonly string[]): string =>
+    config.command.replace(/\{specs\}/g, specs.join(runnerCapabilities(config.runner).specsSeparator));
 
 /** A short name of a pulled batch, the same for the same specs: it keeps a replayed pull's step ids apart from an earlier one's. */
 const batchTag = (specs: readonly string[]): string => createHash('sha256').update(specs.join('\n')).digest('hex').slice(0, 8);
@@ -505,7 +515,7 @@ interface ShardRun {
 
 interface RunCtx {
     /** How much one pull takes (`pullSize`): the shard's share of the run, in two pulls when a later pull's start is cheap. Absent: the queue's defaults. */
-    pull?: { targetMs: number; maxSpecs: number };
+    pull?: { targetMs: number; maxSpecs: number; unknownMs?: number };
     /** First queue request in the short-batch policy, measured on the worker clock. */
     shortBatches?: { firstPullAt?: number };
     reserve?: number;
@@ -670,6 +680,7 @@ export class SuiteEngine {
             ...(req.prNumber !== undefined ? { prNumber: req.prNumber } : {}),
             ...(req.prSha ? { prSha: req.prSha } : {}),
             ...(req.mergeSha ? { mergeSha: req.mergeSha } : {}),
+            ...(req.benchmark ? { benchmark: req.benchmark } : {}),
             ...(req.manualCi ? { manualCi: true } : {}),
             ...(req.mergeBase ? { mergeBase: req.mergeBase } : {}),
             mainSha: req.mainSha,
@@ -683,7 +694,7 @@ export class SuiteEngine {
         const side = req.mode === 'baseline' ? 'base' : 'pr';
         let ctx: RunCtx | undefined;
         try {
-            await this.d.quarantine?.registerSpecs(req,inputs.specs.map(s => s.path));
+            if (!req.benchmark) await this.d.quarantine?.registerSpecs(req,inputs.specs.map(s => s.path));
             ctx = await this.begin(req, inputs, side);
             return await this.drive(ctx);
         } catch (e) {
@@ -814,8 +825,14 @@ export class SuiteEngine {
 
     // ---- plan, hosts
 
+    /** The pull queue for this run. A benchmark that asks to reuse the runner runs each host's specs in one runner call instead (the fixed plan). */
+    private queueOf(ctx: RunCtx): SuiteEngineDeps['queue'] {
+        return ctx.req.benchmark?.reuseRunner ? undefined : this.d.queue;
+    }
+
     private async firstPass(ctx: RunCtx): Promise<void> {
         const { req, inputs } = ctx;
+        const queue = this.queueOf(ctx);
         // Never more shards than the account can hold awake at once: a plan past it holds the hosts that came and waits for ones
         // that cannot come until it ends (one 32 GB agent37 account fits one host). A smaller plan runs, longer.
         // Nor more than its organization's fair share of the pool while other orgs ask for it: two suites of one org once planned every host
@@ -838,19 +855,23 @@ export class SuiteEngine {
         // Allow for the initial Cypress start on top of one minute of spec work per extra host.
         // Grow only a measured Cypress CI plan. Never shrink an existing plan or exceed its limits.
         const pullStartMs = ctx.stats[PULL_START_KEY]?.p50Ms;
-        const short = this.d.shortCypressBatches && req.mode === 'ci' && inputs.config.runner === 'cypress'
-            && this.d.queue && ctx.stats[SHARD_START_KEY] && totalMs !== undefined && totalMs >= 6 * QUEUE_MIN_PULL_MS
+        // A recipe that names its batch keeps it: the short batches are the deployment's own sizing, not the customer's.
+        const short = this.d.shortCypressBatches && req.mode === 'ci' && runnerCapabilities(inputs.config.runner).shortBatches && !inputs.config.batch
+            && queue && ctx.stats[SHARD_START_KEY] && totalMs !== undefined && totalMs >= 6 * QUEUE_MIN_PULL_MS
             && pullStartMs !== undefined && pullStartMs <= QUEUE_MIN_PULL_MS / 2;
         const target = short ? Math.max(wanted, Math.min(8, inputs.config.maxShards, inputs.specs.length, Math.ceil(totalMs / (QUEUE_MIN_PULL_MS + 35_000)))) : wanted;
         let asked = hostsToAsk(target, headroom);
         if (short) {
             ctx.pull = { targetMs: QUEUE_MIN_PULL_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS };
             ctx.shortBatches = {};
-        } else if (this.d.queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
+        } else if (queue && ctx.stats[SHARD_START_KEY] && !this.collectsCoverage(ctx)) {
             const entries = queueEntries({ specs: inputs.specs, stats: ctx.stats, failedBefore: inputs.order?.failedBefore ?? [], diffCoverage: inputs.order?.diffCoverage ?? {} });
-            const plan = queuePlan(entries, asked, totalMs, pullStartMs);
+            const plan = queuePlan(entries, asked, totalMs, pullStartMs, inputs.config.batch);
             asked = plan.shards;
             ctx.pull = plan.pull;
+        } else if (queue && inputs.config.batch) {
+            // Nothing measured yet: the recipe's batch over the queue's defaults (coverage still pulls one spec at a time).
+            ctx.pull = withBatchOverride({ targetMs: QUEUE_BATCH_TARGET_MS, maxSpecs: QUEUE_BATCH_MAX_SPECS }, inputs.config.batch);
         }
         const shards = Array.from({ length: asked }, (_, i) => i);
         const first = balanceSpecs(inputs.specs, ctx.stats, asked);
@@ -863,10 +884,9 @@ export class SuiteEngine {
         // With the queue a shard starts as soon as its own host is up, and the others join as theirs come (joinLate): waiting for
         // every asked host held the ones that came idle. Two suites of one environment asked 20 hosts each of an account that holds
         // 25 awake, and the first held 19 hosts idle for 8 minutes waiting for its 20th (dev 2026-12-09, suite 45daffa0).
-        const ready = await this.waitForHosts(ctx, shards, false, undefined, this.d.queue ? 'any' : 'all');
+        const ready = await this.waitForHosts(ctx, shards, false, undefined, queue ? 'any' : 'all');
         // CI mode: the first shard whose host came builds the PR side; the others wait for its image (10.3a).
         if (req.mode === 'ci' && this.d.sharedPrImage === true && ready.length > 1) ctx.prBuilderShard = Math.min(...ready);
-        const queue = this.d.queue;
         // With the queue the shards that came pull what they can run; the plan below is only an estimate that the run's record rewrites to who ran what.
         const plan = ready.length === 0 ? [] : queue ? ready.map((shard) => ({ shard, specs: [] as string[] })) : spreadOnto(inputs.specs, ctx.stats, ready);
         if (plan.length > 0 && ready.length !== asked) await this.d.runs.savePlan(req.organizationId, req.suiteRunId, [...plan, ...shards.filter((s) => !ready.includes(s)).map((shard) => ({ shard, specs: [] as string[] }))]);
@@ -1121,7 +1141,7 @@ export class SuiteEngine {
 
     private async driveShard(ctx: RunCtx, shard: ShardRun): Promise<void> {
         const { req } = ctx;
-        const queued = !!this.d.queue;
+        const queued = !!this.queueOf(ctx);
         for (const s of shard.planned) {
             if (!SPEC_SAFE.test(s)) {
                 shard.missing.set(s, 'not_run');
@@ -1235,7 +1255,8 @@ export class SuiteEngine {
             if (queued) await settledCleanup(this.d.queue!.release(req.organizationId, req.suiteRunId, shard.shard, new Date(this.d.clock.now())), 'suite_queue');
             await settledCleanup(this.recordWorkload(ctx, shard.shard, shard.claimId!), 'suite_workload_states', { claimId: shard.claimId! });
             await this.markShard(ctx, shard.shard, 'finished');
-            if (shard.releaseWhenIdle) {
+            // Baselines retry missing work on a fresh host, never on this claim.
+            if (shard.releaseWhenIdle || req.mode === 'baseline') {
                 this.freeShardHost(ctx, shard.shard);
                 delete shard.claimId;
                 if (this.d.demand.endShard) await settledCleanup(this.d.demand.endShard(shard.shard), 'suite_cleanup');
@@ -1375,7 +1396,7 @@ export class SuiteEngine {
         const clock = this.d.clock;
         const durations = estimateDurations(inputs.specs, ctx.stats);
         const beat = () => settled(q.renew(org, req.suiteRunId, shard.shard, new Date(clock.now())), 'suite_queue', { claimId });
-        const timedCypress = req.mode === 'ci' && inputs.config.runner === 'cypress';
+        const timedCypress = req.mode === 'ci' && runnerCapabilities(inputs.config.runner).resultsAtSpecEnd;
         const end = Math.min((shard.startedAt ?? clock.now()) + inputs.config.shardTimeoutMs, inputs.deadlineAt ?? Infinity);
         for (let batchNo = 0; ; ) {
             if (ctx.stop.signal.aborted || this.cancelled(ctx) || ctx.leaked) return;
@@ -1418,6 +1439,13 @@ export class SuiteEngine {
                 // Nothing is queued any more: a shard whose claim is still booting is not waited for.
                 if (c.queued === 0) for (const resolve of ctx.drained.values()) resolve();
                 if (c.queued === 0 && c.claimed === 0) return;
+                // Keep one idle baseline runner for work returned by a lost sibling.
+                if (c.queued === 0 && req.mode === 'baseline') {
+                    // A runner that started later has more of its shard timeout left.
+                    const reserve = ctx.reserve === undefined ? undefined : ctx.shards.get(ctx.reserve);
+                    if (!reserve || (reserve.startedAt ?? 0) < (shard.startedAt ?? 0)) ctx.reserve = shard.shard;
+                    if (ctx.reserve !== shard.shard) return;
+                }
                 // One runner stays available for abandoned work. A mixed host can retry its own
                 // single failure after saving artifacts, but must never take another host's failure.
                 if (c.queued === 0 && req.mode === 'ci' && !shard.missing.size) {
@@ -1443,6 +1471,7 @@ export class SuiteEngine {
                 await this.keepDemand(ctx);
                 continue;
             }
+            if (req.mode === 'baseline' && ctx.reserve === shard.shard) delete ctx.reserve;
             shard.planned.push(...batch);
             const n = batchNo++;
             // A later pull's start is the runner's alone (the app is up): measured, so a costly one stops the shares from being split.
@@ -1508,7 +1537,7 @@ export class SuiteEngine {
      * attempt; the stuck one stays `not_run` with the cause `spec_timeout` and gets no fresh host. Returns the specs that went back.
      */
     private async giveBackAfterCap(ctx: RunCtx, shard: ShardRun, ran: Ran, ordered: readonly string[]): Promise<string[]> {
-        const { stuck, giveBack } = splitAtCap(ordered, new Set(ran.done.keys()), { ordered: ctx.inputs.config.runner === 'cypress' });
+        const { stuck, giveBack } = splitAtCap(ordered, new Set(ran.done.keys()), { ordered: runnerCapabilities(ctx.inputs.config.runner).runsInOrder });
         for (const spec of stuck) {
             if (ran.missing.get(spec) !== 'not_run') continue;
             ctx.skipped.add(spec);
@@ -1517,7 +1546,7 @@ export class SuiteEngine {
         const specs = giveBack.filter((s) => ran.missing.get(s) === 'not_run');
         // Specs a runner that takes them in order never started are returned whole; with a parallel runner any of them may have been the one that hung, so each spends its attempt.
         const q = this.d.queue!;
-        const inOrder = ctx.inputs.config.runner === 'cypress';
+        const inOrder = runnerCapabilities(ctx.inputs.config.runner).runsInOrder;
         const back = inOrder ? await q.giveBack(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, specs) : (await q.release(ctx.req.organizationId, ctx.req.suiteRunId, shard.shard, new Date(this.d.clock.now()), specs)).requeued;
         for (const spec of back) {
             ran.missing.delete(spec);
@@ -2427,6 +2456,7 @@ export class SuiteEngine {
 
     /** What a run saw of each spec on main, kept for reuse and for the history (7.2). Passed and failed only; best effort, never fails the run. */
     private async recordMain(ctx: RunCtx, source: 'baseline' | 'rerun', mainSha: string, results: readonly SpecResult[], planned: readonly string[], retried: ReadonlySet<string> = new Set()): Promise<void> {
+        if (ctx.req.benchmark) return;
         const store = this.d.mainResults;
         if (this.d.quarantine) {
             const bySpec = new Map(results.map((result) => [result.spec, result]));
@@ -2510,7 +2540,7 @@ export class SuiteEngine {
                 }),
             };
         }
-        await this.d.stats.record(
+        if (!ctx.req.benchmark) await this.d.stats.record(
             { organizationId: ctx.req.organizationId, environmentId: ctx.req.environmentId },
             ctx.sha,
             this.wallObservations(ctx, firstPass),
@@ -2520,7 +2550,7 @@ export class SuiteEngine {
             await this.recordCoverageMap(ctx, firstPass);
         }
         let quarantineDecisions: QuarantineDecision[] | undefined;
-        if (this.d.quarantine && classification) {
+        if (!ctx.req.benchmark && this.d.quarantine && classification) {
             const classified = Map.groupBy(classification.tests, test => test.spec);
             // A PR must not seed an environment exception for a spec its diff reaches.
             const reached = new Set(ctx.inputs.diffReachedSpecs);

@@ -5,6 +5,7 @@ import { BROWSER_REFUSAL_WORDS } from './browser-refusal-words';
 import { DIAGNOSIS_HOST_FAILURES, HOST_FAILURE_WORDS, hostFailureOfText, UNKNOWN_HOST_FAILURE_WORDS } from './host-failure-words';
 import type { RunBuildCache } from './run-projection';
 import type { RunState } from './run-state';
+import { comparedNothing, isUnreachableOnlyCheck, NOTHING_TESTED_LABEL, REVIEW_AS_CODE_LABEL } from './tested-entry-points';
 
 // The Run's diagnosis: what ran, the verdict, WHY it ended that way, HOW to fix it, and how long each phase took,
 // derived from what the projection already records (no new measurement). One writer (the publish step), read by the
@@ -79,7 +80,7 @@ export interface RunDiagnosisInput {
     bootTiming?: Partial<Record<'base' | 'pr', { buildMs?: number }>>;
     buildCache?: Array<Pick<RunBuildCache, 'side' | 'imported' | 'exported'>>;
     coldBuild?: { side: 'base' | 'pr' };
-    uncovered?: Array<{ reason: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string }>;
+    uncovered?: Array<{ reason: string; noProbeCause?: string; notBootedService?: string; inconclusiveCause?: string; browserRefusal?: BrowserRefusal; probeNotSent?: string; refusedRole?: string }>;
     /** The projection's boot failure: a host failure's words are its message, which lands in logTail (no "error" in it, so no errorLine). */
     bootFailure?: { side?: 'base' | 'pr'; signature: string; title: string; errorLine?: string; logTail?: string[] };
     timeoutCause?: 'capacity' | 'approval_expired' | 'ran_too_long';
@@ -87,6 +88,16 @@ export interface RunDiagnosisInput {
     budgetCause?: string;
     providerQuota?: { resetsAt?: string };
     prEgressDenied?: { hosts: string[] };
+    /**
+     * How many of the PR's entry points the Run compared (tested-entry-points.ts): at 0 a partly tested Run reads
+     * "Nothing tested", as its check and its chip do. Absent: unknown, so "Partly tested".
+     */
+    testedEntryPoints?: number;
+    /**
+     * The Run's published check: a partly tested one titled for a code review (isUnreachableOnlyCheck) reads "Review as
+     * code", as its check and its chip do. Absent: read from the state alone.
+     */
+    check?: { conclusion: string; title: string };
 }
 
 const minutes = (ms: number) => {
@@ -159,23 +170,36 @@ const coreOf = (i: RunDiagnosisInput): Core => {
         case 'regression':
             return { verdict: 'Tested: a regression was found', cause: 'tested', causeText: 'a check behaved differently on this pull request than on the base', fix: 'Fix the difference, or confirm it is intended, then run again.' };
         case 'partly_tested': {
-            if (i.uncovered?.some((u) => u.inconclusiveCause === 'not_authenticated'))
-                return { verdict: 'Partly tested', cause: 'not_authenticated', causeText: 'checks reached a login wall on both versions, so they proved nothing', fix: 'Declare a `roles:` block in the recipe so probes can sign in (docs/runtime/probe-roles.md), then run again.' };
+            // The check's and the chip's words (comparedNothing): a cause keeps its code, only the verdict says nothing was compared.
+            // Only changes no request reaches are left: the check is neutral and asks for a code review, not a rerun.
+            if (isUnreachableOnlyCheck(i.state, i.check))
+                return { verdict: REVIEW_AS_CODE_LABEL, cause: 'partly_tested', causeText: 'no request reaches the changes left untested, so no check could run them on either version', fix: "Review those changes as code: the Run's uncovered list names each one. Running again changes nothing." };
+            const nothing = comparedNothing(i.state, i.testedEntryPoints);
+            const partly = nothing ? NOTHING_TESTED_LABEL : 'Partly tested';
+            const walled = i.uncovered?.find((u) => u.inconclusiveCause === 'not_authenticated');
+            if (walled?.refusedRole)
+                return { verdict: partly, cause: 'not_authenticated', causeText: `the \`${walled.refusedRole}\` test account was sent and refused, so the changed code never ran`, fix: `Check the \`${walled.refusedRole}\` account under Test Accounts & Auth on the environment page: its token may have expired or not reach this route. Then run again.` };
+            if (walled)
+                return { verdict: partly, cause: 'not_authenticated', causeText: 'checks reached a login wall, so the changed code never ran and they proved nothing', fix: 'Add a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
             const notPlayed = i.uncovered?.find((u) => u.inconclusiveCause === 'browser_not_played' && u.browserRefusal);
             if (notPlayed?.browserRefusal) {
                 const words = BROWSER_REFUSAL_WORDS[notPlayed.browserRefusal];
-                return { verdict: 'Partly tested', cause: 'browser_not_played', causeText: `the browser could not play a check: ${words.what.charAt(0).toLowerCase()}${words.what.slice(1)}`, fix: words.fix };
+                return { verdict: partly, cause: 'browser_not_played', causeText: `the browser could not play a check: ${words.what.charAt(0).toLowerCase()}${words.what.slice(1)}`, fix: words.fix };
             }
             // The worker's own words (a role, the recipe's login or a given request it could not prepare): a field and a variable, never a value.
             const notSent = i.uncovered?.find((u) => u.inconclusiveCause === 'probe_not_sent' && u.probeNotSent);
             if (notSent?.probeNotSent)
-                return { verdict: 'Partly tested', cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
+                return { verdict: partly, cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
-                return { verdict: 'Partly tested', cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
+                return { verdict: partly, cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
             const oomPartly = outOfMemoryOf(i.bootFailure);
-            if (oomPartly) return { verdict: 'Partly tested', ...oomPartly };
-            if (i.prEgressDenied) return { verdict: 'Partly tested', cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
-            return { verdict: 'Partly tested', cause: 'partly_tested', causeText: 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
+            if (oomPartly) return { verdict: partly, ...oomPartly };
+            if (i.prEgressDenied) return { verdict: partly, cause: 'pr_egress_denied', causeText: `this pull request did not boot because the egress proxy denied it ${i.prEgressDenied.hosts.join(', ')}`, fix: 'Approve those hosts for the repository, then run again.' };
+            // A service name the report's schema checked: changed files of a compose service the environment does not boot.
+            const notBooted = i.uncovered?.find((u) => u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService);
+            if (notBooted?.notBootedService)
+                return { verdict: partly, cause: 'partly_tested', causeText: `files of the \`${notBooted.notBootedService}\` service changed, and this environment does not boot it`, fix: 'Turn it on in the setup file (the compose profile that switches it off) to test it.' };
+            return { verdict: partly, cause: 'partly_tested', causeText: nothing ? 'no entry point of the pull request had a check that compared both versions' : 'some entry points had no check or no conclusive result', fix: "Open the Run's uncovered list: each entry says why and what to add." };
         }
         case 'nothing_to_test':
             return { verdict: 'Nothing to test', cause: 'nothing_to_test', causeText: 'the pull request changes nothing that runs', fix: 'Nothing to fix.' };

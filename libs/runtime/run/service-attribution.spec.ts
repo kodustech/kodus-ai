@@ -1,0 +1,88 @@
+import { composeServiceRoots } from './recipe-inference';
+import { notBootedServiceOf, SetupServicesSchema, type SetupService } from './service-attribution';
+
+const services: SetupService[] = [
+    { name: 'api', sourceRoots: ['apps/api'] },
+    { name: 'web', sourceRoots: ['apps/web'] },
+    { name: 'worker', sourceRoots: ['apps/worker'] },
+    { name: 'web-docs', sourceRoots: ['apps/web/docs'] },
+    { name: 'shared-a', sourceRoots: ['libs/shared'] },
+    { name: 'shared-b', sourceRoots: ['libs/shared'] },
+];
+
+describe('notBootedServiceOf', () => {
+    it('names the service a file belongs to when that service did not boot', () => {
+        expect(notBootedServiceOf('apps/web/src/x.tsx', services, ['api', 'worker'])).toBe('web');
+    });
+
+    it('says nothing when the service booted', () => {
+        expect(notBootedServiceOf('apps/web/src/x.tsx', services, ['api', 'web'])).toBeUndefined();
+    });
+
+    it('lets the longest root win', () => {
+        expect(notBootedServiceOf('apps/web/docs/a.md', services, ['web'])).toBe('web-docs');
+        expect(notBootedServiceOf('apps/web/docs/a.md', services, ['web-docs'])).toBeUndefined();
+    });
+
+    it('does not match a sibling directory that merely shares a prefix', () => {
+        expect(notBootedServiceOf('apps/website/x.ts', services, [])).toBeUndefined();
+    });
+
+    it('makes no claim when a booted service shares the best root', () => {
+        expect(notBootedServiceOf('libs/shared/x.ts', services, ['shared-b'])).toBeUndefined();
+    });
+
+    it('never attributes a file to a root context', () => {
+        const all = composeServiceRoots([{ path: 'compose.yml', text: 'services:\n  app:\n    build: .\n  web:\n    build: { context: ., dockerfile: Dockerfile }\n' }])!;
+        expect(all).toEqual([{ name: 'app', sourceRoots: [] }, { name: 'web', sourceRoots: [] }]);
+        expect(notBootedServiceOf('README.md', all, [])).toBeUndefined();
+    });
+});
+
+describe('composeServiceRoots', () => {
+    const compose = `
+services:
+  api:
+    build: { context: ./apps/api }
+  web:
+    profiles: [off]
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    volumes:
+      - ./apps/web/src:/app/src
+      - web_modules:/app/node_modules
+      - /etc:/etc
+  docs:
+    build: ../outside
+  db:
+    image: postgres:16
+`;
+
+    it('lists every service, profiled or not, with repo-relative roots', () => {
+        expect(composeServiceRoots([{ path: 'docker-compose.dev.yml', text: compose }])).toEqual([
+            { name: 'api', sourceRoots: ['apps/api'] },
+            { name: 'web', sourceRoots: ['apps/web', 'apps/web/src'] },
+            { name: 'docs', sourceRoots: [] },
+            { name: 'db', sourceRoots: [] },
+        ]);
+    });
+
+    it('lets a later file override a service build and union its mounts', () => {
+        const override = 'services:\n  api:\n    build: ./services/api\n';
+        const roots = composeServiceRoots([{ path: 'a.yml', text: compose }, { path: 'b.yml', text: override }])!;
+        expect(roots.find((s) => s.name === 'api')!.sourceRoots).toEqual(['services/api']);
+    });
+
+    it('throws on a file it cannot parse (the reader logs it), and the output always passes the stored schema', () => {
+        expect(() => composeServiceRoots([{ path: 'a.yml', text: 'services: [' }])).toThrow();
+        expect(SetupServicesSchema.safeParse(composeServiceRoots([{ path: 'a.yml', text: compose }])).success).toBe(true);
+    });
+});
+
+describe('the serving setup keeps the services', () => {
+    it('carries them through servingBoot and servingSetup while a replacement is pending', () => {
+        const { servingBoot, servingSetup } = jest.requireActual('./environment-setup');
+        const active = { environmentId: 'e', organizationId: 'o', repositoryId: 'r', key: 'k1', state: 'active', steps: [], blockers: [], services, requestedAt: 't', updatedAt: 't' };
+        const pending = { ...active, key: 'k2', state: 'setting_up', services: undefined, serving: servingBoot(active) };
+        expect(servingSetup(pending).services).toEqual(services);
+    });
+});

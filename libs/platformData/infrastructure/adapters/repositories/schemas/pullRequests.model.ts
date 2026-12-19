@@ -51,6 +51,11 @@ export class PullRequestsModel extends CoreDocument {
     @Prop({ type: Boolean, required: false })
     public heavy?: boolean;
 
+    // Saved while the code host refused the credential: the files and
+    // commits were not read, and the next event of the PR reads them.
+    @Prop({ type: Boolean, required: false })
+    public filesPending?: boolean;
+
     @Prop({ type: String, required: false })
     public url: string;
 

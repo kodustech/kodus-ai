@@ -217,6 +217,18 @@ const run: SuiteRunRecord = {
         expect((await store.livePullRequestRuns('org-a', 'repo-1', 7)).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
     });
 
+    it('a benchmark keeps its settings apart from the selection, never feeds the re-push rule and a new push or a closed PR does not cancel it', async () => {
+        await store.create(run);
+        const benchmark = { maxShards: 4, reuseRunner: true };
+        await store.create({ ...run, suiteRunId: 'r-bench', manualCi: true, benchmark, prSha: 'd'.repeat(40), requestedAt: new Date('2026-11-23T13:00:00.000Z'), selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect(await store.get('org-a', 'r-bench')).toMatchObject({ manualCi: true, benchmark, selection: { mode: 'full', reason: 'shadow', total: 4 } });
+        expect((await store.get('org-a', 'r-bench'))?.selection).not.toHaveProperty('benchmark');
+        expect((await store.get('org-a', run.suiteRunId))).not.toHaveProperty('benchmark');
+        expect((await store.latestForPr('org-a', 'env-1', 7))!.suiteRunId).toBe(run.suiteRunId);
+        expect((await store.livePullRequestRuns('org-a', 'repo-1', 7, 'e'.repeat(40))).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
+        expect((await store.livePullRequestRuns('org-a', 'repo-1', 7)).map((r) => r.suiteRunId)).toEqual([run.suiteRunId]);
+    });
+
     it('lists the live runs of one PR in one repository of one organization, except those of the head it keeps, and never a baseline or a finished run', async () => {
         const other = (suiteRunId: string, over: Partial<SuiteRunRecord>) => store.create({ ...run, suiteRunId, ...over });
         await other('r-old', { prSha: 'a'.repeat(40) });
