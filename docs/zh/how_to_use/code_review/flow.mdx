@@ -62,11 +62,13 @@ Kody 在你的 Git 提供方中以表情反应显示审查的状态,并用最新
 
 ### 关闭跳过和阻止反馈
 
-**Code review → General → Review feedback → Show status feedback** 控制 👀 和 👎 反应以及订阅评论。关闭后,Kody 仍会显示 🚀、🎉 和 😕。**Automated code review** 关闭时,Kody 不会对它跳过的 PR 做出反应。
+**Code review → General → Review feedback → Show status feedback** 控制 👀 和 👎 反应、跳过评论以及订阅评论。关闭后,Kody 仍会显示 🚀、🎉 和 😕。**Automated code review** 关闭时,Kody 不会对它跳过的 PR 做出反应或发表评论。
 
 ## Kody 何时跳过
 
 除非关闭了状态反馈,否则 Kody 会在被跳过的审查上显示 👀。无论如何它都会记录原因。原因会显示在 **Kody Code Review** 检查中(GitHub App 和 Forgejo)。因配置而被阻止的 PR(许可证、手动或已暂停的节奏、被忽略的作者)会列在 **Pull Requests** 页面的 **Kody skipped** 下。
+
+对于你可以处理的跳过,Kody 还会在 PR 上评论原因和处理方法:Only Merge Commits、Rebase Without Changes、Rebase Only Removed Changes、Provider Rate Limited、Changes Unreadable、No Files Changed、No changed files in this pull request、All Files Ignored、Too Many Files、Draft PR Skipped、Title Ignored、Branch Mismatch 和 Manual mode requires @kody start-review。每个原因在每个 PR 上只评论一次,审查命令被跳过时则每次都会评论。在 Azure DevOps 和 Bitbucket 上,这条评论会取代 👀。
 
 | 原因 | 为什么 | 怎么做 |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ Kody 在你的 Git 提供方中以表情反应显示审查的状态,并用最新
 | PR is Closed, PR is Locked | 自动审查会跳过已关闭和已合并的 PR,`@kody review --force` 也一样。普通的 `@kody review` 会审查已关闭或已合并的 PR。已锁定的 PR 不会被审查。 | 重新打开或解锁该 PR,或在已关闭的 PR 上评论 `@kody review`。 |
 | No New Commits | 最新的提交已被审查过。 | 评论 `@kody review --force`。 |
 | Only Merge Commits | 新提交仅仅合并了另一个分支。 | 推送代码更改,或评论 `@kody review --force`。 |
-| Rebase Without Changes | 变基没有改变已审查代码中的任何内容。 | 评论 `@kody review --force`。 |
+| Rebase Without Changes, Rebase Only Removed Changes | 变基没有改变已审查代码中的任何内容,或只移除了已审查的更改。 | 评论 `@kody review --force`。 |
 | No Files Changed, No changed files in this pull request, All Files Ignored | 此次运行没有符合条件的更改文件。已删除的文件会被排除。仅当本次运行的自定义智能体明确包含某个忽略文件时，该文件才可参与审查。对自上次审查以来没有新提交的 PR 使用审查命令时，也可能出现此结果。 | 检查 **Ignored files**,或评论 `@kody review --force` 来审查整个 PR。 |
 | Too Many Files | 主审查和自定义智能体合计有超过 2,000 个可审查文件。 | 拆分该 PR。 |
 | Changes Unreadable, Provider Rate Limited | Git 提供方没有完整返回 diff,或对请求进行了限流。 | 稍后重新运行审查。 |

@@ -7,6 +7,7 @@ import { AutomationMessage } from '@libs/automation/domain/automation/enum/autom
 import { PipelineReasons } from '@libs/core/infrastructure/pipeline/constants/pipeline-reasons.const';
 import { StageMessageHelper } from '@libs/core/infrastructure/pipeline/utils/stage-message.helper';
 import { KodyRulesScope } from '@libs/kodyRules/domain/interfaces/kodyRules.interface';
+import { SkipReason } from '../constants/skip-reason';
 
 describe('FetchChangedFilesStage', () => {
     let stage: FetchChangedFilesStage;
@@ -55,6 +56,7 @@ describe('FetchChangedFilesStage', () => {
         );
 
         expect(result.statusInfo.message).toBe(expectedMessage);
+        expect(result.statusInfo.reasonKey).toBe(SkipReason.NO_FILES_CHANGED);
     });
 
     it('skips when the provider returns null instead of a list', async () => {
@@ -85,6 +87,7 @@ describe('FetchChangedFilesStage', () => {
         );
 
         expect(result.statusInfo.message).toBe(expectedMessage);
+        expect(result.statusInfo.reasonKey).toBe(SkipReason.ALL_FILES_IGNORED);
         expect(result.ignoredFiles).toEqual(['file.js']);
         // No file content is fetched for a PR it will not review.
         expect(
@@ -399,6 +402,7 @@ describe('FetchChangedFilesStage', () => {
 
             expect(result.statusInfo.status).toBe(AutomationStatus.SKIPPED);
             expect(result.statusInfo.message).toContain('Limit: 2000');
+            expect(result.statusInfo.reasonKey).toBe(SkipReason.TOO_MANY_FILES);
             expect(ranBeforeSkip).toBe(true);
             warn.mockRestore();
         });
@@ -739,6 +743,7 @@ describe('FetchChangedFilesStage', () => {
                     PipelineReasons.FILES.TOO_MANY,
                     'Count: 2001, Limit: 2000',
                 ),
+                reasonKey: SkipReason.TOO_MANY_FILES,
             });
             expect(
                 mockPullRequestManagerService.enrichFilesWithContent,

@@ -23,6 +23,7 @@ import { LICENSE_SERVICE_TOKEN } from '@libs/ee/license/interfaces/license.inter
 import { UltraReviewGate } from '@libs/ee/ultra-review/ultra-review-gate';
 import { PermissionValidationService } from '@libs/ee/shared/services/permissionValidation.service';
 import { KODUS_CREDITS_EXHAUSTED_COMMENT } from '@libs/core/infrastructure/pipeline/constants/pipeline-comments.const';
+import { SkipReason } from '../constants/skip-reason';
 
 // Custom agents read the install's mode. Pinned to Cloud here, as CI runs;
 // the self-hosted cases below switch it.
@@ -651,6 +652,7 @@ describe('ValidateConfigStage — v2 routing', () => {
                 .mockResolvedValueOnce({
                     shouldProcess: false,
                     reason: 'Pull request is a draft',
+                    reasonKey: SkipReason.DRAFT,
                     shouldSaveSkipped: false,
                 });
 
@@ -658,6 +660,7 @@ describe('ValidateConfigStage — v2 routing', () => {
             expect(draft.statusInfo).toMatchObject({
                 status: 'skipped',
                 message: 'Pull request is a draft',
+                reasonKey: SkipReason.DRAFT,
             });
             expect(
                 mockCodeManagementService.createSingleIssueComment,
@@ -1232,6 +1235,128 @@ describe('ValidateConfigStage — base branch scope', () => {
                 validate(['release/*'], 'main', 'release/2.0').canProceed,
             ).toBe(true);
         });
+    });
+});
+
+describe('ValidateConfigStage — the skip reason a notice explains', () => {
+    let stage: ValidateConfigStage;
+    let findLatestExecutionByFilters: jest.Mock;
+
+    const automaticRun = (
+        overrides: {
+            pullRequest?: Record<string, unknown>;
+            config?: Record<string, unknown>;
+        } = {},
+    ): CodeReviewPipelineContext =>
+        ({
+            origin: 'automation',
+            platformType: 'github',
+            teamAutomationId: 'team-automation-id',
+            organizationAndTeamData: {
+                organizationId: 'org-1',
+                teamId: 'team-1',
+            },
+            repository: { id: 'repo-1', name: 'repo' },
+            pullRequest: {
+                number: 1,
+                title: 'feat: something',
+                isDraft: false,
+                base: { ref: 'main' },
+                head: { ref: 'feature' },
+                ...overrides.pullRequest,
+            },
+            codeReviewConfig: {
+                automatedReviewActive: true,
+                ignoredTitleKeywords: [],
+                baseBranches: [],
+                baseBranchDefault: 'main',
+                runOnDraft: true,
+                ...overrides.config,
+            },
+        }) as unknown as CodeReviewPipelineContext;
+
+    beforeEach(async () => {
+        findLatestExecutionByFilters = jest.fn().mockResolvedValue(null);
+        const module: TestingModule = await Test.createTestingModule({
+            providers: [
+                ValidateConfigStage,
+                {
+                    provide: AUTOMATION_EXECUTION_SERVICE_TOKEN,
+                    useValue: { findLatestExecutionByFilters },
+                },
+                {
+                    provide: ORGANIZATION_PARAMETERS_SERVICE_TOKEN,
+                    useValue: { findByKey: jest.fn().mockResolvedValue(null) },
+                },
+                {
+                    provide: PermissionValidationService,
+                    useValue: {
+                        gateKodusCreditsForSlot: jest
+                            .fn()
+                            .mockResolvedValue(null),
+                    },
+                },
+                {
+                    provide: CodeManagementService,
+                    useValue: { createSingleIssueComment: jest.fn() },
+                },
+            ],
+        }).compile();
+
+        stage = module.get<ValidateConfigStage>(ValidateConfigStage);
+    });
+
+    it('a draft carries the draft reason', async () => {
+        const result = await stage.execute(
+            automaticRun({
+                pullRequest: { isDraft: true },
+                config: { runOnDraft: false },
+            }),
+        );
+
+        expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo?.reasonKey).toBe(SkipReason.DRAFT);
+    });
+
+    it('a title with an ignored keyword carries the title reason', async () => {
+        const result = await stage.execute(
+            automaticRun({
+                pullRequest: { title: 'WIP: something' },
+                config: { ignoredTitleKeywords: ['wip'] },
+            }),
+        );
+
+        expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo?.reasonKey).toBe(SkipReason.TITLE_IGNORED);
+    });
+
+    it('a base branch outside the scope carries the branch reason', async () => {
+        const result = await stage.execute(
+            automaticRun({ pullRequest: { base: { ref: 'develop' } } }),
+        );
+
+        expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo?.reasonKey).toBe(SkipReason.BRANCH_MISMATCH);
+    });
+
+    it('manual mode after the first review carries the manual reason', async () => {
+        findLatestExecutionByFilters.mockResolvedValue({ uuid: 'exec-1' });
+
+        const result = await stage.execute(
+            automaticRun({ config: { reviewCadence: { type: 'manual' } } }),
+        );
+
+        expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo?.reasonKey).toBe(SkipReason.MANUAL_CADENCE);
+    });
+
+    it('automated review turned off carries no reason: it is silenced, not explained', async () => {
+        const result = await stage.execute(
+            automaticRun({ config: { automatedReviewActive: false } }),
+        );
+
+        expect(result.statusInfo?.status).toBe(AutomationStatus.SKIPPED);
+        expect(result.statusInfo?.reasonKey).toBeUndefined();
     });
 });
 

@@ -438,12 +438,50 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
         return defaultConfig;
     }
 
+    /**
+     * The settings that decide whether a skip is told on the PR, resolved as
+     * the review resolves them (global, repository, kodus-config.yml,
+     * directory). Read-only, unlike getConfig: no default config row is
+     * written and Kody Rules are not synced. A provider failure on the file
+     * or its default branch throws KodusConfigFileReadError.
+     */
+    async getSkipFeedbackSettings(
+        organizationAndTeamData: OrganizationAndTeamData,
+        repository: { name: string; id: string },
+        preliminaryFiles: Pick<FileChange, 'filename'>[],
+    ): Promise<
+        Pick<CodeReviewConfig, 'showStatusFeedback' | 'automatedReviewActive'>
+    > {
+        const parameters = await this.parametersService.findOne({
+            configKey: ParametersKey.CODE_REVIEW_CONFIG,
+            team: { uuid: organizationAndTeamData.teamId },
+            active: true,
+        });
+
+        // No default branch given: it is looked up, strictly, only when a
+        // kodus-config.yml applies.
+        const merged = await this.getMergedCodeReviewConfigs(
+            organizationAndTeamData,
+            repository,
+            parameters?.configValue,
+            '',
+            preliminaryFiles,
+            { throwOnReadError: true },
+        );
+
+        return {
+            showStatusFeedback: merged.showStatusFeedback,
+            automatedReviewActive: merged.automatedReviewActive,
+        };
+    }
+
     async getMergedCodeReviewConfigs(
         organizationAndTeamData: OrganizationAndTeamData,
         repository: { name: string; id: string },
         parameter: CodeReviewParameter,
         defaultBranch: string,
         preliminaryFiles?: Pick<FileChange, 'filename'>[],
+        options?: { throwOnReadError?: boolean },
     ): Promise<CodeReviewConfigWithoutLLMProvider> {
         if (!parameter) {
             const config = this.mergeReviewSettings();
@@ -487,6 +525,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
             overrideConfig: this.getFileOverridePreference(repoConfig),
             tolerateReviewSettingsErrors: true,
             onDroppedKeys,
+            throwOnReadError: options?.throwOnReadError,
         });
 
         // Without a directory config this read has no directory to resolve and
@@ -503,6 +542,7 @@ export default class CodeBaseConfigService implements ICodeBaseConfigService {
                   ),
                   onDroppedKeys,
                   tolerateReviewSettingsErrors: true,
+                  throwOnReadError: options?.throwOnReadError,
               })
             : undefined;
 

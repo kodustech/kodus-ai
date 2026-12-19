@@ -1055,6 +1055,15 @@ export class AutomationCodeReviewService implements Omit<
             });
         }
 
+        // Read back by the next skip for the same reason, which then stays
+        // quiet on the PR (#2089).
+        if (result.skipNotice) {
+            Object.assign(baseData, {
+                skipNoticeReason: result.skipNotice.reason,
+                skipNoticePostedAt: result.skipNotice.postedAt,
+            });
+        }
+
         if (result.orphanedBaseCommit) {
             Object.assign(baseData, {
                 orphanedBaseCommit: result.orphanedBaseCommit,
