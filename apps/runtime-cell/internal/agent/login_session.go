@@ -362,6 +362,9 @@ func closedLoginCode(code string) protocol.SessionFailureCode {
 	switch c := protocol.SessionFailureCode(code); c {
 	case protocol.SessionFailureCodeLoginPage, protocol.SessionFailureCodeFieldMissing, protocol.SessionFailureCodeNotAPasswordField, protocol.SessionFailureCodeStepFailed, protocol.SessionFailureCodeNotSignedIn, protocol.SessionFailureCodeTimeout:
 		return c
+	case protocol.SessionFailureCodeCredentialUnavailable, protocol.SessionFailureCodePlaceholderRefused, protocol.SessionFailureCodeRunnerFailed, protocol.SessionFailureCodeUnavailable:
+		// Codes the cell sets itself: a runner that reports one is not believed.
+		return protocol.SessionFailureCodeRunnerFailed
 	}
 	return protocol.SessionFailureCodeRunnerFailed
 }

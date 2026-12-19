@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
@@ -153,7 +154,7 @@ func TestSessionDrivesHTTPProbesOnlyForItsServiceAndBlanksSetCookie(t *testing.T
 	probe := func(service string) *protocol.ProbeRunBody {
 		return &protocol.ProbeRunBody{Probe: protocol.Probe{Spec: protocol.ProbeSpec{HTTP: &protocol.HTTPProbe{Role: ptr("admin"), Target: protocol.ProbeTarget{Service: service}, Headers: map[string]string{"cookie": "mine=1", "AUTHORIZATION": "Bearer model"}}}}}
 	}
-	if err := a.bindProbe(context.Background(), c, probe("web")); err != errLoginNotOpen {
+	if err := a.bindProbe(context.Background(), c, probe("web")); !errors.Is(err, errLoginNotOpen) {
 		t.Fatalf("a probe before the session is open: %v", err)
 	}
 	if res := a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
@@ -167,7 +168,7 @@ func TestSessionDrivesHTTPProbesOnlyForItsServiceAndBlanksSetCookie(t *testing.T
 	if h.Role != nil || h.Headers["Cookie"] != "sid="+cookieValue || h.Headers["Authorization"] != bearerValue || len(h.Headers) != 2 {
 		t.Fatalf("headers %v", h.Headers)
 	}
-	if err := a.bindProbe(context.Background(), c, probe("api")); err != errLoginNotOpen {
+	if err := a.bindProbe(context.Background(), c, probe("api")); !errors.Is(err, errLoginNotOpen) {
 		t.Fatalf("another service got the session: %v", err)
 	}
 	res := &protocol.StepResultBody{Probe: &protocol.ProbeResult{HTTP: &protocol.ProbeResultHTTP{Headers: map[string]string{"Set-Cookie": "sid=rotated-value", "X": "y"}}}}
