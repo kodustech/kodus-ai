@@ -2026,7 +2026,7 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // Learned login: the stored script of each login role opens on both claims, with no model (login-sessions.ts).
         const loginDigest = req.environment.setupKey ?? req.environment.imageId;
         if (run.roles && deps.loginScripts && Object.keys(req.configuredLogins ?? {}).length)
-            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt });
+            attachLoginSessions({ roles: run.roles, scripts: deps.loginScripts, scope: { organizationId: req.organizationId, environmentId: req.environment.environmentId }, recipeDigest: loginDigest, runId: req.runId, attempt: req.attempt, claims: { base: ready.base.claimId, pr: ready.pr.claimId } });
         t.plan = await planProbes(run, ready, behavior, providedPlan, securityOf);
         // An external finding's plan is closed: no intent of the PR's text is checked on it.
         if (!providedPlan) await authorIntent(run, t, behavior);
