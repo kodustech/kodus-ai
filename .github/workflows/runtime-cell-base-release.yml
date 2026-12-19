@@ -14,8 +14,11 @@ name: "Runtime: cell base release"
 #      builds only when the release's cell differs from the cell the pools run
 #      (the commit in cell_base_template; a hand-made name with no commit
 #      counts as different, once), so a cell change a release could not take
-#      yet is taken by the next one; on a release whose image is not applied
-#      yet it stops green and its summary names the next steps. Every product
+#      yet is taken by the next one. On a release whose image is not applied
+#      yet it builds that image itself (runtime-cell-base-image.yml, which opens
+#      the cell_base_image PR) and ends red with that PR's link: the cell is not
+#      out until the PR is applied and this workflow runs again (kodus-infra
+#      prod-post-apply dispatches it with `commit`, or by hand). Every product
 #      release enters the gate job, so in prod it waits for the production
 #      approval: the key that reads kodus-infra exists only in the qa and
 #      production environments.
@@ -42,6 +45,11 @@ on:
                 default: qa
             name:
                 description: "Template name, kodus-cell-<release> (default: kodus-cell-a37-<cell commit>-i<installer commit> of the applied image)"
+                type: string
+                required: false
+                default: ""
+            commit:
+                description: "Commit (full SHA) whose applied image to release; empty: the ref this runs from. Set by kodus-infra after a cell_base_image apply."
                 type: string
                 required: false
                 default: ""
@@ -93,12 +101,15 @@ jobs:
             id-token: write
         outputs:
             proceed: ${{ steps.check.outputs.proceed || 'false' }}
+            # needed: the release's cell has no applied image yet; the image job builds it.
+            image: ${{ steps.check.outputs.image || '' }}
             name: ${{ steps.check.outputs.name }}
             version: ${{ steps.check.outputs.version }}
             environment: ${{ steps.check.outputs.environment }}
         env:
             STACK_ENV: ${{ inputs.environment || 'prod' }}
             INPUT_NAME: ${{ inputs.name || '' }}
+            INPUT_COMMIT: ${{ inputs.commit || '' }}
             INFRA_REPO: ${{ vars.INFRA_REPO }}
             INFRA_BASE_BRANCH: ${{ vars.INFRA_BASE_BRANCH }}
             INFRA_GITHUB_APP_ID: ${{ vars.INFRA_GITHUB_APP_ID }}
@@ -110,6 +121,10 @@ jobs:
                   [[ $STACK_ENV =~ ^(qa|prod)$ ]] || { echo "::error::environment: qa or prod"; exit 1; }
                   [ -z "$INPUT_NAME" ] || [[ $INPUT_NAME =~ ^kodus-cell-[a-z0-9][a-z0-9-]{0,51}$ ]] ||
                     { echo "::error::name: kodus-cell- and 1 to 52 lowercase letters, digits and hyphens"; exit 1; }
+                  [ -z "$INPUT_COMMIT" ] || [[ $INPUT_COMMIT =~ ^[0-9a-f]{40}$ ]] ||
+                    { echo "::error::commit: a full 40-character commit SHA"; exit 1; }
+                  # The commit whose cell this run releases: the dispatched one, or the ref's.
+                  echo "TARGET_SHA=${INPUT_COMMIT:-$GITHUB_SHA}" >> "$GITHUB_ENV"
                   for v in INFRA_REPO INFRA_BASE_BRANCH INFRA_GITHUB_APP_ID; do
                     if [ -z "${!v:-}" ]; then echo "::error::Missing required variable: $v"; exit 1; fi
                   done
@@ -154,7 +169,7 @@ jobs:
               if: github.event_name == 'release'
               run: |
                   set -euo pipefail
-                  out=$(./scripts/runtime/cell-base-pools.sh "infra/envs/aws/$STACK_ENV/runtime-control-plane.tfvars" "$GITHUB_SHA")
+                  out=$(./scripts/runtime/cell-base-pools.sh "infra/envs/aws/$STACK_ENV/runtime-control-plane.tfvars" "$TARGET_SHA")
                   echo "$out" >> "$GITHUB_OUTPUT"
                   changed=$(sed -n 's/^changed=//p' <<<"$out")
                   running=$(sed -n 's/^running=//p' <<<"$out")
@@ -207,33 +222,47 @@ jobs:
                   [[ $version =~ ^a37-[0-9a-f]{12}$ ]] || { echo "::error::the applied image has no cell version label a37-<commit>"; exit 1; }
                   [[ $revision =~ ^[0-9a-f]{40}$ ]] || { echo "::error::the applied image has no revision label"; exit 1; }
                   git cat-file -e "$revision^{commit}" 2>/dev/null || { echo "::error::the applied image's commit $revision is not in this repository"; exit 1; }
+                  git cat-file -e "$TARGET_SHA^{commit}" 2>/dev/null || { echo "::error::commit $TARGET_SHA is not in this repository"; exit 1; }
                   # shellcheck disable=SC2086 # CELL_PATHS is a list of paths
-                  if ! git diff --quiet "$revision" "$GITHUB_SHA" -- $CELL_PATHS; then
+                  if ! git diff --quiet "$revision" "$TARGET_SHA" -- $CELL_PATHS; then
                     prefix=$( [ "$STACK_ENV" = prod ] && echo PROD || echo QA )
                     {
                       echo "### The applied cell base image is not the cell of \`$GITHUB_REF_NAME\`: nothing built"
                       echo
-                      echo "Applied: \`$version\` (commit \`${revision::12}\`). \`$GITHUB_REF_NAME\`: commit \`${GITHUB_SHA::12}\`. Running Runs and hosts are not touched."
+                      echo "Applied: \`$version\` (commit \`${revision::12}\`). \`$GITHUB_REF_NAME\`: commit \`${TARGET_SHA::12}\`. Running Runs and hosts are not touched."
                       echo
-                      if git merge-base --is-ancestor "$GITHUB_SHA" "$revision" 2>/dev/null; then
+                      if git merge-base --is-ancestor "$TARGET_SHA" "$revision" 2>/dev/null; then
+                        ahead=true; descends=false
                         # The image is ahead of this ref: building this ref's image would take the pools back.
                         echo "The applied image packs a later commit than \`$GITHUB_REF_NAME\`. Nothing to do for it: the next release that contains \`${revision::12}\` builds its template."
                       else
-                        echo "Next, in order:"
-                        echo "1. Actions, \"Runtime: cell base image\": Use workflow from \`$GITHUB_REF_NAME\` (a release tag or main, never a branch that is squashed away), environment \`$STACK_ENV\`, installer_commit left at its default. Approve it."
-                        echo "2. Apply its kodus-infra PR \"$prefix Runtime Deploy: cell base image ${GITHUB_SHA::12}-i<installer>\" (\`atlantis apply -p aws-$STACK_ENV-runtime-control-plane\`; prod-post-apply merges it)."
-                        echo "3. Re-run all jobs of this run (same ref, same commit), or run this workflow by hand from \`$GITHUB_REF_NAME\`, environment \`$STACK_ENV\`. It then builds the template and opens the PR that moves the pools."
+                        ahead=false
+                        # Only a release that descends from the applied image builds its own: one from another line
+                        # (a hotfix after a newer main image) would take the pools back, so a person decides.
+                        if git merge-base --is-ancestor "$revision" "$TARGET_SHA" 2>/dev/null; then descends=true; else descends=false; fi
+                        if [ "$GITHUB_EVENT_NAME" = release ] && [ "$descends" = false ]; then
+                          echo "The applied image packs \`${revision::12}\`, a commit \`$GITHUB_REF_NAME\` does not descend from: building this release's image would replace a cell from another line. Nothing built; a person decides (steps by hand: \"Runtime: cell base image\" from \`$GITHUB_REF_NAME\`, apply its PR, then this workflow with \`commit\`)."
+                        elif [ "$GITHUB_EVENT_NAME" = release ]; then
+                          echo "This run builds the image of \`$GITHUB_REF_NAME\` and opens its kodus-infra PR (job \"Build the release's cell base image\")."
+                        else
+                          echo "Next, in order:"
+                          echo "1. Actions, \"Runtime: cell base image\": Use workflow from \`$GITHUB_REF_NAME\` (a release tag or main, never a branch that is squashed away), environment \`$STACK_ENV\`, installer_commit left at its default. Approve it."
+                          echo "2. Apply its kodus-infra PR \"$prefix Runtime Deploy: cell base image ${TARGET_SHA::12}-i<installer>\" (\`atlantis apply -p aws-$STACK_ENV-runtime-control-plane\`; prod-post-apply merges it)."
+                          echo "3. Run this workflow by hand from \`$GITHUB_REF_NAME\`, environment \`$STACK_ENV\`. It then builds the template and opens the PR that moves the pools."
+                        fi
                       fi
                       echo
-                      git diff --stat "$revision" "$GITHUB_SHA" -- $CELL_PATHS | tail -1
+                      git diff --stat "$revision" "$TARGET_SHA" -- $CELL_PATHS | tail -1
                     } >> "$GITHUB_STEP_SUMMARY"
-                    # A release is published before its image is applied: said, not red. By hand, a refusal.
+                    # A release is published before its image exists: the image job builds it, and the run ends red until
+                    # its PR is applied (job "The cell is out"). An image ahead of the release needs nothing. By hand, a refusal.
                     if [ "$GITHUB_EVENT_NAME" = release ]; then
-                      echo "::notice::the applied cell base image is not this release's cell yet: nothing built"
                       echo "proceed=false" >> "$GITHUB_OUTPUT"
+                      if [ "$ahead" = false ] && [ "$descends" = true ]; then echo "image=needed" >> "$GITHUB_OUTPUT"
+                      elif [ "$ahead" = false ]; then echo "image=diverged" >> "$GITHUB_OUTPUT"; fi
                       exit 0
                     fi
-                    echo "::error::the applied cell base image packs ${revision::12}, whose cell differs from ${GITHUB_SHA::12}: apply this commit's image first (run summary: the next steps)"
+                    echo "::error::the applied cell base image packs ${revision::12}, whose cell differs from ${TARGET_SHA::12}: apply this commit's image first (run summary: the next steps)"
                     exit 1
                   fi
                   # The installer is part of the base: the same cell with another installer is another template.
@@ -246,6 +275,59 @@ jobs:
                     echo "environment=$STACK_ENV"
                   } >> "$GITHUB_OUTPUT"
                   echo "Applied image packs \`$version\`, the cell of this commit: template \`$name\`." >> "$GITHUB_STEP_SUMMARY"
+
+    # A release whose cell has no applied image: build it here (the step a person used to have to remember) and open
+    # its cell_base_image PR. The template waits for that PR's apply: the stack's cell base task runs the applied image.
+    image:
+        name: Build the release's cell base image
+        needs: gate
+        if: needs.gate.outputs.image == 'needed'
+        permissions:
+            contents: read
+            id-token: write
+            security-events: write
+        uses: ./.github/workflows/runtime-cell-base-image.yml
+        with:
+            environment: ${{ inputs.environment || 'prod' }}
+        # Only what the image job reads; all three live in the qa and production environments, which its job names.
+        secrets:
+            RUNTIME_IMAGE_PUBLISHER_ROLE_ARN: ${{ secrets.RUNTIME_IMAGE_PUBLISHER_ROLE_ARN }}
+            AWS_REGION: ${{ secrets.AWS_REGION }}
+            INFRA_GITHUB_APP_PRIVATE_KEY: ${{ secrets.INFRA_GITHUB_APP_PRIVATE_KEY }}
+
+    # Never green while the release's cell is not on the pools: this job fails with the PR that takes it there.
+    not_out:
+        name: The cell is out
+        needs: [ gate, image ]
+        if: always() && (needs.gate.outputs.image == 'needed' || needs.gate.outputs.image == 'diverged')
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        env:
+            STACK_ENV: ${{ inputs.environment || 'prod' }}
+            IMAGE: ${{ needs.gate.outputs.image }}
+            IMAGE_RESULT: ${{ needs.image.result }}
+            PR_URL: ${{ needs.image.outputs.pr_url }}
+        steps:
+            - name: Say what is left
+              run: |
+                  set -euo pipefail
+                  if [ "$IMAGE" = diverged ]; then
+                    echo "::error::the applied cell base image is from another line than $GITHUB_REF_NAME: nothing built, a person decides (run summary, gate job)"
+                    exit 1
+                  fi
+                  if [ "$IMAGE_RESULT" != success ]; then
+                    echo "### The cell of \`$GITHUB_REF_NAME\` is not out: its image build ended \`$IMAGE_RESULT\`" >> "$GITHUB_STEP_SUMMARY"
+                    echo "::error::the cell base image of $GITHUB_REF_NAME was not built ($IMAGE_RESULT): re-run the failed jobs"
+                    exit 1
+                  fi
+                  {
+                    echo "### The cell of \`$GITHUB_REF_NAME\` is not out yet"
+                    echo
+                    echo "1. Apply ${PR_URL:-the cell_base_image PR} (\`atlantis apply -p aws-$STACK_ENV-runtime-control-plane\`)."
+                    echo "2. kodus-infra's post-apply runs this workflow with that commit; by hand: \"Runtime: cell base release\", environment \`$STACK_ENV\`, commit \`$GITHUB_SHA\`. It saves the template and opens the PR that moves the pools."
+                  } >> "$GITHUB_STEP_SUMMARY"
+                  echo "::error::the cell of $GITHUB_REF_NAME is not on the pools yet: apply ${PR_URL:-its cell_base_image PR}, then the template step runs (run summary)"
+                  exit 1
 
     build:
         name: Save and check the template
