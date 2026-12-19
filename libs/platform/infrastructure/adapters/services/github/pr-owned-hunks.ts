@@ -45,8 +45,10 @@ export function hunkNewRanges(patch?: string): LineRange[] {
 
 /**
  * The lines a pull request itself changes, read from its own patch: the
- * new-file lines it adds, and each line it deletes keyed by the new-file
- * position it is deleted at plus its text.
+ * new-file lines it adds, and each line it deletes keyed by its text and
+ * every new-file position of its change block. The PR diff lists a block's
+ * deletions before its additions, while the compare from a reviewed commit
+ * can show the same deletion after an addition an earlier push made.
  */
 export interface PrOwnedLines {
     added: Set<number>;
@@ -56,14 +58,41 @@ export interface PrOwnedLines {
 const deletionKey = (newLine: number, line: string) =>
     `${newLine}\u0000${line.slice(1)}`;
 
+/** Runs of consecutive added/deleted lines; `\` meta lines do not end one. */
+function changeBlocks(entries: HunkEntry[]): HunkEntry[][] {
+    const blocks: HunkEntry[][] = [];
+    let current: HunkEntry[] | null = null;
+    for (const entry of entries) {
+        if (entry.kind === 'add' || entry.kind === 'del') {
+            current ??= [];
+            current.push(entry);
+        } else if (entry.kind === 'context') {
+            if (current) {
+                blocks.push(current);
+            }
+            current = null;
+        }
+    }
+    if (current) {
+        blocks.push(current);
+    }
+    return blocks;
+}
+
 export function prOwnedLines(patch?: string): PrOwnedLines {
     const owned: PrOwnedLines = { added: new Set(), deleted: new Set() };
-    for (const block of splitHunks(patch ?? '')) {
-        for (const entry of parseHunk(block)?.entries ?? []) {
-            if (entry.kind === 'add') {
-                owned.added.add(entry.newLine);
-            } else if (entry.kind === 'del') {
-                owned.deleted.add(deletionKey(entry.newLine, entry.line));
+    for (const hunk of splitHunks(patch ?? '')) {
+        for (const block of changeBlocks(parseHunk(hunk)?.entries ?? [])) {
+            const start = block[0].newLine;
+            const additions = block.filter((e) => e.kind === 'add').length;
+            for (const entry of block) {
+                if (entry.kind === 'add') {
+                    owned.added.add(entry.newLine);
+                    continue;
+                }
+                for (let pos = start; pos <= start + additions; pos++) {
+                    owned.deleted.add(deletionKey(pos, entry.line));
+                }
             }
         }
     }
@@ -94,15 +123,38 @@ function splitHunks(patch: string): string[][] {
 /**
  * A line inside a PR hunk's context can still have changed since the last
  * review because the base branch changed it: GitHub shows it as context in
- * the PR diff. Such an addition becomes context and such a deletion is
- * dropped, so only the PR's own changes read as changes. New-file numbering
- * is unchanged; old-file numbering shifts by `oldShift` onward.
+ * the PR diff. Such an addition becomes context, and a deletion the PR diff
+ * does not make is dropped, so only the PR's own changes read as changes.
+ * New-file numbering is unchanged; old-file numbering shifts by `oldShift`
+ * onward.
  */
 function keepOwnChanges(
     entries: HunkEntry[],
     owned: PrOwnedLines,
     oldShift: number,
 ): { entries: HunkEntry[]; oldShift: number; changed: boolean } {
+    const droppedDeletions = new Set<HunkEntry>();
+    for (const block of changeBlocks(entries)) {
+        const foreignDeletions = block.filter(
+            (e) =>
+                e.kind === 'del' &&
+                !owned.deleted.has(deletionKey(e.newLine, e.line)),
+        );
+        const additions = block.filter((e) => e.kind === 'add');
+        const ownAdditions = additions.filter((e) =>
+            owned.added.has(e.newLine),
+        ).length;
+        // A deletion beside the PR's own addition is what that addition
+        // replaced (an earlier push's line reworked), unless the block also
+        // carries enough foreign additions to be the merge's replacements.
+        if (
+            ownAdditions === 0 ||
+            additions.length - ownAdditions >= foreignDeletions.length
+        ) {
+            foreignDeletions.forEach((e) => droppedDeletions.add(e));
+        }
+    }
+
     const result: HunkEntry[] = [];
     let changed = false;
     for (const entry of entries) {
@@ -117,10 +169,7 @@ function keepOwnChanges(
             changed = true;
             continue;
         }
-        if (
-            entry.kind === 'del' &&
-            !owned.deleted.has(deletionKey(entry.newLine, entry.line))
-        ) {
+        if (droppedDeletions.has(entry)) {
             oldShift--;
             changed = true;
             continue;
