@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
@@ -77,11 +80,9 @@ func bindSession(c *claims.Claim, role string, http *protocol.HTTPProbe) (*proto
 		out.Headers = map[string]string{}
 	}
 	var pairs []string
-	for _, ck := range s.Cookies {
-		d := strings.TrimPrefix(ck.Domain, ".")
-		if d == browser.AppHost || d == http.Target.Service {
-			pairs = append(pairs, ck.Name+"="+ck.Value)
-		}
+	now := time.Now()
+	for _, ck := range cookiesFor(s.Cookies, http, now) {
+		pairs = append(pairs, ck.Name+"="+ck.Value)
 	}
 	for name := range out.Headers {
 		if strings.EqualFold(name, "cookie") || (s.Authorization != "" && strings.EqualFold(name, "authorization")) {
@@ -95,6 +96,42 @@ func bindSession(c *claims.Claim, role string, http *protocol.HTTPProbe) (*proto
 		out.Headers["Authorization"] = s.Authorization
 	}
 	return &out, nil
+}
+
+// cookiesFor are the session's cookies a request to the probe's service and path carries: on the app's host, not
+// expired, and whose path is a prefix of the probe's (RFC 6265 path-match), the longest path first.
+func cookiesFor(cookies []claims.SessionCookie, http *protocol.HTTPProbe, now time.Time) []claims.SessionCookie {
+	path, _, _ := strings.Cut(http.Path, "?")
+	path, _, _ = strings.Cut(path, "#")
+	if path == "" {
+		path = "/"
+	}
+	var out []claims.SessionCookie
+	for _, ck := range cookies {
+		d := strings.TrimPrefix(ck.Domain, ".")
+		if d != browser.AppHost && d != http.Target.Service {
+			continue
+		}
+		if ck.Expires > 0 && ck.Expires <= float64(now.Unix()) {
+			continue
+		}
+		if !cookiePathMatches(ck.Path, path) {
+			continue
+		}
+		out = append(out, ck)
+	}
+	slices.SortStableFunc(out, func(a, b claims.SessionCookie) int { return len(b.Path) - len(a.Path) })
+	return out
+}
+
+func cookiePathMatches(cookiePath, requestPath string) bool {
+	if cookiePath == "" || cookiePath == "/" || cookiePath == requestPath {
+		return true
+	}
+	if !strings.HasPrefix(requestPath, cookiePath) {
+		return false
+	}
+	return strings.HasSuffix(cookiePath, "/") || requestPath[len(cookiePath)] == '/'
 }
 
 func (a *Agent) sessionOpenFrame(trace context.Context, claimID string, b *protocol.SessionOpenBody) error {
@@ -126,20 +163,28 @@ func failed(code protocol.SessionFailureCode, step *int64) protocol.SessionOpenR
 
 func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.SessionOpenRequest) protocol.SessionOpenResult {
 	binding, ok := loginBindingOf(c, req.Role)
-	if !ok || binding.Email == nil || c.Compromised() != "" {
+	if !ok || binding.EmailRef == nil || c.Compromised() != "" {
 		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
 	}
 	target, ok := browserTarget(c, req.Target)
 	if !ok {
 		return failed(protocol.SessionFailureCodeUnavailable, nil)
 	}
-	// The values are known to the redactor before anything runs or any runner job is built.
-	c.RememberKnown("login", *binding.Email)
+	// Both values come from the vault, inside the cell: no frame, request or workflow input ever carried the email.
+	// They are known to the redactor before anything runs or any runner job is built.
 	password, err := a.resolveBinding(ctx, c, binding)
 	if err != nil {
 		c.SetRedactor(a.claimRedactor(c))
 		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
 	}
+	emailBinding := binding
+	emailBinding.Ref, emailBinding.Version, emailBinding.EmailRef = *binding.EmailRef, 1, nil
+	email, err := a.resolveBinding(ctx, c, emailBinding)
+	if err != nil {
+		c.SetRedactor(a.claimRedactor(c))
+		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
+	}
+	c.RememberKnown("login", email)
 	c.SetRedactor(a.claimRedactor(c))
 	steps := make([]protocol.LoginStep, len(req.Script.Steps))
 	var fills []browser.SecretFill
@@ -157,7 +202,7 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 		}
 		value := password
 		if field == "email" {
-			value = *binding.Email
+			value = email
 		}
 		steps[i].Fill = []string{s.Fill[0], value}
 		fills = append(fills, browser.SecretFill{Step: i, Field: field})
@@ -175,19 +220,23 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 	}
 	session := &claims.Session{Service: target.Service, StorageState: out.StorageState, Authorization: out.Authorization}
 	var state struct {
-		Cookies []struct{ Name, Value, Domain string }
+		Cookies []struct {
+			Name, Value, Domain, Path string
+			Expires                   float64
+		}
 		Origins []struct {
 			LocalStorage []struct{ Value string } `json:"localStorage"`
 		}
 	}
 	_ = json.Unmarshal(out.StorageState, &state)
 	for _, ck := range state.Cookies {
-		session.Cookies = append(session.Cookies, claims.SessionCookie{Name: ck.Name, Value: ck.Value, Domain: ck.Domain})
+		session.Cookies = append(session.Cookies, claims.SessionCookie{Name: ck.Name, Value: ck.Value, Domain: ck.Domain, Path: ck.Path, Expires: ck.Expires})
 		rememberSessionValue(c, ck.Value)
 	}
 	for _, o := range state.Origins {
 		for _, item := range o.LocalStorage {
 			rememberSessionValue(c, item.Value)
+			rememberJSONLeaves(c, item.Value, 0)
 		}
 	}
 	if out.Authorization != "" {
@@ -219,6 +268,91 @@ func rememberSessionValue(c *claims.Claim, value string) {
 	if len(value) >= minSessionSecret {
 		c.RememberKnown("session", value)
 	}
+}
+
+// rememberJSONLeaves hands the string leaves of a JSON value (an object or array a frontend stored under one key,
+// possibly itself encoded in a string) to the redactor: the whole value is masked, but a log line or a response that
+// echoes only the token inside it would not match the whole.
+func rememberJSONLeaves(c *claims.Claim, raw string, depth int) {
+	trimmed := strings.TrimSpace(raw)
+	if depth > 4 || len(trimmed) < 2 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return
+	}
+	var v any
+	if json.Unmarshal([]byte(trimmed), &v) != nil {
+		return
+	}
+	walkLeaves(v, "", func(_, leaf string) {
+		rememberSessionValue(c, leaf)
+		rememberJSONLeaves(c, leaf, depth+1)
+	})
+}
+
+// walkLeaves calls fn with every string leaf of a decoded JSON value and the object keys above it, joined by dots.
+func walkLeaves(v any, key string, fn func(key, leaf string)) {
+	switch t := v.(type) {
+	case string:
+		fn(key, t)
+	case []any:
+		for _, e := range t {
+			walkLeaves(e, key, fn)
+		}
+	case map[string]any:
+		for k, e := range t {
+			walkLeaves(e, strings.TrimPrefix(key+"."+k, "."), fn)
+		}
+	}
+}
+
+var (
+	// A Set-Cookie header the HTTP client joined: split at ", name=" (an Expires date's comma is followed by a digit and a space, not a pair).
+	setCookieJoin = regexp.MustCompile(`,\s*[^;,=\s]+=`)
+	// A response field that holds a session token: its name says so.
+	tokenKey = regexp.MustCompile(`(?i)token|jwt|session|secret|bearer|csrf|xsrf|(^|\.)sid$|(^|\.)auth`)
+	// The same, read as text when a truncated body no longer parses.
+	tokenField = regexp.MustCompile(`(?i)"[a-z_]*(?:token|jwt|session|secret|bearer|csrf|xsrf)[a-z_]*"\s*:\s*"([^"\\]+)"`)
+)
+
+// rememberRotated registers what an HTTP probe of a signed-in role may have rotated, before the step result leaves
+// the cell: the value of every Set-Cookie and every token-looking field of the response body (the probe went to the
+// session's own service only). The redactor is rebuilt here, so the frame's redaction sees them.
+func (a *Agent) rememberRotated(c *claims.Claim, res *protocol.StepResultBody) {
+	if res == nil || res.Probe == nil || res.Probe.HTTP == nil {
+		return
+	}
+	h := res.Probe.HTTP
+	for name, value := range h.Headers {
+		if !strings.EqualFold(name, "set-cookie") {
+			continue
+		}
+		for _, line := range strings.Split(value, "\n") {
+			cuts := setCookieJoin.FindAllStringIndex(line, -1)
+			start := 0
+			for _, cut := range append(cuts, []int{len(line), len(line)}) {
+				pair, _, _ := strings.Cut(strings.TrimLeft(line[start:cut[0]], ", "), ";")
+				if _, v, ok := strings.Cut(pair, "="); ok {
+					rememberSessionValue(c, strings.Trim(v, `"`))
+				}
+				start = cut[0]
+			}
+		}
+	}
+	var body any
+	if json.Unmarshal([]byte(h.Body), &body) == nil {
+		walkLeaves(body, "", func(key, leaf string) {
+			if tokenKey.MatchString(key) {
+				rememberSessionValue(c, leaf)
+				if _, token, found := strings.Cut(leaf, " "); found {
+					rememberSessionValue(c, token)
+				}
+			}
+		})
+	} else {
+		for _, m := range tokenField.FindAllStringSubmatch(h.Body, -1) {
+			rememberSessionValue(c, m[1])
+		}
+	}
+	c.SetRedactor(a.claimRedactor(c))
 }
 
 func ptrTo[T any](v T) *T { return &v }

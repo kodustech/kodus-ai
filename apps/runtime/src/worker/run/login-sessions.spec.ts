@@ -8,7 +8,7 @@ const script = {
     steps: [{ goto: '/login' }, { fill: ['#e', loginPlaceholder('admin', 'email')] }, { fill: ['#p', loginPlaceholder('admin', 'password')] }, { click: 'button' }],
     signedIn: '#avatar',
 };
-const logins = { admin: { email: 'a@example.test', reference: 'sealed' } } as never;
+const logins = { admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never;
 const probe = { id: 'p1', spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/me', role: 'admin' } } as never;
 
 function setup(results: Record<string, 'open' | 'fail'>) {

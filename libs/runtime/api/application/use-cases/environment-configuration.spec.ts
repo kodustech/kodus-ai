@@ -1,6 +1,7 @@
 import { EnvironmentConfigurationUseCase } from './environment-configuration.use-case';
 import {
     accountFields,
+    loginEmailCredential,
     type ConfigurationTransaction,
     type EnvironmentBindings,
 } from '../../domain/environment-configuration';
@@ -115,5 +116,51 @@ describe('environment credentials do not outlive their binding', () => {
         const created = await useCase.change(caller, 'variables', 'create', undefined, { name: 'ADMIN_TOKEN', scope: 'e2e', kind: 'secret', value: 'fixture-password' });
         await expect(useCase.change(caller, 'variables', 'rotate', created.id, { version: 1, value: 'other-password' })).resolves.toMatchObject({ version: 2 });
         expect(deleteEnvironment).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('a test account keeps its email in the vault beside its password', () => {
+    function rig() {
+        const bindings: EnvironmentBindings = { variables: [], accounts: [] };
+        const tx: ConfigurationTransaction = {
+            bindings,
+            sharedNames: [],
+            save: async (collection, row) => {
+                if (collection === 'accounts') bindings.accounts = [...bindings.accounts.filter((r) => (r as { id: string }).id !== (row as { id: string }).id), row as never];
+            },
+            remove: jest.fn(async (_c, id) => {
+                bindings.accounts = bindings.accounts.filter((r) => (r as { id: string }).id !== id);
+            }),
+            audit: jest.fn(),
+            queueSetup: jest.fn(),
+        };
+        const writeEnvironment = jest.fn();
+        const deleteEnvironment = jest.fn();
+        const useCase = new EnvironmentConfigurationUseCase(
+            { ensure: jest.fn() } as never,
+            {} as never,
+            undefined as never,
+            { list: async () => bindings, change: async (_owner, fn) => fn(tx) },
+            { get: async () => ({ repositoryId: 'r' }) } as never,
+            { get: async () => undefined } as never,
+            { list: async () => [] } as never,
+            { writeEnvironment, deleteEnvironment } as never,
+        );
+        const caller = { organizationId: 'org', environmentId: 'env', actor: 'owner', credentials: true, user: {} };
+        return { useCase, caller, writeEnvironment, deleteEnvironment };
+    }
+    const body = { method: 'email_password', role: 'admin', email: 'qa@example.test', loginUrl: '/login', value: 'fixture-password' };
+
+    it('writes the email as its own vault entry named by the account and its version, and retires it on an edit and a delete', async () => {
+        const { useCase, caller, writeEnvironment, deleteEnvironment } = rig();
+        const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
+        const entry = loginEmailCredential('org', 'env', created.id, 1);
+        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', entry.secretRef, entry.secretVersion, 'qa@example.test');
+        await useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, email: 'other@example.test' });
+        const next = loginEmailCredential('org', 'env', created.id, 2);
+        expect(writeEnvironment).toHaveBeenCalledWith('org', 'env', next.secretRef, 1, 'other@example.test');
+        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', entry.secretRef, 1);
+        await useCase.change(caller, 'accounts', 'delete', created.id, { version: 2 });
+        expect(deleteEnvironment).toHaveBeenCalledWith('org', 'env', next.secretRef, 1);
     });
 });

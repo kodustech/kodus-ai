@@ -39,7 +39,7 @@
           "name": "admin",
           "ref": "55555555-1111-4777-9999-aaaaaaaaaaaa",
           "version": 1,
-          "email": "qa@example.test"
+          "emailRef": "66666666-2222-4888-9999-bbbbbbbbbbbb"
         }
       ],
       "bindingToken": "s.syntheticClaimToken0123456789"

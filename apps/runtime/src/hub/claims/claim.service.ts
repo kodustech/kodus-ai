@@ -922,7 +922,7 @@ export class ClaimService {
                 throw new CellUnavailableError('the physical admission ticket is no longer valid');
             const bindingToken = req.environmentBindings?.length ? await this.opts.secretTokens!.mint({
                 organizationId: req.organizationId, claimId: ids.claimId, ttlSeconds: claimTokenTtlSeconds(new Date(hardExpiresAt), this.now()),
-                environment: { id: req.environmentId, refs: req.environmentBindings.map(b => b.ref + '-v' + b.version) },
+                environment: { id: req.environmentId, refs: req.environmentBindings.flatMap(b => [b.ref + '-v' + b.version, ...(b.emailRef ? [b.emailRef + '-v1'] : [])]) },
             }) : undefined;
             if (bindingToken || secretsToken) await this.store.markClaimSecrets(ids.claimId);
             // Before the frame: the cell may ask /cells/source on any replica as soon as it reads it.

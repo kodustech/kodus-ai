@@ -45,9 +45,10 @@ sequenceDiagram
   Note over W,C: every later Run: session.open on base and on PR, no model
 ```
 
-1. **Delivery.** The product seals the account for consumer `login` (destination: the role) next to `suite`, only for a
-   trusted Run (`environment-binding-inputs.service.ts`). The worker turns it into a claim binding
-   `{ consumer: 'login', name: <role>, ref, version, email }` for the runtime claims of both sides
+1. **Delivery.** The product seals two pointers for consumer `login`: the password (destination: the role) and the
+   account's email entry (destination `<role>.email`), next to `suite`, only for a trusted Run
+   (`environment-binding-inputs.service.ts`). The email itself is in no Run request. The worker turns the pointers into a
+   claim binding `{ consumer: 'login', name: <role>, ref, version, emailRef }` for the runtime claims of both sides
    (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`).
 2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
    worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
@@ -73,7 +74,7 @@ sequenceDiagram
 
 | What | Where |
 | --- | --- |
-| Email | product Postgres, `runtime_environment_auth_accounts` (as today) |
+| Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account, named by the account and its version (`loginEmailCredential`; an edit makes a new entry and retires the old one). The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
 | Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker; the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
