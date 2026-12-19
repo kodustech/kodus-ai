@@ -21,17 +21,24 @@ const scan = {
     requestedBy: { userId: 'owner' },
     repository: key('api'),
 } as SecurityScanRecord;
-const checkout = (root: string, name: string, source: string) => {
+const checkout = (
+    root: string,
+    name: string,
+    source: string,
+    // `e2b`: a non-zero exit throws, as E2B's commands.run does.
+    { declared = true, e2b = false } = {},
+) => {
     const path = join(root, name);
     const git = (...args: string[]) =>
         execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim();
     execFileSync('git', ['init', '-q', path]);
     writeFileSync(join(path, 'service.ts'), source);
-    writeFileSync(
-        join(path, 'api.yaml'),
-        'openapi: 3.1.0\ninfo: { title: Orders, version: "1" }\npaths: {}',
-    );
-    git('add', 'service.ts', 'api.yaml');
+    if (declared)
+        writeFileSync(
+            join(path, 'api.yaml'),
+            'openapi: 3.1.0\ninfo: { title: Orders, version: "1" }\npaths: {}',
+        );
+    git('add', ...(declared ? ['service.ts', 'api.yaml'] : ['service.ts']));
     git(
         '-c',
         'user.name=Contract Test',
@@ -53,6 +60,15 @@ const checkout = (root: string, name: string, source: string) => {
                     exitCode: 0,
                 };
             } catch (error) {
+                if (e2b)
+                    throw Object.assign(
+                        new Error('exit status ' + error.status),
+                        {
+                            exitCode: error.status,
+                            stdout: '',
+                            stderr: '',
+                        },
+                    );
                 return { stdout: '', exitCode: error.status };
             }
         },
@@ -160,6 +176,28 @@ it('matches HTTP documents across authorized checkouts and marks revoked links p
                 }),
             ],
         });
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+});
+
+it('counts a linked repository with no declared interface as reviewed when the sandbox throws on exit 1', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'linked-repositories-'));
+    try {
+        const api = checkout(root, 'api', '');
+        const worker = checkout(root, 'worker', '', {
+            declared: false,
+            e2b: true,
+        });
+        const { linked } = service(worker);
+        const snapshots = await linked.prepare(scan, await linked.scope(scan));
+        const report = await linked.compare(scan, api as any, snapshots);
+        expect(report).toEqual(
+            expect.objectContaining({
+                repositoriesReviewed: 1,
+                serviceLinks: [],
+            }),
+        );
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

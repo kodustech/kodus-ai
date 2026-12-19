@@ -66,6 +66,7 @@ import {
     type ScanVerifier,
 } from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
+import { runReadingExit } from './sandbox-run';
 import {
     heuristicUnits,
     isSourceFile,
@@ -2613,47 +2614,14 @@ function normalizeCwe(value?: string): string | undefined {
     return id ? `CWE-${id}` : undefined;
 }
 
-/**
- * A command's result, whatever its exit: E2B throws on any exit but 0
- * (CommandExitError, which carries the exit code and output); that is read
- * back as the result it is. A throw with no exit code (a timeout, a lost
- * sandbox) is 124, never success.
- */
-async function runCommand(
+/** `runReadingExit` with the engine's timeout argument. */
+function runCommand(
     sandbox: SandboxInstance,
     command: string,
     timeoutMs: number,
     opts: { asRoot?: boolean } = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    try {
-        const r = await sandbox.run(command, {
-            timeoutMs,
-            ...(opts.asRoot ? { asRoot: true } : {}),
-        });
-        return {
-            exitCode: r.exitCode,
-            stdout: r.stdout ?? '',
-            stderr: r.stderr ?? '',
-        };
-    } catch (error) {
-        const e = error as {
-            exitCode?: unknown;
-            stdout?: unknown;
-            stderr?: unknown;
-            message?: unknown;
-        };
-        return typeof e?.exitCode === 'number'
-            ? {
-                  exitCode: e.exitCode,
-                  stdout: typeof e.stdout === 'string' ? e.stdout : '',
-                  stderr: typeof e.stderr === 'string' ? e.stderr : '',
-              }
-            : {
-                  exitCode: 124,
-                  stdout: '',
-                  stderr: String(e?.message ?? error),
-              };
-    }
+    return runReadingExit(sandbox, command, { timeoutMs, ...opts });
 }
 
 /**

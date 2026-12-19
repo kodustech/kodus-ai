@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { readContext } from './application-context';
+import { runReadingExit } from './sandbox-run';
+import { createLogger } from '@libs/core/log/logger';
 import { randomUUID } from 'node:crypto';
 
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
@@ -114,11 +116,15 @@ async function snapshot(
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
 ): Promise<Snapshot> {
+    // Read back whatever the exit: `git grep` exits 1 for no match, and E2B
+    // throws on that, which counted every linked repository with no declared
+    // interface as not reviewed.
     const git = (args: string) =>
-        sandbox.run('git -C ' + shSingleQuote(sandbox.repoDir) + ' ' + args, {
-            timeoutMs: 10000,
-            signal,
-        });
+        runReadingExit(
+            sandbox,
+            'git -C ' + shSingleQuote(sandbox.repoDir) + ' ' + args,
+            { timeoutMs: 10000, signal },
+        );
     const head = await git('rev-parse HEAD');
     const revision = head.stdout.trim();
     if (
@@ -196,6 +202,8 @@ async function snapshot(
     partial ||= fields.length < entries.length * 3;
     return { declarations: interfaces, partial };
 }
+
+const logger = createLogger('LinkedRepositories');
 
 @Injectable()
 export class LinkedRepositories {
@@ -588,9 +596,21 @@ export class LinkedRepositories {
                     } finally {
                         await sandbox.cleanup();
                     }
-                } catch {
+                } catch (error) {
                     signal?.throwIfAborted();
                     result.partial = true;
+                    // Said once per repository: a read that failed silently
+                    // is how every linked repository counted as unreviewed.
+                    logger.warn({
+                        message:
+                            'Security scan could not read a linked repository; the report is partial',
+                        context: LinkedRepositories.name,
+                        error,
+                        metadata: {
+                            organizationId: scan.organizationId,
+                            repository: repo.fullName,
+                        },
+                    });
                 }
             }
         } catch {
