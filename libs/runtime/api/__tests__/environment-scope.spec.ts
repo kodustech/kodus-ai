@@ -67,4 +67,14 @@ describe('parseEnvironmentScope', () => {
         expect(scopeOf({ paths: 'x' })).toBeNull();
         expect(scopeOf(undefined)).toBeNull();
     });
+
+    it('a stored scope that breaks the reader with anything but a scope error is not hidden as no scope', () => {
+        const stored = Object.defineProperty({}, 'paths', {
+            enumerable: true,
+            get: () => {
+                throw new TypeError('reader broke');
+            },
+        });
+        expect(() => scopeOf(stored)).toThrow(TypeError);
+    });
 });
