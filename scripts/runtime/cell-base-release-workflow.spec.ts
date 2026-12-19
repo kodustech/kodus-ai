@@ -30,7 +30,7 @@ const git = (cwd: string, ...args: string[]) => {
 /** Runs the gate's "Compare the applied image" script against a repository whose applied image packs `applied`. */
 function runCheck(opts: {
     event: string;
-    target: 'same' | 'changed' | 'older' | 'diverged';
+    target: 'same' | 'changed' | 'older' | 'diverged' | 'main-with-hotfix' | 'main-without-hotfix';
     inputCommit?: boolean;
     /** a release tag on the applied image's commit */
     appliedTag?: string;
@@ -43,28 +43,38 @@ function runCheck(opts: {
     git(repo, 'init', '-q');
     git(repo, 'config', 'user.email', 'test@example.test');
     git(repo, 'config', 'user.name', 'test');
-    writeFileSync(join(repo, 'apps/runtime-cell/main.go'), 'package main // v1\n');
+    // One cell file, two lines: main changes line a, the hotfix line changes line b.
+    const gap = Array.from({ length: 6 }, (_, i) => `// ${i}`).join('\n');
+    const cell = (a: string, b: string) =>
+        writeFileSync(join(repo, 'apps/runtime-cell/main.go'), `package main\n// a: ${a}\n${gap}\n// b: ${b}\n`);
+    cell('v1', 'v1');
     git(repo, 'add', '.');
     git(repo, 'commit', '-qm', 'one');
     const first = git(repo, 'rev-parse', 'HEAD');
-    writeFileSync(join(repo, 'apps/runtime-cell/main.go'), 'package main // v2\n');
+    cell('v2', 'v1');
     git(repo, 'commit', '-qam', 'two');
     const second = git(repo, 'rev-parse', 'HEAD');
-    // A hotfix line off the first commit, with a cell of its own.
+    // A hotfix line off the first commit, with a cell change of its own.
     git(repo, 'checkout', '-qb', 'hotfix', first);
-    writeFileSync(join(repo, 'apps/runtime-cell/main.go'), 'package main // hotfix\n');
+    cell('v1', 'hotfix');
     git(repo, 'commit', '-qam', 'hotfix');
     const side = git(repo, 'rev-parse', 'HEAD');
+    // main after the hotfix was squashed into it: both changes, and the hotfix commit is not an ancestor.
+    git(repo, 'checkout', '-qb', 'main-after', second);
+    cell('v2', 'hotfix');
+    git(repo, 'commit', '-qam', 'hotfix squashed');
+    const squashed = git(repo, 'rev-parse', 'HEAD');
 
     // applied image revision and the commit this run releases
-    const [applied, target] =
-        opts.target === 'same'
-            ? [second, second]
-            : opts.target === 'changed'
-              ? [first, second]
-              : opts.target === 'older'
-                ? [second, first]
-                : [second, side];
+    const pairs: Record<typeof opts.target, [string, string]> = {
+        same: [second, second],
+        changed: [first, second],
+        older: [second, first],
+        diverged: [second, side],
+        'main-with-hotfix': [side, squashed],
+        'main-without-hotfix': [side, second],
+    };
+    const [applied, target] = pairs[opts.target];
 
     if (opts.appliedTag) git(repo, 'tag', opts.appliedTag, applied);
 
@@ -129,11 +139,19 @@ describe('runtime-cell-base-release.yml: a release whose cell has no applied ima
         expect(r.summary).toContain('a person decides');
     });
 
-    it('builds the image of a later release cut from main, which never descends from the applied hotfix tag', () => {
-        const r = runCheck({ event: 'release', target: 'diverged', appliedTag: '2.2.26', refName: '2.3.0' });
+    it('builds the image of a later main release that carries the applied hotfix squashed, though it does not descend from it', () => {
+        const r = runCheck({ event: 'release', target: 'main-with-hotfix', appliedTag: '2.2.26', refName: '2.3.0' });
         expect(r.status).toBe(0);
         expect(r.output).toContain('image=needed');
-        expect(r.summary).toContain('a later release than `2.2.26`');
+        expect(r.summary).toContain('carries its cell changes');
+    });
+
+    it('builds nothing for a later main release cut before the applied hotfix reached main', () => {
+        const r = runCheck({ event: 'release', target: 'main-without-hotfix', appliedTag: '2.2.26', refName: '2.3.0' });
+        expect(r.status).toBe(0);
+        expect(r.output).toContain('image=diverged');
+        expect(r.output).not.toContain('image=needed');
+        expect(r.summary).toContain('lacks some of its cell changes');
     });
 
     it('builds nothing for an earlier release from another line than the applied release image', () => {
