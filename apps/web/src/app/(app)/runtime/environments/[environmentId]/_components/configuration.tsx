@@ -40,7 +40,7 @@ type Account = AccountView;
 
 const LOGIN_FAILURE_REASON: Record<LoginCode, string> = {
     credential_unavailable:
-        "the password could not be read; save it again",
+        "the password or email could not be read; save the account again",
     placeholder_refused: "a placeholder was refused in a place it must not go",
     login_page: "the login page did not load",
     field_missing: "a sign-in field was not found",

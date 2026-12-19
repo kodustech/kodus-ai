@@ -107,6 +107,14 @@ export const SESSION_FAILURE_CODES = [
 ] as const;
 export type SessionFailureCode = (typeof SESSION_FAILURE_CODES)[number];
 
+/**
+ * The failures that come from the saved script or the login page itself: only these say the script no longer signs in, so
+ * only these send the next Run back to learning. A timeout, an unavailable runner or a credential the cell could not read
+ * says nothing about the script.
+ */
+export const LOGIN_PATH_FAILURE_CODES: readonly SessionFailureCode[] = ['login_page', 'field_missing', 'not_a_password_field', 'step_failed', 'not_signed_in'];
+export const isLoginPathFailure = (code: string): boolean => (LOGIN_PATH_FAILURE_CODES as readonly string[]).includes(code);
+
 export const SessionOpenResultSchema = z
     .strictObject({
         status: z.enum(['open', 'failed']),

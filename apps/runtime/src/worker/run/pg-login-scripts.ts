@@ -10,7 +10,15 @@ import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type Sessio
 export interface LoginScripts {
     /** The learned script of the role for this recipe digest. Absent: missing, failed, stale or from another digest. */
     get(scope: LoginScope, recipeDigest: string): Promise<LoginScript | undefined>;
-    saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript): Promise<void>;
+    /**
+     * `since`: when this learning began. A script verified by another Run after that moment is newer than this one and stays
+     * (the later verified script wins, never the later writer).
+     */
+    saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript, since?: Date): Promise<void>;
+    /** The cell could not read the account's credential (an account saved before its email moved to the vault): the script is fine, the account must be saved again. The screen shows it; the script stays in use. */
+    markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void>;
+    /** A session opened: an earlier credential_unavailable note is over. */
+    clearUnavailable(scope: LoginScope): Promise<void>;
     /** A learning that gave up, or a replay that failed on base: the next Run learns again. */
     markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }): Promise<void>;
 }
@@ -33,13 +41,34 @@ export class PgLoginScripts implements LoginScripts {
         return parsed.success ? parsed.data : undefined;
     }
 
-    async saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript): Promise<void> {
+    async saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript, since?: Date): Promise<void> {
         await this.pool.query(
             `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, script, state, verified_at, updated_at)
              VALUES ($1, $2, $3, $4, $5::jsonb, 'learned', now(), now())
              ON CONFLICT (organization_id, environment_id, role) DO UPDATE
-             SET recipe_digest = EXCLUDED.recipe_digest, script = EXCLUDED.script, state = 'learned', failure_code = NULL, failure_step = NULL, verified_at = now(), updated_at = now()`,
-            [scope.organizationId, scope.environmentId, scope.role, recipeDigest, JSON.stringify(script)],
+             SET recipe_digest = EXCLUDED.recipe_digest, script = EXCLUDED.script, state = 'learned', failure_code = NULL, failure_step = NULL, verified_at = now(), updated_at = now()
+             WHERE $6::timestamptz IS NULL OR runtime.runtime_login_scripts.verified_at IS NULL OR runtime.runtime_login_scripts.verified_at <= $6::timestamptz`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest, JSON.stringify(script), since ?? null],
+        );
+    }
+
+    async markUnavailable(scope: LoginScope, recipeDigest: string): Promise<void> {
+        // A learned row keeps its state and script: only the note is added. With no row, a failed one records it.
+        await this.pool.query(
+            `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, updated_at)
+             VALUES ($1, $2, $3, $4, 'failed', 'credential_unavailable', now())
+             ON CONFLICT (organization_id, environment_id, role) DO UPDATE
+             SET failure_code = 'credential_unavailable', failure_step = NULL, updated_at = now()
+             WHERE runtime.runtime_login_scripts.state = 'learned' OR runtime.runtime_login_scripts.failure_code = 'credential_unavailable'`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest],
+        );
+    }
+
+    async clearUnavailable(scope: LoginScope): Promise<void> {
+        await this.pool.query(
+            `UPDATE runtime.runtime_login_scripts SET failure_code = NULL, updated_at = now()
+             WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND failure_code = 'credential_unavailable' AND state = 'learned'`,
+            [scope.organizationId, scope.environmentId, scope.role],
         );
     }
 

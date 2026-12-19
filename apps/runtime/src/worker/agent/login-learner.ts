@@ -5,6 +5,7 @@ import {
     LoginScriptSchema,
     SessionOpenRequestSchema,
     loginPlaceholder,
+    isLoginPathFailure,
     type SessionFailureCode,
 } from '@libs/runtime/contracts/login-session';
 import type { EnvError, EnvironmentRuntime } from '@libs/runtime/environment';
@@ -68,6 +69,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         a.log?.info({ msg: 'login.learn.skipped', runId: a.runId, role: scope.role, reason: 'no_browser_or_session' });
         return { status: 'skipped', reason: 'no_browser_or_session' };
     }
+    const startedAt = new Date();
     let explores = 0;
     let saves = 0;
     let last: LoginLearned = { status: 'failed', code: 'not_signed_in' };
@@ -96,13 +98,18 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         if (!request.success) return `Refused: ${request.error.issues[0]?.message ?? 'not a valid sign-in'}.`;
         const opened = await env.openSession!(a.baseClaimId, request.data, stableStepId(a.runId, a.attempt, `login:${scope.role}:save:${saves}`));
         if ('status' in opened && opened.status === 'open') {
-            await a.store.saveLearned(scope, a.recipeDigest, script.data);
+            await a.store.saveLearned(scope, a.recipeDigest, script.data, startedAt);
             last = { status: 'learned' };
             done = true;
             return 'Signed in. Done.';
         }
         const failure = 'status' in opened ? { code: opened.code ?? 'runner_failed', step: opened.step } : { code: 'unavailable' as SessionFailureCode, step: undefined };
         last = { status: 'failed', code: failure.code, ...(failure.step !== undefined ? { step: failure.step } : {}) };
+        // The cell could not read the account's credential: no script would change that, so the model is not asked again.
+        if (failure.code === 'credential_unavailable') {
+            done = true;
+            return 'The account\'s credential could not be read. Stop.';
+        }
         return `The sign-in did not open: ${failure.code}${failure.step !== undefined ? ` at step ${failure.step}` : ''}. ${saves < LOGIN_LEARNER_LIMITS.saveAttempts ? 'Fix it and save again.' : 'No attempts left.'}`;
     };
     try {
@@ -112,7 +119,11 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         a.log?.info({ msg: 'login.learn.aborted', runId: a.runId, role: scope.role, error: e instanceof Error ? e.name : 'error' });
         last = { status: 'failed', code: 'runner_failed' };
     }
-    if (last.status === 'failed') await a.store.markFailed(scope, a.recipeDigest, { code: last.code, ...(last.step !== undefined ? { step: last.step } : {}) });
+    if (last.status === 'failed') {
+        // Only a failure of the sign-in itself says the script is wrong; an unreadable credential is the account's to fix, and a timeout or an unavailable runner says nothing.
+        if (last.code === 'credential_unavailable') await a.store.markUnavailable(scope, a.recipeDigest);
+        else if (isLoginPathFailure(last.code)) await a.store.markFailed(scope, a.recipeDigest, { code: last.code, ...(last.step !== undefined ? { step: last.step } : {}) });
+    }
     a.log?.info({ msg: 'login.learn.done', runId: a.runId, role: scope.role, status: last.status, ...(last.status === 'failed' ? { code: last.code } : {}) });
     return last;
 }
