@@ -38,7 +38,7 @@ const ENV_SWITCHES = [
         field: "securityGate",
         label: "Read the deep scan release gate",
         description:
-            "Lets a deploy pipeline ask whether a repository may ship: it fails only on open findings an independent check verified. It reads the default branch scan, so use it before a deploy or a release, not on pull requests.",
+            "Lets a pipeline read the release gate. It answers for verified code issues only and lists other concerns from the latest report. It reads the default branch scan, so use it before a deploy or a release, not on pull requests.",
     },
     {
         field: "findingsSubmit",

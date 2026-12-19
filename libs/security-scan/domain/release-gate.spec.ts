@@ -1,4 +1,4 @@
-import { releaseGate, scanIsPartial } from './release-gate';
+import { gateConcerns, releaseGate, scanIsPartial } from './release-gate';
 
 const scan = { id: 's1', status: 'completed', partial: false };
 const issue = (over: Record<string, unknown> = {}) => ({
@@ -108,5 +108,69 @@ describe('scanIsPartial', () => {
                 coverage: { ...coverage, filesBeyondPlan: 3 },
             }),
         ).toBe(true);
+    });
+});
+
+describe('releaseGate concerns', () => {
+    const concern = {
+        code: 'live-aws-key' as const,
+        count: 1,
+        note: 'A leaked AWS key is active in a connected account. Deactivate it.',
+    };
+
+    it('never answers a bare pass when the report has a concern', () => {
+        const v = releaseGate({ scan, issues: [], concerns: [concern] });
+        expect(v.result).toBe('unknown');
+        expect(v.reason).toBe('report-not-clean');
+        expect(v.concerns).toHaveLength(1);
+        expect(v.scope).toBe('code');
+    });
+
+    it('still passes with no concern, and says it is for code', () => {
+        const v = releaseGate({ scan, issues: [], concerns: [] });
+        expect(v.result).toBe('pass');
+        expect(v.reason).toBe('clean');
+        expect(v.scope).toBe('code');
+        expect(v.concerns).toEqual([]);
+    });
+
+    it('keeps fail and carries the concerns', () => {
+        const v = releaseGate({
+            scan,
+            issues: [issue()],
+            concerns: [concern],
+        });
+        expect(v.result).toBe('fail');
+        expect(v.reason).toBe('verified-findings');
+        expect(v.concerns).toHaveLength(1);
+    });
+});
+
+describe('gateConcerns', () => {
+    const base = { liveKeys: 0, agentHigh: 0, failedAccounts: 0, readGaps: [] };
+    const codes = (over: Partial<typeof base>) =>
+        gateConcerns({ ...base, ...over }).map((c) => c.code);
+
+    it('raises nothing for an empty or missing report', () => {
+        expect(gateConcerns(undefined)).toEqual([]);
+        expect(codes({})).toEqual([]);
+    });
+    it('raises live-aws-key with its count', () => {
+        const [c] = gateConcerns({ ...base, liveKeys: 2 });
+        expect(c).toMatchObject({ code: 'live-aws-key', count: 2 });
+    });
+    it('raises agent-risk and cloud-account-failed by count', () => {
+        expect(codes({ agentHigh: 1, failedAccounts: 1 })).toEqual([
+            'agent-risk',
+            'cloud-account-failed',
+        ]);
+    });
+    it('does not gate on the files, secrets, agents or cloud gaps', () => {
+        expect(
+            codes({ readGaps: ['files', 'secrets', 'agents', 'cloud'] }),
+        ).toEqual([]);
+    });
+    it.each(['advisories', 'alerts-off'])('raises on gap %s', (gap) => {
+        expect(codes({ readGaps: [gap] })).toEqual(['dependencies-unchecked']);
     });
 });

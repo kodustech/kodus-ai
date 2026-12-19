@@ -47,7 +47,7 @@ export class CliSecurityGateController {
     @ApiOperation({
         summary: 'Deep scan release gate',
         description:
-            'Whether a repository may ship as far as its deep scan knows: `fail` when it has open issues the independent check verified at or above `failOn` (default high), `pass` when it has none and its latest scan read the whole plan, `unknown` when it was never scanned or the latest scan was partial. The deep scan reads the default branch, so this gates a deploy or a release, not a pull request. Treat `unknown` as not passing. Findings the check could not verify are counted and never block.',
+            'Whether a repository may ship as far as its deep scan knows, for code only. `fail`: open issues the independent check verified at or above `failOn` (default high). `pass`: none, the latest code scan read its whole plan, and the latest report has no live key, high agent risk, failed cloud account or unchecked dependencies. `unknown`: never scanned, the scan was partial, or the report has one of those concerns (see `concerns`). Treat `unknown` as not passing. Compare `scan.commitSha` and `scan.finishedAt` with the commit you are releasing. The scan reads the default branch, so this gates a deploy or a release, not a pull request.',
     })
     @ApiHeader({
         name: 'x-team-key',

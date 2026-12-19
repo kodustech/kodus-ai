@@ -11,6 +11,14 @@
  * longer open). With nothing verified to block on, it passes only when the
  * latest scan read the whole plan: no scan yet, or a partial one, is
  * `unknown`, which a pipeline must not read as a pass.
+ *
+ * Every answer has scope `code`. Concerns from the latest report (a live AWS
+ * key, a high agent risk, a cloud account not read, dependencies not
+ * checked) turn a pass into `unknown` with reason `report-not-clean`; they
+ * never turn anything into `fail`, and ride along on every answer. A pipeline
+ * compares `scan.commitSha` with the commit it releases, and
+ * `scan.finishedAt` or `scan.ageSeconds` with its own freshness limit.
+ * Pass covers verified code issues only.
  */
 export const GATE_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 export type GateSeverity = (typeof GATE_SEVERITIES)[number];
@@ -33,6 +41,8 @@ export type GateScan = {
     id: string;
     status: string;
     finishedAt?: string;
+    /** Seconds since finishedAt, computed when the answer is made. */
+    ageSeconds?: number;
     commitSha?: string;
     /** It did not read every unit of its plan (budget, failures, gaps). */
     partial: boolean;
@@ -40,7 +50,89 @@ export type GateScan = {
 
 export type GateResult = 'fail' | 'pass' | 'unknown';
 export type GateReason =
-    'verified-findings' | 'clean' | 'never-scanned' | 'partial-scan';
+    | 'verified-findings'
+    | 'clean'
+    | 'never-scanned'
+    | 'partial-scan'
+    | 'report-not-clean';
+
+export type GateConcernCode =
+    | 'live-aws-key'
+    | 'agent-risk'
+    | 'cloud-account-failed'
+    | 'dependencies-unchecked';
+
+/** Something the latest report knows of that the code verdict does not judge. */
+export type GateConcern = {
+    code: GateConcernCode;
+    count?: number;
+    note: string;
+};
+
+/** What the gate reads of the latest report that has one; counts only. */
+export type GateEvidence = {
+    liveKeys: number;
+    agentHigh: number;
+    failedAccounts: number;
+    readGaps: string[];
+};
+
+/** The report the concerns come from; it may differ from the code scan. */
+export type GateReport = {
+    scanId: string;
+    finishedAt?: string;
+    commitSha?: string;
+    ageSeconds?: number;
+};
+
+const CONCERN_NOTES: Record<GateConcernCode, string> = {
+    'live-aws-key':
+        'A leaked AWS key is active in a connected account. Deactivate it.',
+    'agent-risk':
+        'The agent files have high risks. Open Fix first in Deep Scan.',
+    'cloud-account-failed':
+        'A connected cloud account was not read. Open the Cloud tab for the cause.',
+    'dependencies-unchecked':
+        'Dependencies were not checked for vulnerabilities. Turn on Dependency alerts or run the scan again.',
+};
+
+/**
+ * Concerns of a report, for the gate. Not gated on purpose: the generic
+ * `files` gap (real scans are partial on it, the gate would never pass),
+ * the `secrets` and `agents` gaps, and partly read cloud accounts. Accepted
+ * risk marks are ignored: a live key is never muted by a mark.
+ */
+export function gateConcerns(evidence?: GateEvidence): GateConcern[] {
+    if (!evidence) return [];
+    const out: GateConcern[] = [];
+    if (evidence.liveKeys > 0)
+        out.push({
+            code: 'live-aws-key',
+            count: evidence.liveKeys,
+            note: CONCERN_NOTES['live-aws-key'],
+        });
+    if (evidence.agentHigh > 0)
+        out.push({
+            code: 'agent-risk',
+            count: evidence.agentHigh,
+            note: CONCERN_NOTES['agent-risk'],
+        });
+    if (evidence.failedAccounts > 0)
+        out.push({
+            code: 'cloud-account-failed',
+            count: evidence.failedAccounts,
+            note: CONCERN_NOTES['cloud-account-failed'],
+        });
+    if (
+        evidence.readGaps.includes('advisories') ||
+        evidence.readGaps.includes('alerts-off')
+    )
+        out.push({
+            code: 'dependencies-unchecked',
+            note: CONCERN_NOTES['dependencies-unchecked'],
+        });
+    return out;
+}
 
 export type GateVerdict = {
     result: GateResult;
@@ -62,6 +154,11 @@ export type GateVerdict = {
         /** Open issues the check could not judge: never blocking. */
         notVerified: number;
     };
+    /** Always `code`: the gate judges verified code issues only. */
+    scope: 'code';
+    /** What the latest report knows of beyond code; empty when nothing. */
+    concerns: GateConcern[];
+    report?: GateReport;
     scan?: GateScan;
 };
 
@@ -106,6 +203,8 @@ export function releaseGate(input: {
     issues: GateIssue[];
     scan?: GateScan;
     failOn?: GateSeverity;
+    concerns?: GateConcern[];
+    report?: GateReport;
 }): GateVerdict {
     const failOn = input.failOn ?? DEFAULT_FAIL_ON;
     const verified: Record<GateSeverity, number> = {
@@ -142,9 +241,13 @@ export function releaseGate(input: {
             Number(b.reproduced) - Number(a.reproduced),
     );
     const counts = { verified, reproduced, notVerified };
+    const concerns = input.concerns ?? [];
     const base = {
         failOn,
         counts,
+        scope: 'code' as const,
+        concerns,
+        ...(input.report ? { report: input.report } : {}),
         ...(input.scan ? { scan: input.scan } : {}),
     };
     if (blocking.length)
@@ -166,6 +269,15 @@ export function releaseGate(input: {
             ...base,
             result: 'unknown',
             reason: 'partial-scan',
+            blocking: [],
+        };
+    // A pass never hides what the report knows of: a pipeline reads
+    // `unknown` as not passing, and `concerns` says what to act on.
+    if (concerns.length)
+        return {
+            ...base,
+            result: 'unknown',
+            reason: 'report-not-clean',
             blocking: [],
         };
     return { ...base, result: 'pass', reason: 'clean', blocking: [] };

@@ -28,6 +28,17 @@ export type NewSecurityScan = Omit<
     'uuid' | 'createdAt' | 'updatedAt'
 >;
 
+export type ContextEvidence = {
+    uuid: string;
+    finishedAt?: string;
+    commitSha?: string;
+    analyses?: string[];
+    readGaps: string[];
+    liveKeys: number;
+    agentHigh: number;
+    failedAccounts: number;
+};
+
 export interface ISecurityScanRepository {
     create(scan: NewSecurityScan): Promise<SecurityScanRecord>;
     findById(uuid: string): Promise<SecurityScanRecord | null>;
@@ -80,6 +91,15 @@ export interface ISecurityScanRepository {
         repositories: ScanRepositoryKey[] | undefined,
         limit: number,
     ): Promise<SecurityScanRecord[]>;
+    /**
+     * The latest completed scan of the repository with an application
+     * report, reduced to what the release gate counts (projection: the
+     * report itself is not loaded). Null when none.
+     */
+    findLatestContextEvidence(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+    ): Promise<ContextEvidence | null>;
     /** A scan of this repository that has not finished yet, if any. */
     findActive(
         organizationId: string,
@@ -577,6 +597,70 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 };
         }
         return null;
+    }
+
+    async findLatestContextEvidence(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+    ): Promise<ContextEvidence | null> {
+        const doc = (await this.model
+            .findOne({
+                organizationId,
+                ...sameRepository(repository),
+                status: SecurityScanStatus.COMPLETED,
+                applicationReport: { $exists: true },
+            })
+            .select({
+                finishedAt: 1,
+                commitSha: 1,
+                analyses: 1,
+                readGaps: 1,
+                'applicationReport.sources.secretRisks.key.state': 1,
+                'applicationReport.sources.agentRisks.severity': 1,
+                'applicationReport.accounts.status': 1,
+            })
+            .sort({ createdAt: -1 })
+            .lean()
+            .exec()) as any;
+        if (!doc) return null;
+        const sources: any[] = doc.applicationReport?.sources ?? [];
+        const count = (rows: any[], test: (r: any) => boolean) =>
+            rows.filter(test).length;
+        const finished =
+            doc.finishedAt instanceof Date
+                ? doc.finishedAt.toISOString()
+                : doc.finishedAt;
+        return {
+            uuid: String(doc._id),
+            ...(finished ? { finishedAt: String(finished) } : {}),
+            ...(doc.commitSha ? { commitSha: String(doc.commitSha) } : {}),
+            ...(Array.isArray(doc.analyses) ? { analyses: doc.analyses } : {}),
+            readGaps: Array.isArray(doc.readGaps) ? doc.readGaps : [],
+            liveKeys: sources.reduce(
+                (n, s) =>
+                    n +
+                    count(
+                        s.secretRisks ?? [],
+                        (r) => r?.key?.state === 'active',
+                    ),
+                0,
+            ),
+            agentHigh: sources.reduce(
+                (n, s) =>
+                    n +
+                    count(
+                        s.agentRisks ?? [],
+                        (r) =>
+                            r?.severity === 'critical' ||
+                            r?.severity === 'high',
+                    ),
+                0,
+            ),
+            failedAccounts: count(
+                doc.applicationReport?.accounts ?? [],
+                (a) => a?.status === 'failed',
+            ),
+        };
     }
 
     async findPreviousReport(

@@ -7,6 +7,7 @@ import {
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import {
+    gateConcerns,
     releaseGate,
     scanIsPartial,
     type GateSeverity,
@@ -86,9 +87,37 @@ export class ReleaseGateUseCase {
             repositoryHost: key.host,
             repositoryId: key.id,
         });
+        // The report that holds the concerns can be another scan than the
+        // code one: the real ones have no code analysis.
+        const evidence = await this.scans.findLatestContextEvidence(
+            params.organizationId,
+            key,
+        );
+        const now = Date.now();
+        const ageOf = (finishedAt?: string) => {
+            const at = finishedAt ? Date.parse(finishedAt) : NaN;
+            return Number.isNaN(at)
+                ? {}
+                : { ageSeconds: Math.max(0, Math.floor((now - at) / 1000)) };
+        };
         const verdict = releaseGate({
             issues,
             failOn: params.failOn,
+            concerns: gateConcerns(evidence ?? undefined),
+            ...(evidence
+                ? {
+                      report: {
+                          scanId: evidence.uuid,
+                          ...(evidence.finishedAt
+                              ? { finishedAt: evidence.finishedAt }
+                              : {}),
+                          ...(evidence.commitSha
+                              ? { commitSha: evidence.commitSha }
+                              : {}),
+                          ...ageOf(evidence.finishedAt),
+                      },
+                  }
+                : {}),
             ...(latest
                 ? {
                       scan: {
@@ -97,6 +126,7 @@ export class ReleaseGateUseCase {
                           ...(latest.finishedAt
                               ? { finishedAt: latest.finishedAt }
                               : {}),
+                          ...ageOf(latest.finishedAt),
                           ...(latest.commitSha
                               ? { commitSha: latest.commitSha }
                               : {}),

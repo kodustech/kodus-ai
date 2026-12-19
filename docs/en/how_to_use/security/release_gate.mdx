@@ -1,0 +1,35 @@
+---
+title: "Deep Scan release gate"
+description: "Ask from a pipeline whether a repository may ship, as far as its Deep Scan knows, for code only."
+---
+
+The release gate answers one question for a pipeline: may this repository ship? It reads the latest Deep Scan of the default branch, so use it before a deploy or a release, not on pull requests.
+
+Create a team key with **Read the deep scan release gate** (`securityGate:read`) in the CLI keys screen, pick the repositories it reaches, then call `GET /cli/security-gate?repository=<owner/name>&failOn=high`.
+
+## What each result means
+
+| Result | Meaning |
+| --- | --- |
+| `fail` | Open issues the independent check verified, at or above `failOn` (default `high`). They are listed in `blocking`. |
+| `pass` | No such issue, the latest code scan read its whole plan, and the latest report has no concern. |
+| `unknown` | Never scanned (`never-scanned`), the scan was partial (`partial-scan`), or the report has a concern (`report-not-clean`). |
+
+Treat `unknown` as not passing.
+
+Pass covers verified code issues only. Every answer carries `scope: "code"`.
+
+## Concerns
+
+`concerns` lists what the latest report with an application report knows of beyond code. It can come from a different scan than the code scan: see `report.scanId`. Each entry has a `code`, a `note` and sometimes a `count`. The gate never lists names or paths.
+
+- `live-aws-key`: a leaked AWS key is active in a connected account. Accepted-risk marks do not hide it.
+- `agent-risk`: the agent files have critical or high risks.
+- `cloud-account-failed`: a connected cloud account was not read. A partly read account does not raise this.
+- `dependencies-unchecked`: dependencies were not checked for vulnerabilities.
+
+The gate does not wait on the generic "files not read in full" gap, so a partly read repository can still pass. Concerns never turn an answer into `fail`; they turn a `pass` into `unknown` and ride along on `fail`. If your pipeline checks the `reason` against a fixed list, add `report-not-clean`.
+
+## Compare with your release
+
+The gate does not know which commit you are releasing. Compare `scan.commitSha` with it, and `scan.finishedAt` or `scan.ageSeconds` (seconds since the scan finished) with your own freshness limit. `report.finishedAt`, `report.commitSha` and `report.ageSeconds` say the same for the report the concerns come from.
