@@ -81,9 +81,11 @@ export class RunRoles {
     private readonly openedSessions = new Set<string>();
 
     /** How a login role's session opens on a claim (the stored script; login-sessions.ts). */
-    attachSessions(opener: NonNullable<RunRoles['sessionOpener']>): void {
+    attachSessions(opener: NonNullable<RunRoles['sessionOpener']>, claims?: { base: string; pr: string }): void {
         this.sessionOpener = opener;
+        this.sessionClaims = claims;
     }
+    private sessionClaims?: { base: string; pr: string };
 
     /** machine.reset drops a claim's sessions in the cell: the next probe of a login role opens it again. */
     invalidateSessions(claimId: string): void {
@@ -241,8 +243,16 @@ export class RunRoles {
     private async prepareSessionRole(args: { env: Pick<EnvironmentRuntime, 'exec'>; claimId: string; probe: Probe; stepId: string }, name: string): Promise<RolePrepared> {
         const failed = this.sessionFailures.get(name);
         if (failed) return { failure: `the login of role "${name}" failed (${failed.code}${failed.step !== undefined ? ` at step ${failed.step}` : ''}): its probes were not sent on either side` };
-        // The cell applies the open session of this role to the request; the worker holds nothing.
-        const opened = await this.ensureSession(args.env as Pick<EnvironmentRuntime, 'openSession'>, args.claimId, name, args.stepId);
+        // The cell applies the open session of this role to the request; the worker holds nothing. A probe of the role is never sent
+        // signed in on one side only: the session must be open on BOTH claims first (after a machine.reset or a role first used by a
+        // kept check or an intent probe, that is where it opens), and a failure on either side withholds the role on both.
+        const env = args.env as Pick<EnvironmentRuntime, 'openSession'>;
+        const claims = this.sessionClaims ? [this.sessionClaims.base, this.sessionClaims.pr] : [args.claimId];
+        let opened: { ok: true } | { ok: false; code: string; step?: number } = { ok: true };
+        for (const claimId of claims) {
+            opened = await this.ensureSession(env, claimId, name, args.stepId);
+            if (!opened.ok) break;
+        }
         if ('code' in opened) {
             this.withholdSession(name, opened);
             return { failure: `the login of role "${name}" failed (${opened.code}${opened.step !== undefined ? ` at step ${opened.step}` : ''}): its probes were not sent` };

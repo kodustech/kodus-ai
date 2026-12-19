@@ -11,7 +11,7 @@ import { stableStepId } from './step-id';
  * signed in and the other not would read as a regression), and a failure on base marks the script stale so the next Run learns
  * again. After each machine.reset the cell has dropped the session; RunRoles.prepare opens it again through the same opener.
  */
-export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; runId: string; attempt: number }): void {
+export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts; scope: Omit<LoginScope, 'role'>; recipeDigest: string; runId: string; attempt: number; claims?: { base: string; pr: string } }): void {
     a.roles.attachSessions(async (env, claimId, role, stepId) => {
         const script = await a.scripts.get({ ...a.scope, role }, a.recipeDigest);
         if (!script || !env.openSession) return { ok: false, code: 'unavailable' };
@@ -20,7 +20,7 @@ export function attachLoginSessions(a: { roles: RunRoles; scripts: LoginScripts;
         const r = await env.openSession(claimId, request.data, stableStepId(a.runId, a.attempt, `login:${role}:${stepId}`));
         if ('status' in r && r.status === 'open') return { ok: true };
         return 'status' in r ? { ok: false, code: r.code ?? 'runner_failed', ...(r.step !== undefined ? { step: r.step } : {}) } : { ok: false, code: 'unavailable' };
-    });
+    }, a.claims);
 }
 
 export async function precheckLogins(a: {

@@ -22,7 +22,7 @@ function setup(results: Record<string, 'open' | 'fail'>) {
         },
     } as never;
     const roles = new RunRoles({}, {}, undefined, logins);
-    attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
+    attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
     return { roles, env, calls, marked, scripts };
 }
 const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
@@ -62,5 +62,27 @@ describe('login sessions in a Run', () => {
         expect(await prepareRole(ok.roles, { env: ok.env, claimId: 'base', probe: browser, stepId: 's' })).toEqual({ probe: browser });
         const bad = setup({ base: 'fail' });
         expect(await prepareRole(bad.roles, { env: bad.env, claimId: 'base', probe: browser, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
+    });
+    it('a reopen that fails on one side after a machine.reset withholds the role on both sides', async () => {
+        const results: Record<string, 'open' | 'fail'> = { base: 'open', pr: 'open' };
+        const s = setup(results);
+        expect(await precheckLogins(common(s))).toEqual([]);
+        results.pr = 'fail';
+        s.roles.invalidateSessions('pr');
+        // The base probe is prepared first: it must not go signed in while the PR side cannot.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
+        expect(s.roles.sessionFailureOf('admin')).toMatchObject({ code: 'not_signed_in' });
+    });
+    it('a role first used after the precheck (kept check, intent probe) that fails on one side is withheld on both', async () => {
+        const s = setup({ base: 'open', pr: 'fail' });
+        // No precheck ran for this role: the first probe opens it lazily, on both sides.
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in') });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('on either side') });
+    });
+    it('a role first used lazily that opens on both sides sends the probe', async () => {
+        const s = setup({ base: 'open', pr: 'open' });
+        expect(await prepareRole(s.roles, { env: s.env, claimId: 'base', probe, stepId: 's' })).toEqual({ probe });
+        expect(s.calls).toEqual(['base', 'pr']);
     });
 });
