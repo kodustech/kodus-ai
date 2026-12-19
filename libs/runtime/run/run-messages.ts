@@ -1,5 +1,5 @@
 import { SetupServicesSchema } from './service-attribution';
-import { ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
+import { ConfiguredLoginsSchema, ConfiguredRolesSchema, SuiteBindingsSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 
 import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enum';
@@ -360,6 +360,8 @@ export const RuntimeRunRequestedSchema = z.strictObject({
      * finding's Run, whose plan is closed.
      */
     configuredRoles: ConfiguredRolesSchema.optional(),
+    /** Email and password test accounts for the learned login: the cell signs in, nothing here is a value (environment-login.md). */
+    configuredLogins: ConfiguredLoginsSchema.optional(),
     appCredentials: z.record(z.string(), sealedToken).optional(),
     suite: z
         .strictObject({

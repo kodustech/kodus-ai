@@ -74,8 +74,10 @@ function checkStep(step) {
 /** The job the cell sends on stdin, checked; throws JobError. */
 export function checkJob(job) {
     if (!job || typeof job !== 'object') throw new JobError('job is an object');
-    const { steps, viewport, origin, timeoutMs, clock, evidence = 'full', login: rawLogin } = job;
+    const { steps, viewport, origin, timeoutMs, clock, evidence = 'full', login: rawLogin, storageState } = job;
     const login = checkLogin(rawLogin);
+    // A session the cell opened (docs/runtime/environment-login.md "Learned login"): the recorded context starts from it.
+    if (storageState !== undefined && (login || !storageState || typeof storageState !== 'object' || Array.isArray(storageState) || !Array.isArray(storageState.cookies) || !Array.isArray(storageState.origins))) throw new JobError('invalid storage state');
     if (evidence !== 'lean' && evidence !== 'full') throw new JobError('evidence is lean or full');
     if (!Array.isArray(steps) || steps.length < 1 || steps.length > MAX_STEPS) throw new JobError('1 to 100 steps');
     steps.forEach(checkStep);
@@ -90,7 +92,7 @@ export function checkJob(job) {
     if (url.protocol !== 'http:' || url.origin !== origin) throw new JobError('origin is http://host:port');
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000) throw new JobError('timeoutMs in [1000, 60000]');
     if (clock !== undefined && (typeof clock !== 'string' || Number.isNaN(Date.parse(clock)))) throw new JobError('clock is a date-time');
-    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}) };
+    return { steps, viewport, origin, timeoutMs, clock, evidence, network: checkNetwork(job.network), ...(login ? { login } : {}), ...(storageState ? { storageState } : {}) };
 }
 
 const clip = (s) => (s.length > VALUE_MAX ? s.slice(0, VALUE_MAX) : s);

@@ -31,6 +31,8 @@ type Explorer struct {
 	Services   ServiceLister
 	Redactor   *redact.Redactor
 	Redactions *int64
+	// StorageState is an open session's: the exploration's one context starts from it (docs/runtime/environment-login.md).
+	StorageState json.RawMessage
 }
 
 func CheckExploreRequest(req protocol.BrowserExploreRequest) error {
@@ -58,12 +60,14 @@ func (e Explorer) Run(ctx context.Context, spec RunSpec, req protocol.BrowserExp
 	}
 	// The runner reads the origin, not the target: its request has a closed key set.
 	req.Target = nil
+	req.Role = nil
 	body, err := json.Marshal(struct {
-		Mode    string                         `json:"mode"`
-		Origin  string                         `json:"origin"`
-		Network *Network                       `json:"network,omitempty"`
-		Request protocol.BrowserExploreRequest `json:"request"`
-	}{"explore", origin, claimNetwork(e.Services, spec), req})
+		Mode         string                         `json:"mode"`
+		Origin       string                         `json:"origin"`
+		Network      *Network                       `json:"network,omitempty"`
+		Request      protocol.BrowserExploreRequest `json:"request"`
+		StorageState json.RawMessage                `json:"storageState,omitempty"`
+	}{"explore", origin, claimNetwork(e.Services, spec), req, e.StorageState})
 	if err != nil {
 		return empty, err
 	}

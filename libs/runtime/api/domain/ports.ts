@@ -817,6 +817,12 @@ export interface KeptCheckResultsReader {
     failuresOnLaterPrs(organizationId: string, scope: { environmentId: string; repositoryId?: string }): Promise<number>;
 }
 
+/** The learned login's state per role of an environment (runtime_login_scripts, written by the worker; read only). */
+export interface LoginScriptsReader {
+    states(organizationId: string, environmentId: string): Promise<Record<string, { state: 'learned' | 'failed'; at?: string; code?: string; step?: number }>>;
+}
+export const RUNTIME_LOGIN_SCRIPTS_READER = Symbol.for('RuntimeApi.LoginScriptsReader');
+
 export const RUNTIME_KEPT_CHECK_RESULTS_READER = Symbol.for('RuntimeApi.KeptCheckResultsReader');
 
 /** `runtime_settings` and `runtime_repository_settings`, product Postgres (§8), written by the API. */

@@ -213,7 +213,7 @@ export class RuntimeAgent {
      * the next round. The plan received is checked again here.
      */
     private async planOnHarness(input: AgentInput, planner: RunPlanClient, asked: { rounds: number }): Promise<AgentPlan> {
-        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: Object.keys(input.roles?.roles ?? {}), ...(input.targets ? { httpTargets: input.targets.filter((t) => t.kind === 'http') } : {}) };
+        const scope = { mapped: input.entryPoints.filter((e) => e.kind !== 'unmapped').map((e) => e.id), unmappedFiles: unmappedFilesOf(input.entryPoints), roles: [...Object.keys(input.roles?.roles ?? {}), ...(input.roles?.sessionRoleNames() ?? [])], ...(input.targets ? { httpTargets: input.targets.filter((t) => t.kind === 'http') } : {}) };
         const observations: Observation[] = [];
         const browserObservations: NonNullable<RunPlanRequest['browserObservations']> = [];
         const browserSummaries: NonNullable<AgentPlan['browserExploration']> = [];
@@ -228,7 +228,7 @@ export class RuntimeAgent {
             diff: input.diffSummary.slice(0, RUN_PLAN_LIMITS.diffChars),
             targets: (input.targets ?? []).slice(0, 32),
             // The credentials the routes need: the name, the header and the variable's NAME, never a value.
-            ...(input.roles ? { roles: Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })) } : {}),
+            ...(input.roles ? { roles: [...Object.entries(input.roles.roles).map(([name, r]) => ({ name, header: r.header, ...(r.scheme ? { scheme: r.scheme } : {}), env: r.env })), ...input.roles.sessionRoleNames().map((name) => ({ name, kind: 'session' as const }))] } : {}),
             ...(input.roles?.loginForPlanner() ? { browserLogin: input.roles.loginForPlanner() } : {}),
         };
         const empty = (reason: string): AgentPlan => ({

@@ -574,12 +574,16 @@ export type ReconAnswer = z.infer<typeof ReconAnswerSchema>;
  * A probe role the recipe declares, as the planner is told it: the name a probe's `role` takes, the header it sets and the
  * NAME of the variable the app reads it from. Never the value: the worker reads that from the machine when it sends the probe.
  */
-export const RunPlanRoleSchema = z.strictObject({
-    name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
-    header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
-    scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
-    env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
-});
+export const RunPlanRoleSchema = z.union([
+    z.strictObject({
+        name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+        header: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
+        scheme: z.string().regex(/^[A-Za-z]{1,16}$/).optional(),
+        env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/),
+    }),
+    // A learned login (docs/runtime/environment-login.md): the cell holds the session; the planner only names the role.
+    z.strictObject({ name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/), kind: z.literal('session') }),
+]);
 export type RunPlanRole = z.infer<typeof RunPlanRoleSchema>;
 
 export const RunPlanRequestSchema = z.strictObject({

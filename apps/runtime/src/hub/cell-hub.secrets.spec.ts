@@ -129,7 +129,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
         return req.claimId as string;
     };
     /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
-    const runWithBinding = async () => {
+    const runWithBinding = async (binding: Record<string, unknown> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
         await connect();
         return hub.acquire('cell-a', {
             organizationId: 'org-a',
@@ -141,7 +141,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
             expose: [],
             repo: { provider: 'github', fullName: 'acme/shop', apiBase: 'https://api.github.com' },
             repoToken: 'tok',
-            environmentBindings: [{ consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }],
+            environmentBindings: [binding as never],
         });
     };
     return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store };
@@ -276,6 +276,17 @@ describe("the token a claim's secrets are read with", () => {
         expect(body).not.toHaveProperty('secrets');
         expect(body).not.toHaveProperty('secretsToken');
         expect(ctx.logs).toContainEqual(expect.objectContaining({ level: 'error', msg: 'claim.secrets.token_unminted' }));
+    });
+
+    it('a login binding reaches a runtime claim only on a cell that names loginSessions', async () => {
+        jest.setTimeout(10_000);
+        const login = () => ({ consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, email: 'a@example.test' });
+        const without = setup(refs([]), ['environmentBindings'], tokens());
+        expect(await without.runWithBinding(login())).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable' }] });
+        // The same cell with the feature passes the check and waits for the cell's answer, which this harness never gives.
+        const withIt = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
+        const outcome = await Promise.race([withIt.runWithBinding(login()).then(() => 'answered'), new Promise((r) => setTimeout(() => r('sent'), 300))]);
+        expect(outcome).toBe('sent');
     });
 
     it('an environment credential whose token cannot be minted fails the claim as the store, not as an unanswered cell, and logs the code', async () => {

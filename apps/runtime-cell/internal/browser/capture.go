@@ -72,6 +72,8 @@ type Request struct {
 	Spec     RunSpec
 	Baseline []protocol.BaselineScreenshot
 	T0       time.Time
+	// StorageState is the open session of the probe's role (docs/runtime/environment-login.md).
+	StorageState json.RawMessage
 }
 
 var screenshotName = regexp.MustCompile(`^screenshot-([0-9])\.png$`)
@@ -232,6 +234,10 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if mode != protocol.EvidenceLevelLean && mode != protocol.EvidenceLevelFull {
 		return nil, refuse("invalid_probe", "unknown browser evidence mode")
 	}
+	if req.Probe.Role != nil && len(req.StorageState) == 0 {
+		// A role plays only from its open session: never signed out, as if the page were public.
+		return nil, refuse("role_unavailable", "a role needs its open session")
+	}
 	if err := Check(req.Probe); err != nil {
 		return nil, err
 	}
@@ -240,7 +246,7 @@ func (c Capture) Run(ctx context.Context, req Request) (*Outcome, error) {
 	if l := req.Probe.Login; l != nil {
 		c.Redactor = withLogin{login: redact.New(redact.Known{Label: "login", Value: l.Email}, redact.Known{Label: "login", Value: l.Password}), claim: c.Redactor}
 	}
-	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec))
+	body, err := jobFor(req.Probe, req.Spec.Port, mode, claimNetwork(c.Services, req.Spec), req.StorageState)
 	if err != nil {
 		return nil, err
 	}

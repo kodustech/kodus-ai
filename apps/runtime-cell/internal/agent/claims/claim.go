@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -80,6 +81,8 @@ type Claim struct {
 	BindingToken  policy.SecretToken
 	BindingReadMu sync.Mutex
 	bindingValues map[string]string
+	knownValues   map[string]string
+	sessions      map[string]*Session
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -251,6 +254,7 @@ func (c *Claim) Release() State {
 		close(c.settled)
 	}
 	c.state = Released
+	c.sessions = nil
 	for _, cancel := range c.cancels {
 		cancel()
 	}
@@ -741,10 +745,65 @@ func (c *Claim) RememberBinding(ref, value string) {
 	c.bindingValues[ref] = value
 }
 
+// Session is a learned login kept in claim memory, per role (docs/runtime/environment-login.md "Learned login"):
+// the storage state the runner returned, and an Authorization header value when the app's frontend sent one.
+// Service is the http expose it was opened on: an HTTP probe carries it only to that service.
+type Session struct {
+	Service       string
+	StorageState  []byte
+	Cookies       []SessionCookie
+	Authorization string
+}
+
+// SessionCookie is one cookie of a session: only what the cell needs to build a Cookie header.
+type SessionCookie struct{ Name, Value, Domain string }
+
+// RememberKnown registers a value the cell must mask (a test account's email, a session cookie) under label.
+func (c *Claim) RememberKnown(label, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.knownValues == nil {
+		c.knownValues = map[string]string{}
+	}
+	c.knownValues[label+"\x00"+value] = value
+}
+
+// SetSession keeps the session of a role; it replaces an earlier one.
+func (c *Claim) SetSession(role string, s *Session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == Released {
+		return
+	}
+	if c.sessions == nil {
+		c.sessions = map[string]*Session{}
+	}
+	c.sessions[role] = s
+}
+
+// SessionOf is the open session of a role, if any.
+func (c *Claim) SessionOf(role string) (*Session, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.sessions[role]
+	return s, ok
+}
+
+// DropSessions forgets every session: the app's state was reset or the claim ended.
+func (c *Claim) DropSessions() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessions = nil
+}
+
 func (c *Claim) BindingRedactions() []redact.Known {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var known []redact.Known
+	for k, v := range c.knownValues {
+		label, _, _ := strings.Cut(k, "\x00")
+		known = append(known, redact.Known{Label: label, Value: v})
+	}
 	for _, v := range c.bindingValues {
 		known = append(known, redact.Known{Label: "environment", Value: v})
 	}

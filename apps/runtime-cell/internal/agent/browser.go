@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
@@ -100,16 +101,29 @@ func (a *Agent) runBrowser(ctx context.Context, c *claims.Claim, b *protocol.Pro
 		a.sendStepResult(ctx, c, "probe.run", res)
 		return
 	}
+	// A probe of a role runs from that role's open session, opened on this same target, and never otherwise.
+	var state json.RawMessage
+	if role := b.Probe.Spec.Browser.Role; role != nil {
+		s, open := c.SessionOf(*role)
+		if _, bound := loginBindingOf(c, *role); !bound || !open || s.Service != target.Service {
+			c.Log.Info("probe.refused", "step", b.StepID, "reason", "role_unavailable: no open login session for the role on this service")
+			a.refuseBrowser(res, protocol.StepResultBodyBrowserRefusalProbeRefused)
+			a.sendStepResult(ctx, c, "probe.run", res)
+			return
+		}
+		state = s.StorageState
+	}
 	// The round, its back-end lanes and its artifacts all end inside the hub's wait.
 	evidenceDeadline := a.evidenceDeadline(b)
 	capture := browser.Capture{Runner: a.cfg.Browser, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Baseline: a.cfg.EvidenceHTTP}
 	t0 := a.clock.Now()
 	out, err := capture.Run(ctx, browser.Request{
-		Evidence: b.Probe.Evidence,
-		Probe:    *b.Probe.Spec.Browser,
-		Spec:     browserSpec(c, m.Workload.MachineID, target),
-		Baseline: b.Evidence.Baseline,
-		T0:       t0,
+		Evidence:     b.Probe.Evidence,
+		Probe:        *b.Probe.Spec.Browser,
+		Spec:         browserSpec(c, m.Workload.MachineID, target),
+		Baseline:     b.Evidence.Baseline,
+		T0:           t0,
+		StorageState: state,
 	})
 	t1 := a.clock.Now()
 	if a.stepCancelled(ctx, c, "probe.run", b.StepID, err) {

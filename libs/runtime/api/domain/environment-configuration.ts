@@ -99,11 +99,8 @@ export function accountFields(body: Record<string, unknown>): AccountFields {
         tokenEnv: null,
         loginCommand: null,
     };
-    if (method === 'login_command') {
-        account.loginCommand = optional('loginCommand', /^[^\r\n\0]+$/);
-        if (!account.loginCommand) return invalid('A login command is required');
-        return account;
-    }
+    // Nothing runs a login command any more: the learned login replaced it. Existing rows are still read and deleted.
+    if (method === 'login_command') return invalid('Use Email & Password: Kody learns how to sign in');
     account.variableId = optional('variableId', /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
     if (method === 'email_password') {
         account.loginUrl = optional('loginUrl', /^\/(?!\/)[^\\\s\x00-\x1f]*$/);

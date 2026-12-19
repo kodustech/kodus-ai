@@ -1,6 +1,7 @@
 import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 import { BrowserExploreRequestSchema, BrowserExploreResultSchema } from '@libs/runtime/contracts/browser-exploration';
+import { SessionOpenRequestSchema, SessionOpenResultSchema } from '@libs/runtime/contracts/login-session';
 
 import {
     BLOCKER_KINDS,
@@ -569,6 +570,11 @@ export const CELL_FEATURES = [
     // repository. The hub sends the field only to a cell that names this and refuses the claim otherwise, so it never
     // boots with an empty submodule directory. At the end, like the features before it.
     'submodules',
+    // session.open and step.result session (docs/runtime/environment-login.md "Learned login"): the cell signs a runtime
+    // claim in as a test account's role with a learned script, swapping its placeholders inside the cell, and keeps the
+    // session for that role's probes and explorations. The hub sends the frame, a login binding, a browser probe's or an
+    // exploration's role, and a placeholder only to a cell that names it. At the end, like the features before it.
+    'loginSessions',
 ] as const;
 export type CellFeature = (typeof CELL_FEATURES)[number];
 
@@ -648,7 +654,7 @@ export type ExercisedResult = z.infer<typeof ExercisedResultSchema>;
  * without `accepts`, so it never sees the field; an older cell never names
  * it, so it never gets an ack with `accepts` it would refuse.
  */
-export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail'] as const satisfies readonly CellFeature[];
+export const HUB_ACCEPTED_FEATURES = ['readyBuildSteps', 'bootPhases', 'cellMemory', 'timedRequests', 'serviceLogs', 'dbEffects', 'outboundCalls', 'execCast', 'browser', 'browserExplore', 'readyStart', 'buildStateEvicted', 'snapshots', 'hostHardening', 'buildStateRebuildCost', 'bakeShare', 'sandboxPool', 'buildStateDiskFacts', 'serviceStates', 'imageStore', 'workloadWatch', 'bakeOutcome', 'buildManifests', 'browserRefusal', 'claimMemoryPeak', 'bakeFailureDetail', 'loginSessions'] as const satisfies readonly CellFeature[];
 export type HubAcceptedFeature = (typeof HUB_ACCEPTED_FEATURES)[number];
 
 /** What a hello ack's `accepts` names: the cell's features this hub accepts fields of. Empty: send `accepts` not at all. */
@@ -1388,6 +1394,8 @@ export const MessageBodySchemas = {
     'claim.release': z.strictObject({}),
     // evidence: only to a cell whose hello names the feature of each capture (evidenceRequestFor).
     'browser.explore': z.strictObject({ stepId: z.uuid(), request: BrowserExploreRequestSchema }),
+    // feature loginSessions: sign the runtime claim in as a role; answered by step.result session (never the session).
+    'session.open': z.strictObject({ stepId: z.uuid(), request: SessionOpenRequestSchema }),
     'probe.run': z.strictObject({ stepId: z.uuid(), probe: ProbeSchema, evidence: EvidenceRequestSchema.optional() }),
     'exec': z.strictObject({
         suiteBindings: z.literal(true).optional(),
@@ -1471,6 +1479,8 @@ export const MessageBodySchemas = {
         // feature serviceStates: the services that exited, on a probe that got no HTTP answer.
         services: z.array(ExitedServiceSchema).max(32).optional(),
         browserExploration: BrowserExploreResultSchema.optional(),
+        // feature loginSessions: session.open's outcome (observer, nothing else).
+        session: SessionOpenResultSchema.optional(),
         // feature browserRefusal: why a browser probe round could not play, on a result with no probe (observer, nothing else).
         browserRefusal: BrowserRefusalSchema.optional(),
         // A sandbox.op's result, as the guest agent gave it (executor vm, nothing else).
@@ -1490,6 +1500,7 @@ export const MessageBodySchemas = {
         if (b.snapshot && (b.exec || b.probe || b.browserExploration || b.sandbox || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'a snapshot result is an exclusive vm result', path: ['snapshot'] });
         if (b.exercised && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.executor !== 'vm')) ctx.addIssue({ code: 'custom', message: 'an exercised result is an exclusive vm result', path: ['exercised'] });
         if (b.browserExploration && (b.exec || b.probe || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'browser exploration is an exclusive observer result', path: ['browserExploration'] });
+        if (b.session && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a session result is an exclusive observer result', path: ['session'] });
         if (b.browserRefusal && (b.exec || b.probe || b.browserExploration || b.sandbox || b.snapshot || b.exercised || b.executor !== 'observer')) ctx.addIssue({ code: 'custom', message: 'a browser refusal is an exclusive observer result', path: ['browserRefusal'] });
         // A probe result comes from the observer, an exec result from the VM,
         // never both: a result that says otherwise is refused, not guessed.

@@ -24,6 +24,8 @@ export const BrowserExploreStepSchema = z.union([
 export const BrowserExploreRequestSchema = z.strictObject({
     /** The http expose the page loads from. Absent: the first http expose. */
     target: ProbeTargetSchema.optional(),
+    /** feature loginSessions: start from this role's open session on the claim (docs/runtime/environment-login.md). */
+    role: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
     steps: z.array(BrowserExploreStepSchema).min(1).max(BROWSER_EXPLORE_LIMITS.actions),
     viewport: z.strictObject({ width: z.number().int().min(200).max(4096), height: z.number().int().min(200).max(4096) }),
     timeoutMs: z.number().int().min(1_000).max(BROWSER_EXPLORE_LIMITS.timeoutMs),

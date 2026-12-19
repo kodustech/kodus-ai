@@ -740,8 +740,10 @@ export class ClaimService {
         }
         if (req.environmentBindings?.length) {
             const permitted = (req.consumer === 'suite' || req.consumer === 'runtime' || (req.consumer === 'preview' && req.previewSecrets)) && req.ref.side !== 'setup' && !req.forkPullRequest &&
-                req.environmentBindings.every(b => (b.consumer === 'app' && (req.consumer !== 'suite' || !!b.service)) || (req.consumer === 'suite' ? b.consumer === 'suite' : req.consumer === 'runtime' && b.consumer === 'probe'));
-            if (!permitted || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
+                req.environmentBindings.every(b => (b.consumer === 'app' && (req.consumer !== 'suite' || !!b.service)) || (req.consumer === 'suite' ? b.consumer === 'suite' : req.consumer === 'runtime' && (b.consumer === 'probe' || b.consumer === 'login')));
+            // A login binding goes only to a cell that names loginSessions: an older one would refuse the consumer at decode.
+            const loginOk = !req.environmentBindings.some(b => b.consumer === 'login') || supports(session, 'loginSessions');
+            if (!permitted || !loginOk || !supports(session, 'environmentBindings') || !this.opts.secretTokens)
                 return { status: 'blocked', blockers: [{ kind: 'platform', signature: 'environment_binding_unavailable', message: 'The claim cannot receive the configured environment credential.' }] };
         }
         if (req.consumer === 'suite' && !supports(session, 'suite')) {

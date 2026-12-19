@@ -117,3 +117,12 @@ test('a job without login is not touched: one context, the trace on', async () =
     assert.equal(f.contexts[0].opts.storageState, undefined);
     assert.ok(f.calls.some(([, k]) => k === 'trace.start'));
 });
+
+test('a job from an open session starts from its storage state, records no trace, and may not also carry a login', async () => {
+    const { checkJob, JobError } = await import('./steps.mjs');
+    const base = { steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, origin: 'http://app.kody.internal:3000', timeoutMs: 30_000 };
+    const state = { cookies: [{ name: 's', value: 'v', domain: 'app.kody.internal' }], origins: [] };
+    assert.deepEqual(checkJob({ ...base, storageState: state }).storageState, state);
+    assert.throws(() => checkJob({ ...base, storageState: { cookies: 'x' } }), JobError);
+    assert.throws(() => checkJob({ ...base, storageState: state, login: { path: '/login', emailSelector: '#e', passwordSelector: '#p', submitSelector: 'b', signedInSelector: '#m', email: 'qa@example.test', password: 'synthetic-pass-0001' } }), JobError);
+});

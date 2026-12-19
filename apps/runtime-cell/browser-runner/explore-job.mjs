@@ -31,7 +31,7 @@ const cssString=value=>value.replace(/[\0-\x1f\x7f"\\]/g,c=>'\\'+c.codePointAt(0
 async function endpoint(){const response=await fetch('http://127.0.0.1:9222/json/version',{signal:AbortSignal.timeout(1000)});if(!response.ok)stop('unavailable');return (await response.json()).webSocketDebuggerUrl;}
 async function scope(browser){const session=await browser.newBrowserCDPSession();try{const {browserContextIds}=await session.send('Target.getBrowserContexts');const {targetInfos}=await session.send('Target.getTargets');return {contexts:browserContextIds,targets:targetInfos.filter(t=>t.type==='page')};}finally{await session.detach().catch(()=>{});}}
 async function boundedCleanup(action){let timer;try{await Promise.race([Promise.resolve().then(action).catch(()=>{}),new Promise(resolve=>{timer=setTimeout(resolve,1000);timer.unref?.();})]);}finally{clearTimeout(timer);}}
-export async function runExplore(raw,{origin,network:given,chromium,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
+export async function runExplore(raw,{origin,network:given,chromium,storageState,clientFactory=options=>new AgentBrowserClient(options),getEndpoint=endpoint,now=()=>performance.now(),workRoot='/tmp',setTimer=setTimeout,clearTimer=clearTimeout}={}){
     const request=checkExploreRequest(raw);
     const app=new URL(origin);
     if(app.protocol!=='http:'||app.hostname!=='app.kody.internal'||app.username||app.password||app.pathname!=='/'||app.search||app.hash)throw new JobError('invalid exploration origin');
@@ -52,7 +52,7 @@ export async function runExplore(raw,{origin,network:given,chromium,clientFactor
         browser=await chromium.launch({headless:true,chromiumSandbox:false,timeout:remaining(),args:['--remote-debugging-port=9222','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-default-apps','--disable-sync','--no-first-run',
             '--disable-features=WebMCPTesting,DevToolsWebMCPSupport',`--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${app.hostname}`]});
         if(ended){await boundedCleanup(()=>browser.close());browser=undefined;active();}active();
-        context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false});
+        context=await browser.newContext({viewport:request.viewport,serviceWorkers:'block',acceptDownloads:false,...(storageState?{storageState}:{})});
         if(ended){await boundedCleanup(()=>context.close());context=undefined;active();}active();
         networkGuard=await installNetworkGuard(context,{origin:app.origin,network,remaining,onDenied:deny});active();
         page=await context.newPage();active();networkGuard.bindPage(page);

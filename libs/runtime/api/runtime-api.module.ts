@@ -158,6 +158,7 @@ import {
     RUNTIME_FINDING_FEEDBACK_STORE,
     RUNTIME_FINDING_INTENT_STORE,
     RUNTIME_KEPT_CHECK_RESULTS_READER,
+    RUNTIME_LOGIN_SCRIPTS_READER,
     RUNTIME_KEPT_CHECK_STORE,
     RUNTIME_PR_AUTHOR_DESCRIPTION_STORE,
     RUNTIME_LLM_SPEND_READER,
@@ -243,6 +244,7 @@ import { MergeUnavailableCheck } from './infrastructure/merge-unavailable-check'
 import { RuntimeSuiteRequester } from './application/suite-requester.service';
 import { RuntimeTemplateSetupRequests } from './application/template-setup-requests.service';
 import { PgExternalStopReader } from './infrastructure/pg-external-stop.reader';
+import { PgLoginScriptsReader } from './infrastructure/pg-login-scripts.reader';
 import { PgKeptCheckResultsReader } from './infrastructure/pg-kept-check-results.reader';
 import { TypeOrmKeptCheckStore } from './infrastructure/typeorm-kept-checks.store';
 import { API_RUNTIME_A2A_BASE_URL, RuntimeA2AAdapter } from './infrastructure/a2a/runtime-a2a.adapter';
@@ -592,6 +594,11 @@ const useCases = [
         // Kept checks (docs/runtime/kept-checks.md): the product's list, and each Run's outcomes read from the Runtime (read only).
         { provide: RUNTIME_KEPT_CHECK_STORE, useClass: TypeOrmKeptCheckStore },
         { provide: RUNTIME_PR_AUTHOR_DESCRIPTION_STORE, useClass: TypeOrmPullRequestAuthorDescriptionStore },
+        {
+            provide: RUNTIME_LOGIN_SCRIPTS_READER,
+            inject: [RuntimeReadDb],
+            useFactory: (db: RuntimeReadDb) => new PgLoginScriptsReader(db),
+        },
         {
             provide: RUNTIME_KEPT_CHECK_RESULTS_READER,
             inject: [RuntimeReadDb],

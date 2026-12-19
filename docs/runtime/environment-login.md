@@ -1,12 +1,101 @@
-# Environment login (test user for the browser probe)
+# Environment login (test user for probes)
 
-> Status (checked against code 2026-12-06): implemented in code and unit-tested, not run live. This is Phase 2 of
-> [environment-auth-and-config.md](environment-auth-and-config.md) for the `email_password` method, in its first form:
-> declared in `.kodus/workspace.yaml`. There is no product screen for it yet.
+> Status (checked against code 2026-12-19): partial. "Learned login" below is implemented and unit-tested, not run live.
+> The recipe `login:` form (sections "Declared in the recipe" to "Limits") is implemented and unit-tested, not run live,
+> and still reads its values in the worker.
 
-Most apps put their screens behind a login, and the browser probe opens the PR's changed screen on the base and on the PR.
-Without a sign-in both sides land on the login page and prove nothing. The environment declares its test user's login once;
-the probe signs in on each side before its steps, so base and PR are compared from the same signed-in state.
+Most apps put their screens and routes behind a login. Without a sign-in, both sides land on the login page or answer
+401/403 and prove nothing. A signed-in probe compares base and PR from the same signed-in state.
+
+## Learned login
+
+The maintainer adds a test account on the environment (**Test Accounts & Auth**, method Email & Password): role, email,
+password. Nothing else. Kody learns how to sign in, the cell signs in, and probes of that role run signed in.
+
+### Rules
+
+- The password never leaves the cell. It is not in the worker, the hub frames, the model's prompt, logs, evidence, the
+  report or the PR comment. The email is treated the same way.
+- The model never sees a credential. It writes a placeholder, `{{kody:<role>.email}}` or `{{kody:<role>.password}}`, and
+  the cell swaps it for the value inside the machine, at the moment the browser types it.
+- A placeholder is accepted only as the whole value of a `fill` step, on the app's own origin. `.password` only fills an
+  `input[type=password]` (the runner checks the element before typing). Anywhere else (a URL, a click, text, a header,
+  another field) the step is refused with a closed code.
+- Kody learns only on the base side of a Run, never on the PR side: the PR's code could show a fake login page. The PR side
+  only replays the saved script. A Run of a fork or bot PR gets no account (as roles today).
+
+### Flow
+
+```mermaid
+sequenceDiagram
+  participant W as Worker (learner + Run)
+  participant M as Model (via the product gateway)
+  participant C as Cell
+  participant O as OpenBao
+  W->>M: "sign in as admin" (placeholders only)
+  M->>W: explore: goto /login, fill(email, {{kody:admin.email}}), ...
+  W->>C: browser.explore (placeholders)
+  C->>O: read the admin password (claim token)
+  C->>C: swap placeholders, type, mask the values in what comes back
+  C->>W: page snapshot, masked
+  M->>W: save_login(steps, signed-in selector)
+  W->>C: session.open(admin, script) on base
+  C->>W: ok (never the session)
+  W->>W: store the script (placeholders only)
+  Note over W,C: every later Run: session.open on base and on PR, no model
+```
+
+1. **Delivery.** The product seals the account for consumer `login` (destination: the role) next to `suite`, only for a
+   trusted Run (`environment-binding-inputs.service.ts`). The worker turns it into a claim binding
+   `{ consumer: 'login', name: <role>, ref, version, email }` for the runtime claims of both sides
+   (`hub-environment-runtime.ts` `bindingsOf`). The hub allows `login` bindings on runtime claims (`claim.service.ts`).
+2. **Learning.** When an environment has an Email & Password account and no script for its current recipe digest, the
+   worker runs the login learner on the base claim before planning, with its own budget (it does not use the planner's
+   two exploration rounds). The learner is a model loop through the product's model-turn gateway with two tools:
+   `explore` (a browser exploration whose `fill` values may be placeholders) and `save_login` (the steps and a CSS
+   selector visible only when signed in). The worker checks a saved script by opening a session with it on base; only a
+   script that signs in is stored.
+3. **Session.** A new step, `session.open { role, script }`, on a runtime claim. The cell resolves the binding, registers
+   the values in the claim's redactor before anything runs, swaps the placeholders, runs the runner in `login` mode on a
+   throwaway context, and keeps the resulting session (cookies, local storage, and the first `Authorization` header the
+   app's own frontend sends after sign-in) in the claim's memory until release. The reply is `ok` or a closed failure
+   code with the step index. The session's values join the redactor too.
+4. **Use.** A probe with `role` uses the session of that role on that claim:
+   - Browser probe and exploration: the recorded context starts from the session's storage state. A browser probe sets `role` like an HTTP probe; the worker opens the session before it is sent, and a role with no open session is refused by the cell (`probe_refused`).
+   - HTTP probe: the cell sets `Cookie` (cookies whose domain matches the app) and the captured `Authorization`, only for
+     the app target. `Set-Cookie` values in the answer are blanked, since a rotated session is a value the redactor has
+     never seen.
+5. **Failure.** A role whose session fails to open on either side is withheld on both sides: one side signed in and the
+   other not would read as a regression. Its probes are not sent; their entry points are inconclusive with cause
+   `probe_not_sent`, and the text carries the closed code and the step (`the login of role "x" failed (not_signed_in at step 3): ...`). There is no separate `login_failed` cause. A replay that fails on base marks the script stale; the next Run learns again.
+
+### Stored
+
+| What | Where |
+| --- | --- |
+| Email | product Postgres, `runtime_environment_auth_accounts` (as today) |
+| Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
+| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker; the product reads it to show the account's status |
+| Session | the cell's memory, per claim and role, gone at release |
+
+The security hardening branch also needs a migration number above 87; whichever lands second renumbers.
+
+### Product
+
+The account row shows the login state: learned (with the date), not learned yet, or failed (with the step). The
+`login_command` method leaves the form and the paste parser: nothing runs it.
+
+### Proof required
+
+- A marked password and email are absent from worker logs, hub frames, model requests, evidence, the report and the
+  comment, through a full learn and replay.
+- Placeholders in a URL, a click, text, a header, or `.password` into a non-password field are refused.
+- A fork or bot PR's Run gets no `login` binding.
+- A session that opens on base and fails on PR withholds the role on both sides.
+- On the dev stack: a Proof on a route behind a login that today ends "not tested" is tested on both sides.
+
+The recipe `login:` and `roles:` below read the values in the worker with `printenv`. Moving them into the cell, with the
+same session step, follows the test-account path.
 
 ## Declared in the recipe
 
@@ -96,3 +185,8 @@ Like roles, the login is withheld from a Run whose PR comes from a fork or whose
 - The exploration pass (`browser-runner/explore-job.mjs`) does not sign in yet.
 - A login failure ends the round as a runner failure; reporting it as missing authenticated coverage in the comment (as
   `not_authenticated` does for http probes) is not wired.
+
+
+### Learner budget
+
+Per role per Run, on the base claim only: at most 4 `explore` rounds and 2 `save_login` attempts, one model loop through the product model-turn gateway (task `runtime.plan`, `workerLoginLoop`), at most 1 500 output tokens per turn. It starts from the account's login path (`configuredLogins[role].loginPath`). Learning runs only for a role the plan uses, only when no script is stored for the recipe digest, and never for a fork's or bot's Run. A failed learning marks the role failed and the Run goes on: the role is withheld on both sides.

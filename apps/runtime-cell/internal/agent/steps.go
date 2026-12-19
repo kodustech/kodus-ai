@@ -218,11 +218,14 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 		c.Log.Error("observer.violation", "step", b.StepID, "answered", res.StepID)
 	}
 	res.StepID, res.Executor = b.StepID, protocol.ExecutorObserver
+	if carriesSession(c, b) {
+		blankSetCookie(res)
+	}
 	res.ImageID = m.Workload.ImageID
 	if res.Probe != nil {
 		res.Probe.ImageID = m.Workload.ImageID
 		// What the app did in [t0, t1]; never anything the gate compares.
-		if len(c.Acquire.EnvironmentBindings) == 0 {
+		if !probeCarriesCredential(c, b) {
 			ectx, cancel := context.WithDeadline(ctx, evidenceDeadline)
 			a.evidence.AttachProbe(ectx, evidenceOf(c), b, res.Probe, t0, t1)
 			cancel()
@@ -242,7 +245,7 @@ func (a *Agent) observe(ctx context.Context, frameID string, c *claims.Claim, b 
 	// effects back.
 	fwd := *b
 	if err := a.bindProbe(ctx, c, &fwd); err != nil {
-		return nil, errBinding
+		return nil, err
 	}
 	fwd.Evidence = nil
 	if a.evidence.Asked(b.Evidence, protocol.EvidenceCaptureDb, protocol.FeatureDBEffects) {
@@ -295,6 +298,8 @@ func (a *Agent) runExec(ctx context.Context, c *claims.Claim, b *protocol.ExecBo
 }
 
 func (a *Agent) runReset(ctx context.Context, c *claims.Claim, b *protocol.MachineResetBody) {
+	// The app's state is reset: a session opened on the old state would outlive its account's rows.
+	c.DropSessions()
 	defer c.BeginMaintenance()()
 	workload := c.Machines().Workload
 	res := &protocol.StepResultBody{StepID: b.StepID, Executor: protocol.ExecutorVM, ImageID: workload.ImageID, VMHealth: protocol.VMHealthOk}

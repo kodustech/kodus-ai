@@ -15,9 +15,11 @@ import {
     Inject,
     Injectable,
     NotFoundException,
+    Optional,
     ServiceUnavailableException,
 } from '@nestjs/common';
-import type { EnvironmentConfiguration, VariableFields } from '@libs/runtime/contracts/views/environment-configuration';
+import type { SessionFailureCode } from '@libs/runtime/contracts/login-session';
+import type { AccountLoginState, EnvironmentConfiguration, VariableFields } from '@libs/runtime/contracts/views/environment-configuration';
 import { recipeOutsideRepository } from '@libs/runtime/contracts/runtime-commands';
 import { parseRecipe } from '@libs/runtime/protocol/recipe';
 import {
@@ -36,6 +38,7 @@ import {
     type EnvironmentConfigurationStore,
     type VariableRecord,
 } from '../../domain/environment-configuration';
+import { RUNTIME_LOGIN_SCRIPTS_READER, type LoginScriptsReader } from '../../domain/ports';
 import {
     RUNTIME_ENVIRONMENT_SETUP_READER,
     RUNTIME_PRODUCT_ENVIRONMENT_STORE,
@@ -70,6 +73,7 @@ export class EnvironmentConfigurationUseCase {
         @Inject(RUNTIME_ENVIRONMENT_SETUP_READER) private readonly setups: RuntimeEnvironmentSetupReader,
         @Inject(RUNTIME_SECRET_STORE) private readonly shared: RuntimeSecretStore,
         @Inject(RUNTIME_SECRET_VAULT) private readonly vault: RuntimeSecretVaultPort,
+        @Optional() @Inject(RUNTIME_LOGIN_SCRIPTS_READER) private readonly logins?: LoginScriptsReader,
     ) {}
     /**
      * A rotated or deleted credential leaves OpenBao: a claim pinned to it reads nothing from then on. Best effort: the
@@ -101,10 +105,12 @@ export class EnvironmentConfigurationUseCase {
     async view(caller: Caller): Promise<EnvironmentConfiguration> {
         const { organizationId, environmentId } = caller;
         const environment = await this.authorize(caller, Action.Read);
-        const [bindings, setup, shared] = await Promise.all([
+        const [bindings, setup, shared, loginStates] = await Promise.all([
             this.store.list(caller),
             this.setups.get(organizationId, environmentId),
             caller.credentials ? this.shared.list(organizationId) : [],
+            // A read the product cannot make shows 'not learned', never an error on the configuration screen.
+            this.logins?.states(organizationId, environmentId).catch(() => ({})) ?? Promise.resolve({}),
         ]);
         const recipe = setup?.recipe?.content ? setup.recipe : (setup?.serving?.recipe ?? setup?.recipe);
         const parsed = parseRecipe(
@@ -122,7 +128,14 @@ export class EnvironmentConfigurationUseCase {
         }
         return {
             variables: bindings.variables.map(metadata),
-            accounts: bindings.accounts.map(metadata),
+            accounts: bindings.accounts.map((a) => {
+                if (a.method !== 'email_password') return metadata(a);
+                const s = (loginStates as Awaited<ReturnType<LoginScriptsReader['states']>>)[a.role];
+                const login: AccountLoginState = s
+                    ? { state: s.state, ...(s.at ? { at: s.at } : {}), ...(s.code ? { code: s.code as SessionFailureCode } : {}), ...(s.step !== undefined ? { step: s.step } : {}) }
+                    : { state: 'not_learned' };
+                return { ...metadata(a), login };
+            }),
             shared: shared.map(({ name, hosts }) => ({ name, hosts })),
             inheritedVariables,
             inheritedRoles: parsed.ok ? (parsed.recipe.roles ?? {}) : {},

@@ -119,6 +119,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const full = job.evidence === 'full';
     // The test user's login (login.mjs): its values are masked in everything returned, and it keeps no trace.
     const mask = maskerOf(job.login);
+    const signed = Boolean(job.login || job.storageState);
     const t0Epoch = Date.now();
     const t0 = clock();
     // Result times are integer milliseconds on the Go side; keep a monotonic clock.
@@ -157,7 +158,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         const onBlocked=host=>{if(blockedHosts.size<32&&!blockedHosts.has(host)){blockedHosts.add(host);log('network.blocked',{host:host.slice(0,253)});}};
         const baseOptions = { viewport: job.viewport, deviceScaleFactor: 1, locale: 'en-US', timezoneId: 'UTC', colorScheme: 'light', reducedMotion: 'reduce', serviceWorkers: 'block', acceptDownloads: false };
         // Signed in once on a context nothing records; the recorded one starts from that state, so base and PR share it.
-        let storageState; let loginFailure;
+        let storageState = job.storageState; let loginFailure;
         if (job.login) {
             try {
                 storageState = await signIn({ browser, login: job.login, origin: job.origin, options: baseOptions, timeout: Math.max(1, Math.min(GOTO_TIMEOUT_MS, job.timeoutMs - now())), guard: { network: job.network, remaining: () => job.timeoutMs - now(), onDenied: rejectDenied, onBlocked } });
@@ -180,7 +181,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         // A public third-party host the page asked for (CDN, tag manager) was aborted: named once, host only.
         networkGuard=await installNetworkGuard(context,{origin:job.origin,network:job.network,remaining:()=>job.timeoutMs-now(),onDenied:rejectDenied,onBlocked});
         active();
-        if (full && !job.login) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
+        if (full && !signed) { await context.tracing.start({ screenshots: true, snapshots: true, sources: false }); traceStarted = true; active(); }
         const page = await context.newPage(); active();networkGuard.bindPage(page);
         pageOpen = true;
         if (full) videoStartMs = now();
@@ -235,7 +236,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             for (const name of ['trace.zip', 'har.json']) {
                 const data = await readFile(join(work, name)).catch(() => undefined);
                 if (!data) continue;
-                if (!job.login) { files.push([name, data]); continue; }
+                if (!signed) { files.push([name, data]); continue; }
                 // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
                 const kept = name === 'har.json' ? scrubHar(data, job.login) : null;
                 if (kept) files.push([name, kept]);

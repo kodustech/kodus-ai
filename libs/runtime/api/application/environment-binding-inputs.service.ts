@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import type { ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
+import type { ConfiguredLogins, ConfiguredRoles, SuiteBindings } from '@libs/runtime/contracts/environment-bindings';
 import {
     ENVIRONMENT_CONFIGURATION_STORE,
     type AccountRecord,
@@ -8,6 +8,7 @@ import {
     type EnvironmentConfigurationStore,
 } from '../domain/environment-configuration';
 import { RUNTIME_API_CONFIG, type RuntimeApiConfig } from '../domain/ports';
+import { LOGIN_ROLE_PATTERN } from '@libs/runtime/contracts/login-session';
 import { sealForRuntime } from './secret-sealer';
 
 @Injectable()
@@ -23,6 +24,7 @@ export class EnvironmentBindingInputs {
         const plain: Record<string, string> = {};
         const credentials: Record<string, string> = {};
         const roles: ConfiguredRoles = {};
+        const logins: ConfiguredLogins = {};
         const app: Record<string, string> = {};
         const seal = (
             row: CredentialPointer | undefined,
@@ -65,6 +67,12 @@ export class EnvironmentBindingInputs {
                 if (row.emailEnv && row.email) plain[row.emailEnv] = row.email;
                 const alias = row.passwordEnv ?? row.tokenEnv;
                 if (alias) credentials[alias] = seal(source(row), 'suite', alias);
+                // Learned login: the cell signs in with it; the worker and the model only see the role and the email.
+                if (row.method === 'email_password' && row.email && LOGIN_ROLE_PATTERN.test(row.role)) {
+                    const pointer = source(row);
+                    if (pointer?.secretRef && pointer.secretVersion)
+                        logins[row.role] = { email: row.email, reference: seal(pointer, 'login', row.role), ...(row.loginUrl ? { loginPath: row.loginUrl } : {}) };
+                }
                 if (row.method === 'header_token' && row.header && row.service) {
                     roles[row.role] = {
                         header: row.header,
@@ -85,6 +93,7 @@ export class EnvironmentBindingInputs {
         return {
             suite,
             roles: Object.keys(roles).length ? roles : undefined,
+            logins: Object.keys(logins).length ? logins : undefined,
             app: Object.keys(app).length ? app : undefined,
         };
     }

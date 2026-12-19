@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -87,5 +89,47 @@ func TestTheRoundMasksTheLoginInEverythingItReturns(t *testing.T) {
 	b, _ := json.Marshal(out)
 	if bytes.Contains(b, []byte(loginPassword)) || bytes.Contains(b, []byte(loginEmail)) {
 		t.Fatalf("the outcome holds the login: %s", b)
+	}
+}
+
+func TestJobCarriesAnOpenSessionsStorageStateOnly(t *testing.T) {
+	p := protocol.BrowserProbe{Kind: "browser", Steps: []protocol.BrowserStep{{Goto: &goRoot}}, Viewport: protocol.BrowserProbeViewport{Width: 800, Height: 600}, TimeoutMs: 20000}
+	state := json.RawMessage(`{"cookies":[],"origins":[]}`)
+	raw, err := jobFor(p, 3000, protocol.EvidenceLevelFull, nil, state)
+	if err != nil || !strings.Contains(string(raw), `"storageState":{"cookies":[],"origins":[]}`) {
+		t.Fatalf("%v %s", err, raw)
+	}
+	raw, _ = jobFor(p, 3000, protocol.EvidenceLevelFull, nil, nil)
+	if strings.Contains(string(raw), "storageState") {
+		t.Fatal("a probe without a session carries no state")
+	}
+	role := "admin"
+	p.Role = &role
+	if err := Check(p); err != nil {
+		t.Fatal(err)
+	}
+	p.Login = &protocol.BrowserProbeLogin{}
+	if Check(p) == nil {
+		t.Fatal("role and login together")
+	}
+}
+
+var goRoot = "/"
+
+type capturingRunner struct{ job []byte }
+
+func (r *capturingRunner) Run(_ context.Context, _ RunSpec, job []byte, _ io.Writer) error {
+	r.job = job
+	return errors.New("stop")
+}
+
+func TestExploreStartsFromTheSessionAndNeverSendsTheRoleToTheRunner(t *testing.T) {
+	role := "admin"
+	r := &capturingRunner{}
+	req := protocol.BrowserExploreRequest{Role: &role, Steps: []protocol.BrowserExploreStep{{Goto: &goRoot}}, Viewport: protocol.BrowserProbeViewport{Width: 800, Height: 600}, TimeoutMs: 20000}
+	state := json.RawMessage(`{"cookies":[{"name":"sid","value":"v","domain":"app.kody.internal"}],"origins":[]}`)
+	_, _ = Explorer{Runner: r, StorageState: state}.Run(context.Background(), RunSpec{Port: 3000}, req)
+	if !strings.Contains(string(r.job), `"storageState":{"cookies":[{"name":"sid"`) || strings.Contains(string(r.job), `"role"`) {
+		t.Fatalf("job %s", r.job)
 	}
 }

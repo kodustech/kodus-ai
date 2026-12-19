@@ -32,7 +32,7 @@ Browser probes (ADR-071) in the cell's browser runner: a Kodus image, pinned by 
 
 ## Module map
 
-Files (7, tests apart): `browser.go`, `capture.go`, `explore.go`, `network.go`, `pixeldiff.go`, `refusal.go`, `subresources.go`
+Files (8, tests apart): `browser.go`, `capture.go`, `explore.go`, `login.go`, `network.go`, `pixeldiff.go`, `refusal.go`, `subresources.go`
 
 Imports these Runtime modules:
 
@@ -46,3 +46,7 @@ Imported by:
 - [`apps/runtime-cell/internal/drivers/dockergvisor`](../drivers/dockergvisor/AGENTS.md)
 
 <!-- module-map:end -->
+
+## Login mode (login.go)
+
+`RunLogin` sends the runner `mode: login` with the already-swapped script and `secretFills` (the runner checks the element before typing a secret: password only into `input[type=password]`). Context nothing records. Reads `session.json` only here. `Request.StorageState`, `Explorer.StorageState` start the recorded/explored context from an open session; a probe with a role and no state is refused.
