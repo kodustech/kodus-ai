@@ -49,6 +49,15 @@ function file(overrides: Partial<FileChange> = {}): FileChange {
     } as FileChange;
 }
 
+function testFileSlice(filename: string) {
+    return {
+        kind: 'sibling-file',
+        label: `companion files of ${filename}`,
+        content: `- ${filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        truncated: false,
+    };
+}
+
 function lookup(overrides: Partial<RepoLookup> = {}): RepoLookup {
     return {
         available: true,
@@ -425,11 +434,10 @@ describe('retrieveForShard — sibling-file (KRC-26)', () => {
             lookup: repo,
         });
 
-        expect(result.unmet).toEqual([]);
-        expect(result.slices).toHaveLength(1);
-        expect(result.slices[0].content).toContain(
-            'src/invoice.spec.ts is itself a test file',
-        );
+        expect(result).toEqual({
+            slices: [testFileSlice('src/invoice.spec.ts')],
+            unmet: [],
+        });
         expect(repo.exists).not.toHaveBeenCalled();
     });
 
@@ -543,15 +551,10 @@ describe('retrieveForShard - sibling-file, pytest layouts', () => {
                 lookup: repo,
             });
 
-            expect(result.unmet).toEqual([]);
-            expect(result.slices).toHaveLength(1);
-            expect(result.slices[0].kind).toBe('sibling-file');
-            expect(result.slices[0].content).toContain(
-                `${filename} is itself a test file`,
-            );
-            expect(result.slices[0].content).toContain(
-                'needs no companion test',
-            );
+            expect(result).toEqual({
+                slices: [testFileSlice(filename)],
+                unmet: [],
+            });
             expect(repo.exists).not.toHaveBeenCalled();
         },
     );
