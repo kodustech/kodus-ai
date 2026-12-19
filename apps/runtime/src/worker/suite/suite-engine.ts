@@ -2145,10 +2145,15 @@ export class SuiteEngine {
         }
         const ran = firstPass.filter((s) => s.status === 'passed' || s.status === 'failed' || s.status === 'skipped').length;
         const usableBaseline = !!baseline && baseline.exactMergeBase && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND;
-        // What main already fails (the usable baseline) is not this PR's mass failure.
-        const failingOnMain = usableBaseline ? new Set(Object.entries(baseline!.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
+        // What main fails is read from a baseline of the merge base or of an ancestor of it inside the same freshness bound: a PR
+        // based a few commits after main's last full run would otherwise re-run, on both sides, a spec main already fails with the
+        // PR's error (prod 2026-12-19: one such spec held every result 6-7 min). Only these two sets read it; the rest of the
+        // re-run phase still asks for the exact merge base.
+        const redEvidence = usableBaseline || (!!baseline && baseline.digestMatches && baseline.commitsBehindMain <= BASELINE_MAX_COMMITS_BEHIND) ? baseline : undefined;
+        // What main already fails is not this PR's mass failure.
+        const failingOnMain = redEvidence ? new Set(Object.entries(redEvidence.specs).filter(([, r]) => r.status === 'failed').map(([spec]) => spec)) : undefined;
         // A spec red on main with the error the PR shows is pre_existing without a re-run on either side (classifier `redOnMain`).
-        const mainSignatures = usableBaseline ? Object.fromEntries(Object.entries(baseline!.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
+        const mainSignatures = redEvidence ? Object.fromEntries(Object.entries(redEvidence.specs).flatMap(([spec, r]) => (r.status === 'failed' && r.errorSignature ? [[spec, r.errorSignature]] : []))) : undefined;
         const confirmedOnMain = new Set<string>();
         for (const entry of firstPass) {
             const known = ctx.knownOnMain?.get(entry.spec);

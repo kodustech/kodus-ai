@@ -645,7 +645,7 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 | First pass | PR re-run | Main re-run | Class | Blocks? |
 |---|---|---|---|---|
-| failed, each failed test with the error the exact merge base's baseline recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
+| failed, each failed test with the error a fresh baseline of the merge base or of an ancestor of it recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
 | failed | passed | any | `flaky` (passed on retry) | no |
 | failed | failed | passed | **`regression`** (fails on PR, passes on main) | yes |
 | failed | failed | failed, same `errorSignature` | `pre_existing` | no |
@@ -655,10 +655,13 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 Notes:
 
-- A spec the usable baseline (9.5: exact merge base, same suite digest, fresh) records as failed is not re-run when every one of
-  its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
-  so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
-  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- A spec a baseline records as failed is not re-run when every one of its failed tests shows that spec's recorded error and none
+  timed out: both sides fail the same way, and a re-run would only say so again (dev 2026-12-09: 15 such specs held a full suite
+  8.6 min on the PR side). The baseline is the merge base's or an ancestor's, with the same suite digest and no more than
+  `BASELINE_MAX_COMMITS_BEHIND` main commits old (prod 2026-12-19: PRs based a few commits after the last full run re-ran one such
+  spec on both sides, 6-7 min each). The rest of 9.5 still needs the exact merge base. One whose error differs, or that main passed,
+  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`. The cost: a
+  test main fixed after that baseline and the PR breaks again with the very same error is reported `pre_existing`.
 - In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
   hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
   its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
