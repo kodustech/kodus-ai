@@ -86,6 +86,8 @@ export type Source = {
     uncheckedDeps?: number;
     /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
     advisoriesChecked?: true;
+    /** Dependency alerts were on, but OSV did not answer during the scan. */
+    advisoriesFailed?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
     runtimes?: Runtime[];
 };

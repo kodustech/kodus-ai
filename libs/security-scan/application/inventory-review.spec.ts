@@ -164,3 +164,41 @@ it('gives the cloud review what the account read found, bounded, worst first, wi
     // Only asked for under Cloud Environment.
     expect(inventoryEvidence(report, ['supply']).cloud).toBeUndefined();
 });
+
+it('tells the review that Dependency alerts are off, and not when OSV failed', () => {
+    const report = (failed?: true): ApplicationReport => ({
+        partial: false,
+        catalog: false,
+        buckets: [],
+        sources: [
+            {
+                repository: {
+                    id: '1',
+                    fullName: 'o/r',
+                    revision: '1',
+                    platform: 'GITHUB',
+                    host: 'github.com',
+                },
+                partial: false,
+                resources: [],
+                packages: [
+                    {
+                        name: 'a',
+                        version: '1',
+                        parent: 'root',
+                        path: 'p',
+                        advisories: [],
+                    },
+                ],
+                ...(failed && { advisoriesFailed: failed }),
+            },
+        ],
+    });
+    expect(inventoryEvidence(report(), ['supply']).supply).toMatchObject({
+        advisoryIndexAvailable: false,
+        dependencyAlertsOff: true,
+    });
+    expect(
+        inventoryEvidence(report(true), ['supply']).supply,
+    ).not.toHaveProperty('dependencyAlertsOff');
+});

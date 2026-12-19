@@ -417,6 +417,24 @@ describe('the account read of a scan with Cloud Environment', () => {
         expect(JSON.stringify(finding)).not.toMatch(/nvd\.nist|apt-get/);
     });
 
+    it('calls an account whose sign-in the cloud refused not read at all, never partly read', async () => {
+        const { run } = setup({
+            checkedAt: new Date().toISOString(),
+            modules: {},
+            findings: [],
+            signIn: { error: 'ServiceUnavailableException' },
+        });
+        const result = await run();
+        expect(result.accounts).toEqual([
+            expect.objectContaining({
+                status: 'failed',
+                total: 0,
+                findings: [],
+            }),
+        ]);
+        expect(result.partial).toBe(true);
+    });
+
     it('never calls an account it could not read clean', async () => {
         const { run } = setup(undefined);
         const result = await run();
@@ -602,5 +620,7 @@ describe('advisories during the scan', () => {
             true,
         );
         expect(report.sources[0].advisoriesChecked).toBeUndefined();
+        // OSV down, not Dependency alerts off: the screen says which.
+        expect(report.sources[0].advisoriesFailed).toBe(true);
     });
 });

@@ -283,7 +283,7 @@ export type SecurityScan = {
         rationale: string;
     }[];
     /** What the application report could not read; absent on older scans. */
-    readGaps?: ("cloud" | "advisories" | "files")[];
+    readGaps?: ("cloud" | "advisories" | "alerts-off" | "files")[];
     createdAt: string;
     updatedAt: string;
 };

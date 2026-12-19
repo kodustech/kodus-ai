@@ -477,7 +477,7 @@ async function withOsv(source: Source, signal?: AbortSignal): Promise<Source> {
         };
     } catch {
         signal?.throwIfAborted();
-        return source;
+        return { ...source, advisoriesFailed: true };
     }
 }
 
@@ -502,9 +502,10 @@ function accountSummary(
 ): AccountSummary {
     const base = { connectionId: profile.id, name: profile.name ?? profile.id };
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
-    const refused =
-        !!report.signIn ||
-        Object.values(report.modules).some((m) => m === 'denied');
+    // A refused sign-in read nothing: failed, never partly read.
+    if (report.signIn)
+        return { ...base, status: 'failed', total: 0, findings: [] };
+    const refused = Object.values(report.modules).some((m) => m === 'denied');
     return {
         ...base,
         status: refused ? 'partial' : 'read',

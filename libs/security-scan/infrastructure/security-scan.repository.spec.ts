@@ -142,7 +142,7 @@ describe('SecurityScanRepository: one active scan per repository', () => {
         const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
         expect(write.$set).toEqual({
             applicationReport,
-            readGaps: ['cloud', 'advisories'],
+            readGaps: ['cloud', 'alerts-off'],
         });
     });
 
