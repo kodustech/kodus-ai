@@ -15,6 +15,7 @@ import {
 import { SecurityScanModel } from './security-scan.model';
 import { SecurityScanCoverageModel } from './security-scan-coverage.model';
 import type { CoverageEntry } from '../domain/coverage-ledger';
+import type { CountedReport } from '../domain/report-changes';
 import { readGaps } from '../domain/read-gaps';
 import type { VulnClass } from '../domain/surface/surface.types';
 
@@ -103,6 +104,21 @@ export interface ISecurityScanRepository {
         at: string;
         agents: AgentEntry[];
         incomplete: boolean;
+    } | null>;
+    /**
+     * The last completed scan of the repository before `before` that kept an
+     * application report: only the parts report-changes.ts counts.
+     */
+    findPreviousReport(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ): Promise<{
+        scanId: string;
+        at: string;
+        analyses?: string[];
+        report: CountedReport;
     } | null>;
     /** How many scans of the organization are queued or running. */
     countActive(organizationId: string): Promise<number>;
@@ -561,6 +577,51 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 };
         }
         return null;
+    }
+
+    async findPreviousReport(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        excludeId: string,
+    ) {
+        const doc = (await this.model
+            .findOne({
+                organizationId,
+                ...sameRepository(repository),
+                status: SecurityScanStatus.COMPLETED,
+                createdAt: { $lt: new Date(before) },
+                applicationReport: { $exists: true },
+            })
+            .select({
+                'createdAt': 1,
+                'analyses': 1,
+                'applicationReport.catalog': 1,
+                'applicationReport.sources.repository': 1,
+                'applicationReport.sources.partial': 1,
+                'applicationReport.sources.secretRisks.severity': 1,
+                'applicationReport.sources.secretsMore': 1,
+                'applicationReport.sources.advisoriesChecked': 1,
+                'applicationReport.sources.packages.advisories': 1,
+                'applicationReport.sources.containerRisks.rule': 1,
+                'applicationReport.accounts.connectionId': 1,
+                'applicationReport.accounts.name': 1,
+                'applicationReport.accounts.status': 1,
+                'applicationReport.accounts.total': 1,
+                'applicationReport.accounts.findings.severity': 1,
+            })
+            .sort({ createdAt: -1 })
+            .lean()
+            .exec()) as any;
+        // Strictly earlier, so never the scan itself.
+        if (!doc?.applicationReport || String(doc._id) === excludeId)
+            return null;
+        return {
+            scanId: String(doc._id),
+            at: new Date(doc.createdAt).toISOString(),
+            ...(Array.isArray(doc.analyses) && { analyses: doc.analyses }),
+            report: doc.applicationReport as CountedReport,
+        };
     }
 
     async countActive(organizationId: string): Promise<number> {

@@ -86,3 +86,28 @@ it('keeps the committed result when the notification outbox is down', async () =
         status,
     });
 });
+
+it('says how many counts went up since the last scan, as a number only', async () => {
+    const emit = jest.fn().mockResolvedValue(undefined);
+    await new ScanNotifications({ emit } as any).ended({
+        ...record,
+        uuid: 'scan-1',
+        status: SecurityScanStatus.COMPLETED,
+        progress: [],
+        applicationReport: {
+            partial: false,
+            since: {
+                scanId: 's0',
+                at: '2026-12-12T00:00:00.000Z',
+                changes: [
+                    { area: 'secrets', before: 0, now: 2 },
+                    { area: 'cloud', account: 'prod', before: 3, now: 1 },
+                ],
+                notComparable: [],
+            },
+        },
+    } as any);
+    const payload = emit.mock.calls[0][0].payload;
+    expect(payload.wentUp).toBe(1);
+    expect(JSON.stringify(payload)).not.toMatch(/secrets|prod/);
+});

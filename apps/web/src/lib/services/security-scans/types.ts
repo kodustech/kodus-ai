@@ -1,3 +1,4 @@
+import type { ReportSince } from "@libs/security-scan/domain/report-changes";
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
 import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
@@ -141,6 +142,8 @@ export type SecurityScan = {
                 code?: { file: string; line: number };
             }[];
         }[];
+        /** What moved since the last completed scan of the repository. */
+        since?: ReportSince;
         /** Attacks that combine code, cloud, credentials and agent files. */
         attackChains?: {
             title: string;

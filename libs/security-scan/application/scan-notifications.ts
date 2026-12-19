@@ -14,6 +14,10 @@ const events = {
         NotificationEvent.DEEP_SCAN_BUDGET_REACHED,
 } as const;
 
+const wentUp = (scan: SecurityScanRecord) =>
+    scan.applicationReport?.since?.changes.filter((c) => c.now > c.before)
+        .length ?? 0;
+
 @Injectable()
 export class ScanNotifications {
     private readonly logger = createLogger(ScanNotifications.name);
@@ -42,6 +46,8 @@ export class ScanNotifications {
                         scan.contractReport?.partial ||
                         scan.progress.some((p) => p.state === 'failed')
                     ),
+                    // Counts only: what went up stays behind authenticated access.
+                    ...(wentUp(scan) && { wentUp: wentUp(scan) }),
                 },
             });
         } catch {

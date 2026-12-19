@@ -6,6 +6,7 @@ export function scanNotice(
 ) {
     const { scanId, repoName, scheduled, partial } =
         metadata as DeepScanPayload;
+    const wentUp = Number((metadata as DeepScanPayload).wentUp) || 0;
     if (state === 'advisories') {
         const count = Number(metadata.count);
         const title =
@@ -39,9 +40,12 @@ export function scanNotice(
             ? 'Open the scan to see what stopped it before trying again.'
             : state === 'budget_reached'
               ? 'The scan stopped early. Review the available results and adjust the limit before running again.'
-              : partial
-                ? 'Some checks were incomplete. Review the coverage gaps in Kodus.'
-                : 'The results are ready to review in Kodus.';
+              : (wentUp > 0
+                    ? `${wentUp === 1 ? 'One count' : wentUp + ' counts'} of things to fix went up since the last scan. `
+                    : '') +
+                (partial
+                    ? 'Some checks were incomplete. Review the coverage gaps in Kodus.'
+                    : 'The results are ready to review in Kodus.');
     return {
         title,
         repoName,

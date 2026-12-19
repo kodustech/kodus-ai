@@ -105,6 +105,8 @@ export type DeepScanPayload = {
     repoName: string;
     scheduled: boolean;
     partial?: boolean;
+    /** How many counts went up since the last scan; numbers only, never findings. */
+    wentUp?: number;
 };
 
 export interface NotificationPayloadMap {

@@ -100,6 +100,7 @@ import { LLM } from '@libs/llm/llm';
 import { runWithUsageMeter } from '@libs/llm/usage-meter';
 import { ScanOwnerResolver } from './scan-owner-resolver';
 import { compareAgents } from './agent-changes';
+import { compareReports } from './report-since';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
 import {
     SCAN_HEAD_UNREADABLE_MESSAGE,
@@ -737,6 +738,12 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         if (applicationReport)
             await compareAgents(this.scans, scan, applicationReport).catch(() =>
                 signal?.throwIfAborted(),
+            );
+        // What moved since the last completed scan, compared only where both
+        // read the area in full. A failed lookup leaves the report without it.
+        if (applicationReport)
+            await compareReports(this.scans, scan, applicationReport).catch(
+                () => signal?.throwIfAborted(),
             );
         // Where the repository's code names the resources the account read
         // found: read here, while the checkout is at hand.
