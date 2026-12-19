@@ -6,6 +6,7 @@
 
 import { SuggestionService } from './suggestion.service';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
+import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { DeliveryStatus } from '@libs/platformData/domain/pullRequests/enums/deliveryStatus.enum';
 
 const svc = () =>
@@ -104,6 +105,138 @@ describe('SuggestionService — which threads get resolved', () => {
         };
 
         expect(svc().getImplementedSuggestionsCommentIds(pr)).toEqual([1]);
+    });
+});
+
+describe('SuggestionService — resolve implemented suggestions on GitLab', () => {
+    const pr = {
+        number: 7,
+        files: [
+            {
+                suggestions: [
+                    {
+                        comment: { id: 101 },
+                        deliveryStatus: DeliveryStatus.SENT,
+                        implementationStatus: 'implemented',
+                    },
+                ],
+            },
+        ],
+    };
+    const organizationAndTeamData = {
+        organizationId: 'org-1',
+        teamId: 'team-1',
+    };
+    const repository = { id: 'repo-1', name: 'group/repo' };
+
+    const makeService = (notes: unknown) => {
+        const codeManagementService = {
+            getAllCommentsInPullRequest: jest.fn().mockResolvedValue(notes),
+            getPullRequestReviewComments: jest.fn().mockResolvedValue([]),
+            markReviewCommentAsResolved: jest.fn().mockResolvedValue(undefined),
+        };
+        const service = new SuggestionService(
+            {} as any,
+            {
+                findByNumberAndRepositoryName: jest.fn().mockResolvedValue(pr),
+            } as any,
+            codeManagementService as any,
+            {} as any,
+            {} as any,
+        );
+        return { service, codeManagementService };
+    };
+
+    it('finds Kody own GitLab discussion through all notes and resolves its discussion', async () => {
+        const { service, codeManagementService } = makeService([
+            {
+                id: 101,
+                threadId: 'disc-1',
+                body: 'Kody finding with a marker-like phrase',
+                resolved: false,
+                resolvable: true,
+                author: { id: 1, name: 'Kody', username: 'kody' },
+            },
+            {
+                id: 102,
+                threadId: 'disc-1',
+                body: 'reply',
+                resolved: false,
+            },
+        ]);
+
+        await service.resolveImplementedSuggestionsOnPlatform({
+            organizationAndTeamData,
+            repository,
+            prNumber: 7,
+            platformType: PlatformType.GITLAB,
+        });
+
+        expect(
+            codeManagementService.getAllCommentsInPullRequest,
+        ).toHaveBeenCalledWith({
+            organizationAndTeamData,
+            repository: { id: repository.id, name: repository.name },
+            prNumber: 7,
+        });
+        expect(
+            codeManagementService.getPullRequestReviewComments,
+        ).not.toHaveBeenCalled();
+        expect(
+            codeManagementService.markReviewCommentAsResolved,
+        ).toHaveBeenCalledWith({
+            organizationAndTeamData,
+            repository,
+            prNumber: 7,
+            commentId: 'disc-1',
+        });
+    });
+
+    it('does not resolve anything when the GitLab notes could not be read', async () => {
+        const { service, codeManagementService } = makeService(null);
+        const warn = jest.fn();
+        (service as any).logger.warn = warn;
+
+        await service.resolveImplementedSuggestionsOnPlatform({
+            organizationAndTeamData,
+            repository,
+            prNumber: 7,
+            platformType: PlatformType.GITLAB,
+        });
+
+        expect(
+            codeManagementService.markReviewCommentAsResolved,
+        ).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({
+                message: expect.stringContaining(
+                    'Could not read the GitLab comments',
+                ),
+            }),
+        );
+    });
+
+    it('leaves an already resolved GitLab discussion alone', async () => {
+        const { service, codeManagementService } = makeService([
+            {
+                id: 101,
+                threadId: 'disc-1',
+                body: 'Kody finding',
+                resolved: true,
+                resolvable: true,
+            },
+        ]);
+
+        await service.resolveImplementedSuggestionsOnPlatform({
+            organizationAndTeamData,
+            repository,
+            prNumber: 7,
+            platformType: PlatformType.GITLAB,
+        });
+
+        expect(
+            codeManagementService.markReviewCommentAsResolved,
+        ).not.toHaveBeenCalled();
     });
 });
 
