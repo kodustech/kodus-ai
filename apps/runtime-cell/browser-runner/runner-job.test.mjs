@@ -28,3 +28,13 @@ test('exploration hard deadline is request plus10s while replay retains20s',()=>
  assert.equal(impl.runnerDeadlineMs({mode:'explore',timeoutMs:30000}),40000);
  assert.equal(impl.runnerDeadlineMs({mode:'replay',timeoutMs:30000}),50000);
 });
+
+test('explore dispatch carries the privacy mask, checked, beside storageState',()=>{
+ const values=['qa@example.test','QA@EXAMPLE.TEST','qa@example.test'.toUpperCase()];
+ assert.deepEqual(impl.parseRunnerJob({...input(),privacyMask:values}).privacyMask,['qa@example.test','QA@EXAMPLE.TEST']);
+ assert.equal(impl.parseRunnerJob(input()).privacyMask,undefined);
+ const st={cookies:[],origins:[]};
+ assert.deepEqual(impl.parseRunnerJob({...input(),storageState:st,privacyMask:['a@b.test']}).privacyMask,['a@b.test']);
+ for(const bad of ['a@b.test',['a\nb'],[''],[1],Array.from({length:33},(_,i)=>'v'+i)])assert.throws(()=>impl.parseRunnerJob({...input(),privacyMask:bad}),/privacy mask/);
+ assert.equal(impl.parseRunnerJob({...input(),privacyMask:Array.from({length:32},(_,i)=>'v'+i)}).privacyMask.length,32);
+});

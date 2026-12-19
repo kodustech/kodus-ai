@@ -64,7 +64,7 @@ async function main() {
             return;
         }
         if (dispatch.mode === 'explore') {
-            const result = await runExplore(dispatch.request, { origin: dispatch.origin, network: dispatch.network, chromium, storageState: dispatch.storageState });
+            const result = await runExplore(dispatch.request, { origin: dispatch.origin, network: dispatch.network, chromium, storageState: dispatch.storageState, privacyMask: dispatch.privacyMask });
             await writeOut([...tarEntry('exploration.json', Buffer.from(JSON.stringify(result))), TAR_END]);
             log('exploration.done', { status: result.status, actionsCompleted: result.actionsCompleted, cliCalls: result.cliCalls });
             return;

@@ -27,9 +27,10 @@ const forms = (v) => {
 };
 
 /** A masker for the login's values in every form a page or a header may carry them; the identity when there is no login. */
-export function maskerOf(login) {
-    if (!login) return (x) => x;
-    const needles = [login.email, login.password].flatMap(forms).filter(Boolean).sort((a, b) => b.length - a.length);
+export function maskerOf(login, extra = []) {
+    const values = [...(login ? [login.email, login.password] : []), ...extra];
+    if (!values.length) return (x) => x;
+    const needles = values.flatMap(forms).filter(Boolean).sort((a, b) => b.length - a.length);
     const text = (s) => {
         let out = s;
         for (const n of needles) if (out.includes(n)) out = out.split(n).join('[redacted:login]');
@@ -50,7 +51,7 @@ const SECRET_HEADERS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-
  * The HAR as it may be kept after a login: the session's cookies and authorization headers blanked, the login's values
  * masked wherever they appear (a form body, a URL). null when it is not a HAR this can read: the caller drops it.
  */
-export function scrubHar(data, login) {
+export function scrubHar(data, login, extra = []) {
     let har;
     try {
         har = JSON.parse(Buffer.from(data).toString('utf8'));
@@ -70,7 +71,7 @@ export function scrubHar(data, login) {
             e.response.cookies = [];
         }
     }
-    return Buffer.from(JSON.stringify(maskerOf(login)(har)));
+    return Buffer.from(JSON.stringify(maskerOf(login, extra)(har)));
 }
 
 /**

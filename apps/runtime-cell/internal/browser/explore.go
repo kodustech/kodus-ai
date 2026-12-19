@@ -33,6 +33,9 @@ type Explorer struct {
 	Redactions *int64
 	// StorageState is an open session's: the exploration's one context starts from it (docs/runtime/environment-login.md).
 	StorageState json.RawMessage
+	// PrivacyMask is what no explored page may show in a recording (the claim's known "login" values); the runner
+	// hides it in the page (browser-runner/privacy-mask.mjs). Never logged.
+	PrivacyMask []string
 }
 
 func CheckExploreRequest(req protocol.BrowserExploreRequest) error {
@@ -67,7 +70,8 @@ func (e Explorer) Run(ctx context.Context, spec RunSpec, req protocol.BrowserExp
 		Network      *Network                       `json:"network,omitempty"`
 		Request      protocol.BrowserExploreRequest `json:"request"`
 		StorageState json.RawMessage                `json:"storageState,omitempty"`
-	}{"explore", origin, claimNetwork(e.Services, spec), req, e.StorageState})
+		PrivacyMask  []string                       `json:"privacyMask,omitempty"`
+	}{"explore", origin, claimNetwork(e.Services, spec), req, e.StorageState, e.PrivacyMask})
 	if err != nil {
 		return empty, err
 	}
