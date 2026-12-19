@@ -327,7 +327,7 @@ it("shows the learned-login state and consumers on email & password rows", () =>
         within(row("cred")).getByText("Sign-in failed").closest("[title]"),
     ).toHaveAttribute(
         "title",
-        "Failed at the sign-in: the password could not be read; save it again.",
+        "Failed at the sign-in: the password or email could not be read; save the account again.",
     );
 });
 
