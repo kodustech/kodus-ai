@@ -795,3 +795,12 @@ Not configurable at runtime; change in code and release. Where an env var overri
 ## Suite quarantine policy (migrations 83 and 84)
 
 These are per-environment database settings, not process environment variables. `runtime_suite_quarantine_policy` defaults to `auto_entry=true`, `entry_flaky_count=1`, and `recovery_target=3`. The product's `GET/PUT /runtime/environments/:id/suite/quarantine-policy` exposes them; `PUT` is audited and versioned. A test's `automatic | always | never` override lives in `runtime_suite_test_quarantine` and is managed through the suite tests policy route. Entry counts distinct commits with the same failure signature on unaffected specs with complete diff reach. Confirmed regressions always block, even for a known title and signature.
+
+## Learned login limits
+
+| Knob | Value | Where |
+|---|---|---|
+| Explore rounds per role per Run (learner) | 4 | `LOGIN_LEARNER_LIMITS.exploreRounds`, `apps/runtime/src/worker/agent/login-learner.ts` |
+| Save attempts per role per Run | 2 | `LOGIN_LEARNER_LIMITS.saveAttempts` |
+| Sign-in steps / timeout | 12 / 45 s | `LOGIN_SESSION_LIMITS`, `libs/runtime/contracts/login-session.ts` |
+| `runtime_login_scripts` retention | 365 days since last update | `runtime-schema.ts` retention list |

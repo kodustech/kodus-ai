@@ -1,0 +1,66 @@
+import { loginPlaceholder } from '@libs/runtime/contracts/login-session';
+
+import { attachLoginSessions, precheckLogins } from './login-sessions';
+import type { LoginScripts } from './pg-login-scripts';
+import { RunRoles, prepareRole } from './probe-roles';
+
+const script = {
+    steps: [{ goto: '/login' }, { fill: ['#e', loginPlaceholder('admin', 'email')] }, { fill: ['#p', loginPlaceholder('admin', 'password')] }, { click: 'button' }],
+    signedIn: '#avatar',
+};
+const logins = { admin: { email: 'a@example.test', reference: 'sealed' } } as never;
+const probe = { id: 'p1', spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/me', role: 'admin' } } as never;
+
+function setup(results: Record<string, 'open' | 'fail'>) {
+    const calls: string[] = [];
+    const marked: unknown[] = [];
+    const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markFailed: async (_s, _d, f) => void marked.push(f) };
+    const env = {
+        openSession: async (claimId: string) => {
+            calls.push(claimId);
+            return results[claimId] === 'open' ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 3, durationMs: 1 };
+        },
+    } as never;
+    const roles = new RunRoles({}, {}, undefined, logins);
+    attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1 });
+    return { roles, env, calls, marked, scripts };
+}
+const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
+
+describe('login sessions in a Run', () => {
+    it('a login role is a session role: no header, no env', () => {
+        expect(setup({}).roles.sessionRoleNames()).toEqual(['admin']);
+    });
+    it('asymmetric failure (PR side) withholds the role on BOTH sides, base script untouched', async () => {
+        const s = setup({ base: 'open', pr: 'fail' });
+        const failures = await precheckLogins(common(s));
+        expect(failures).toEqual([{ role: 'admin', code: 'not_signed_in', step: 3 }]);
+        for (const claimId of ['base', 'pr']) {
+            const r = await prepareRole(s.roles, { env: s.env, claimId, probe, stepId: 's' });
+            expect(r).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
+        }
+        expect(s.marked).toHaveLength(0);
+    });
+    it('a base failure marks the script stale for the next Run', async () => {
+        const s = setup({ base: 'fail', pr: 'open' });
+        await precheckLogins(common(s));
+        expect(s.marked).toEqual([{ code: 'not_signed_in', step: 3 }]);
+    });
+    it('both sides open: the probe goes as planned, the session reopens after a machine.reset', async () => {
+        const s = setup({ base: 'open', pr: 'open' });
+        expect(await precheckLogins(common(s))).toEqual([]);
+        const r = await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's' });
+        expect(r).toEqual({ probe });
+        expect(s.calls).toEqual(['base', 'pr']);
+        s.roles.invalidateSessions('pr');
+        await prepareRole(s.roles, { env: s.env, claimId: 'pr', probe, stepId: 's2' });
+        expect(s.calls).toEqual(['base', 'pr', 'pr']);
+    });
+    it('a browser probe of a login role goes through the same session check, and is withheld with the code', async () => {
+        const browser = { id: 'b1', spec: { kind: 'browser', steps: [{ goto: '/' }], viewport: { width: 800, height: 600 }, role: 'admin', timeoutMs: 5000 } } as never;
+        const ok = setup({ base: 'open', pr: 'open' });
+        expect(await prepareRole(ok.roles, { env: ok.env, claimId: 'base', probe: browser, stepId: 's' })).toEqual({ probe: browser });
+        const bad = setup({ base: 'fail' });
+        expect(await prepareRole(bad.roles, { env: bad.env, claimId: 'base', probe: browser, stepId: 's' })).toMatchObject({ failure: expect.stringContaining('not_signed_in at step 3') });
+    });
+});

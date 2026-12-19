@@ -40,6 +40,7 @@ export const ORGANIZATION_PURGE_TABLES: ReadonlyArray<readonly [table: string, c
     ['runtime_kept_build_hosts', 'org_id'],
     ['runtime_spare_hosts', 'org_id'],
     ['runtime_kept_check_results', 'org_id'],
+    ['runtime_login_scripts', 'organization_id'],
     ['runtime_lessons', 'organization_id'],
     ['runtime_machine_reservations', 'org_id'],
     ['runtime_org_machine_budget', 'organization_id'],

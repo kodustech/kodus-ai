@@ -342,7 +342,7 @@ func (a *Agent) hello(trim bool) *protocol.HelloBody {
 	features := protocol.Features()
 	kept := features[:0]
 	for _, feature := range features {
-		if feature == protocol.FeatureBrowserExplore && a.cfg.BrowserExplore == nil {
+		if (feature == protocol.FeatureBrowserExplore || feature == protocol.FeatureLoginSessions) && a.cfg.BrowserExplore == nil {
 			continue
 		}
 		// Named only by a -dev cell: its absence is what says a cell is safe for customer code.

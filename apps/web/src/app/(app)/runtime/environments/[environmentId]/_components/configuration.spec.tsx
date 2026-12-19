@@ -160,7 +160,7 @@ it("imports a pasted .env block by creating new keys, patching plain keys and ro
     });
 });
 
-it("parses free-text accounts (.env pairs, one-line email/pass, header/token, login cmd)", () => {
+it("parses free-text accounts (.env pairs, one-line email/pass, header/token)", () => {
     const parsed = parseAccountsBlock(
         [
             "# Comment",
@@ -169,7 +169,6 @@ it("parses free-text accounts (.env pairs, one-line email/pass, header/token, lo
             "E2E_ADMIN_LOGIN_URL=/auth/login",
             "member = member@brendi.com : member-pass",
             "bot = header:Authorization=Bearer tok_123 @ api",
-            "sso = cmd: npm run auth:login",
         ].join("\n"),
     );
     expect(parsed.invalidLines).toEqual([]);
@@ -188,11 +187,6 @@ it("parses free-text accounts (.env pairs, one-line email/pass, header/token, lo
             scheme: "Bearer",
             service: "api",
             value: "tok_123",
-        },
-        {
-            role: "sso",
-            method: "login_command",
-            loginCommand: "npm run auth:login",
         },
         {
             role: "admin",
@@ -247,4 +241,119 @@ it("saves pasted test accounts from the free-text editor", async () => {
             value: "pass123",
         },
     });
+});
+
+it("no longer accepts login command lines in the paste parser", () => {
+    const parsed = parseAccountsBlock(
+        ["sso = cmd: npm run auth:login", "member = m@brendi.com : pw"].join("\n"),
+    );
+    expect(parsed.invalidLines).toEqual([1]);
+    expect(parsed.entries.map((e) => e.method)).toEqual(["email_password"]);
+});
+
+const accountsView = (accounts: object[]) =>
+    jest.mocked(useEnvironmentConfiguration).mockReturnValue({
+        save: jest.fn(),
+        isPending: false,
+        query: {
+            data: {
+                variables: [],
+                inheritedVariables: [],
+                inheritedRoles: {},
+                shared: [],
+                accounts,
+                canManageCredentials: true,
+            },
+        },
+    } as never);
+
+const emailRow = (id: string, role: string, extra: object = {}) => ({
+    id,
+    role,
+    method: "email_password",
+    email: `${role}@x.com`,
+    loginUrl: "/login",
+    ...extra,
+});
+
+it("shows the learned-login state and consumers on email & password rows", () => {
+    accountsView([
+        emailRow("a", "learned", {
+            login: { state: "learned", at: "2026-12-10T12:00:00.000Z" },
+        }),
+        emailRow("b", "fresh", { login: { state: "not_learned" } }),
+        emailRow("c", "absent"),
+        emailRow("d", "broken", {
+            emailEnv: "E2E_EMAIL",
+            passwordEnv: "E2E_PASSWORD",
+            login: { state: "failed", code: "not_signed_in", step: 3 },
+        }),
+        emailRow("e", "nopw", {
+            login: { state: "failed", code: "not_a_password_field", step: 2 },
+        }),
+        emailRow("f", "cred", {
+            login: { state: "failed", code: "credential_unavailable" },
+        }),
+    ]);
+    render(<EnvironmentConfigurationPanels id="env" canEdit />);
+    const row = (role: string) => screen.getByText(role).closest("tr")!;
+
+    const learned = within(row("learned")).getByText("Signed in");
+    expect(learned.closest("[title]")).toHaveAttribute(
+        "title",
+        expect.stringMatching(/^Kody learned the sign-in on Dec \d+, 2026$/),
+    );
+    expect(within(row("learned")).getByText("Probes")).toBeVisible();
+
+    expect(within(row("fresh")).getByText("Learns on next Run")).toBeVisible();
+    expect(within(row("absent")).getByText("Learns on next Run")).toBeVisible();
+    expect(within(row("absent")).queryByText("Saved")).toBeNull();
+
+    const broken = within(row("broken"));
+    expect(broken.getByText("Sign-in failed").closest("[title]")).toHaveAttribute(
+        "title",
+        "Failed at step 3: the signed-in element never showed.",
+    );
+    expect(broken.getByText("Probes, Flows")).toBeVisible();
+    expect(broken.getByText("Flows ready")).toBeVisible();
+
+    expect(
+        within(row("nopw")).getByText("Sign-in failed").closest("[title]"),
+    ).toHaveAttribute(
+        "title",
+        "Failed at step 2: the password went to a field that is not a password field.",
+    );
+    expect(
+        within(row("cred")).getByText("Sign-in failed").closest("[title]"),
+    ).toHaveAttribute(
+        "title",
+        "Failed at the sign-in: the password could not be read; save it again.",
+    );
+});
+
+it("renders an existing login command row as not used by Runs and offers no login command method for new accounts", () => {
+    accountsView([
+        { id: "x", role: "sso", method: "login_command", loginCommand: "npm run login" },
+    ]);
+    render(<EnvironmentConfigurationPanels id="env" canEdit />);
+    const row = screen.getByText("sso").closest("tr")!;
+    expect(within(row).getByText("Not used by Runs")).toBeVisible();
+    expect(within(row).queryByText("Recorded")).toBeNull();
+    expect(within(row).getByRole("button", { name: /delete/i })).toBeVisible();
+});
+
+it("offers only email & password and header / token in the account form, with the new helper text", () => {
+    accountsView([emailRow("a", "admin")]);
+    render(<EnvironmentConfigurationPanels id="env" canEdit />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const method = screen.getByLabelText("Method") as HTMLSelectElement;
+    expect(Array.from(method.options).map((o) => o.text)).toEqual([
+        "Email & Password",
+        "Header / Token",
+    ]);
+    expect(
+        screen.getByText(
+            "Kody signs in with this account on each Run, inside the isolated machine. The password never leaves it.",
+        ),
+    ).toBeVisible();
 });

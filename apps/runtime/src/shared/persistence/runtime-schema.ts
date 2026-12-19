@@ -1693,6 +1693,23 @@ export const RUNTIME_MIGRATIONS: ReadonlyArray<RuntimeMigration> = [
         // whose cells differ. NULL: a host made before this column, or a provider with no cell base.
         sql: `ALTER TABLE runtime.runtime_hosts ADD COLUMN IF NOT EXISTS cell_base text;`,
     },
+    {
+        version: 88,
+        name: 'learned login scripts',
+        // Steps with placeholders only, never a value (docs/runtime/environment-login.md "Learned login"). Written by the worker.
+        sql: `CREATE TABLE IF NOT EXISTS runtime.runtime_login_scripts (
+            organization_id text NOT NULL,
+            environment_id text NOT NULL,
+            role text NOT NULL,
+            recipe_digest text NOT NULL,
+            script jsonb,
+            state text NOT NULL CHECK (state IN ('learned', 'failed')),
+            failure_code text,
+            failure_step integer,
+            verified_at timestamptz,
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (organization_id, environment_id, role));`,
+    },
 ];
 
 /** The migration lock: the only constant advisory key (advisory-lock.ts). */
@@ -1836,6 +1853,8 @@ export async function applyRetention(pool: Pick<Pool, 'query'>, days = 30, batch
         ['runtime_stability', older('recorded_at'), STABILITY_RETENTION_DAYS],
         // Kept-check outcomes feed the metric (docs/runtime/kept-checks.md §10): their own 180 days.
         ['runtime_kept_check_results', older('recorded_at'), KEPT_CHECK_RESULTS_RETENTION_DAYS],
+        // A script nobody replayed or relearned for a year belongs to an environment that is gone or no longer logs in.
+        ['runtime_login_scripts', older('updated_at'), 365],
         // A claim that ended (released or terminated; an open one never has released_at), past the report's year.
         // created_at bounds it on runtime_claims_created_brin: a claim never ends before it is made.
         ['runtime_claims', `released_at IS NOT NULL AND ${older('released_at')} AND ${older('created_at')}`, CLAIM_RETENTION_DAYS],

@@ -47,8 +47,13 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 		return a.renew(claimID, b)
 	case *protocol.ClaimReleaseBody:
 		return a.releaseFrame(claimID)
+	case *protocol.SessionOpenBody:
+		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {
+			return err
+		}
+		return a.sessionOpenFrame(tctx, claimID, b)
 	case *protocol.BrowserExploreBody:
-		if c, ok := a.claims.Get(claimID); ok && len(c.Acquire.EnvironmentBindings) > 0 {
+		if c, ok := a.claims.Get(claimID); ok && !onlyLoginBindings(c) {
 			return nack("credential_scope", "browser exploration cannot isolate credential-bearing evidence")
 		}
 		if err := a.refusedOnSandbox(claimID, m.Envelope.Type); err != nil {

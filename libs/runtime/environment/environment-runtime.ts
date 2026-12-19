@@ -1,5 +1,6 @@
 import type { ClaimBinding } from '@libs/runtime/contracts/environment-bindings';
 import type { BlockerFixView } from '@libs/runtime/blockers/catalog';
+import type { SessionOpenRequest, SessionOpenResult } from '@libs/runtime/contracts/login-session';
 import type { BrowserExploreRequest, BrowserExploreResult } from '@libs/runtime/contracts/browser-exploration';
 import type { BlockerKind, CellOwner, ClaimConsumer, ClaimSide, Expose as SharedExpose, VmHealth as SharedVmHealth } from '@libs/runtime/contracts/enums';
 import type { EvidenceRef, Probe, ProbeResult } from '@libs/runtime/probe';
@@ -444,6 +445,8 @@ export interface AcquireOptions {
 export interface EnvironmentRuntime {
     /** Local UI exploration only: never returned to the replay gate. */
     exploreBrowser?(claimId: string, request: BrowserExploreRequest, stepId: string): Promise<BrowserExploreResult | EnvError>;
+    /** Learned login: sign the claim in as a role with a script; the session stays in the cell (environment-login.md). */
+    openSession?(claimId: string, request: SessionOpenRequest, stepId: string): Promise<SessionOpenResult | EnvError>;
     acquire(req: AcquireRequest, opts?: AcquireOptions): Promise<Claim | Blocked>;
     /** Runs on the claim's observer, outside the VM (ADR-053). */
     probe(claimId: string, probe: Probe, stepId: string, evidence?: EvidenceRequest): Promise<ProbeOutcome | EnvError>;

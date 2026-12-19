@@ -1,0 +1,57 @@
+import type { Pool } from 'pg';
+
+import { LoginScriptSchema, SESSION_FAILURE_CODES, type LoginScript, type SessionFailureCode } from '@libs/runtime/contracts/login-session';
+
+/**
+ * runtime.runtime_login_scripts (docs/runtime/environment-login.md "Learned login"): one learned sign-in per
+ * (organization, environment, role). The script holds placeholders only, never a value. Written by the worker, read by the
+ * product (the account row's state) with the read-only role.
+ */
+export interface LoginScripts {
+    /** The learned script of the role for this recipe digest. Absent: missing, failed, stale or from another digest. */
+    get(scope: LoginScope, recipeDigest: string): Promise<LoginScript | undefined>;
+    saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript): Promise<void>;
+    /** A learning that gave up, or a replay that failed on base: the next Run learns again. */
+    markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }): Promise<void>;
+}
+export interface LoginScope {
+    organizationId: string;
+    environmentId: string;
+    role: string;
+}
+
+export class PgLoginScripts implements LoginScripts {
+    constructor(private readonly pool: Pick<Pool, 'query'>) {}
+
+    async get(scope: LoginScope, recipeDigest: string): Promise<LoginScript | undefined> {
+        const r = await this.pool.query(
+            `SELECT script FROM runtime.runtime_login_scripts
+             WHERE organization_id = $1 AND environment_id = $2 AND role = $3 AND recipe_digest = $4 AND state = 'learned'`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest],
+        );
+        const parsed = LoginScriptSchema.safeParse(r.rows[0]?.script);
+        return parsed.success ? parsed.data : undefined;
+    }
+
+    async saveLearned(scope: LoginScope, recipeDigest: string, script: LoginScript): Promise<void> {
+        await this.pool.query(
+            `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, script, state, verified_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5::jsonb, 'learned', now(), now())
+             ON CONFLICT (organization_id, environment_id, role) DO UPDATE
+             SET recipe_digest = EXCLUDED.recipe_digest, script = EXCLUDED.script, state = 'learned', failure_code = NULL, failure_step = NULL, verified_at = now(), updated_at = now()`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest, JSON.stringify(script)],
+        );
+    }
+
+    async markFailed(scope: LoginScope, recipeDigest: string, failure: { code: SessionFailureCode; step?: number }): Promise<void> {
+        if (!SESSION_FAILURE_CODES.includes(failure.code)) throw new Error('unknown login failure code');
+        // The failed script stays out of get(): its state is 'failed'. The last good verified_at is kept.
+        await this.pool.query(
+            `INSERT INTO runtime.runtime_login_scripts (organization_id, environment_id, role, recipe_digest, state, failure_code, failure_step, updated_at)
+             VALUES ($1, $2, $3, $4, 'failed', $5, $6, now())
+             ON CONFLICT (organization_id, environment_id, role) DO UPDATE
+             SET recipe_digest = EXCLUDED.recipe_digest, state = 'failed', failure_code = EXCLUDED.failure_code, failure_step = EXCLUDED.failure_step, updated_at = now()`,
+            [scope.organizationId, scope.environmentId, scope.role, recipeDigest, failure.code, failure.step ?? null],
+        );
+    }
+}

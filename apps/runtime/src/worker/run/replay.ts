@@ -230,6 +230,7 @@ async function playRoundBody(args: RoundArgs, side: 'base' | 'pr', round: number
     if (claimFailure) return { claimFailure };
     // A side without a round resets as before: the call names no round at all.
     const snapshotId = args.rounds?.[side];
+    args.roles?.invalidateSessions(claims[side]);
     const reset = await (snapshotId ? env.reset(claims[side], args.pinnedImageId, snapshotId) : env.reset(claims[side], args.pinnedImageId));
     if (isSecurityViolation(reset)) return { gate: toGateStep({ probe, side, round, stepId, result: { code: 'transport_lost', stepId } }), leaked: false, violation: reset.signature };
     if (reset && 'code' in reset) {

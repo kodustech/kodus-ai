@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/agent/claims"
 	"github.com/kodustech/kodus-ai/apps/runtime-cell/internal/browser"
@@ -34,9 +35,29 @@ func (a *Agent) runBrowserExplore(ctx context.Context, c *claims.Claim, b *proto
 	m := c.Machines()
 	redactions := int64(0)
 	result := protocol.BrowserExploreResult{Status: protocol.BrowserExploreStatusUnavailable, Candidates: []protocol.BrowserExploreCandidate{}}
-	if target, ok := browserTarget(c, b.Request.Target); ok {
+	target, ok := browserTarget(c, b.Request.Target)
+	var state json.RawMessage
+	refused := false
+	for _, s := range b.Request.Steps {
+		// A placeholder is swapped only in a learn-login script (session.open): an exploration never types a credential.
+		if (s.Goto != nil && protocol.HasPlaceholderText(*s.Goto)) || (s.Click != nil && protocol.HasPlaceholderText(*s.Click)) || (s.Press != nil && protocol.HasPlaceholderText(*s.Press)) || (s.WaitFor != nil && protocol.HasPlaceholderText(*s.WaitFor)) || slices.ContainsFunc(s.Fill, protocol.HasPlaceholderText) || slices.ContainsFunc(s.Select, protocol.HasPlaceholderText) {
+			refused = true
+		}
+	}
+	if role := b.Request.Role; role != nil {
+		sess, open := c.SessionOf(*role)
+		if _, bound := loginBindingOf(c, *role); !bound || !open || !ok || sess.Service != target.Service {
+			refused = true
+		} else {
+			state = sess.StorageState
+		}
+	}
+	if refused {
+		result.Status = protocol.BrowserExploreStatusBlocked
+		diagnostic.reason = browserExploreRefused
+	} else if ok {
 		diagnostic.reason = ""
-		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Redactions: &redactions}).Run(ctx, browserSpec(c, m.Workload.MachineID, target), b.Request)
+		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Redactions: &redactions, StorageState: state}).Run(ctx, browserSpec(c, m.Workload.MachineID, target), b.Request)
 		if a.stepCancelled(ctx, c, "browser.explore", b.StepID, ctx.Err()) {
 			return
 		}

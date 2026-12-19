@@ -23,8 +23,10 @@ import {
     TableRow,
 } from "@components/ui/table";
 import { toast } from "@components/ui/toaster/use-toast";
+import type { SessionFailureCode } from "@libs/runtime/contracts/login-session";
 import type {
-    AccountFields,
+    AccountLoginState,
+    AccountView,
     BindingMetadata,
     VariableFields,
 } from "@libs/runtime/contracts/views/environment-configuration";
@@ -36,7 +38,66 @@ import {
 } from "src/core/utils/blocked-before-api";
 
 type Variable = VariableFields & Partial<BindingMetadata>;
-type Account = AccountFields & Partial<BindingMetadata>;
+type AccountLogin = AccountLoginState;
+type LoginCode = SessionFailureCode;
+type Account = AccountView;
+
+const LOGIN_FAILURE_REASON: Record<LoginCode, string> = {
+    credential_unavailable:
+        "the password could not be read; save it again",
+    placeholder_refused: "a placeholder was refused in a place it must not go",
+    login_page: "the login page did not load",
+    field_missing: "a sign-in field was not found",
+    not_a_password_field:
+        "the password went to a field that is not a password field",
+    step_failed: "a step did not work",
+    not_signed_in: "the signed-in element never showed",
+    timeout: "the sign-in took too long",
+    runner_failed: "the sign-in could not run",
+    unavailable: "the sign-in is not available right now",
+};
+
+function loginFailureText(login: AccountLogin): string {
+    const where = login.step ? `step ${login.step}` : "the sign-in";
+    const reason = login.code
+        ? LOGIN_FAILURE_REASON[login.code]
+        : "the sign-in did not work";
+    return `Failed at ${where}: ${reason}.`;
+}
+
+function loginChip(login: AccountLogin | undefined): ReactNode {
+    if (login?.state === "learned") {
+        const date = login.at
+            ? new Date(login.at).toLocaleDateString("en-US", {
+                  year: "numeric",
+                  month: "short",
+                  day: "numeric",
+              })
+            : undefined;
+        return (
+            <span
+                title={
+                    date
+                        ? `Kody learned the sign-in on ${date}`
+                        : "Kody learned the sign-in"
+                }>
+                <StatusChip tone="success">Signed in</StatusChip>
+            </span>
+        );
+    }
+    if (login?.state === "failed") {
+        return (
+            <span title={loginFailureText(login)}>
+                <StatusChip tone="warning">Sign-in failed</StatusChip>
+            </span>
+        );
+    }
+    return (
+        <span title="Kody learns the sign-in on the base side of the next Run">
+            <StatusChip tone="neutral">Learns on next Run</StatusChip>
+        </span>
+    );
+}
 type Editor = {
     collection: "variables" | "accounts";
     operation: "add" | "edit" | "delete" | "rotate";
@@ -50,6 +111,8 @@ const methods = {
     header_token: "Header / Token",
     login_command: "Login command",
 } as const;
+// Login commands are no longer run by anything: not offered for new accounts.
+const selectableMethods = ["email_password", "header_token"] as const;
 
 const SELECT_CLASS =
     "border-card-lv3/60 bg-card-lv2 text-text-primary focus:border-primary-light/60 h-9 w-full rounded-lg border px-3 text-xs outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60";
@@ -100,7 +163,7 @@ export function parseDotEnv(raw: string): ParsedDotEnv {
 
 export interface ParsedAccountEntry {
     role: string;
-    method: "email_password" | "header_token" | "login_command";
+    method: "email_password" | "header_token";
     loginUrl?: string;
     email?: string;
     value?: string;
@@ -110,7 +173,6 @@ export interface ParsedAccountEntry {
     scheme?: string;
     service?: string;
     tokenEnv?: string;
-    loginCommand?: string;
 }
 
 export interface ParsedAccountsBlock {
@@ -216,14 +278,9 @@ export function parseAccountsBlock(raw: string): ParsedAccountsBlock {
             continue;
         }
 
-        // 2a. Login command: role = cmd: npm run auth:login
-        if (/^cmd:\s*/i.test(rhs)) {
-            const loginCommand = unquote(rhs.replace(/^cmd:\s*/i, ""));
-            if (!loginCommand) {
-                invalidLines.push(i + 1);
-                continue;
-            }
-            byRole.set(role, { role, method: "login_command", loginCommand });
+        // `role = cmd: ...` (login command) is no longer accepted: nothing runs it.
+        if (/^cmd:/i.test(rhs)) {
+            invalidLines.push(i + 1);
             continue;
         }
 
@@ -649,7 +706,7 @@ export function EnvironmentConfigurationPanels({
                             "Role",
                             "Method",
                             "Target / mapping",
-                            "Consumers",
+                            "Used by",
                             "Status",
                             "Actions",
                         ]}>
@@ -685,7 +742,11 @@ export function EnvironmentConfigurationPanels({
                                             ? row.tokenEnv
                                                 ? "Probes, Flows"
                                                 : "Probes"
-                                            : "Flows"}
+                                            : row.method === "login_command"
+                                              ? "—"
+                                              : row.emailEnv || row.passwordEnv
+                                                ? "Probes, Flows"
+                                                : "Probes"}
                                     </span>
                                 </TableCell>
                                 <TableCell>
@@ -704,16 +765,11 @@ export function EnvironmentConfigurationPanels({
                                         )}
                                         {row.method === "login_command" && (
                                             <StatusChip tone="neutral">
-                                                Recorded
+                                                Not used by Runs
                                             </StatusChip>
                                         )}
                                         {row.method === "email_password" &&
-                                            !row.emailEnv &&
-                                            !row.passwordEnv && (
-                                                <StatusChip tone="neutral">
-                                                    Saved
-                                                </StatusChip>
-                                            )}
+                                            loginChip("login" in row ? row.login : undefined)}
                                     </div>
                                 </TableCell>
                                 <TableCell>
@@ -865,29 +921,23 @@ export function EnvironmentConfigurationPanels({
                     close={() => setBulkAccountsOpen(false)}
                     saveEntry={async (entry, existingRow) => {
                         const baseBody =
-                            entry.method === "login_command"
+                            entry.method === "header_token"
                                 ? {
                                       role: entry.role,
                                       method: entry.method,
-                                      loginCommand: entry.loginCommand,
+                                      header: entry.header,
+                                      scheme: entry.scheme ?? "",
+                                      service: entry.service,
+                                      tokenEnv: entry.tokenEnv ?? "",
                                   }
-                                : entry.method === "header_token"
-                                  ? {
-                                        role: entry.role,
-                                        method: entry.method,
-                                        header: entry.header,
-                                        scheme: entry.scheme ?? "",
-                                        service: entry.service,
-                                        tokenEnv: entry.tokenEnv ?? "",
-                                    }
-                                  : {
-                                        role: entry.role,
-                                        method: entry.method,
-                                        loginUrl: entry.loginUrl,
-                                        email: entry.email,
-                                        emailEnv: entry.emailEnv ?? "",
-                                        passwordEnv: entry.passwordEnv ?? "",
-                                    };
+                                : {
+                                      role: entry.role,
+                                      method: entry.method,
+                                      loginUrl: entry.loginUrl,
+                                      email: entry.email,
+                                      emailEnv: entry.emailEnv ?? "",
+                                      passwordEnv: entry.passwordEnv ?? "",
+                                  };
                         if (existingRow?.id) {
                             await save({
                                 path: `/accounts/${existingRow.id}`,
@@ -897,10 +947,7 @@ export function EnvironmentConfigurationPanels({
                                     version: existingRow.version,
                                 },
                             });
-                            if (
-                                entry.method !== "login_command" &&
-                                entry.value
-                            ) {
+                            if (entry.value) {
                                 await save({
                                     path: `/accounts/${existingRow.id}/rotate`,
                                     method: "POST",
@@ -916,10 +963,7 @@ export function EnvironmentConfigurationPanels({
                         await save({
                             path: "/accounts",
                             method: "POST",
-                            body:
-                                entry.method === "login_command"
-                                    ? baseBody
-                                    : { ...baseBody, value: entry.value },
+                            body: { ...baseBody, value: entry.value },
                         });
                     }}
                 />
@@ -995,7 +1039,7 @@ function BindingDialog({
                 : `${scopeNames[scope]} · takes effect on ${applies(scope, kind).toLowerCase()}.`
             : method === "header_token"
               ? "Probes and mapped Flows use this identity."
-              : "Mapped Flows receive this test account on the next Run.";
+              : "Kody signs in with this account on each Run, inside the isolated machine. The password never leaves it.";
 
     return (
         <Dialog
@@ -1103,13 +1147,17 @@ function BindingDialog({
                                             )
                                         }
                                         className={SELECT_CLASS}>
-                                        {Object.entries(methods).map(
-                                            ([k, label]) => (
-                                                <option key={k} value={k}>
-                                                    {label}
-                                                </option>
-                                            ),
-                                        )}
+                                        {[
+                                            ...selectableMethods,
+                                            ...(account?.method ===
+                                            "login_command"
+                                                ? (["login_command"] as const)
+                                                : []),
+                                        ].map((k) => (
+                                            <option key={k} value={k}>
+                                                {methods[k]}
+                                            </option>
+                                        ))}
                                     </select>
                                 </label>
                             </div>
