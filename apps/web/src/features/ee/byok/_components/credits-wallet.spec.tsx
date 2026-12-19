@@ -166,3 +166,51 @@ describe("wallet pending-charge feedback", () => {
         client.clear();
     });
 });
+
+describe("top-up quote", () => {
+    const original = { ...credits };
+    afterEach(() => Object.assign(credits, original));
+
+    function wallet() {
+        const client = new QueryClient({
+            defaultOptions: { queries: { retry: false } },
+        });
+        render(
+            <QueryClientProvider client={client}>
+                <CreditsWalletStrip />
+            </QueryClientProvider>,
+        );
+        return client;
+    }
+
+    it("quotes the fee billing states", () => {
+        Object.assign(credits, { markupPct: 7, quoteLoading: false });
+        const client = wallet();
+        // default pack is $50 → $53.50 with billing's 7%
+        expect(
+            screen.getByRole("button", { name: "Top up $53.50" }),
+        ).toBeEnabled();
+        expect(
+            screen.getByText(/Adds \$50\.00 in credits · 7% fee included/),
+        ).toBeInTheDocument();
+        client.clear();
+    });
+
+    it("quotes no fee and holds buying until billing states one (#3022)", () => {
+        Object.assign(credits, { markupPct: undefined, quoteLoading: true });
+        const client = wallet();
+        expect(screen.getByRole("button", { name: "Top up" })).toBeDisabled();
+        expect(screen.getByText("Loading price…")).toBeInTheDocument();
+        expect(screen.queryByText(/\d+% fee/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/\d+% platform fee/)).not.toBeInTheDocument();
+        client.clear();
+    });
+
+    it("says the price is unavailable when billing answered without a fee", () => {
+        Object.assign(credits, { markupPct: undefined, quoteLoading: false });
+        const client = wallet();
+        expect(screen.getByRole("button", { name: "Top up" })).toBeDisabled();
+        expect(screen.getByText("Price unavailable")).toBeInTheDocument();
+        client.clear();
+    });
+});

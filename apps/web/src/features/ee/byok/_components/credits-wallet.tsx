@@ -125,7 +125,7 @@ export const CreditsWalletStrip = () => {
     const router = useRouter();
     const searchParams = useSearchParams();
     const queryClient = useQueryClient();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const canEdit = usePermission(Action.Update, ResourceType.Billing);
     const [customAmount, setCustomAmount] = useState("");
     // Which amount is selected. The packs and "Other" are values of ONE
@@ -228,10 +228,13 @@ export const CreditsWalletStrip = () => {
     // labelled with what lands in the wallet; this is what leaves the account,
     // and until now it appeared on screen only for custom amounts — so the
     // one-click path was the one path that never showed its price.
-    const charged = (amount: number) => usd(amount * (1 + markup / 100));
+    const charged = (amount: number, fee: number) =>
+        usd(amount * (1 + fee / 100));
     // Nothing is buyable while the balance is unknown: topping up blind is how
-    // someone double-funds an account that was already full.
-    const canBuy = canEdit && known;
+    // someone double-funds an account that was already full. Nor while the
+    // fee is unknown: the button states the price, and only billing knows it.
+    const priced = markup !== undefined;
+    const canBuy = canEdit && known && priced;
 
     return (
         <div
@@ -310,7 +313,8 @@ export const CreditsWalletStrip = () => {
                             <>
                                 Covers Kodus-routed AI models and Runtime
                                 compute above your monthly allowance. A{" "}
-                                {markup}% platform fee is added when you top up.
+                                {priced ? `${markup}%` : ""} platform fee is
+                                added when you top up.
                             </>
                         ) : (
                             <>
@@ -418,17 +422,21 @@ export const CreditsWalletStrip = () => {
                                 pendingAmount === amount
                             }
                             onClick={() => amount && topUp(amount)}>
-                            {amountValid
-                                ? `Top up ${charged(amount as number)}`
+                            {amountValid && priced
+                                ? `Top up ${charged(amount as number, markup)}`
                                 : "Top up"}
                         </Button>
 
                         <span className="text-text-tertiary text-right text-xs tabular-nums">
-                            {selectedOption === "other" && !amountValid
-                                ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
-                                : amountValid
-                                  ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
-                                  : `${markup}% fee added at checkout`}
+                            {!priced
+                                ? credits.quoteLoading
+                                    ? "Loading price…"
+                                    : "Price unavailable"
+                                : selectedOption === "other" && !amountValid
+                                  ? `Enter ${usd(min, 0)}–${usd(max, 0)}`
+                                  : amountValid
+                                    ? `Adds ${usd(amount as number, 2)} in credits · ${markup}% fee included`
+                                    : `${markup}% fee added at checkout`}
                         </span>
                     </div>
                 </div>
@@ -774,7 +782,7 @@ export const CreditsLedgerDrawer = ({
     onOpenChange: (open: boolean) => void;
 }) => {
     const { teamId } = useSelectedTeamId();
-    const credits = useKodusCreditBalance();
+    const credits = useKodusCreditBalance({ quote: true });
     const [expanded, setExpanded] = useState(false);
 
     const ledgerQuery = useQuery<CreditLedgerEntry[]>({
@@ -852,8 +860,9 @@ export const CreditsLedgerDrawer = ({
                                 : "—"}
                         </span>
                         . Debits are per token at the provider&apos;s list
-                        price. Top-ups include the {credits.markupPct}% platform
-                        fee.
+                        price.
+                        {credits.markupPct !== undefined &&
+                            ` Top-ups include the ${credits.markupPct}% platform fee.`}
                     </SheetDescription>
                 </SheetHeader>
 
