@@ -88,7 +88,7 @@ Read by the cell agent. Every flag can also be set in the `-config` file (JSON, 
 | `-gvisor-max-image-gb` | `cmd/cell/config.go:409` | int `32` | the most one build may leave for the cell to load, its image tarball included | no |
 | `-gvisor-image-transfer` | `cmd/cell/config.go:410` | string `registry` | registry (BuildKit pushes to a per-build registry, Docker pulls changed layers by digest; falls back to tarball when the env registry was never seeded) \| tarball (whole image, every build) | no (registry) |
 | `-gvisor-registry-image` | `cmd/cell/config.go:411` | string `registry:3, pinned digest` | the distribution registry image (by digest) a -gvisor-image-transfer registry build pushes to | no (pinned default) |
-| `-gvisor-registry-keep-gb` | `cmd/cell/config.go:412` | int `40` | the most an environment's registry storage keeps (registry transfer) | no |
+| `-gvisor-registry-keep-gb` | `cmd/cell/config.go:412` | int `40` | the most an environment's registry storage keeps (registry transfer); each setup's first seeding build also starts the seed over, so it holds one setup's images (`renewSeed`, `registry/registry.go`) | no |
 | `-gvisor-container-disk` | `cmd/cell/config.go:413` | string `(empty)` | cap each holder, builder and compose service writable layer (docker --storage-opt size=); only overlay2 on XFS pquota, btrfs, zfs take it; empty: no cap | no |
 | `-gvisor-service-log-max-size` | `cmd/cell/config.go:414` | string `10m` | max size of one compose service log file (local log driver, forced on every service) | no |
 | `-gvisor-service-log-max-file` | `cmd/cell/config.go:415` | int `3` | how many log files a compose service keeps (the local log driver's max-file) | no |

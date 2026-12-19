@@ -138,7 +138,10 @@ type Registries struct {
 	mu  sync.Mutex
 	// holds counts the builds on each environment's seed storage.
 	holds map[string]int
-	hooks hooks
+	// seededBy is the claim whose seeding builds an environment's seed
+	// storage holds (renewSeed).
+	seededBy map[string]string
+	hooks    hooks
 }
 
 // hooks are the seams only tests set; nil in production.
@@ -152,7 +155,7 @@ type hooks struct {
 
 // New is the registries of a cell on cfg.
 func New(cfg Config) *Registries {
-	return &Registries{cfg: cfg, holds: map[string]int{}}
+	return &Registries{cfg: cfg, holds: map[string]int{}, seededBy: map[string]string{}}
 }
 
 func (s *Registries) log() *slog.Logger { return s.cfg.Log() }
@@ -273,6 +276,9 @@ func (s *Registries) Start(ctx context.Context, ref driver.MachineRef, service, 
 		name: "kodus-registry-" + strconv.FormatInt(s.cfg.Now().UnixNano(), 36) + "-" + strconv.FormatInt(registrySeq.Add(1), 36),
 	}
 	r.release = s.hold(key, seedDir)
+	if seeds {
+		s.renewSeed(key, seedDir, ref.Tags[driver.TagClaim])
+	}
 	fail := func(err error) (*Registry, error) {
 		r.Stop(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("%w: image registry: %w", driver.ErrImageLoad, err)
@@ -443,6 +449,31 @@ func (s *Registries) hold(key, seedDir string) func() {
 			}
 			s.mu.Unlock()
 		})
+	}
+}
+
+// renewSeed wipes the seed storage before the first seeding build of a claim
+// other than the one that wrote it, so the seed holds the images of one
+// setup: the next pull request builds link that setup's layers, and the
+// layers of the images before it are of no use to them. Before, every
+// incremental setup on a host made from a template added its image's new
+// layers to the seed, which was wiped only past Config.KeepBytes (40 GB): the
+// template grew by a couple of GB a generation until a setup no longer fitted
+// the disk beside the BuildKit state, the images and the disk margin. The
+// seeding builds of one claim (one per service) share the seed. A seed another
+// build holds stays, for the whole claim.
+func (s *Registries) renewSeed(key, dir, claim string) {
+	if claim == "" {
+		return
+	}
+	s.mu.Lock()
+	fresh := s.seededBy[key] != claim && s.holds[key] <= 1
+	// A claim that found the seed held writes on top of it, and its later
+	// services do not wipe what its first one wrote.
+	s.seededBy[key] = claim
+	s.mu.Unlock()
+	if fresh {
+		s.wipeSeed(key, dir)
 	}
 }
 

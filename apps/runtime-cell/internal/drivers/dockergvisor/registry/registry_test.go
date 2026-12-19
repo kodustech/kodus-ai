@@ -152,3 +152,49 @@ func TestASeedBlobSwappedForALinkIsNotGivenToAPullRequest(t *testing.T) {
 		t.Fatalf("linked %d blobs; the pull request's storage holds %q", n, got)
 	}
 }
+
+// An incremental setup on a host made from a template added its image's new
+// layers to the seed, which was wiped only past its bound: the template grew
+// by a couple of GB a generation until a setup no longer fitted the disk. The
+// first seeding build of a new claim starts from an empty seed; the claim's
+// other seeding builds (one per service) keep what it wrote, and a seed
+// another build holds stays.
+func TestASetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
+	s := testRegistries(t)
+	key := envKey("org-a", "env-1")
+	seed := seedDir(s)
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	old := writeBlob(t, seed, strings.Repeat("a", 64), 0o444)
+
+	release := s.hold(key, seed)
+	s.renewSeed(key, seed, "claim-setup")
+	if _, err := os.Stat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the previous setup's blob stayed: %v", err)
+	}
+	if err := s.cfg.Dirs.BuilderDir(seed); err != nil {
+		t.Fatal(err)
+	}
+	api := writeBlob(t, seed, strings.Repeat("b", 64), 0o444)
+	release()
+
+	release = s.hold(key, seed)
+	s.renewSeed(key, seed, "claim-setup")
+	release()
+	if _, err := os.Stat(api); err != nil {
+		t.Fatalf("the same setup's next service wiped its first one: %v", err)
+	}
+
+	held := s.hold(key, seed)
+	release = s.hold(key, seed)
+	s.renewSeed(key, seed, "claim-next")
+	release()
+	held()
+	release = s.hold(key, seed)
+	s.renewSeed(key, seed, "claim-next")
+	release()
+	if _, err := os.Stat(api); err != nil {
+		t.Fatalf("a seed another build held was wiped, at once or by the claim's next service: %v", err)
+	}
+}
