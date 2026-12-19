@@ -22,6 +22,8 @@ on:
             - "docker/Dockerfile"
             - "jest.config.ts"
             - ".github/workflows/tests.yml"
+            # scripts/runtime/cell-base-release.spec.ts reads its CELL_PATHS.
+            - ".github/workflows/runtime-cell-base-release.yml"
             - "tsconfig*.json"
             - "package.json"
             - "pnpm-lock.yaml"

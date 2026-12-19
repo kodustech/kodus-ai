@@ -233,12 +233,89 @@ function nodeRoute(text: string): { method: string; route: string } | undefined 
     return method && path ? { method: method[1], route: path[1] } : undefined;
 }
 
+/**
+ * The source with its comments blanked and, with `nested`, everything inside
+ * braces (a function, a class, an object) blanked too: what a module-scope
+ * declaration can be read from. Strings are skipped whole, so a `'files/*'`
+ * never opens a comment. Lines stay where they were. Regex literals are not
+ * told apart: one with a quote or a brace can only blank more, so a prefix
+ * read from it fails closed.
+ */
+function codeOf(text: string, nested: boolean): string {
+    const blank = (s: string) => s.replace(/[^\n]/g, ' ');
+    let out = '';
+    let depth = 0;
+    let i = 0;
+    while (i < text.length) {
+        const c = text[i];
+        const next = text[i + 1];
+        if (c === '/' && (next === '*' || next === '/')) {
+            const close = next === '*' ? text.indexOf('*/', i + 2) : text.indexOf('\n', i);
+            const stop = close < 0 ? text.length : next === '*' ? close + 2 : close;
+            out += blank(text.slice(i, stop));
+            i = stop;
+            continue;
+        }
+        if (c === "'" || c === '"' || c === '`') {
+            let j = i + 1;
+            while (j < text.length && text[j] !== c && (c === '`' || text[j] !== '\n')) j += text[j] === '\\' ? 2 : 1;
+            const stop = Math.min(j + 1, text.length);
+            out += !nested || depth === 0 ? text.slice(i, stop) : blank(text.slice(i, stop));
+            i = stop;
+            continue;
+        }
+        if (c === '{') depth++;
+        out += !nested || depth === 0 || c === '\n' ? c : ' ';
+        if (c === '}') depth = Math.max(0, depth - 1);
+        i++;
+    }
+    return out;
+}
+
+/** A plain string literal: quoted, no escape, no `${}`. */
+const PLAIN_STRING = /'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\$]*)`/;
+const plainOf = (m: RegExpExecArray, at: number) => m[at] ?? m[at + 1] ?? m[at + 2];
+
+/**
+ * The route prefix of a file's Nest `@Controller(...)`: a string literal, none
+ * (`@Controller()`), an identifier bound at the file's module scope to a plain
+ * string (`const PATH = '/billing/events'`, `as const` and a type annotation
+ * aside), or an options object whose `path` is a plain string (no `path`: none,
+ * Nest's default). A trailing comma is allowed. Comments are never read.
+ * Undefined when the file has no controller, or when its argument is anything
+ * else (an imported or function-local constant, a template with `${}`, an
+ * array, a spread): a route without its real prefix would never match a request
+ * the observer logged, so the file stays unmapped. A `version` adds a `/v1`
+ * segment only under URI versioning, which the file alone does not show.
+ */
+export function controllerPrefix(content: string, constants: string = content): string | undefined {
+    const text = flat(codeOf(content, false));
+    const controller = /@Controller\(\s*(?:(['"`])([^'"`]*)\1|([A-Za-z_$][\w$]*)|\{([^{}]*)\})?\s*,?\s*\)/.exec(text);
+    if (!controller) return undefined;
+    if (controller[4] !== undefined) return optionsPath(controller[4]);
+    // A template with a substitution is not a path we can read.
+    if (controller[3] === undefined) return controller[2]?.includes('${') ? undefined : (controller[2] ?? '');
+    const name = controller[3].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // One declaration on its own line at module scope, the string alone up to its end (never `'api' + VERSION`).
+    const bound = new RegExp(`^\\s*(?:export\\s+)?const ${name}\\s*(?::\\s*string\\s*)?=\\s*(?:${PLAIN_STRING.source})(?:\\s*as\\s+const)?\\s*;?\\s*$`, 'm').exec(codeOf(constants, true));
+    return bound ? plainOf(bound, 1) : undefined;
+}
+
+/** `path` of `@Controller({ ... })` when it is a plain string; none when the object has no `path` and no spread. */
+function optionsPath(body: string): string | undefined {
+    if (body.includes('...')) return undefined;
+    const key = /(?:^|,)\s*(?:path|'path'|"path")\s*:/.exec(body);
+    if (!key) return '';
+    const value = new RegExp(`^\\s*(?:${PLAIN_STRING.source})\\s*(?:,|$)`).exec(body.slice(key.index + key[0].length));
+    return value ? plainOf(value, 1) : undefined;
+}
+
 /** The routes a file declares; undefined past MAX_ROUTE_DECLS. `content` is readable(). */
 function declaredRoutes(content: string): RouteDecl[] | undefined {
     const lines = content.split('\n');
     const decls: RouteDecl[] = [];
-    const controller = /@Controller\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)/.exec(flat(content));
-    const prefix = controller?.[1] ?? '';
+    const prefix = controllerPrefix(content);
+    const controller = prefix !== undefined;
     for (const [i, text] of lines.entries()) {
         if (decls.length > MAX_ROUTE_DECLS) return undefined;
         const nest = NEST_DECORATOR.exec(text);
@@ -367,7 +444,7 @@ function removedRoutes(file: ChangedFile): string[] {
     if (!removed.length) return [];
     const next = nextRoute(file.path);
     if (next) return next.page ? [] : HTTP_METHODS.filter((m) => removed.some((r) => nextExport(m).test(r))).map((m) => `${m} ${next.route}`);
-    const prefix = /@Controller\(\s*(?:['"`]([^'"`]*)['"`])?\s*\)/.exec(flat(readable(file.content) ?? ''))?.[1] ?? '';
+    const prefix = controllerPrefix(readable(file.content) ?? '') ?? '';
     const out: string[] = [];
     for (const row of removed) {
         const nest = NEST_DECORATOR.exec(row);

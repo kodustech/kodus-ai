@@ -12,7 +12,7 @@ import {
     type PlanObservation,
     RUN_PLAN_LIMITS,
     type RunPlanRequest,
-    type UnreachableTarget,
+    type UnreachableTarget, type DeclinedCause,
     unmappedFilesOf,
 } from '@libs/runtime/contracts/run-plan';
 import type { ExploredCommand } from '@libs/runtime/run';
@@ -44,6 +44,8 @@ export interface AgentPlan {
     cannotProve: string[];
     /** Where the code under test is served on a port no target covers: shape-checked here, checked against the booted services by the Run (run-plan.ts validUnreachableTargets). */
     unreachable?: UnreachableTarget[];
+    /** The planner's closed cause per cannotProve entry (run-plan.ts declinedCausesOf); only no_request_reaches can relax a check. */
+    declinedCauses?: DeclinedCause[];
     /** The planner's one sentence of what the PR changes (run-plan.ts changeIntentOf); the report carries it. */
     changeIntent?: string;
     explored: number;
@@ -273,6 +275,7 @@ export class RuntimeAgent {
                     rejected,
                     cannotProve: checked.cannotProve,
                     ...(checked.unreachable.length ? { unreachable: checked.unreachable } : {}),
+                    ...(checked.declinedCauses.length ? { declinedCauses: checked.declinedCauses } : {}),
                     ...(checked.changeIntent ? { changeIntent: checked.changeIntent } : first?.changeIntent ? { changeIntent: first.changeIntent } : {}),
                     explored: observations.length,
                     ...(browserSummaries.length ? { browserExploration: browserSummaries } : {}),

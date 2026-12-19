@@ -1,5 +1,5 @@
 import { DEV_SECRET_SEAL_KEY_HEX } from '../testing/dev-seal-key';
-import { loadRuntimeConfig, loadSetupConfig, loadWorkerConfig, PG_POOL_HEADROOM, workflowSlotsPerReplica } from './config';
+import { AUTO_EXECUTOR_ID, loadRuntimeConfig, loadSetupConfig, loadWorkerConfig, PG_POOL_HEADROOM, workflowSlotsPerReplica } from './config';
 import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT, DEFAULT_MAX_TOKENS_PER_RUN } from '@libs/runtime/contracts/limits';
 import { signUploadGrant } from '@libs/runtime/contracts/evidence';
 import { UploadGrantSchema } from '@libs/runtime/protocol/messages';
@@ -294,6 +294,46 @@ describe('runtime config', () => {
         expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX }).executorId).toBeUndefined();
     });
 
+    // One id per ECS task (worker/drain/executor-identity.ts resolves it and the slot at boot); a fixed id keeps working as before.
+    it('RUNTIME_EXECUTOR_ID=@auto needs the ECS task metadata URI, and nothing else of ours', () => {
+        const prod = { NODE_ENV: 'production', RUNTIME_RELEASE_VERSION: 'r1', RUNTIME_SECRET_SEAL_KEY: 'a1'.repeat(32), RUNTIME_EXECUTOR_ID: '@auto' };
+        const meta = { ECS_CONTAINER_METADATA_URI_V4: 'http://169.254.170.2/v4/abc' };
+        expect(() => loadWorkerConfig(prod)).toThrow(/requires ECS_CONTAINER_METADATA_URI_V4/);
+        expect(() => loadWorkerConfig({ ...prod, ECS_CONTAINER_METADATA_URI_V4: 'not a url' })).toThrow(/requires ECS_CONTAINER_METADATA_URI_V4/);
+        expect(() => loadWorkerConfig({ ...prod, ...meta, DBOS__VMID: 'x' })).toThrow(/unset DBOS__VMID/);
+        const c = loadWorkerConfig({ ...prod, ...meta });
+        expect(c.executorId).toBeUndefined();
+        expect(c.executorAuto).toEqual({ metadataUri: meta.ECS_CONTAINER_METADATA_URI_V4 });
+        expect(loadWorkerConfig({ ...prod, RUNTIME_EXECUTOR_ID: 'runtime-worker-0', ...meta }).executorAuto).toBeUndefined();
+    });
+
+    // An image-only rollback keeps the task definition's env. Releases before auto ids (origin/main's executorIdOf) took any
+    // id of their alphabet, so a plain word like 'auto' would boot every task of the rollback under that one shared id. The
+    // sentinel is outside that alphabet: an older release refuses to boot on it instead.
+    it('the auto sentinel is one a release before auto ids refuses at boot, and the bare word auto stays a fixed id as there', () => {
+        const mainAccepts = (id: string) => !(id === 'local' || id.length > 128 || !/^[A-Za-z0-9]/.test(id) || /[^A-Za-z0-9._-]/.test(id));
+        expect(AUTO_EXECUTOR_ID).toBe('@auto');
+        expect(mainAccepts(AUTO_EXECUTOR_ID)).toBe(false);
+        expect(mainAccepts('auto')).toBe(true);
+        const prod = { NODE_ENV: 'production', RUNTIME_RELEASE_VERSION: 'r1', RUNTIME_SECRET_SEAL_KEY: 'a1'.repeat(32), ECS_CONTAINER_METADATA_URI_V4: 'http://169.254.170.2/v4/abc' };
+        const bare = loadWorkerConfig({ ...prod, RUNTIME_EXECUTOR_ID: 'auto' });
+        expect(bare.executorId).toBe('auto');
+        expect(bare.executorAuto).toBeUndefined();
+        // Nothing else new is accepted: other values outside the alphabet still fail as there.
+        for (const id of ['@Auto', '@auto ', '@ecs', ':auto']) expect(() => loadWorkerConfig({ ...prod, RUNTIME_EXECUTOR_ID: id })).toThrow(/RUNTIME_EXECUTOR_ID must be/);
+    });
+
+    it('ECS task protection is on only with RUNTIME_EXECUTOR_ID=@auto inside an ECS task (ECS_AGENT_URI)', () => {
+        const prod = { NODE_ENV: 'production', RUNTIME_RELEASE_VERSION: 'r1', RUNTIME_SECRET_SEAL_KEY: 'a1'.repeat(32) };
+        const auto = { ...prod, RUNTIME_EXECUTOR_ID: '@auto', ECS_CONTAINER_METADATA_URI_V4: 'http://169.254.170.2/v4/abc' };
+        const agent = { ECS_AGENT_URI: 'http://169.254.170.2/api/x' };
+        expect(loadWorkerConfig({ ...auto, ...agent }).ecsTaskProtection).toEqual({ agentUri: agent.ECS_AGENT_URI });
+        expect(loadWorkerConfig(auto).ecsTaskProtection).toBeUndefined();
+        expect(loadWorkerConfig({ ...prod, RUNTIME_EXECUTOR_ID: 'runtime-worker-0', ...agent }).ecsTaskProtection).toBeUndefined();
+        expect(loadWorkerConfig({ RUNTIME_SECRET_SEAL_KEY: DEV_SECRET_SEAL_KEY_HEX, ...agent }).ecsTaskProtection).toBeUndefined();
+        expect(() => loadWorkerConfig({ ...auto, ECS_AGENT_URI: 'agent' })).toThrow(/ECS_AGENT_URI must be an http\(s\) URL/);
+    });
+
     it('RUNTIME_HUB_PROXY_PROTOCOL_FROM is off by default and takes only addresses or CIDRs', () => {
         expect(loadRuntimeConfig({}).proxyProtocolFrom).toEqual([]);
         expect(loadRuntimeConfig({ RUNTIME_HUB_PROXY_PROTOCOL_FROM: ' 10.0.0.0/8, 2001:db8::1 ' }).proxyProtocolFrom).toEqual(['10.0.0.0/8', '2001:db8::1']);
@@ -526,6 +566,8 @@ describe('loadFleetConfig', () => {
         const env = { RUNTIME_DATABASE_URL: 'postgres://u:p@db:5432/kodus_runtime', RUNTIME_SECRET_SEAL_KEY: Buffer.alloc(32, 7).toString('base64') };
         expect(loadFleetConfig({ ...env, RUNTIME_FLEET_HOST_ALLOW: 'b.s3.us-east-1.amazonaws.com' }).platformHosts).toEqual(['b.s3.us-east-1.amazonaws.com']);
         expect(loadFleetConfig(env).platformHosts).toEqual([]);
+        // The fleet's drain is not built: it keeps a fixed id.
+        expect(() => loadFleetConfig({ ...env, RUNTIME_EXECUTOR_ID: '@auto' })).toThrow(/runtime-worker only/);
     });
 
     it('runs its own DBOS system database next to the Runtime one, and holds no agent37 key unless one is given', () => {

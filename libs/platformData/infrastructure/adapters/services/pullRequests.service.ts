@@ -1098,6 +1098,7 @@ export class PullRequestsService implements IPullRequestsService {
                 organizationAndTeamData,
                 prLevelSuggestions,
                 options?.reopened === true,
+                options?.filesPending === true,
             );
         }
 
@@ -1137,6 +1138,7 @@ export class PullRequestsService implements IPullRequestsService {
             ...(options?.filesUnchanged
                 ? {}
                 : { commits: enrichedPullRequest.commits }),
+            ...this.filesPendingToWrite(existingPR, options),
             isDraft: enrichedPullRequest.isDraft ?? false,
             repository: {
                 id:
@@ -1670,6 +1672,39 @@ export class PullRequestsService implements IPullRequestsService {
      * alone can match a DIFFERENT repository's PR and contaminate it — the path
      * the previous TypeError used to abort (#2076 review).
      */
+    /**
+     * The mark of a save that could not read the files: set by that save,
+     * cleared by the first one that writes them (an event or the review), and
+     * left alone by an event that reads none.
+     */
+    private filesPendingToWrite(
+        existingPR: { filesPending?: boolean },
+        options?: SaveDataStructureOptions,
+    ): Pick<IPullRequests, 'filesPending'> | Record<string, never> {
+        if (options?.filesPending) {
+            return { filesPending: true };
+        }
+        if (!options?.filesUnchanged && existingPR?.filesPending) {
+            return { filesPending: false };
+        }
+        return {};
+    }
+
+    /** Whether the stored pull request was saved without its files. */
+    async hasPendingFiles(
+        pullRequestNumber: number,
+        repository: { id?: string | number; name?: string },
+        organizationAndTeamData: OrganizationAndTeamData,
+    ): Promise<boolean> {
+        const stored = await this.findExistingPullRequest(
+            pullRequestNumber,
+            repository,
+            organizationAndTeamData,
+            { 'filesPending': 1, 'repository.id': 1 },
+        );
+        return stored?.filesPending === true;
+    }
+
     private async findExistingPullRequest(
         pullRequestNumber: number,
         repository: any,
@@ -1778,6 +1813,7 @@ export class PullRequestsService implements IPullRequestsService {
         organizationAndTeamData: OrganizationAndTeamData,
         prLevelSuggestions?: ISuggestionByPR[],
         reopened = false,
+        filesPending = false,
     ): Promise<IPullRequests> {
         try {
             this.logger.log({
@@ -1809,6 +1845,9 @@ export class PullRequestsService implements IPullRequestsService {
 
             if (prLevelSuggestions && prLevelSuggestions.length > 0) {
                 structure.prLevelSuggestions = prLevelSuggestions;
+            }
+            if (filesPending) {
+                structure.filesPending = true;
             }
 
             return await this.create(structure as Omit<IPullRequests, 'uuid'>);
@@ -2600,6 +2639,17 @@ export class PullRequestsService implements IPullRequestsService {
                         },
                         platformType,
                     );
+
+                // Found no one (the host may refuse the credential): keep
+                // the author the webhook names.
+                if (!completeUser) {
+                    return {
+                        id: String(data?.id ?? ''),
+                        username: data?.username || data?.login || '',
+                        name: data?.name || '',
+                        email: null,
+                    };
+                }
 
                 return {
                     id: String(completeUser.id),

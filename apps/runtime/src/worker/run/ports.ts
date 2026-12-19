@@ -68,6 +68,12 @@ export interface RunClaims {
      * org's claim only; undefined when the hub has recorded no round of it yet (a first acquire).
      */
     hardExpiryOf?(organizationId: string, claimId: string): Promise<string | undefined>;
+    /**
+     * The cell base each of these cells runs, by cell id: the base the fleet made the cell's host (a host of the org) from
+     * (runtime_hosts.cell_base). A cell that is no fleet host of the org, or whose host recorded none, is absent. By cell, not
+     * by claim: a PR claim the cell answered as blocked names its cell and is not held.
+     */
+    cellBasesOf?(organizationId: string, cellIds: string[]): Promise<Record<string, string>>;
 }
 
 /**

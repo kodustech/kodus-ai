@@ -50,8 +50,9 @@ main's side of a re-run comes from.
 1. A commit lands on the default branch. The push re-runs the environment's setup by itself
    (`github webhook -> runtime.default_branch_push.observed -> RuntimeDefaultBranchPushSetup`; fork-from-checkpoint.md
    R6): only the default branch of a repository in an environment, coalesced per environment, at most
-   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, GitHub only today; a manual "Set up again"
-   still works when the day is spent. The setup runs and bakes; the template rebuild pass finds a
+   `API_RUNTIME_PUSH_SETUP_DAILY_LIMIT` (12) setups per environment per UTC day, spread over it (one per 24 h / limit after
+   the latest setup; the newest commit waits as pending), GitHub only today; a manual "Set up again" still works when the
+   day is spent. The setup runs and bakes; the template rebuild pass finds a
    template key no template holds (the recipe and the build inputs: lockfiles, manifests, Dockerfiles; the commit's own
    digest for a multi-repository environment or when the inputs could not be read, `bake-probe.ts`, host-providers.md
    8.2.2) and builds the environment template (`TemplateBuildTrigger.onSetupFinished`). A main commit that changes only app
@@ -110,7 +111,22 @@ suite:
     header_lines: 12              # default 12
     always: { tag: tier, value: critical }
     areas: { file: e2e/areas.json, tag: domain, when: { tag: tier, value: daily } }   # root: the map's globs' directory (default: repo root)
+  batch:                          # optional (section 6.4): how specs are handed to the runner; default automatic
+    specs: 4                      # at most 4 spec files per runner command (1..50)
+    target: 3m                    # about 3 minutes of measured work per command (30s..30m)
+  fail_fast: true                 # default true
 ```
+
+**Progressive configuration.** Only `runner`, `command` and `specs` are required (plus `results.junit` for a `custom`
+runner). Everything else is automatic until a team sets it: the hosts and the batches are sized from measured spec and
+runner start times, the timeouts have defaults, the gate is lenient. The same block, read by the same `parseRecipe`, is
+accepted from every recipe source: the repository's `.kodus/workspace.runtime.yaml` or `.kodus/workspace.yaml`, a recipe
+saved in Kodus (Cloud, or a Git configuration repository, origin `submitted`), and one Kodus inferred or Kody wrote; in a
+multi-repo environment it is the environment's one recipe and runs in the primary repository. The tuning keys
+(`shards`, `batch`) apply only where a person wrote them (committed or saved); a generated recipe leaves them to the engine,
+so nothing a model or an inference wrote sets a customer's cost ceiling. Settings, Flows shows which applies ("Maximum
+hosts per run", "Specs per runner command", "Configured in"), the measured suggestions (section 6.4), and, for an
+environment with no suite yet, a guide: the CI inference first, then a minimal block per runner with the optional keys.
 
 `suite.shards` is the customer's cost ceiling for a committed recipe or one explicitly submitted to Kodus.
 A generated recipe (`authored` or `inferred`) never sets it. The inference does not write it (a CI matrix
@@ -316,6 +332,32 @@ fixed split but re-balances from the last timings. The engine takes the first tw
   back the stored results of specs its earlier attempt finished (they are not pulled twice).
 - **What it costs.** One extra command start per pull instead of one per shard (about 50 s per Cypress spec under gVisor
   is the browser start, not the command; measured on the fixture in the build plan's step 20, not yet).
+
+### 6.4 Recipe tuning and measured suggestions (built 2026-12-18, unit and Postgres integration tests; not proven live)
+
+- **Runner capabilities.** The engine schedules by `RUNNER_CAPABILITIES` (`libs/runtime/suite/runners.ts`), never by the
+  runner's name: how `{specs}` is joined, whether the runner takes a command's files in order (a pull stopped at its spec
+  cap then names the spec that held it and returns the rest without spending an attempt), whether it writes a result only
+  when a spec ends (a CI pull near the shard cap is bounded), and whether the deployment's short batches apply. Cypress has
+  all four; Playwright and `custom` none, the conservative answers: every unreported spec of a capped pull spends its
+  attempt and nothing is named stuck.
+- **`suite.batch`.** `withBatchOverride` replaces what the recipe names in the pull size the engine would use (`pullSize`,
+  or the queue's defaults before anything is measured), and `queuePlan` plans the shard count with the same sizes, so the
+  hosts asked are the ones its batches can feed. `batch.specs` holds from the first run: an unmeasured spec then weighs
+  nothing against the target (`batchSize` `unknownMs`, the same in `PgSuiteQueue.claimNext`'s SQL). The engine's safety
+  rules still shrink a pull after it (coverage, a late runner, near the cap); nothing grows a pull past what the recipe
+  named. A fixed plan (no queue wired) runs one command per shard and ignores it.
+- **Measured suggestions.** `suiteTuningHints` (`libs/runtime/suite/tuning.ts`) reads the environment's stored durations
+  (`runtime_suite_spec_stats`, last 30 days, through the product's read-only reader) and the recipe, and says what a
+  recipe key would change, with the numbers: a `shards` ceiling that holds the run well above the wall time its work
+  needs, a missing `timeout.spec` while the longest spec takes a minute or more (3x it), a `timeout.shard` the longest spec
+  does not fit, a `batch.specs` whose runner start is over a quarter of its work, and a host start that takes most of a
+  shard (more hosts mostly add starts; a faster boot is the fix). Nothing under 5 measured specs. A hint is never applied
+  by itself; the web writes the sentence and the YAML to paste.
+- **Not built.** A runner kept alive across pulls (each pull starts the runner again: Cypress pays its browser start per
+  command), a recipe key to declare a custom runner's capabilities, a reset of data between pulls of one shard (the
+  shard's services keep their state across its commands, as in CI), and suggestions for the environment's boot itself
+  (template, cache) beyond naming it.
 
 ### 6.1 Cost optimizations: run only the specs a change can reach
 
@@ -603,7 +645,7 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 | First pass | PR re-run | Main re-run | Class | Blocks? |
 |---|---|---|---|---|
-| failed, each failed test with the error the exact merge base's baseline recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
+| failed, each failed test with the error a fresh baseline of the merge base or of an ancestor of it recorded for the spec | not run | not run | `pre_existing` (`planReruns` `redOnMainSpecs`) | no |
 | failed | passed | any | `flaky` (passed on retry) | no |
 | failed | failed | passed | **`regression`** (fails on PR, passes on main) | yes |
 | failed | failed | failed, same `errorSignature` | `pre_existing` | no |
@@ -613,10 +655,13 @@ re-run ends; before, all of them idled until main's re-run ended (dev 2026-12-09
 
 Notes:
 
-- A spec the usable baseline (9.5: exact merge base, same suite digest, fresh) records as failed is not re-run when every one of
-  its failed tests shows that spec's recorded error and none timed out: both sides fail the same way, and a re-run would only say
-  so again (dev 2026-12-09: 15 such specs held a full suite 8.6 min on the PR side). One whose error differs, or that main passed,
-  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`.
+- A spec a baseline records as failed is not re-run when every one of its failed tests shows that spec's recorded error and none
+  timed out: both sides fail the same way, and a re-run would only say so again (dev 2026-12-09: 15 such specs held a full suite
+  8.6 min on the PR side). The baseline is the merge base's or an ancestor's, with the same suite digest and no more than
+  `BASELINE_MAX_COMMITS_BEHIND` main commits old (prod 2026-12-19: PRs based a few commits after the last full run re-ran one such
+  spec on both sides, 6-7 min each). The rest of 9.5 still needs the exact merge base. One whose error differs, or that main passed,
+  is re-run as before. Such a spec is never `flaky`: a failure that would pass on a retry is reported `pre_existing`. The cost: a
+  test main fixed after that baseline and the PR breaks again with the very same error is reported `pre_existing`.
 - In queued CI, once all work is assigned, one healthy host stays available to pick up abandoned work. Other idle
   hosts may start one PR re-run each from a completed batch. A host with both passes and failures can only retry
   its own single failing spec, after collecting artifacts. Even if every outstanding spec fails, the run must
@@ -744,6 +789,9 @@ This supersedes the Run-mode stage (decided 2026-12-03) and "the suite ends with
   coupled. The comment asks for the suite even where `suiteCi` is off (a person asked), only from someone `whoCanAsk`
   allows, and each such comment is a run of its own (`suiteRunId` includes the comment id, `requestCi` `askedBy`). Plain
   `@kody proof` stays agent-only.
+- Several environments on one repository (2026-12-19): CI mode asks every environment of the repository whose switch is
+  on, oldest first. An environment with a `scope` skips a PR it does not cover (`outside_scope`, unless asked by hand),
+  and publishes its own check, `Kody Proof e2e (<name>)`. `@kody proof --all <name>` asks only the named environments.
 - Capacity: a suite holds shard hosts for tens of minutes; the fleet serves a Run's demand before a suite shard's
   (host-providers.md 6.3), so a Proof Run still gets room beside a running suite.
 - A canary found in a suite artifact is the suite's own: the engine ends the suite `failed` (`concludeLeaked`) in its check.
@@ -797,6 +845,23 @@ min each while the 6 builds ran at once, before any spec ran. A Run-mode shard a
   the dev stack (Flows-only, 20 shards, a 3.2 GB image): the builder was ready in 7m05s from its claim, its push took 5m39s, and the
   siblings pulled and booted in 1 to 2 min more, so the last shard ran 14m18s after the claims while a self-build is ready with
   the builder, about 7 min. The shared path pays only when the build is much longer than push plus pull. Set it to 1 to share.
+
+### 10.3b A private CI measurement: the benchmark (built 2026-12-18, unit and Postgres integration tests; not proven live)
+
+To measure a customer's suite on our machines without touching their PR: `POST /runtime/environments/:id/suite/benchmarks` with
+`{ requestId (uuid), prNumber, headSha, maxShards (1..24), reuseRunner?, specs? }`, by who manages the environment; read it back with
+`GET .../suite/benchmarks/:suiteRunId` (only a benchmark of that environment). It is a manual CI suite run with a `benchmark` field:
+
+- Pinned: the PR must be open and its head must still be `headSha` (else 409 `head_changed`). One run per `requestId` and settings.
+- Silent: no publish target is stored, no check opens or closes (`SuitePublisher` and `SuiteService` skip it), no merge-unavailable
+  check, and it neither cancels the PR's suites nor is cancelled by a new push or a close (`livePullRequestRuns`).
+- Leaves no trace on the PR's CI: it registers no spec with the quarantine and makes no quarantine decision, writes no spec times
+  (`runtime_suite_spec_stats`) or main observations, is never the PR's earlier run (`latestForPr`, the quarantine's latest head), is
+  not counted for the shadow check, and is absent from the environment's run history and from the re-run guard.
+- `maxShards` caps the recipe's shards (tokens and plan), never raises them. `specs` narrows the run to listed specs (an unlisted
+  one ends the run `unavailable`).
+- `reuseRunner`: each host runs its specs in one runner call (the fixed plan, `spreadOnto`, then `stealPending`) instead of pulling
+  batches from the queue (6.2), so the runner starts once per host. The two are compared by running the same head with and without it.
 
 ## 11. Run mode and CI mode: two triggers, one engine
 

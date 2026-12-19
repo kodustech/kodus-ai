@@ -298,7 +298,10 @@ describe('runRuntimeRun', () => {
             const { acquire, result, published, stream, projection } = await run(req);
 
             expect(acquire).not.toHaveBeenCalled();
-            expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title: 'Partly tested' });
+            // It compared none of the PR's entry points: the check says so, as the lists and the Run page do; the conclusion stays neutral.
+            expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title: 'Nothing tested' });
+            expect((await projection.get(req.runId))!.check).toEqual({ conclusion: 'neutral', title: 'Nothing tested' });
+            expect(finalOnly(published)[0].check).toMatchObject({ conclusion: 'neutral', title: 'Nothing tested' });
             const states = (await stream.read(req.organizationId, req.runId))!.events.filter((e) => e.type === 'state').map((e) => e.data.state);
             expect(states).toEqual(['partly_tested']);
             expect((await projection.get(req.runId))!.bootMs).toBeUndefined();
@@ -1178,8 +1181,8 @@ describe('canaries (halted)', () => {
 
         const result = await runRuntimeRun(req, h.deps);
 
-        // No probe ran: every entry point is unverified, so the computed verdict is partly_tested.
-        expect(result).toMatchObject({ state: 'halted', verdictState: 'partly_tested', conclusion: 'action_required', title: 'Partly tested · security event' });
+        // No probe ran: every entry point is unverified, so the computed verdict is partly_tested, and nothing was compared.
+        expect(result).toMatchObject({ state: 'halted', verdictState: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested · security event' });
         expect(sent).toHaveBeenCalledTimes(1);
         const run = await h.projection.get(req.runId);
         expect(run).toMatchObject({ state: 'halted', verdictState: 'partly_tested', securityEvent: { kind: 'canary', where: 'llm_prompt' } });
@@ -1190,7 +1193,7 @@ describe('canaries (halted)', () => {
         // The check is never removed; the comment is the normal one plus the security event.
         const out = finalOnly(h.published);
         expect(out.map((p) => p.kind)).toEqual(['check', 'comment']);
-        expect(out[0].check).toMatchObject({ conclusion: 'action_required', title: 'Partly tested · security event' });
+        expect(out[0].check).toMatchObject({ conclusion: 'action_required', title: 'Nothing tested · security event' });
         expect(out[1].report!.securityEvent).toBe(true);
         expect([...h.claims.claims.values()].every((c) => c.released)).toBe(true);
         assertNoCanary(await everything(h, req.runId, req.organizationId), req);
@@ -1781,6 +1784,18 @@ describe('a changed page served by a service the recipe does not expose', () => 
             expect((await projection.get(req.runId))!.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'planner_declined' }]);
         }
     });
+
+    it('a page the planner declined still waits for a person: app code is never unreachable, whatever the planner said', async () => {
+        const { result, published } = await run([]);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('a service the recipe does not expose still waits for a person: the fix is a recipe line', async () => {
+        const { result, published } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', service: 'dashboard', port: 8080 }]);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required', title: 'Nothing tested' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
 });
 
 describe('what the cell reported of the Run\'s workloads', () => {
@@ -1816,5 +1831,82 @@ describe('what the cell reported of the Run\'s workloads', () => {
         await seed(h.projection, h.req);
         await runRuntimeRun(h.req, h.deps);
         expect((await h.projection.get(h.req.runId))!.workloadStates).toBeUndefined();
+    });
+});
+
+describe('a Run whose only untested changes no request reaches (owner decision of 2026-12-17)', () => {
+    const SQL = 'GRANT SELECT ON runs TO reader;\n';
+    const file = (path: string, content: string) => ({ path, patch: `@@ -0,0 +1,1 @@\n+${content.trim()}`, content });
+    const run = async (diff: Array<{ path: string; patch: string; content?: string; previousPath?: string }>, causes: Array<{ entryPoint: string; cause: 'no_request_reaches' | 'could_not_trace' }>) => {
+        const h = inMemoryRunDeps({ env: new FakeEnvironmentRuntime(SCENARIOS) });
+        const req = shopRunRequest({ diff });
+        const cannotProve = diff.map((f) => `${f.path}: no request reaches it`);
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [], tests: [], claims: [], rejected: [], cannotProve, explored: 1, declinedCauses: causes });
+        await seed(h.projection, req);
+        const result = await runRuntimeRun(req, h.deps);
+        return { ...h, req, result };
+    };
+    const reaches = (paths: string[]) => paths.map((p) => ({ entryPoint: `unmapped:${p}`, cause: 'no_request_reaches' as const }));
+    const DATA_ONLY = ['scripts/runtime/reader-grants.sql', 'db/migrations/002_reader.sql', 'docs/README.md'];
+
+    it('SQL scripts and docs the planner says no request reaches end with a neutral check that says to review them as code', async () => {
+        const { projection, req, result, published } = await run(
+            [file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL), file(DATA_ONLY[2], '# Reader role\n\nGrant the reader role.\n')],
+            reaches(DATA_ONLY),
+        );
+        const title = 'No request reaches these changes · review them as code';
+        expect(result).toMatchObject({ state: 'partly_tested', verdictState: 'partly_tested', conclusion: 'neutral', title });
+        expect((await projection.get(req.runId))!.check).toEqual({ conclusion: 'neutral', title });
+        // The product renders the check from the report: the worker's decision rides on it.
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report).toMatchObject({ state: 'partly_tested', unreachableOnly: true });
+    });
+
+    it('a file the plan names twice with conflicting causes still waits for a person', async () => {
+        const conflicting = [...reaches([DATA_ONLY[0]]), { entryPoint: `unmapped:${DATA_ONLY[0]}`, cause: 'could_not_trace' as const }];
+        const { result } = await run([file(DATA_ONLY[0], SQL)], conflicting);
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+    });
+
+    it('the same files with another cause, or none, still wait for a person', async () => {
+        for (const causes of [DATA_ONLY.map((p) => ({ entryPoint: `unmapped:${p}`, cause: 'could_not_trace' as const })), []]) {
+            const { result } = await run([file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL), file(DATA_ONLY[2], '# Reader role\n\nGrant the reader role.\n')], causes);
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        }
+    });
+
+    it.each([
+        ['a Dockerfile', 'Dockerfile', 'FROM node:24-alpine\n'],
+        ['a lockfile', 'pnpm-lock.yaml', "lockfileVersion: '9.0'\n"],
+        ['a CI workflow', '.github/workflows/deploy.yml', 'on: push\n'],
+    ])('%s riding along untested keeps the Run waiting for a person', async (_label, path, content) => {
+        const { result, published } = await run([file(path, content), file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL)], reaches([DATA_ONLY[0], DATA_ONLY[1]]));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('a declined server config or data file beside them keeps the Run waiting for a person', async () => {
+        for (const extra of [file('nginx/default.conf', 'server { listen 80; }\n'), file('scripts/validation/inventory.json', '{"tables":["runs"]}\n')]) {
+            const { result } = await run([extra, file(DATA_ONLY[0], SQL)], reaches([extra.path, DATA_ONLY[0]]));
+            expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        }
+    });
+
+    it.each([
+        ['renamed', { ...file(DATA_ONLY[1], SQL), previousPath: 'src/queries/002_reader.sql' }],
+        ['deleted', { path: 'db/migrations/001_reader.sql', patch: '@@ -1,1 +0,0 @@\n-GRANT SELECT ON runs TO writer;' }],
+        ['changed with no patch to read (too large or binary)', { path: 'db/migrations/003_reader.sql', patch: '' }],
+    ])('a SQL file the PR %s beside them keeps the Run waiting for a person, even declined as unreachable', async (_label, moved) => {
+        const { result, published } = await run([moved, file(DATA_ONLY[0], SQL)], reaches([moved.path, DATA_ONLY[0]]));
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
+        expect(finalOnly(published).find((p) => p.kind === 'comment')!.report!.unreachableOnly).toBeUndefined();
+    });
+
+    it('app source beside them keeps the Run waiting for a person, even declined as unreachable', async () => {
+        const ts = ['apps/runtime/src/shared/persistence/reader-grants.ts', 'apps/runtime/src/shared/persistence/runtime-schema.ts'];
+        const { result } = await run(
+            [file(ts[0], 'export const READER = "reader";\n'), file(ts[1], 'export const SCHEMA = "runtime";\n'), file(DATA_ONLY[0], SQL), file(DATA_ONLY[1], SQL)],
+            reaches([...ts, DATA_ONLY[0], DATA_ONLY[1]]),
+        );
+        expect(result).toMatchObject({ state: 'partly_tested', conclusion: 'action_required' });
     });
 });

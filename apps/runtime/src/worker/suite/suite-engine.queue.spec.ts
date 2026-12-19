@@ -2,7 +2,7 @@ import type { RuntimeSuiteRequested } from '@libs/runtime/contracts/runtime-comm
 import { PULL_START_KEY, QUEUE_LEASE_MS, QUEUE_MAX_ATTEMPTS, queueEntries, SHARD_CLAIM_KEY, SHARD_START_KEY } from '@libs/runtime/suite';
 
 import { FakeSuiteCell, FakeSuiteDemand, InMemorySuiteBaselines, InMemorySuiteCoverageMaps, InMemorySuiteQueue, InMemorySuiteRuns, InMemorySuiteSpecStats, seedMainBaseline, SuiteClock, type FakeAttempt, type FakeSuiteWorld } from './testing';
-import { type SuiteConfig, SuiteEngine } from './suite-engine';
+import { fillSpecs, type SuiteConfig, SuiteEngine } from './suite-engine';
 
 // docs/runtime/e2e-suites.md section 6, dynamic queue: every shard pulls the next spec (or a small batch) from a per-run queue
 // until it is empty, a lost shard's claims go back to the others, and the results model is the one of a fixed plan.
@@ -46,6 +46,41 @@ const sixWorld = { specs: Object.fromEntries(six.map((s) => [s, { ms: s.startsWi
 const wrongStats = async (w: ReturnType<typeof world>, paths: string[]) => {
     for (const spec of paths) await w.stats.record({ organizationId: ORG, environmentId: ENV }, 'x', [{ spec, status: 'passed', durationMs: 4 * MIN }]);
 };
+
+describe('a benchmark that reuses the runner', () => {
+    const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 30_000 }]));
+    const measured = async (w: ReturnType<typeof world>) => {
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const path of paths) await w.stats.record(key, 'x', [{ spec: path, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+    };
+    const bench = (reuseRunner: boolean) => request({ manualCi: true, benchmark: { maxShards: 8, reuseRunner } });
+
+    it("runs each host's specs in one runner call, never through the queue, and records no spec times", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const before = new Map(w.stats.rows);
+        const out = await w.engine.run(bench(true), w.inputs(paths));
+        expect(w.queue.pulls).toEqual([]);
+        const byClaim = Map.groupBy(w.cell.starts, (x) => x.claimId);
+        expect(byClaim.size).toBeGreaterThan(1);
+        for (const calls of byClaim.values()) expect(calls).toHaveLength(1);
+        expect(w.cell.starts.flatMap((x) => x.specs).sort()).toEqual([...paths].sort());
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(w.stats.rows).toEqual(before);
+    });
+
+    it("without it pulls from the queue as the PR's CI does", async () => {
+        const w = world({ specs }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 8 } });
+        await measured(w);
+        const out = await w.engine.run(bench(false), w.inputs(paths));
+        expect(w.queue.pulls.length).toBeGreaterThan(0);
+        expect(w.cell.starts.length).toBeGreaterThan(new Set(w.cell.starts.map((x) => x.claimId)).size);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+    });
+});
 
 describe('short Cypress CI batches', () => {
     const paths = Array.from({ length: 32 }, (_, i) => `test-${i}.cy.ts`);
@@ -177,6 +212,33 @@ describe("a shard's share of the queue", () => {
 });
 
 describe('the dynamic spec queue in the first pass', () => {
+    it.each([false, true])('retires idle baseline hosts but keeps a reserve for abandoned work (omit=%s)', async (omit) => {
+        const specs = Object.fromEntries(six.map((path, i) => [path, {
+            ...sixWorld.specs[path],
+            covers: [`src/${path}`],
+            ...(i === 0 && omit ? { main: ['omit', 'pass'] as FakeAttempt[] } : {}),
+        }]));
+        const w = world({ specs, acquireDelayMs: (r) => r.shard === 2 ? MIN : 0 }, { queue: true, cfg: { maxShards: 3 } });
+        await wrongStats(w, six);
+        const endShard = jest.fn(async (_shard: number) => undefined);
+        Object.assign(w.demand, { endShard });
+        const out = await w.engine.run(request({ mode: 'baseline', prNumber: undefined, prSha: undefined, mergeBase: undefined }), w.inputs(six, { coverage: true }));
+        const releases = [...w.cell.claims.values()].map(c => c.releasedAt!).sort((a, b) => a - b);
+        expect(releases).toHaveLength(3);
+        expect(releases[0] + MIN).toBeLessThan(releases[2]);
+        if (!omit) expect(releases[1] + MIN).toBeGreaterThan(releases[2]);
+        expect(endShard).toHaveBeenCalledTimes(3);
+        expect(out.firstPass.map(s => s.spec).sort()).toEqual([...six].sort());
+        expect(out.firstPass.every(s => s.status === 'passed')).toBe(true);
+        expect(Object.keys((await w.maps.newest(ORG, ENV))!.specs).sort()).toEqual([...six].sort());
+        const attempts = w.cell.starts.filter((s) => s.specs.includes(six[0]));
+        expect(attempts).toHaveLength(omit ? 2 : 1);
+        if (omit) {
+            expect(attempts[1].claimId).not.toBe(attempts[0].claimId);
+            expect(w.cell.claims.get(attempts[1].claimId)?.shard).toBe(2);
+        }
+    });
+
     // A spec whose stored time is wrong (it takes 10 minutes, the stats say 4) makes its shard the tail with a fixed plan; with the queue the other shard takes the rest meanwhile.
     it('does not let a slow shard become the tail: the other shard drains the queue while it runs the slow spec', async () => {
         const fixed = world(sixWorld, { queue: false });
@@ -600,5 +662,65 @@ describe('overlapping diagnosis with the tail of a CI queue', () => {
     it('leaves shadow runs sequential', async () => {
         const w = await scenario('shadow', false);
         expect(w.retry).toBeGreaterThanOrEqual(w.last);
+    });
+});
+
+describe('the recipe batch (suite.batch)', () => {
+    const paths = Array.from({ length: 12 }, (_, i) => `spec-${String(i).padStart(2, '0')}.cy.ts`);
+    const specs = Object.fromEntries(paths.map((s) => [s, { ms: 20_000 }]));
+    const commandsOf = (w: ReturnType<typeof world>) => w.cell.starts.filter((s) => s.specs.length > 0);
+
+    it('without a batch keeps the engine sizes: unmeasured specs go one per pull, as before', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1 } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).every((c) => c.specs.length === 1)).toBe(true);
+    });
+
+    it('batch.specs caps every command and a target past the specs feeds the queue at that size', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 3, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.map((r) => r.spec).sort()).toEqual(paths);
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        const sizes = commandsOf(w).map((c) => c.specs.length);
+        expect(sizes).toEqual([3, 3, 3, 3]);
+    });
+
+    it('batch.specs 1 runs every spec in its own command even when measured durations would group them', async () => {
+        const w = world({ specs }, { queue: true, cfg: { maxShards: 1, batch: { maxSpecs: 1 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of paths) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 20_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual(paths.map(() => 1));
+    });
+
+    it('a batch on a custom runner joins the specs with spaces and still runs them all', async () => {
+        const w = world({ specs }, { queue: true, cfg: { runner: 'custom', command: 'run-e2e --specs "{specs}"', maxShards: 1, batch: { maxSpecs: 4, targetMs: 30 * MIN } } });
+        const out = await w.engine.run(request(), w.inputs(paths));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        expect(commandsOf(w).map((c) => c.specs.length)).toEqual([4, 4, 4]);
+    });
+
+    it('fills {specs} by the runner capability: a comma list for Cypress, files for Playwright and custom runners', () => {
+        expect(fillSpecs({ runner: 'cypress', command: 'c --spec "{specs}"' }, ['a', 'b'])).toBe('c --spec "a,b"');
+        expect(fillSpecs({ runner: 'playwright', command: 'p {specs}' }, ['a', 'b'])).toBe('p a b');
+        expect(fillSpecs({ runner: 'custom', command: 'x {specs}' }, ['a', 'b'])).toBe('x a b');
+    });
+
+    it('a recipe batch turns the deployment short batches off for that suite', async () => {
+        const many = Array.from({ length: 32 }, (_, i) => `t-${i}.cy.ts`);
+        const w = world({ specs: Object.fromEntries(many.map((s) => [s, { ms: 30_000 }])) }, { queue: true, shortCypressBatches: true, cfg: { maxShards: 20, batch: { maxSpecs: 2 } } });
+        const key = { organizationId: ORG, environmentId: ENV };
+        for (const p of many) await w.stats.record(key, 'x', [{ spec: p, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_START_KEY, status: 'passed', durationMs: 30_000 }]);
+        await w.stats.record(key, 'x', [{ spec: SHARD_CLAIM_KEY, status: 'passed', durationMs: 170_000 }]);
+        await w.stats.record(key, 'x', [{ spec: PULL_START_KEY, status: 'passed', durationMs: 10_000 }]);
+        const out = await w.engine.run(request(), w.inputs(many));
+        expect(out.firstPass.every((r) => r.status === 'passed')).toBe(true);
+        // Short batches would have asked 8 hosts (see above); the recipe's batch plans its own count.
+        expect(w.demand.requested[0].length).not.toBe(8);
+        expect(commandsOf(w).every((c) => c.specs.length <= 2)).toBe(true);
     });
 });

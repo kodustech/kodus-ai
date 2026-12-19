@@ -1,3 +1,4 @@
+import { scopeOf } from '../domain/environment-scope';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -77,6 +78,7 @@ const toEnvironment = (m: RuntimeEnvironmentModel): ProductEnvironment => ({
     suiteCiEvents: m.suiteCiEvents ?? null,
     suiteCi: typeof m.suiteCi === 'boolean' ? m.suiteCi : null,
     submittedRecipe: m.submittedRecipe ?? null,
+    scope: scopeOf(m.scope),
     poolPolicy: m.poolPolicy ?? null,
     poolActivityAt: m.poolActivityAt ? new Date(m.poolActivityAt).toISOString() : null,
     poolAppliedSize: m.poolAppliedSize ?? null,
@@ -112,8 +114,14 @@ export class TypeOrmProductEnvironmentStore implements ProductEnvironmentStore {
     }
 
     async findByRepository(organizationId: string, repositoryId: string) {
-        const m = await this.repo.findOne({ where: { organizationId, repositoryId } });
+        // The repository's oldest environment: with several (environment-scope.ts) the answer is the same on every read.
+        const m = await this.repo.findOne({ where: { organizationId, repositoryId }, order: { createdAt: 'ASC', uuid: 'ASC' } });
         return m ? toEnvironment(m) : null;
+    }
+
+    async listByRepository(organizationId: string, repositoryId: string) {
+        const rows = await this.repo.find({ where: { organizationId, repositoryId }, order: { createdAt: 'ASC', uuid: 'ASC' } });
+        return rows.map(toEnvironment);
     }
 
     async getMany(organizationId: string, environmentIds: readonly string[]) {

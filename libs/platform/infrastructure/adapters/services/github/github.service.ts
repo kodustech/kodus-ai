@@ -3,6 +3,10 @@ import type {
     RepositoryArchiveLinkAnswer,
     RepositoryArchiveRequest,
 } from '@libs/platform/domain/platformIntegrations/types/codeManagement/repository-archive.type';
+import {
+    githubOwnApprovalState,
+    type OwnApprovalState,
+} from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { connectionCacheScope } from '@libs/integrations/domain/integrations/utils/connection-cache-scope';
 import { isTransientProviderError } from '../transient-provider-error';
 import { withChangeRequestExitNote } from '@libs/common/utils/codeManagement/changeRequestNote';
@@ -3388,6 +3392,9 @@ export class GithubService
                 config: {
                     hasRepositories: hasRepositories,
                     status: githubInstallation?.installationStatus,
+                    // The settings card offers a credential update only on a
+                    // token connection: the App has no credential to update.
+                    authMode,
                 },
                 category: IntegrationCategory.CODE_MANAGEMENT,
             };
@@ -8705,6 +8712,59 @@ This is an experimental feature that generates committable changes. Review the d
                 return PullRequestReviewState.PENDING;
             default:
                 return null;
+        }
+    }
+
+    /** Whether GitHub took Kody's approval away on its own (#3101). */
+    async getOwnApprovalState(params: {
+        organizationAndTeamData: OrganizationAndTeamData;
+        repository: Partial<Repository>;
+        prNumber: number;
+    }): Promise<OwnApprovalState | null> {
+        const { organizationAndTeamData, repository, prNumber } = params;
+        if (!repository?.name || !repository.id || !prNumber) return null;
+        try {
+            const githubAuth = await this.getGithubAuthDetails(
+                organizationAndTeamData,
+            );
+            const octokit = await this.instanceOctokit(
+                organizationAndTeamData,
+                githubAuth,
+            );
+            const viewer = await this.getViewer(
+                organizationAndTeamData,
+                githubAuth,
+            );
+            const target = {
+                owner: this.ownerOf(repository, githubAuth),
+                repo: repository.name,
+            };
+            const reviews = await octokit.paginate(
+                octokit.rest.pulls.listReviews,
+                { ...target, pull_number: prNumber, per_page: 100 },
+            );
+            return await githubOwnApprovalState({
+                ownReviews: reviews.filter((review) =>
+                    this.isViewer(viewer, review.user),
+                ),
+                loadDismissals: () =>
+                    octokit.paginate(
+                        octokit.rest.issues.listEventsForTimeline,
+                        { ...target, issue_number: prNumber, per_page: 100 },
+                    ) as Promise<any[]>,
+            });
+        } catch (error) {
+            this.logger.warn({
+                message: `Could not read Kody's approval history on PR#${prNumber}`,
+                context: GithubService.name,
+                error,
+                metadata: {
+                    organizationAndTeamData,
+                    repositoryId: repository.id,
+                    prNumber,
+                },
+            });
+            return null;
         }
     }
 

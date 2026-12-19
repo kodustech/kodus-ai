@@ -18,7 +18,7 @@ const SUITE = 'suite:\n  runner: cypress\n  command: npx cypress run --spec "{sp
 const recipe = `version: 1\nservices:\n  compose:\n    public: app\n${SUITE}`;
 const env = (patch: Partial<ProductEnvironment> = {}): ProductEnvironment => ({ environmentId: 'env-1', organizationId: ORG, teamId: TEAM, repositoryId: REPO, repositoryName: 'acme/shop', state: 'active', createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...patch });
 
-function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisionCommands?: boolean; exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
+function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisionCommands?: boolean; exists?: (org: string, id: string) => Promise<boolean>; head?: Partial<Awaited<ReturnType<RuntimeGitPort['getPullRequestHead']>> & object> | null; recipe?: string | null; setupSha?: string | null; setupRecipe?: { content: string; origin: string; sha?: string }; released?: boolean; noGate?: boolean; truncated?: boolean; diff?: Array<{ path: string; previousPath?: string }>; removed?: string[]; siblings?: ProductEnvironment[]; compare?: unknown; git?: Record<string, unknown> } = {}) {
     const outbox = new FakeOutbox();
     const targets = new InMemoryRunTargetStore();
     const issued: string[] = [];
@@ -31,10 +31,10 @@ function world(o: { mergeCheck?: Pick<MergeUnavailableCheck, 'publish'>; revisio
         ...(o.compare === 'absent' ? {} : { compareWithMain: async (i: unknown) => (compared.push(i), o.compare === 'throws' ? Promise.reject(new Error('git api down')) : ('compare' in o ? o.compare : { mergeBase: BASE, behindBy: 1 })) }),
     } as unknown as RuntimeGitPort;
     const tokens = { issue: async () => (issued.push('t'), `ghs_${issued.length}`) };
-    const setups = { get: async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) }) };
-    const store = { get: async () => env() };
+    const setups = { get: jest.fn(async () => (o.setupSha === null ? null : { sha: o.setupSha ?? MAIN, ...(o.setupRecipe ? { recipe: { path: '.kodus/workspace.yaml', state: 'found', sha: o.setupRecipe.sha ?? o.setupSha ?? MAIN, content: o.setupRecipe.content, origin: o.setupRecipe.origin } } : {}) })) };
+    const store = { get: async () => env(), listByRepository: async () => o.siblings ?? [env()] };
     const step = new RuntimeSuiteRequester(store as any, git, tokens, outbox as any, clock, config({ revisionCommands: o.revisionCommands ?? true }), setups as any, targets, { findTypeIntegration: async () => PlatformType.GITHUB }, o.noGate ? undefined : runtimeReleaseGate(o.released ?? true), undefined, undefined, o.exists ? { exists: o.exists } : undefined, o.mergeCheck);
-    return { step, outbox, targets, issued, compared };
+    return { step, outbox, targets, issued, compared, setups };
 }
 const commands = (ob: FakeOutbox) => ob.rows.filter((r) => r.payload.event_name === 'runtime.suite.requested').map((r) => r.payload.payload);
 
@@ -130,6 +130,20 @@ describe('asking for the suite of a pull request (CI mode)', () => {
         for (const fixture of [{}, { truncated: true }, { diff: [] }, { head: { changedFilesCount: 99 } }, { diff: [{ path: 'docs/file', previousPath: 'dashboard/page' }] }, { removed: ['dashboard/page'] }]) {
             expect(await world(fixture).step.requestCi(request)).toMatchObject({ status: 'requested' });
         }
+    });
+
+    it("an environment sharing its repository runs its suite only for the PRs its scope covers, under its own check; a person who asked always gets it", async () => {
+        const scoped = env({ name: 'mobile', scope: { paths: ['apps/mobile/**'] } });
+        const outside = world({ diff: [{ path: 'legacy/app/a.ts' }] });
+        expect(await outside.step.requestCi({ environment: scoped, prNumber: 42 })).toEqual({ status: 'skipped', reason: 'outside_scope' });
+        expect(outside.issued).toHaveLength(0);
+        // Decided before this environment's setup or recipe is read.
+        expect(outside.setups.get).not.toHaveBeenCalled();
+        expect(await outside.step.requestCi({ environment: scoped, prNumber: 42, askedBy: '22' })).toMatchObject({ status: 'requested' });
+        const inside = world({ diff: [{ path: 'apps/mobile/waiter/a.tsx' }], siblings: [env({ environmentId: 'env-old', createdAt: '2026-01-01T00:00:00.000Z' }), scoped] });
+        const result = await inside.step.requestCi({ environment: scoped, prNumber: 42 });
+        expect(result).toMatchObject({ status: 'requested' });
+        expect((await inside.targets.get((result as { suiteRunId: string }).suiteRunId))!.publishEnvironment).toEqual({ key: expect.stringMatching(/^[0-9a-f]{16}$/), name: 'mobile' });
     });
 
     it('pins the approved revision, deduplicates repeated reviews and reruns after a base change', async () => {
@@ -280,6 +294,60 @@ describe('asking for the suite of a pull request (CI mode)', () => {
             const { cmd } = await ask(compare);
             expect(cmd.mergeBase).toBe(BASE);
             expect(cmd).not.toHaveProperty('mainBehind');
+        });
+    });
+
+    describe('a benchmark (a private CI measurement on a pinned head)', () => {
+        const bench = (o: Parameters<typeof world>[0] = {}, patch: Partial<Parameters<RuntimeSuiteRequester['requestCi']>[0]> = {}) => {
+            const w = world(o);
+            return { w, out: w.step.requestCi({ environment: env(), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner: true, specs: ['cypress/e2e/a.cy.ts'] }, ...patch }) };
+        };
+
+        it('sends a manual CI command with the benchmark and its specs, stores no publish target and mints tokens for the capped shards only', async () => {
+            const { w, out } = bench();
+            expect(await out).toMatchObject({ status: 'requested' });
+            const [cmd] = commands(w.outbox);
+            expect(cmd).toMatchObject({ mode: 'ci', manualCi: true, prSha: HEAD, benchmark: { maxShards: 1, reuseRunner: true }, specs: ['cypress/e2e/a.cy.ts'] });
+            expect(await w.targets.get(cmd.suiteRunId)).toBeNull();
+            // The listing, one shard (the recipe asks two), the fresh host and six main re-run hosts.
+            expect(w.issued).toHaveLength(9);
+        });
+
+        it('never raises the shards past the recipe', async () => {
+            const { w, out } = bench({}, { benchmark: { maxShards: 24, reuseRunner: false } });
+            await out;
+            expect(w.issued).toHaveLength(10);
+        });
+
+        it('is its own run beside the PR CI and beside another benchmark of the same head', async () => {
+            const w = world();
+            await w.step.requestCi({ environment: env(), prNumber: 42 });
+            for (const reuseRunner of [true, false]) await w.step.requestCi({ environment: env(), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner } });
+            expect(new Set(commands(w.outbox).map((c) => c.suiteRunId)).size).toBe(3);
+        });
+
+        it('refuses a moved head and a request without a pinned head', async () => {
+            expect(await bench({ head: { headSha: 'e'.repeat(40) } }).out).toEqual({ status: 'skipped', reason: 'head_changed' });
+            const unpinned = bench({}, { expectedHead: undefined });
+            expect(await unpinned.out).toEqual({ status: 'skipped', reason: 'worker_upgrade_required' });
+            expect(commands(unpinned.w.outbox)).toEqual([]);
+        });
+
+        // Production runs with API_RUNTIME_REVISION_COMMANDS off: a manual CI there carries no manualCi, a benchmark always does.
+        it('carries manualCi while revision commands are off, where a manual CI does not', async () => {
+            const { w, out } = bench({ revisionCommands: false });
+            expect(await out).toMatchObject({ status: 'requested' });
+            expect(commands(w.outbox)[0]).toMatchObject({ manualCi: true, benchmark: { maxShards: 1, reuseRunner: true } });
+            await w.step.requestCi({ environment: env(), prNumber: 42, askedBy: '7' });
+            expect(commands(w.outbox)[1]).not.toHaveProperty('manualCi');
+        });
+
+        it('writes no merge-unavailable check on the PR', async () => {
+            const publish = jest.fn();
+            const w = world({ mergeCheck: { publish } });
+            expect(await w.step.requestCi({ environment: env({ suiteCiPolicy: { merge: true } }), prNumber: 42, askedBy: 'req-1', expectedHead: HEAD, benchmark: { maxShards: 1, reuseRunner: false } }))
+                .toEqual({ status: 'skipped', reason: 'merge_unavailable' });
+            expect(publish).not.toHaveBeenCalled();
         });
     });
 

@@ -99,6 +99,7 @@ describe('SavePullRequestUseCase', () => {
             aggregateAndSaveDataStructure: jest
                 .fn()
                 .mockResolvedValue(mockExistingPR),
+            hasPendingFiles: jest.fn().mockResolvedValue(false),
         };
 
         mockPullRequestsRepository = {
@@ -570,6 +571,298 @@ describe('SavePullRequestUseCase', () => {
             // absolute cap (was 200ms) flakes there; 1500ms stays green while
             // still catching an order-of-magnitude slowdown.
             expect(elapsed).toBeLessThan(1500);
+        });
+    });
+
+    describe('a git host that refuses the stored credential', () => {
+        const hostError = (props: Record<string, unknown>, message: string) =>
+            Object.assign(new Error(message), props);
+        const refused401 = () =>
+            hostError({ status: 401, request: {} }, 'Unauthorized');
+
+        const githubOpened = {
+            payload: {
+                action: 'opened',
+                pull_request: mockPullRequest,
+                repository: mockRepository,
+                sender: { id: 'user-1' },
+            },
+            platformType: PlatformType.GITHUB,
+            event: 'pull_request',
+        };
+
+        const azureActive = {
+            payload: {
+                resource: {
+                    status: 'active',
+                    pullRequestId: 42,
+                    title: 'Test PR',
+                    repository: mockRepository,
+                    sourceRefName: 'refs/heads/feature',
+                    targetRefName: 'refs/heads/main',
+                    createdBy: { id: 'user-1' },
+                },
+                resourceContainers: { project: { id: 'project-1' } },
+            },
+            platformType: PlatformType.AZURE_REPOS,
+            event: 'git.pullrequest.created',
+        };
+
+        const gitlabOpen = {
+            payload: {
+                object_attributes: {
+                    iid: 42,
+                    title: 'Test MR',
+                    source_branch: 'feature-branch',
+                    target_branch: 'main',
+                    last_commit: { id: 'abc123' },
+                    source: { path_with_namespace: 'org/test-repo' },
+                    target: {
+                        path_with_namespace: 'org/test-repo',
+                        default_branch: 'main',
+                    },
+                    labels: [],
+                    action: 'open',
+                },
+                project: {
+                    id: 'repo-789',
+                    name: 'test-repo',
+                    path: 'test-repo',
+                    path_with_namespace: 'org/test-repo',
+                },
+                repository: {
+                    name: 'test-repo',
+                    url: 'git@gitlab.com:org/test-repo.git',
+                    homepage: 'https://gitlab.com/org/test-repo',
+                },
+                user: { id: 'user-1', username: 'testuser' },
+            },
+            platformType: PlatformType.GITLAB,
+            event: 'Merge Request Hook',
+        };
+
+        const savedOptions = () =>
+            mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                .calls[0][9];
+
+        it('saves the pull request when the file list is refused, keeping the stored files and commits', async () => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                refused401(),
+            );
+            const warn = jest.spyOn((useCase as any).logger, 'warn');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[0].number).toBe(42);
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+            expect(
+                mockCodeManagementService.getCommitsForPullRequestForCodeReview,
+            ).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    metadata: expect.objectContaining({
+                        status: 401,
+                        pullRequest: 42,
+                        platformType: PlatformType.GITHUB,
+                        organizationAndTeamData: mockOrganizationAndTeamData,
+                    }),
+                }),
+            );
+        });
+
+        it('saves the pull request when the commit list is refused after the files were read', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                refused401(),
+            );
+
+            await useCase.execute(azureActive);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            const call =
+                mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                    .calls[0];
+            expect(call[2]).toEqual([]);
+            expect(call[7]).toEqual([]);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+        });
+
+        it('saves the pull request on a 403 that is not a rate limit', async () => {
+            mockCodeManagementService.getCommitsForPullRequestForCodeReview.mockRejectedValue(
+                hostError(
+                    { response: { status: 403, headers: {} } },
+                    'insufficient_scope',
+                ),
+            );
+
+            await useCase.execute(gitlabOpen);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).toHaveBeenCalledTimes(1);
+            expect(savedOptions()).toEqual({
+                filesUnchanged: true,
+                filesPending: true,
+            });
+        });
+
+        describe('on its next event, once saved without its files', () => {
+            const githubClosed = {
+                payload: {
+                    action: 'closed',
+                    pull_request: mockPullRequest,
+                    repository: mockRepository,
+                    sender: { id: 'user-1' },
+                },
+                platformType: PlatformType.GITHUB,
+                event: 'pull_request',
+            };
+
+            it('reads the files and commits on an event that would keep the stored ones', async () => {
+                mockPullRequestsService.hasPendingFiles.mockResolvedValue(true);
+                const log = jest.spyOn((useCase as any).logger, 'log');
+
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).toHaveBeenCalledWith(
+                    42,
+                    expect.objectContaining({ id: 'repo-789' }),
+                    mockOrganizationAndTeamData,
+                );
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).toHaveBeenCalledTimes(1);
+                const call =
+                    mockPullRequestsService.aggregateAndSaveDataStructure.mock
+                        .calls[0];
+                expect(call[2]).toHaveLength(2);
+                expect(call[7]).toEqual(mockApiCommits);
+                expect(savedOptions()).toEqual({ filesUnchanged: false });
+                expect(log).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message:
+                            'Reading the files of a pull request saved without them',
+                        metadata: expect.objectContaining({
+                            pullRequest: 42,
+                            repositoryId: 'repo-789',
+                            organizationAndTeamData:
+                                mockOrganizationAndTeamData,
+                        }),
+                    }),
+                );
+            });
+
+            it('keeps the mark while the host still refuses', async () => {
+                mockPullRequestsService.hasPendingFiles.mockResolvedValue(true);
+                mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                    refused401(),
+                );
+
+                await useCase.execute(githubClosed);
+
+                expect(savedOptions()).toEqual({
+                    filesUnchanged: true,
+                    filesPending: true,
+                });
+            });
+
+            it('asks nothing when the event reads the files anyway', async () => {
+                await useCase.execute(githubOpened);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).not.toHaveBeenCalled();
+            });
+
+            it('keeps the stored files of a pull request without the mark', async () => {
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockPullRequestsService.hasPendingFiles,
+                ).toHaveBeenCalledTimes(1);
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).not.toHaveBeenCalled();
+                expect(savedOptions()).toEqual({ filesUnchanged: true });
+            });
+
+            it('saves as before when the mark cannot be read', async () => {
+                mockPullRequestsService.hasPendingFiles.mockRejectedValue(
+                    new Error('mongo down'),
+                );
+                const warn = jest.spyOn((useCase as any).logger, 'warn');
+
+                await useCase.execute(githubClosed);
+
+                expect(
+                    mockCodeManagementService.getFilesByPullRequestId,
+                ).not.toHaveBeenCalled();
+                expect(savedOptions()).toEqual({ filesUnchanged: true });
+                expect(warn).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        message:
+                            'Could not read whether a pull request was saved without its files',
+                    }),
+                );
+            });
+        });
+
+        it.each([
+            [
+                'a GitHub rate limit answered as 403',
+                hostError(
+                    {
+                        status: 403,
+                        request: {},
+                        response: {
+                            status: 403,
+                            headers: { 'x-ratelimit-remaining': '0' },
+                        },
+                    },
+                    'API rate limit exceeded',
+                ),
+            ],
+            [
+                'a server error',
+                hostError({ status: 500, request: {} }, 'Server Error'),
+            ],
+            [
+                'a missing pull request',
+                hostError({ status: 404, request: {} }, 'Not Found'),
+            ],
+        ])('does not save on %s', async (_case, error) => {
+            mockCodeManagementService.getFilesByPullRequestId.mockRejectedValue(
+                error,
+            );
+            const logError = jest.spyOn((useCase as any).logger, 'error');
+
+            await useCase.execute(githubOpened);
+
+            expect(
+                mockPullRequestsService.aggregateAndSaveDataStructure,
+            ).not.toHaveBeenCalled();
+            expect(logError).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: 'Failed to save pull request data for PR#42',
+                }),
+            );
         });
     });
 });

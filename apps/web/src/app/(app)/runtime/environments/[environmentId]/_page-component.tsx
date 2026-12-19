@@ -87,6 +87,7 @@ import { EnvironmentConfigurationPanels } from "./_components/configuration";
 import { ApproveHostForm } from "./_components/egress-approval";
 import { EnvironmentPreviewSection } from "./_components/environment-preview";
 import { ForkPullRequestsSetting } from "./_components/fork-pull-requests";
+import { PullRequestScopeSetting } from "./_components/pull-request-scope";
 import { EnvironmentLessons } from "./_components/lessons";
 import { MachineSizeSetting } from "./_components/machine-size";
 import { EnvironmentNextStep } from "./_components/next-step";
@@ -709,6 +710,23 @@ export const EnvironmentDetailPage = ({
                                                 successful setup.
                                             </p>
                                         )}
+                                    </RuntimeDisclosure>
+                                )}
+                                {env.scope !== undefined && (
+                                    <RuntimeDisclosure
+                                        title="Which pull requests"
+                                        summary={
+                                            env.scope
+                                                ? "Only the pull requests its scope covers"
+                                                : "Every pull request of the repository"
+                                        }>
+                                        <PullRequestScopeSetting
+                                            key={JSON.stringify(env.scope)}
+                                            environmentId={env.environmentId}
+                                            environmentName={env.name ?? ""}
+                                            scope={env.scope}
+                                            canEdit={canManageRuntime}
+                                        />
                                     </RuntimeDisclosure>
                                 )}
                                 {env.forkPullRequests !== undefined && (

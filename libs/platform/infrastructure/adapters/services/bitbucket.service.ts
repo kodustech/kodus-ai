@@ -1,4 +1,5 @@
 import { Injectable, Inject, BadRequestException } from '@nestjs/common';
+import { type OwnApprovalState } from '@libs/platform/domain/platformIntegrations/types/codeManagement/own-approval-state';
 import { ModuleRef } from '@nestjs/core';
 import { IntegrationServiceDecorator } from '@libs/common/utils/decorators/integration-service.decorator';
 import { dataCenterConfigsForWebhook } from '@libs/common/utils/webhooks/webhook-source-host';
@@ -842,6 +843,17 @@ export class BitbucketService implements Omit<
             params.organizationAndTeamData,
         );
         return impl.getReviewStatusByPullRequest(params);
+    }
+
+    async getOwnApprovalState(params: any): Promise<OwnApprovalState | null> {
+        // A connection that cannot be read is not guessed to be Cloud: the
+        // state stays unknown.
+        const impl = await this.getRuntimeImplementation(
+            params.organizationAndTeamData,
+        ).catch(() => undefined);
+        // Data Center's Auto Unapprove leaves no trace that tells it from a
+        // person withdrawing the approval: it has no reader.
+        return (await impl?.getOwnApprovalState?.(params)) ?? null;
     }
 
     async checkIfPullRequestShouldBeApproved(params: any) {

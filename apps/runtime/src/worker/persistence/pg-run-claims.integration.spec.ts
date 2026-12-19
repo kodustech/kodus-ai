@@ -59,4 +59,27 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await claims.workloadStatesOfRun('org-a', 'run-w', 2)).toHaveLength(2);
         expect(await claims.workloadStatesOfRun('org-a', 'run-none', 8)).toEqual([]);
     });
+
+    it("reads the cell base each cell's host was made from, for the org's hosts only, and none for a cell that is no fleet host or a host that recorded none", async () => {
+        // The fleet writes the row (PgFleetStore.moveHost, its own integration spec); here only what the worker reads.
+        await pool.query(`INSERT INTO runtime.runtime_host_pools (pool_id, scope, provider, lifecycle, weight, spec, status) VALUES ('agent37-bases', 'kodus', 'agent37', 'perRun', 100, '{}', '{}')`);
+        const host = (hostId: string, org: string, cellBase: string | null) =>
+            pool.query(`INSERT INTO runtime.runtime_hosts (host_id, pool_id, provider, state, organization_id, cell_base) VALUES ($1, 'agent37-bases', 'agent37', 'ready', $2, $3)`, [hostId, org, cellBase]);
+        await host('h-base', 'org-a', 'kodus-cell-a37-aaaaaaaaaaaa-i111111111');
+        await host('h-pr', 'org-a', 'kodus-cell-a37-bbbbbbbbbbbb-i111111111');
+        await host('h-none', 'org-a', null);
+        await host('h-other', 'org-b', 'kodus-cell-a37-cccccccccccc-i111111111');
+        const cell = (cellId: string, hostId: string | null) =>
+            pool.query(`INSERT INTO runtime.runtime_cells (cell_id, organization_id, owner, topology, host_id) VALUES ($1, NULL, 'kodus', 'managed', $2)`, [cellId, hostId]);
+        await cell('cell-base', 'h-base');
+        await cell('cell-pr', 'h-pr');
+        await cell('cell-none', 'h-none');
+        await cell('cell-static', null);
+        await cell('cell-other', 'h-other');
+        expect(await claims.cellBasesOf('org-a', ['cell-base', 'cell-pr', 'cell-none', 'cell-static', 'cell-other', 'cell-missing'])).toEqual({
+            'cell-base': 'kodus-cell-a37-aaaaaaaaaaaa-i111111111',
+            'cell-pr': 'kodus-cell-a37-bbbbbbbbbbbb-i111111111',
+        });
+        expect(await claims.cellBasesOf('org-a', [])).toEqual({});
+    });
 });

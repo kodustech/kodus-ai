@@ -151,6 +151,7 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             httpStatus: 401,
             repoName: 'acme/api',
             prUrl: 'https://bitbucket.org/acme/api/pull-requests/1',
+            integrationId: 'conn-1',
         },
         [NotificationEvent.REVIEW_SKIPPED_NO_LICENSE]: {
             prUrl: 'https://github.com/acme/api/pull/1',
@@ -237,9 +238,50 @@ describe('EMAIL_TEMPLATE_REGISTRY', () => {
             expect(result.subject).toBe(
                 'Reviews stopped: Bitbucket rejected the credential',
             );
-            expect(html).toContain('https://app.example.com/settings/git');
+            expect(html).toContain(
+                'href="https://app.example.com/settings/git?updateCredential=conn-1"',
+            );
+            expect(html).toContain('Open Git settings');
+            expect(html).not.toContain('Reconnect');
             expect(html).toContain('HTTP 401');
             expect(html).toContain('acme/api');
+        });
+
+        it('links an app or OAuth connection to the Git settings, not to a credential update', () => {
+            const result = EMAIL_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(
+                {
+                    ...EMAIL_PAYLOADS[
+                        NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+                    ]!,
+                    credentialKind: 'app',
+                },
+                CTX,
+            );
+            const html = renderToStaticMarkup(result.react);
+
+            expect(html).toContain(
+                'href="https://app.example.com/settings/git"',
+            );
+            expect(html).not.toContain('updateCredential');
+            expect(html).toContain('reconnected in Settings → Git');
+        });
+
+        it('counts a notice per connection and per refused repository in its footer', () => {
+            const result = EMAIL_TEMPLATE_REGISTRY[
+                NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+            ]!(
+                EMAIL_PAYLOADS[
+                    NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED
+                ]!,
+                CTX,
+            );
+            const html = renderToStaticMarkup(result.react);
+
+            expect(html).toContain(
+                'While this lasts you get at most one email a day for the connection, and one a day for each repository it is refused access to.',
+            );
         });
     });
 

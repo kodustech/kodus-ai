@@ -172,6 +172,20 @@ export interface WorkerConfig extends RuntimeConfig {
      * replica to the same 'local'). Unset outside production.
      */
     executorId?: string;
+    /**
+     * RUNTIME_EXECUTOR_ID=@auto: one id per ECS task, `<slot>-<task id>`, resolved before Nest starts from the task
+     * metadata at metadataUri (ECS_CONTAINER_METADATA_URI_V4, set by ECS) by worker/drain/executor-identity.ts, which
+     * then sets executorId and slot. slot is the task's ECS service name (ServiceName in the metadata), the group a
+     * newer task drains. Two tasks never share an id, so a task that starts never recovers a live one's workflows, and
+     * the drain and fencing of worker/drain apply. Absent with a fixed id: the slot is the id itself, so drain never
+     * triggers.
+     */
+    executorAuto?: { metadataUri: string; slot?: string };
+    /**
+     * ECS scale-in protection, held while not drained through the agent at agentUri (ECS_AGENT_URI, set by ECS). Present
+     * only with RUNTIME_EXECUTOR_ID=@auto inside an ECS task; absent: no call. Needs ecs:UpdateTaskProtection on the task role.
+     */
+    ecsTaskProtection?: { agentUri: string };
     admission: AdmissionLimits & { retryMs: number; leaseMs: number; attemptConcurrency: number; attemptPerOrg: number };
     /**
      * RUNTIME_SETUP_PER_ORG (1..32, default 4): environment setups of one org
@@ -514,10 +528,64 @@ function executorIdOf(env: Env, productionImage: boolean): string | undefined {
 }
 
 /**
- * Store pool connections kept beside one per workflow: the sweeper and maintenance tick, the broker
- * handlers' reads (the PR locks have their own pool), the evidence server and projection reads.
+ * The value of RUNTIME_EXECUTOR_ID that asks for one id per ECS task (WorkerConfig.executorAuto). Outside the fixed ids'
+ * alphabet on purpose: a release before auto ids refuses to boot on it (an image-only rollback that kept it fails loudly
+ * instead of booting every task under one shared id), and the bare word `auto` stays a fixed id, as it was there.
  */
-export const PG_POOL_HEADROOM = 4;
+export const AUTO_EXECUTOR_ID = '@auto';
+/** `<slot>-<task id>` fits the 128 characters of an executor id: an ECS task id is 32 characters (36 in the older ARN format). */
+export const EXECUTOR_SLOT_MAX = 91;
+
+/** A slot (the ECS service name under auto) that fits an executor id; anything else stops the process. */
+export function assertExecutorSlot(slot: string, source: string): string {
+    if (slot.length < 1 || slot.length > EXECUTOR_SLOT_MAX || !/^[A-Za-z0-9]/.test(slot) || /[^A-Za-z0-9._-]/.test(slot)) {
+        throw new Error(`${source} must be 1-${EXECUTOR_SLOT_MAX} letters, digits, dots, underscores or hyphens, starting with a letter or digit, to make an executor id`);
+    }
+    return slot;
+}
+
+/** The fleet keeps a fixed id: its drain is not built (docs/runtime/run-path.md, deploys). */
+function fixedExecutorIdOf(env: Env, productionImage: boolean): string | undefined {
+    if (env.RUNTIME_EXECUTOR_ID === AUTO_EXECUTOR_ID) throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} is supported for the runtime-worker only; give this process a fixed id`);
+    return executorIdOf(env, productionImage);
+}
+
+/**
+ * The worker's executor identity: a fixed id (as before), or `@auto` with the ECS task metadata URI its id and slot are
+ * read from at boot (worker/drain/executor-identity.ts). A fixed id never drains nor fences (worker/drain): its row is a
+ * record only.
+ */
+function workerExecutorOf(env: Env, productionImage: boolean): Pick<WorkerConfig, 'executorId' | 'executorAuto'> {
+    if (env.RUNTIME_EXECUTOR_ID !== AUTO_EXECUTOR_ID) {
+        const executorId = executorIdOf(env, productionImage);
+        return executorId ? { executorId } : {};
+    }
+    if (env.DBOS__VMID) throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} and DBOS__VMID disagree; unset DBOS__VMID`);
+    const metadataUri = env.ECS_CONTAINER_METADATA_URI_V4 || undefined;
+    if (!metadataUri || !/^https?:\/\/[^\s]+$/.test(metadataUri)) {
+        throw new Error(`RUNTIME_EXECUTOR_ID=${AUTO_EXECUTOR_ID} requires ECS_CONTAINER_METADATA_URI_V4 (set by the ECS agent in a task): the task id and service name the executor id is made of`);
+    }
+    return { executorAuto: { metadataUri } };
+}
+
+/**
+ * ECS scale-in protection: on with RUNTIME_EXECUTOR_ID=@auto when the ECS agent gave this task its URI (ECS_AGENT_URI),
+ * off otherwise. A fixed id never calls it: today's deploy stops the old task before the new one starts.
+ */
+function ecsTaskProtectionOf(env: Env, executor: Pick<WorkerConfig, 'executorAuto'>): Pick<WorkerConfig, 'ecsTaskProtection'> {
+    if (!executor.executorAuto) return {};
+    const agentUri = env.ECS_AGENT_URI || undefined;
+    if (!agentUri) return {};
+    if (!/^https?:\/\/[^\s]+$/.test(agentUri)) throw new Error('ECS_AGENT_URI must be an http(s) URL');
+    return { ecsTaskProtection: { agentUri } };
+}
+
+/**
+ * Store pool connections kept beside one per workflow: the sweeper and maintenance tick, the executor
+ * heartbeat (worker/drain), the broker handlers' reads (the PR locks have their own pool), the evidence
+ * server and projection reads.
+ */
+export const PG_POOL_HEADROOM = 5;
 
 /** The concurrency knobs one replica's queues are sized from (worker/dbos/queue-limits.ts). */
 type ReplicaSlotSettings = Pick<WorkerConfig, 'globalConcurrency' | 'durableAdmission' | 'setupConcurrency' | 'suiteConcurrency' | 'workerConcurrency'> & {
@@ -593,7 +661,7 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
     const admissionRetryMs = boundedInt(env, 'RUNTIME_ADMISSION_RETRY_MS', 5000, 100, 60_000);
     const isolationMinimum = IsolationMinimumSchema.parse(env.RUNTIME_ISOLATION_MINIMUM || (base.productionImage ? 'kernel' : 'any'));
     const microvmRepos = microvmReposOf(env.RUNTIME_MICROVM_REPOS);
-    const executorId = executorIdOf(env, base.productionImage);
+    const executor = workerExecutorOf(env, base.productionImage);
     return {
         ...base,
         brokerPrefetch,
@@ -602,7 +670,8 @@ export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
             lockPoolMax: 2 * brokerPrefetch + 2,
             connectionTimeoutMs: boundedInt(env, 'RUNTIME_PG_CONNECTION_TIMEOUT_MS', 5000, 100, 60_000),
         },
-        ...(executorId ? { executorId } : {}),
+        ...executor,
+        ...ecsTaskProtectionOf(env, executor),
         brokerRetry: {
             maxRetries: retrySetting(env, 'RUNTIME_COMMAND_MAX_RETRIES', 'WORKFLOW_QUEUE_WORKER_MAX_RETRIES', 5, 0, 10),
             delayMs: brokerRetryDelayMs,
@@ -752,7 +821,7 @@ export function loadFleetConfig(env: Env = process.env): FleetConfig {
     return {
         ...base,
         releaseVersion,
-        executorId: executorIdOf(env, base.productionImage),
+        executorId: fixedExecutorIdOf(env, base.productionImage),
         dbosLogLevel: env.DBOS_LOG_LEVEL || 'warn',
         systemDatabaseUrl,
         installation,

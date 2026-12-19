@@ -31,7 +31,7 @@ export class SuitePublisher {
     ) {}
 
     async started(cmd: RuntimeSuiteRequested): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
         await this.requester.request({
             ...this.envelope(cmd, 'running'),
             check: { status: 'in_progress' },
@@ -61,7 +61,7 @@ export class SuitePublisher {
         >,
         cwd?: string,
     ): Promise<boolean> {
-        if (cmd.mode !== 'ci' || !planned.length) return false;
+        if (cmd.benchmark || cmd.mode !== 'ci' || !planned.length) return false;
         const run = await this.runs.get(cmd.organizationId, cmd.suiteRunId);
         if (!run || run.mode !== 'ci' || run.state !== 'running') return false;
         const results = (await this.runs.results(cmd.organizationId, cmd.suiteRunId)).filter(r => r.phase === 'shard');
@@ -87,7 +87,7 @@ export class SuitePublisher {
     }
 
     async finished(cmd: RuntimeSuiteRequested, result: SuiteServiceResult, suite: { cwd?: string; gate?: 'default' | 'strict' }): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow' || result.status === 'off') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow' || result.status === 'off') return;
         const built = await this.reportOf(cmd, result, suite);
         if (!built) return;
         const report = { ...built, ...sourceOf(cmd) };
@@ -96,7 +96,7 @@ export class SuitePublisher {
 
     /** The check of a suite that was cancelled before it had a stored run to report from (a cancel between the opening of the check and the engine): closed cancelled, with no results. */
     async cancelled(cmd: RuntimeSuiteRequested): Promise<void> {
-        if (cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
+        if (cmd.benchmark || cmd.mode === 'baseline' || cmd.mode === 'shadow') return;
         await this.requester.request({
             ...this.envelope(cmd, 'final'),
             check: { status: 'completed', conclusion: suiteConclusionOf('cancelled') },

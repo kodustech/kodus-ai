@@ -12,6 +12,8 @@ const organizationAndTeamData = { organizationId: 'org-1', teamId: 'team-1' };
 const makeService = (opts: {
     integrationId?: string;
     authMode?: AuthMode;
+    /** A Bitbucket Data Center connection stores its server. */
+    host?: string;
     /** The connection's auth record cannot be read. */
     authDetails?: 'missing' | 'throws';
     resolveFails?: boolean;
@@ -34,15 +36,16 @@ const makeService = (opts: {
         getPlatformAuthDetails:
             opts.authDetails === 'throws'
                 ? jest.fn().mockRejectedValue(new Error('db down'))
-                : jest
-                      .fn()
-                      .mockResolvedValue(
-                          opts.authDetails === 'missing'
-                              ? undefined
-                              : opts.authMode
-                                ? { authMode: opts.authMode }
-                                : {},
-                      ),
+                : jest.fn().mockResolvedValue(
+                      opts.authDetails === 'missing'
+                          ? undefined
+                          : {
+                                ...(opts.authMode
+                                    ? { authMode: opts.authMode }
+                                    : {}),
+                                ...(opts.host ? { host: opts.host } : {}),
+                            },
+                  ),
     };
     const notificationService = {
         emit: opts.emitFails
@@ -125,11 +128,12 @@ describe('CodeHostCredentialAlertService', () => {
             event: NotificationEvent.CODE_HOST_CREDENTIAL_REJECTED,
             organizationId: 'org-1',
             payload: {
-                platform: 'Bitbucket',
+                platform: 'Bitbucket Cloud',
                 httpStatus: 401,
                 repoName: 'acme/api',
                 prUrl: 'https://bitbucket.org/acme/api/pull-requests/7',
                 integrationId: 'int-1',
+                credentialKind: 'token',
             },
         });
     });
@@ -290,17 +294,114 @@ describe('CodeHostCredentialAlertService', () => {
         expect(notificationService.emit).toHaveBeenCalled();
     });
 
+    it('names a Bitbucket Data Center connection as such', async () => {
+        const { service, notificationService } = makeService({
+            integrationId: 'int-1',
+            host: 'https://bitbucket.example.test',
+        });
+
+        await report(service);
+
+        expect(notificationService.emit).toHaveBeenCalledWith(
+            expect.objectContaining({
+                payload: expect.objectContaining({
+                    platform: 'Bitbucket Data Center',
+                }),
+            }),
+        );
+    });
+
+    it('names Bitbucket Cloud when the auth record has no server', async () => {
+        const { service, notificationService } = makeService({
+            integrationId: 'int-1',
+        });
+
+        await report(service);
+
+        expect(notificationService.emit.mock.calls[0][0].payload.platform).toBe(
+            'Bitbucket Cloud',
+        );
+    });
+
+    it('names neither Cloud nor Data Center when the auth record is missing or cannot be read', async () => {
+        for (const authDetails of ['missing', 'throws'] as const) {
+            const { service, notificationService } = makeService({
+                integrationId: 'int-1',
+                authDetails,
+            });
+
+            await report(service);
+
+            expect(
+                notificationService.emit.mock.calls[0][0].payload.platform,
+            ).toBe('Bitbucket');
+        }
+    });
+
     it('tells the customer when GitLab refuses an OAuth connection: the grant is theirs', async () => {
-        const { service, notificationService, integrationService } =
-            makeService({ integrationId: 'int-1', authMode: AuthMode.OAUTH });
+        const { service, notificationService } = makeService({
+            integrationId: 'int-1',
+            authMode: AuthMode.OAUTH,
+        });
 
         await report(service, { platformType: PlatformType.GITLAB });
 
-        expect(
-            integrationService.getPlatformAuthDetails,
-        ).not.toHaveBeenCalled();
-        expect(notificationService.emit).toHaveBeenCalled();
+        expect(notificationService.emit).toHaveBeenCalledWith(
+            expect.objectContaining({
+                payload: expect.objectContaining({
+                    platform: 'GitLab',
+                    credentialKind: 'app',
+                }),
+            }),
+        );
     });
+
+    it.each([
+        [PlatformType.GITHUB, AuthMode.TOKEN, 401, 'token'],
+        [PlatformType.GITHUB, AuthMode.OAUTH, 403, 'app'],
+        [PlatformType.GITHUB, undefined, 403, 'app'],
+        [PlatformType.GITLAB, AuthMode.TOKEN, 401, 'token'],
+        [PlatformType.GITLAB, undefined, 401, 'token'],
+        [PlatformType.FORGEJO, AuthMode.OAUTH, 401, 'app'],
+        [PlatformType.FORGEJO, AuthMode.TOKEN, 401, 'token'],
+        [PlatformType.AZURE_REPOS, AuthMode.TOKEN, 401, 'token'],
+        [PlatformType.BITBUCKET, AuthMode.BASIC, 401, 'token'],
+    ] as const)(
+        'says whether a %s connection signing in with %s has a credential to update (%s)',
+        async (platformType, authMode, status, credentialKind) => {
+            const { service, notificationService, integrationService } =
+                makeService({ integrationId: 'int-1', authMode });
+
+            await report(service, { platformType, status });
+
+            expect(
+                integrationService.getPlatformAuthDetails,
+            ).toHaveBeenCalledWith(
+                { ...organizationAndTeamData, integrationId: 'int-1' },
+                platformType,
+            );
+            expect(
+                notificationService.emit.mock.calls[0][0].payload
+                    .credentialKind,
+            ).toBe(credentialKind);
+        },
+    );
+
+    it.each(['missing', 'throws'] as const)(
+        'leaves out what kind of credential it is when the auth record is %s',
+        async (authDetails) => {
+            const { service, notificationService } = makeService({
+                integrationId: 'int-1',
+                authDetails,
+            });
+
+            await report(service, { platformType: PlatformType.GITLAB });
+
+            expect(
+                notificationService.emit.mock.calls[0][0].payload,
+            ).not.toHaveProperty('credentialKind');
+        },
+    );
 
     it('falls back to the team when the connection cannot be resolved', async () => {
         const { service, notificationService, locks } = makeService({

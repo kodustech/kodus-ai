@@ -76,11 +76,13 @@ import ReviewSkippedNoLicenseEmail, {
 } from '@libs/common/email/templates/review-skipped-no-license';
 
 import {
-    APP_LINKS,
     autoPauseHistoryLink,
     rulesPageLink,
 } from '../../../domain/catalog/app-links';
-import { describeCodeHostRefusal } from '../../../domain/catalog/code-host-credential';
+import {
+    codeHostRefusalLink,
+    describeCodeHostRefusal,
+} from '../../../domain/catalog/code-host-credential';
 import { NotificationEvent } from '../../../domain/catalog/events';
 import {
     autoPausedRuleLink,
@@ -361,7 +363,7 @@ export const EMAIL_TEMPLATE_REGISTRY: Partial<
             react: CodeHostCredentialRejectedEmail({
                 title,
                 body,
-                settingsUrl: `${webUrl}${APP_LINKS.gitSettings}`,
+                settingsUrl: `${webUrl}${codeHostRefusalLink(metadata)}`,
                 prUrl: (metadata.prUrl as string) || undefined,
             }),
         };

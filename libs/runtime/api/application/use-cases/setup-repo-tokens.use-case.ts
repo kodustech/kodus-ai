@@ -138,8 +138,10 @@ export class RuntimeSetupRepoTokensUseCase {
             }
         };
 
-        // The environment's own repository, with the submodules its recipe lists at the setup's commit.
-        const repoToken = await mint(product.repositoryId, product.repositoryName, setup.sha ? { commits: [setup.sha], setup } : undefined);
+        // The environment's own repository, with the submodules its recipe lists at the setup's commit. The setup is still
+        // running (setupCanBoot), so its commit and recipe are handed over without its state: the issuer reads a record that
+        // carries a state as a serving one, active only, as the setup requester's `{ sha }` for the first boot.
+        const repoToken = await mint(product.repositoryId, product.repositoryName, setup.sha ? { commits: [setup.sha], setup: { sha: setup.sha, recipe: setup.recipe } } : undefined);
         // The members this setup boots that are still in the environment; one removed since gets none (its claim is refused, naming it).
         const booted = (setup.workspace ?? []).filter((r) => r.role === 'member' && r.repositoryId !== product.repositoryId);
         const workspace: NonNullable<SetupRepoTokensResponse['workspace']> = [];

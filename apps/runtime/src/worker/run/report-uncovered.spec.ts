@@ -1,9 +1,10 @@
+import { INTENT_AUTH_REFUSED } from '@libs/runtime/gate/stated-intent';
 import { BROWSER_REFUSALS } from '@libs/runtime/contracts/enums';
 import { decideRunVerdict, RuntimeRunReportSchema } from '@libs/runtime/run';
 import { BROWSER_REFUSAL_WORDS } from '@libs/runtime/run/run-report';
 import { renderCheckOutput, renderReportComment } from '@libs/runtime-publish/domain/render-runtime-comment';
 
-import { bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
+import { attributeToNotBootedServices, bootBlockerOf, buildReport, noProbeCauseOf, probeNotSentOf, uncoveredByBoot, uncoveredOf, unreachableTargetOf } from './report';
 
 import { provedPair } from '@libs/runtime/run/testing/proved-pair';
 
@@ -39,6 +40,23 @@ describe('uncoveredOf', () => {
         expect(renderReportComment(report, {})).toContain('refused the same way on both sides');
     });
 
+    it('names the missing credential for an intent probe the PR\'s authentication refused before what the text describes', () => {
+        const refused = { ...probe('POST /things/changed', 'inconclusive'), reason: INTENT_AUTH_REFUSED };
+        expect(uncoveredOf([refused], ['POST /things/changed'])).toEqual([{ entryPoint: 'POST /things/changed', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }]);
+    });
+
+    // Behavior: where the PR says the route needs no login and the app still refused it, adding a role is not the fix: never that hint.
+    it('never asks for a role on a route whose claim that it needs no login failed on the 401/403', () => {
+        const bothRefused = 'the request was refused before the handler on both sides (status 401): the probe needs a credential';
+        const claim = { probeId: 'intent-1', quote: '`GET /things/public` no longer requires a login.', source: 'description', assertions: 1, held: 0, inconclusive: 0, rounds: 3, failures: [{ assertion: 'status == 200', expected: 'status 200', received: 'status 401' }] };
+        const planned = { ...probe('GET /things/public', 'inconclusive'), probeId: 'p-1', reason: bothRefused, statedIntents: [{ ...claim, probeId: 'intent-1' }] };
+        const intent = { ...probe('GET /things/public', 'intent_mismatch'), probeId: 'intent-1', source: 'intent', statedIntents: [claim] };
+        expect(uncoveredOf([planned, intent], ['GET /things/public'])).toEqual([{ entryPoint: 'GET /things/public', reason: 'inconclusive' }]);
+        // A claim that does not speak of authentication keeps the hint.
+        const other = { ...planned, statedIntents: [{ ...claim, quote: '`GET /things/public` lists each thing.' }] };
+        expect(uncoveredOf([other], ['GET /things/public'])).toEqual([{ entryPoint: 'GET /things/public', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' }]);
+    });
+
     // Behavior: a probe the gate left inconclusive because both sides refused it with 401 or 403 says it could not authenticate, so the user knows what to add.
     it('names the missing credential when both sides refused every round with 401 or 403, and not for other inconclusive reasons', () => {
         const refused = { ...probe('PATCH /order/:orderId', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 401): the probe needs a credential' };
@@ -57,9 +75,30 @@ describe('uncoveredOf', () => {
         expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
         const comment = renderReportComment(report, {});
         expect(comment).toContain('could not authenticate');
-        expect(comment).toContain('Add a role');
+        expect(comment).toContain('Add a Header / Token test account under Test Accounts & Auth');
+        expect(comment).toContain('An email and password account signs in Flows, not probes');
         expect(comment).not.toContain('could not establish a reliable comparison');
         expect(renderCheckOutput(report, {}).summary).toContain('not authenticated');
+    });
+
+    // Behavior: a walled probe that carried a role was sent a credential and refused: the comment points at that account, not at adding one.
+    it('names the refused test account when the walled probe carried a role', () => {
+        const walled = { ...probe('POST /billing', 'inconclusive'), reason: 'the request was refused before the handler on both sides (status 401): the probe needs a credential' };
+        const bare = { ...probe('GET /me', 'inconclusive'), reason: walled.reason };
+        const roles: Record<string, string> = { 'POST /billing': 'admin', 'GET /me': 'Not A Role' };
+        const out = uncoveredOf([walled, bare], ['POST /billing', 'GET /me'], false, undefined, undefined, undefined, (id) => roles[id]);
+        expect(out).toEqual([
+            { entryPoint: 'POST /billing', reason: 'inconclusive', inconclusiveCause: 'not_authenticated', refusedRole: 'admin' },
+            { entryPoint: 'GET /me', reason: 'inconclusive', inconclusiveCause: 'not_authenticated' },
+        ]);
+        const outcome = decideRunVerdict({ entryPoints: ['POST /billing', 'GET /me'], probes: [walled, bare] });
+        const built = buildReport({ req: { requestedAt: '2026-12-18T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: outcome.verdictState, verdictState: outcome.verdictState, probes: [walled, bare], steps: [], uncovered: outcome.uncoveredEntryPoints });
+        const report = { ...built, uncovered: out };
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('Kody sent the `admin` test account to `POST /billing` and the app refused it');
+        expect(comment).toContain('The probe for `GET /me` could not authenticate');
+        expect(RuntimeRunReportSchema.safeParse({ ...report, uncovered: [{ ...out[0], refusedRole: 'Bad Role' }] }).success).toBe(false);
     });
 
     // Behavior: a route the changed code declares that both sides answered 404 on every round says the booted app does not serve it (QA 12/12: a recipe proven before the server existed), not "check the Run details".
@@ -286,6 +325,10 @@ describe('why the planner left an entry point with no probe', () => {
         expect(noProbeCauseOf(plan({ explored: 2, cannotProve: ['functions/order/src/api/utils/bag.ts: only a job calls it'] }), file)).toBe('planner_declined');
     });
 
+    it('gives no cause once the plan has a probe, so a declined file beside a probed route never reads as planner_declined (the neutral outcome needs a plan with no probe)', () => {
+        expect(noProbeCauseOf(plan({ probes: [{}], cannotProve: ['db/migrations/002_roles.sql: a migration no request runs'] }), 'unmapped:db/migrations/002_roles.sql')).toBeUndefined();
+    });
+
     it('says the planner never produced a valid plan', () => {
         expect(noProbeCauseOf(plan({ rejected: [{ reason: 'plan: the agent submitted no valid plan (the token budget ran out)' }] }), file)).toBe('plan_failed');
     });
@@ -363,6 +406,33 @@ describe('the planner intent in the report', () => {
     });
 });
 
+// Behavior: a claim is "not tested" only where the gate set the probe aside for the app's 401/403; where main served
+// the request the PR's 401/403 is a regression, and the comment never says both.
+describe('claims the app refused with 401/403 in the report', () => {
+    const req = { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' as const };
+    const claim = { probeId: 'intent-1', quote: 'Each thing lists its `total`.', source: 'description', assertions: 2, held: 0, inconclusive: 2, authBlocked: 2, rounds: 3, failures: [] };
+    const intentProbe = (verdict: any, reason: string, extra: object = {}) => ({ ...probe('GET /things', verdict), probeId: 'intent-1', source: 'intent', reason, statedIntents: [claim], ...extra });
+    const build = (p: any, state: any) => buildReport({ req, state, verdictState: state, probes: [p], steps: [], uncovered: [], intentChecks: { state: 'checked' } } as any);
+
+    it('counts them as not tested when the gate set the probe aside for the refusal', () => {
+        const report = build(intentProbe('inconclusive', INTENT_AUTH_REFUSED), 'partly_tested');
+        expect(report.intent).toMatchObject({ assertions: 0, held: 0, authBlocked: 2 });
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        expect(renderReportComment(report, {})).toContain('2 claims not tested');
+    });
+
+    it('never counts them as not tested beside the regression main served', () => {
+        const regression = intentProbe('finding', 'the PR answered 401 where main answered 200', { findingKind: 'behavior_change' });
+        const report = build(regression, 'regression');
+        expect(report.intent?.authBlocked).toBeUndefined();
+        const parsed = RuntimeRunReportSchema.safeParse(report);
+        expect(parsed.success ? 'ok' : JSON.stringify(parsed.error.issues.map((i) => [i.path.join('.'), i.message]))).toBe('ok');
+        const body = renderReportComment(report, {});
+        expect(body).not.toContain('not tested: the app');
+        expect(body).not.toContain('promise no new behavior');
+    });
+});
+
 // Behavior: a browser probe the cell could not play says why in the report (a closed category the cell named), never "inconclusive" alone.
 describe('a browser probe that could not play', () => {
     const lost = (entryPoint: string, browserRefusal?: string, verdict = 'inconclusive') => ({ ...probe(entryPoint, verdict), ...(browserRefusal ? { browserRefusal } : {}) });
@@ -408,5 +478,35 @@ describe('a browser probe that could not play', () => {
     it('never carries a URL: the report has the category only', () => {
         const report = reportOf([lost('GET /orders', 'foreign_host')], ['GET /orders']);
         expect(JSON.stringify(report.uncovered)).not.toMatch(/https?:/);
+    });
+});
+
+// A PR that changes only files of a compose service the setup switched off (a profile) used to get no probe and no reason.
+describe('attributeToNotBootedServices', () => {
+    const services = [
+        { name: 'api', sourceRoots: ['apps/api'] },
+        { name: 'web', sourceRoots: ['apps/web'] },
+    ];
+    const uncovered = [
+        { entryPoint: 'unmapped:apps/web/x.tsx', reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const },
+        { entryPoint: 'unmapped:apps/api/y.ts', reason: 'no_probe' as const },
+        { entryPoint: 'unmapped:README.md', reason: 'no_probe' as const },
+        { entryPoint: 'GET /apps/web', reason: 'no_probe' as const },
+    ];
+
+    it('names the service that did not boot, only for its own files, and the report and comment say it', () => {
+        const out = attributeToNotBootedServices(uncovered, services, ['api']);
+        expect(out[0]).toEqual({ entryPoint: 'unmapped:apps/web/x.tsx', reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'web' });
+        expect(out.slice(1)).toEqual(uncovered.slice(1));
+        const report = buildReport({ req: { requestedAt: '2026-11-06T18:00:00.000Z', headSha: 'a'.repeat(40), trigger: 'pull_request' }, state: 'partly_tested', verdictState: 'partly_tested', probes: [], steps: [], uncovered: ['unmapped:apps/web/x.tsx'], uncoveredDetail: out.slice(0, 1) } as any);
+        expect(RuntimeRunReportSchema.safeParse(report).success).toBe(true);
+        const comment = renderReportComment(report, {});
+        expect(comment).toContain('belongs to the `web` service, which this environment does not boot');
+        expect(comment).toContain('Turn it on in the setup file (the compose profile that switches it off) to test it.');
+    });
+
+    it('makes no claim when the service booted, and none without the setup services (an older record)', () => {
+        expect(attributeToNotBootedServices(uncovered, services, ['api', 'web'])).toEqual(uncovered);
+        expect(attributeToNotBootedServices(uncovered, undefined, [])).toEqual(uncovered);
     });
 });

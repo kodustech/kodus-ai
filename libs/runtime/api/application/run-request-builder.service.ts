@@ -258,6 +258,7 @@ export class RuntimeRunRequestBuilder {
                 imageId: environment.imageId,
                 ...(environment.setupKey ? { setupKey: environment.setupKey } : {}),
                 expose: environment.expose ?? [],
+                ...(environment.services?.length ? { services: environment.services } : {}),
             },
             ...diffForRun(diff),
             ...tokens,

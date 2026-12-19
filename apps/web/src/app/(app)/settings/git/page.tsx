@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 // eslint-disable-next-line camelcase -- Next.js's own export name
 import { redirect, unstable_rethrow } from "next/navigation";
 import { Alert, AlertDescription } from "@components/ui/alert";
@@ -27,6 +28,7 @@ import { AuthorFilters } from "./_components/author-filters";
 import { GitConnectedProvider } from "./_components/connected-provider";
 import { inBatches } from "./_components/in-batches";
 import { packRepositories } from "./_components/repository-index";
+import { UpdateCredentialFromLink } from "./_components/update-credential-from-link";
 import { connectionLabel } from "./_constants";
 
 // Ancillary reads fall back, but a session redirect still has to happen.
@@ -189,6 +191,16 @@ export default async function GitSettings() {
             </Page.Header>
 
             <Page.Content>
+                {gitConnections.length > 0 && (
+                    // A rejected-credential notice links here to open the
+                    // credential update of its connection.
+                    <Suspense fallback={null}>
+                        <UpdateCredentialFromLink
+                            connections={gitConnections}
+                        />
+                    </Suspense>
+                )}
+
                 {workspacePlanReservedUntil && (
                     <Alert variant="info">
                         <AlertDescription>

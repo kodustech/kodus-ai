@@ -1,4 +1,4 @@
-import type { RunCapacityWait, RunState } from "../contracts";
+import type { RunCapacityWait, RunQueueWait, RunState } from "../contracts";
 
 // Why a Run waits for a host, in one sentence from the numbers the hub
 // gave (the projection's capacityWait). `nextFreeAt` is an upper bound (the
@@ -56,4 +56,20 @@ export const stillWaitingForCapacity = (
     if (run.state !== "booting" || run.phase?.trim() !== "capacity" || run.capacityWait === null) return false;
     const last = phases?.at(-1);
     return !last || last.phase === "capacity";
+};
+
+/**
+ * Why a queued Run waits for a slot, from the limit the worker's queue line
+ * named (the projection's queueWait); undefined while it named none (older
+ * Runs, durable admission) or once the Run left the line.
+ */
+export const queueWaitSentence = (
+    w: RunQueueWait | null | undefined,
+): string | undefined => {
+    if (!w || typeof w !== "object" || !isCount(w.max)) return undefined;
+    if (w.limit === "organization" && isCount(w.running))
+        return `Waiting for a slot: your organization already has ${plural(w.running, "Run")} in progress (limit ${w.max})`;
+    if (w.limit === "global")
+        return `Waiting for a slot: Kodus is running as many Runs as it allows at once (limit ${w.max})`;
+    return undefined;
 };

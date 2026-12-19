@@ -5,7 +5,7 @@ import { EnqueueImplementationCheckUseCase } from '@libs/code-review/application
 import {
     hasReviewMarker,
     isForceReviewCommand,
-    isRuntimeAllCommand,
+    runtimeCommandOptions,
     isRuntimeCommand,
     isKodyMentionNonReview,
     isReviewCommand,
@@ -640,9 +640,7 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
                             login: payload?.sender?.login,
                         },
                         commentId: payload?.comment?.id,
-                        ...(isRuntimeAllCommand(comment.body)
-                            ? { flows: true as const }
-                            : {}),
+                        ...runtimeCommandOptions(comment.body),
                         correlationId: params.correlationId,
                     });
                 }
@@ -913,6 +911,8 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
         commenter?: { id?: string; login?: string };
         commentId?: unknown;
         flows?: true;
+        /** `@kody proof legacy`: the environments the comment names. */
+        environments?: string[];
         correlationId?: string;
     }): Promise<void> {
         if (!this.runtime.enabled) return;
@@ -945,6 +945,7 @@ export class ForgejoPullRequestHandler implements IWebhookEventHandler {
             commenter: input.commenter,
             commentId: input.commentId,
             flows: input.flows,
+            environments: input.environments,
             correlationId: input.correlationId,
         });
     }

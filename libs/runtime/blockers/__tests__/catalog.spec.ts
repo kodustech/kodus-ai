@@ -369,7 +369,7 @@ describe("a Run whose host never started because the environment's setup failed"
 describe("a machine Kodus's provider account refused to start", () => {
     const refused = (reason: string) => classifyBlocker({ kind: 'capacity', signature: 'host_unavailable', message: hostFailureMessage(reason) });
 
-    it.each(['provider_refused', 'token_refused', 'pool_gone', 'cell_crashloop'])("says %s is Kodus's side, that nothing is to change, and offers no retry", (reason) => {
+    it.each(['provider_refused', 'token_refused', 'pool_gone', 'cell_crashloop', 'template_unavailable'])("says %s is Kodus's side, that nothing is to change, and offers no retry", (reason) => {
         const r = refused(reason);
         expect(r.title).toContain("Kodus's side");
         expect(r.fixes).toHaveLength(1);

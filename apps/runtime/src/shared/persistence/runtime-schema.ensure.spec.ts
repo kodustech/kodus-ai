@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 
-import { ensureRuntimeSchema, MIGRATION_LOCK_POLL_MS } from './runtime-schema';
+import { assertUniqueMigrationVersions, ensureRuntimeSchema, MIGRATION_LOCK_POLL_MS, RUNTIME_MIGRATIONS } from './runtime-schema';
 
 describe('ensureRuntimeSchema', () => {
     const poolOf = (fails: (sql: string) => boolean, lockFreeAfter = 0) => {
@@ -19,6 +19,20 @@ describe('ensureRuntimeSchema', () => {
         return { pool: { connect: async () => client } as unknown as Pool, released, sqls };
     };
     const migrations = [{ version: 1, name: 'one', sql: 'SELECT 1' }];
+
+    // A migration whose version is already recorded is skipped: two of one version would leave the second unapplied.
+    it('no two migrations share a version', () => {
+        const versions = RUNTIME_MIGRATIONS.map((m) => m.version);
+        expect(new Set(versions).size).toBe(versions.length);
+        expect(() => assertUniqueMigrationVersions(RUNTIME_MIGRATIONS)).not.toThrow();
+    });
+
+    it('refuses a list with two migrations of one version before it connects', async () => {
+        const { pool, sqls } = poolOf(() => false);
+        const twins = [...migrations, { version: 1, name: 'other', sql: 'SELECT 2' }];
+        await expect(ensureRuntimeSchema(pool, twins, async () => undefined)).rejects.toThrow(/runtime migrations 1 \(one\) and 1 \(other\) share a version/);
+        expect(sqls).toEqual([]);
+    });
 
     it('gives the connection back to the pool once the migration lock is released', async () => {
         const { pool, released } = poolOf(() => false);
