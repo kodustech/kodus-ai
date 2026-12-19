@@ -580,6 +580,7 @@
             "libs/runtime/api/__tests__/run-cost.spec.ts",
             "libs/runtime/api/__tests__/run-public-view.spec.ts",
             "libs/runtime/api/__tests__/run-repo-tokens.use-case.spec.ts",
+            "libs/runtime/api/__tests__/run-request-login-trust.spec.ts",
             "libs/runtime/api/__tests__/run-stream-reader.spec.ts",
             "libs/runtime/api/__tests__/runs.use-cases.spec.ts",
             "libs/runtime/api/__tests__/runtime-api-config-secrets.spec.ts",

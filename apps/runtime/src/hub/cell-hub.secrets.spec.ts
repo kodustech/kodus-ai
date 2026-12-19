@@ -196,8 +196,8 @@ describe("the org's secrets on a claim", () => {
 // the claim ends. Never logged.
 describe("the token a claim's secrets are read with", () => {
     const TOKEN = 's.syntheticClaimToken0123456789';
-    const tokens = (over: Partial<ClaimSecretTokens> = {}): ClaimSecretTokens & { minted: { organizationId: string; claimId: string; ttlSeconds: number }[]; revoked: string[] } => {
-        const minted: { organizationId: string; claimId: string; ttlSeconds: number }[] = [];
+    const tokens = (over: Partial<ClaimSecretTokens> = {}): ClaimSecretTokens & { minted: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }[]; revoked: string[] } => {
+        const minted: { organizationId: string; claimId: string; ttlSeconds: number; environment?: { id: string; refs: string[] } }[] = [];
         const revoked: string[] = [];
         return { minted, revoked, mint: async (i) => (minted.push(i), TOKEN), revoke: async (id) => void revoked.push(id), ...over };
     };
@@ -280,13 +280,22 @@ describe("the token a claim's secrets are read with", () => {
 
     it('a login binding reaches a runtime claim only on a cell that names loginSessions', async () => {
         jest.setTimeout(10_000);
-        const login = () => ({ consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, email: 'a@example.test' });
+        const login = () => ({ consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() });
         const without = setup(refs([]), ['environmentBindings'], tokens());
         expect(await without.runWithBinding(login())).toMatchObject({ status: 'blocked', blockers: [{ signature: 'environment_binding_unavailable' }] });
         // The same cell with the feature passes the check and waits for the cell's answer, which this harness never gives.
         const withIt = setup(refs([]), ['environmentBindings', 'loginSessions'], tokens());
         const outcome = await Promise.race([withIt.runWithBinding(login()).then(() => 'answered'), new Promise((r) => setTimeout(() => r('sent'), 300))]);
         expect(outcome).toBe('sent');
+    });
+
+    it('the token of a login binding reads the password and the email entry, and the binding carries no email', async () => {
+        const t = tokens();
+        const ctx = setup(refs([]), ['environmentBindings', 'loginSessions'], t);
+        const binding = { consumer: 'login', name: 'admin', ref: randomUUID(), version: 1, emailRef: randomUUID() };
+        await Promise.race([ctx.runWithBinding(binding), new Promise((r) => setTimeout(r, 300))]);
+        expect(t.minted[0].environment?.refs).toEqual([`${binding.ref}-v1`, `${binding.emailRef}-v1`]);
+        expect(JSON.stringify(t.minted)).not.toContain('@');
     });
 
     it('an environment credential whose token cannot be minted fails the claim as the store, not as an unanswered cell, and logs the code', async () => {

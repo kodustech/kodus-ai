@@ -320,7 +320,7 @@ type ClaimAcquireBodyEnvironmentBindingsItem struct {
 	Header   *string                                         `json:"header,omitempty"`
 	Scheme   *string                                         `json:"scheme,omitempty"`
 	Service  *string                                         `json:"service,omitempty"`
-	Email    *string                                         `json:"email,omitempty"`
+	EmailRef *string                                         `json:"emailRef,omitempty"`
 }
 
 type ClaimAcquireBodySecretsItem struct {

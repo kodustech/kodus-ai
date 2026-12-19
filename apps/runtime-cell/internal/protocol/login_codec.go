@@ -108,11 +108,11 @@ func refineSessionResult(r SessionOpenResult) error {
 }
 
 // refineLoginBinding mirrors the ClaimBinding refine: a login binding names a
-// role and carries an email and nothing of a header; no other binding has an email.
+// role and points at the vault entry of its email (never the email) and nothing of a header; no other binding has one.
 func refineLoginBinding(b ClaimAcquireBodyEnvironmentBindingsItem) error {
 	login := b.Consumer == ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin
-	if login != (b.Email != nil) || (login && (b.Header != nil || b.Scheme != nil || b.Service != nil || !ValidLoginRole(b.Name) || strings.TrimSpace(*b.Email) == "")) {
-		return fmt.Errorf("environmentBindings: a login binding names a role and carries an email, and nothing of a header")
+	if login != (b.EmailRef != nil) || (login && (b.Header != nil || b.Scheme != nil || b.Service != nil || !ValidLoginRole(b.Name) || strings.TrimSpace(*b.EmailRef) == "")) {
+		return fmt.Errorf("environmentBindings: a login binding names a role and points at the vault entry of its email, and nothing of a header")
 	}
 	return nil
 }

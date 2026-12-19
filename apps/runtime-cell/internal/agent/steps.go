@@ -219,6 +219,7 @@ func (a *Agent) runProbe(ctx context.Context, frameID string, c *claims.Claim, b
 	}
 	res.StepID, res.Executor = b.StepID, protocol.ExecutorObserver
 	if carriesSession(c, b) {
+		a.rememberRotated(c, res)
 		blankSetCookie(res)
 	}
 	res.ImageID = m.Workload.ImageID

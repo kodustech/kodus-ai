@@ -1,6 +1,7 @@
+import { loginEmailCredential } from '../domain/environment-configuration';
 import { EnvironmentBindingInputs } from '../application/environment-binding-inputs.service';
 
-const account = { id: 'a', role: 'admin', method: 'email_password', email: 'a@example.test', loginUrl: '/login', secretRef: 'ref-1', secretVersion: 1, variableId: null, emailEnv: null, passwordEnv: null, tokenEnv: null, header: null, scheme: null, service: null, loginCommand: null };
+const account = { id: 'a', version: 1, role: 'admin', method: 'email_password', email: 'a@example.test', loginUrl: '/login', secretRef: 'ref-1', secretVersion: 1, variableId: null, emailEnv: null, passwordEnv: null, tokenEnv: null, header: null, scheme: null, service: null, loginCommand: null };
 const make = () => {
     const sealed: string[] = [];
     const store = { list: async () => ({ variables: [], accounts: [account] }) } as never;
@@ -16,7 +17,11 @@ describe('pin: learned logins', () => {
         const { inputs } = make();
         const trusted = await inputs.pin(owner, 'run', true);
         const entry = trusted.logins?.admin;
-        expect(entry?.email).toBe('a@example.test');
+        // The email is a second vault entry the cell reads: no Run request or binding carries it.
+        expect(JSON.stringify(trusted)).not.toContain('a@example.test');
+        expect(entry).not.toHaveProperty('email');
+        const emailBody = JSON.parse(entry!.emailReference.replace('sealed:', ''));
+        expect(emailBody).toMatchObject({ consumer: 'login', destination: 'admin.email', version: 1, ref: loginEmailCredential('o', 'e', 'a', 1).secretRef });
         const sealedBody = JSON.parse(entry!.reference.replace('sealed:', ''));
         expect(sealedBody).toMatchObject({ consumer: 'login', destination: 'admin', ref: 'ref-1', version: 1 });
         expect(JSON.stringify(trusted)).not.toMatch(/password/i);

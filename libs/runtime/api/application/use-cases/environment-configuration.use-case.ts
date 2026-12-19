@@ -28,6 +28,7 @@ import {
     ConfigurationConflict,
     ENVIRONMENT_CONFIGURATION_STORE,
     invalid,
+    loginEmailCredential,
     MissingConfigurationEnvironment,
     validateDestinations,
     variableFields,
@@ -170,7 +171,11 @@ export class EnvironmentConfigurationUseCase {
         const env = await this.authorize(caller, Action.Update);
         // The credential this change supersedes or removes: destroyed once the change is committed (never before, so a
         // change that rolls back still points at a credential that exists).
-        let retired: { ref: string; version: number } | undefined;
+        const retired: { ref: string; version: number }[] = [];
+        const emailOf = (account: { id: string; version: number }) => {
+            const entry = loginEmailCredential(caller.organizationId, caller.environmentId, account.id, account.version);
+            return { ref: entry.secretRef, version: entry.secretVersion };
+        };
         try {
             const result = await this.store.change(caller, async (tx) => {
                 const current = id ? tx.bindings[collection].find((row) => row.id === id) : undefined;
@@ -193,7 +198,9 @@ export class EnvironmentConfigurationUseCase {
                     if (collection === 'variables' && tx.bindings.accounts.some((a) => a.variableId === id))
                         throw new ConfigurationConflict('An account still uses this secret');
                     await tx.remove(collection, bindingId);
-                    if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
+                    if (current?.secretRef && current.secretVersion) retired.push({ ref: current.secretRef, version: current.secretVersion });
+                    if (collection === 'accounts' && current && 'method' in current && current.method === 'email_password')
+                        retired.push(emailOf(current));
                 } else {
                     const input = action === 'rotate' ? { ...current } : { ...current, ...body };
                     const fields = collection === 'variables' ? variableFields(input) : accountFields(input);
@@ -231,6 +238,13 @@ export class EnvironmentConfigurationUseCase {
                     validateDestinations(bindings, tx.sharedNames);
                     variables = bindings.variables;
                     await tx.save(collection, row);
+                    if (collection === 'accounts' && 'method' in fields && fields.method === 'email_password' && fields.email) {
+                        // The email sits in the vault beside the password: the cell reads it there, so it never travels in a Run.
+                        if (!this.vault.writeEnvironment) throw new RuntimeSecretVaultUnavailableError();
+                        const entry = loginEmailCredential(caller.organizationId, caller.environmentId, bindingId, nextVersion);
+                        await this.vault.writeEnvironment(caller.organizationId, caller.environmentId, entry.secretRef, entry.secretVersion, fields.email);
+                        if (current && 'method' in current && current.method === 'email_password') retired.push(emailOf(current));
+                    }
                     if (write) {
                         if (!value || value.length < 8 || value.includes('\t'))
                             return invalid('Use at least eight printable characters for test credentials');
@@ -242,7 +256,7 @@ export class EnvironmentConfigurationUseCase {
                             row.secretVersion!,
                             value!,
                         );
-                        if (current?.secretRef && current.secretVersion) retired = { ref: current.secretRef, version: current.secretVersion };
+                        if (current?.secretRef && current.secretVersion) retired.push({ ref: current.secretRef, version: current.secretVersion });
                     }
                 }
                 const after = bakeBindings(variables, '');
@@ -263,7 +277,7 @@ export class EnvironmentConfigurationUseCase {
                 await tx.audit(bindingId, nextVersion, action, caller.actor);
                 return { id: bindingId, version: nextVersion };
             });
-            if (retired) await this.retire(caller, retired);
+            for (const credential of retired) await this.retire(caller, credential);
             return result;
         } catch (e) {
             if (e instanceof InvalidRuntimeSecretError) throw new BadRequestException(e.message);

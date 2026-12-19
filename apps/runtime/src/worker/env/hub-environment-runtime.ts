@@ -729,13 +729,22 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         const grants = this.run.bindings;
         if (!grants || req.forkPullRequest || req.ref.side === 'setup' || (req.consumer !== 'runtime' && req.consumer !== 'suite' && !(req.consumer === 'preview' && req.previewSecrets))) return [];
         const rows: ClaimBinding[] = [];
-        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string; email?: string } = {}) => {
+        const add = (consumer: ClaimBinding['consumer'], name: string, sealed: string, target: { service?: string; header?: string; scheme?: string; emailReference?: string } = {}) => {
             const ref = JSON.parse(this.secrets.open(sealed, this.run.tokenBinding));
             if (ref.organizationId !== req.organizationId || ref.environmentId !== req.environmentId || ref.consumer !== consumer || ref.destination !== name)
                 throw new Error('Environment credential binding does not match this claim');
             if (consumer === 'probe' && (ref.header !== target.header || ref.service !== target.service || ref.scheme !== target.scheme))
                 throw new Error('Credential target does not match this probe');
-            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...target }));
+            const { emailReference, ...rest } = target;
+            // A login's email is a second vault entry the cell reads: only its immutable path (a uuid) rides the frame.
+            let emailRef: string | undefined;
+            if (emailReference !== undefined) {
+                const email = JSON.parse(this.secrets.open(emailReference, this.run.tokenBinding));
+                if (email.organizationId !== req.organizationId || email.environmentId !== req.environmentId || email.consumer !== 'login' || email.destination !== name + '.email' || email.version !== 1)
+                    throw new Error('Environment credential binding does not match this claim');
+                emailRef = email.ref;
+            }
+            rows.push(ClaimBindingSchema.parse({ consumer, name, ref: ref.ref, version: ref.version, ...rest, ...(emailRef ? { emailRef } : {}) }));
         };
         for (const [name, reference] of Object.entries(grants.app ?? {})) add('app', name, reference, req.consumer === 'suite' ? { service: grants.suiteService } : {});
         if (req.consumer === 'suite') {
@@ -743,7 +752,7 @@ export class HubEnvironmentClient implements EnvironmentRuntime {
         } else if (req.consumer === 'runtime') {
             for (const [name, { reference, ...target }] of Object.entries(grants.roles ?? {})) add('probe', name, reference, target);
             // Learned login: both sides carry it (the PR side only replays); never setup, never a fork's PR side (returned above).
-            for (const [name, { reference, email }] of Object.entries(grants.logins ?? {})) add('login', name, reference, { email });
+            for (const [name, { reference, emailReference }] of Object.entries(grants.logins ?? {})) add('login', name, reference, { emailReference });
         }
         return rows;
     }

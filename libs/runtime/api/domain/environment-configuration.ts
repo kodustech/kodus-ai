@@ -6,6 +6,7 @@ import type {
     VariableFields,
 } from '@libs/runtime/contracts/views/environment-configuration';
 import { isControlEnv, recipeEnvironmentError, ROLE_NAME_PATTERN } from '@libs/runtime/protocol/recipe';
+import { sha256, uuidV5From } from '@libs/runtime/contracts/derive-id';
 import { InvalidRuntimeSecretError, normalizeSecretName } from './secrets';
 
 export type BindingCollection = 'variables' | 'accounts';
@@ -42,6 +43,15 @@ export interface EnvironmentConfigurationStore {
 }
 export class MissingConfigurationEnvironment extends Error {}
 export class ConfigurationConflict extends Error {}
+/**
+ * Where an email_password account keeps its email in the vault: beside its password, at an entry named by the account
+ * and its version (an edit makes a new version, so a new entry; the old one is retired). A pure function, so no column
+ * holds it and the cell reads it from OpenBao, never from a frame, a Run request or a workflow input.
+ */
+export const loginEmailCredential = (organizationId: string, environmentId: string, accountId: string, accountVersion: number) => ({
+    secretRef: uuidV5From(sha256(`login-email:${organizationId}:${environmentId}:${accountId}:${accountVersion}`)),
+    secretVersion: 1,
+});
 export const invalid = (message: string): never => {
     throw new InvalidRuntimeSecretError(message);
 };

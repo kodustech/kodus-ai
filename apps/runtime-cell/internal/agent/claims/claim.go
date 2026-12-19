@@ -755,8 +755,12 @@ type Session struct {
 	Authorization string
 }
 
-// SessionCookie is one cookie of a session: only what the cell needs to build a Cookie header.
-type SessionCookie struct{ Name, Value, Domain string }
+// SessionCookie is one cookie of a session: what the cell needs to build a Cookie header. Expires is the storage
+// state's unix seconds (zero or negative: a session cookie); Path scopes it to the probe's path.
+type SessionCookie struct {
+	Name, Value, Domain, Path string
+	Expires                   float64
+}
 
 // RememberKnown registers a value the cell must mask (a test account's email, a session cookie) under label.
 func (c *Claim) RememberKnown(label, value string) {

@@ -23,12 +23,10 @@ export const ConfiguredRolesSchema = z.record(
 );
 export type ConfiguredRoles = z.infer<typeof ConfiguredRolesSchema>;
 
-const email = z.string().min(3).max(320).regex(/^[^\s@]+@[^\s@]+$/);
-
 /** Test accounts that sign in with email and password (docs/runtime/environment-login.md "Learned login"). */
 export const ConfiguredLoginsSchema = z.record(
     z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
-    z.strictObject({ email, reference: sealed, /** Where the sign-in page is: the learner's starting point, not a secret. */ loginPath: z.string().max(2048).regex(/^\/(?!\/)[^\\\s\x00-\x1f]*$/).optional() }),
+    z.strictObject({ reference: sealed, /** The sealed pointer to the account's email, read by the cell from the vault: the email itself never travels. */ emailReference: sealed, /** Where the sign-in page is: the learner's starting point, not a secret. */ loginPath: z.string().max(2048).regex(/^\/(?!\/)[^\\\s\x00-\x1f]*$/).optional() }),
 );
 export type ConfiguredLogins = z.infer<typeof ConfiguredLoginsSchema>;
 
@@ -50,11 +48,11 @@ export const ClaimBindingSchema = z.strictObject({
         .string()
         .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/)
         .optional(),
-    /** A login binding's email (not a secret, still masked by the cell); its ref is the password. */
-    email: email.optional(),
-}).refine((b) => (b.consumer === 'login') === (b.email !== undefined) && (b.consumer !== 'login' || (!b.header && !b.scheme && !b.service && /^[a-z][a-z0-9_-]{0,31}$/.test(b.name))), {
-    message: 'a login binding names a role and carries an email, and nothing of a header',
-    path: ['email'],
+    /** A login binding's email lives in the vault beside its password (`ref` is the password): the cell reads `emailRef-v1`, so no frame carries the email. */
+    emailRef: z.uuid().optional(),
+}).refine((b) => (b.consumer === 'login') === (b.emailRef !== undefined) && (b.consumer !== 'login' || (!b.header && !b.scheme && !b.service && /^[a-z][a-z0-9_-]{0,31}$/.test(b.name))), {
+    message: 'a login binding names a role and points at the vault entry of its email, and nothing of a header',
+    path: ['emailRef'],
 });
 export type ClaimBinding = z.infer<typeof ClaimBindingSchema>;
 
