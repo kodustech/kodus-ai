@@ -5,7 +5,6 @@ import {
     LoginScriptSchema,
     SessionOpenRequestSchema,
     loginPlaceholder,
-    placeholderOf,
     type SessionFailureCode,
 } from '@libs/runtime/contracts/login-session';
 import type { EnvError, EnvironmentRuntime } from '@libs/runtime/environment';
@@ -36,7 +35,7 @@ export interface LoginLearnerArgs {
     attempt: number;
     /** The login path of the account (loginUrl): a path, not a secret. */
     loginPath: string;
-    /** Masks every form of every known value and throws when a canary shows: applied to everything the model reads. */
+    /** Applied to everything the model reads: throws when a canary shows. It cannot mask configured-login values (the worker holds none; the cell masks). */
     guard: (text: string) => string;
     log?: { info(o: Record<string, unknown>): void };
 }
@@ -45,43 +44,22 @@ export type LoginLearned = { status: 'learned' } | { status: 'failed'; code: Ses
 export function loginPrompt(role: string, loginPath: string): string {
     return [
         `Learn how to sign in to the app as the test account "${role}". The sign-in page is at ${loginPath}.`,
-        `You never see the account's values. Where the email goes, fill ${loginPlaceholder(role, 'email')}; where the password goes, fill ${loginPlaceholder(role, 'password')}.`,
-        'A placeholder is only ever the whole value of a fill step. Never put it in a path, a selector, a key or another field.',
-        `Tools: explore (a browser exploration; at most ${LOGIN_LEARNER_LIMITS.exploreRounds} rounds) to look at the page and try the form, then save_login {steps, signedIn} (at most ${LOGIN_LEARNER_LIMITS.saveAttempts} tries).`,
+        `You never see the account's values. explore runs signed out and never fills the form: use it only to look at the page (goto, read the fields and buttons). In save_login, where the email goes, fill ${loginPlaceholder(role, 'email')}; where the password goes, fill ${loginPlaceholder(role, 'password')}.`,
+        'A placeholder is only ever the whole value of a fill step of save_login. Never put it in an exploration, a path, a selector, a key or another field.',
+        `Tools: explore (a browser exploration, no placeholders; at most ${LOGIN_LEARNER_LIMITS.exploreRounds} rounds) to look at the page, then save_login {steps, signedIn} (at most ${LOGIN_LEARNER_LIMITS.saveAttempts} tries); save_login is checked by signing in for real.`,
         'signedIn is a stable CSS selector that shows only once signed in.',
     ].join('\n');
 }
 
-/** Whether a request puts a placeholder anywhere but as the whole value of a fill of this role. */
-export function explorePlaceholderProblem(role: string, request: unknown): string | undefined {
-    const walk = (node: unknown, inFill: boolean): string | undefined => {
-        if (typeof node === 'string') return LOGIN_PLACEHOLDER_ANYWHERE.test(node) ? 'a placeholder outside a fill value' : undefined;
-        if (Array.isArray(node)) {
-            for (const n of node) {
-                const p = walk(n, false);
-                if (p) return p;
-            }
-            return undefined;
-        }
-        if (node && typeof node === 'object') {
-            for (const [key, value] of Object.entries(node)) {
-                if (key === 'fill' && Array.isArray(value) && typeof value[1] === 'string') {
-                    if (LOGIN_PLACEHOLDER_ANYWHERE.test(String(value[0]))) return 'a placeholder in a selector';
-                    const named = placeholderOf(value[1]);
-                    if (named) {
-                        if (named.role !== role) return 'a placeholder of another role';
-                        continue;
-                    }
-                    if (LOGIN_PLACEHOLDER_ANYWHERE.test(value[1])) return 'a placeholder must be the whole value of a fill';
-                    continue;
-                }
-                const p = walk(value, inFill);
-                if (p) return p;
-            }
-        }
-        return undefined;
+/** Whether an exploration request carries a placeholder. The cell refuses one in an exploration (nothing is typed while exploring), so the worker refuses it first. */
+export function explorePlaceholderProblem(_role: string, request: unknown): string | undefined {
+    const walk = (node: unknown): boolean => {
+        if (typeof node === 'string') return LOGIN_PLACEHOLDER_ANYWHERE.test(node);
+        if (Array.isArray(node)) return node.some(walk);
+        if (node && typeof node === 'object') return Object.entries(node).some(([k, v]) => walk(k) || walk(v));
+        return false;
     };
-    return walk(request, false);
+    return walk(request) ? 'the exploration runs signed out: placeholders go only in save_login' : undefined;
 }
 
 export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
