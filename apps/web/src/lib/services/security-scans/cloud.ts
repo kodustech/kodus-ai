@@ -25,6 +25,8 @@ export type Connection = {
     verified?: boolean;
     /** The account, project or resource group it reads. */
     target?: string;
+    /** The AWS region it is read in, when the API says. */
+    region?: string;
     /** When an unverified connection is removed. */
     expiresAt?: string;
     verifiedAt?: string;
@@ -85,8 +87,26 @@ export type AccountReport = {
     checkedAt: string;
     modules: Partial<Record<CloudModule, "read" | "denied" | "off">>;
     findings: AccountFinding[];
-    posture?: { buckets: number; checked: number; truncated: boolean };
-    threats?: { source: "Security Hub" | "GuardDuty" | "none" };
+    /** The region the account was read in. Older reports lack it. */
+    region?: string;
+    /** `checked` is buckets read in full. Older reports lack the rest. */
+    posture?: {
+        buckets: number;
+        checked: number;
+        notRead?: number;
+        leftOut?: number;
+        truncated: boolean;
+        timedOut?: true;
+        deniedChecks?: ("policy" | "encryption" | "versioning" | "logging")[];
+    };
+    threats?: {
+        source: "Security Hub" | "GuardDuty" | "none";
+        filter?: string;
+        pages?: number;
+        capped?: true;
+        incomplete?: "error";
+        hub?: "not-available";
+    };
     signIn?: { error: string; cause?: import("./cloud-sign-in").SignInCause };
     /** The connection's Terraform: files read, findings traced, partial read. */
     code?: { files: number; mapped: number; partial: boolean };

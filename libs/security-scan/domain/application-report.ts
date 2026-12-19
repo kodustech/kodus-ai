@@ -136,6 +136,28 @@ export type AccountSummary = {
     /** Why the cloud refused the sign-in, when that is why nothing was read. */
     signIn?: import('./cloud-sign-in').SignInCause;
     total: number;
+    /** What the read covered: region, buckets and the Security Hub filter. Older scans lack it. */
+    coverage?: {
+        region?: string;
+        buckets?: {
+            total: number;
+            read: number;
+            notRead: number;
+            leftOut: number;
+            truncated: boolean;
+            timedOut?: true;
+            /** Bucket settings that did not answer: policy, encryption, versioning, logging. */
+            deniedChecks?: string[];
+        };
+        threats?: {
+            source: 'Security Hub' | 'GuardDuty' | 'none';
+            filter?: string;
+            pages?: number;
+            capped?: true;
+            incomplete?: 'error';
+            hub?: 'not-available';
+        };
+    };
     findings: {
         severity: 'critical' | 'high' | 'medium' | 'low';
         kind?: string;

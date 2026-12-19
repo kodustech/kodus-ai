@@ -540,7 +540,7 @@ export function withoutPeople(resource: string) {
     return resource.replace(/\buser:[^\s·,]+/g, 'user:(a person)');
 }
 
-function accountSummary(
+export function accountSummary(
     profile: CloudConnection,
     report: AccountReport | undefined,
 ): AccountSummary {
@@ -555,10 +555,34 @@ function accountSummary(
             total: 0,
             findings: [],
         };
+    const posture = report.posture;
+    // Buckets left unread or past the cap, or Security Hub cut short, are a partial read.
+    const gaps =
+        (posture?.notRead ?? 0) > 0 ||
+        (posture?.leftOut ?? 0) > 0 ||
+        report.threats?.incomplete === 'error';
     const refused = Object.values(report.modules).some((m) => m === 'denied');
+    const coverage: AccountSummary['coverage'] = {
+        ...(report.region && { region: report.region }),
+        ...(posture && {
+            buckets: {
+                total: posture.buckets,
+                read: posture.checked,
+                notRead: posture.notRead ?? 0,
+                leftOut: posture.leftOut ?? 0,
+                truncated: posture.truncated,
+                ...(posture.timedOut && { timedOut: true as const }),
+                ...(posture.deniedChecks && {
+                    deniedChecks: posture.deniedChecks,
+                }),
+            },
+        }),
+        ...(report.threats && { threats: report.threats }),
+    };
     return {
         ...base,
-        status: refused ? 'partial' : 'read',
+        status: refused || gaps ? 'partial' : 'read',
+        ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,
         findings: report.findings
             .slice(0, ACCOUNT_FINDINGS_LIMIT)

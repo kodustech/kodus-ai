@@ -2,7 +2,14 @@ import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
 import { GuardDutyClient } from '@aws-sdk/client-guardduty';
-import { readAccount, untrusted } from './cloud-account';
+import {
+    GUARDDUTY_FILTER,
+    HUB_FILTER,
+    MAX_HUB_PAGES,
+    readAccount,
+    untrusted,
+} from './cloud-account';
+import { accountSummary } from './application-context';
 
 const aws = (modules: Record<string, boolean>, buckets: string[] = []) =>
     ({
@@ -69,8 +76,11 @@ it('lists every bucket and reports public, unencrypted, unversioned and unlogged
     expect(report.posture).toEqual({
         buckets: 2,
         checked: 2,
+        notRead: 0,
+        leftOut: 0,
         truncated: false,
     });
+    expect(report.region).toBe('us-east-1');
     expect(
         report.findings.map((f) => [f.severity, f.title, f.resource]),
     ).toEqual([
@@ -199,7 +209,11 @@ it('takes threats from Security Hub, account controls apart, and from GuardDuty 
         },
     });
     const hub = await readAccount(aws({ threats: true }));
-    expect(hub.threats).toEqual({ source: 'Security Hub' });
+    expect(hub.threats).toEqual({
+        source: 'Security Hub',
+        filter: HUB_FILTER,
+        pages: 2,
+    });
     expect(queries).toEqual([
         expect.objectContaining({
             ProductName: [{ Value: 'Security Hub', Comparison: 'EQUALS' }],
@@ -262,7 +276,11 @@ it('takes threats from Security Hub, account controls apart, and from GuardDuty 
         }),
     });
     const gd = await readAccount(aws({ threats: true }));
-    expect(gd.threats).toEqual({ source: 'GuardDuty' });
+    expect(gd.threats).toEqual({
+        source: 'GuardDuty',
+        filter: GUARDDUTY_FILTER,
+        hub: 'not-available',
+    });
     expect(gd.findings[0]).toMatchObject({
         severity: 'high',
         source: 'GuardDuty',
@@ -306,4 +324,138 @@ it('says the stack trusts an older Kodus address when AWS finds no matching prov
         error: 'InvalidIdentityToken',
         cause: 'issuer-changed',
     });
+});
+
+const finding = (n: number) => ({
+    Title: 'Control ' + n,
+    Severity: { Label: 'HIGH' },
+    Resources: [{ Id: 'r' + n }],
+    ProductName: 'Security Hub',
+});
+
+it('does not count a bucket as read when the public check was refused, and says which check', async () => {
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [{ Name: 'a' }] }),
+        'S3Client.GetBucketPolicyStatus': () => {
+            throw named('AccessDenied');
+        },
+        'S3Client.GetBucketEncryption': () => ({}),
+        'S3Client.GetBucketVersioning': () => ({ Status: undefined }),
+        'S3Client.GetBucketLogging': () => ({ LoggingEnabled: {} }),
+    });
+    const report = await readAccount(aws({}));
+    expect(report.posture).toMatchObject({
+        buckets: 1,
+        checked: 0,
+        notRead: 1,
+        deniedChecks: ['policy'],
+    });
+    // The settings that answered still count.
+    expect(report.findings.map((f) => f.title)).toEqual(['Versioning is off']);
+    expect(report.modules.posture).toBe('read');
+    expect(accountSummary(aws({}), report).status).toBe('partial');
+});
+
+it('counts buckets never started after the time limit as not read, and the account as partly read', async () => {
+    const abort = new AbortController();
+    mockAws({
+        'S3Client.ListBuckets': () => ({
+            Buckets: Array.from({ length: 20 }, (_, i) => ({ Name: 'b' + i })),
+        }),
+        'S3Client.GetBucketPolicyStatus': () => {
+            abort.abort();
+            return { PolicyStatus: { IsPublic: false } };
+        },
+        'S3Client.GetBucketEncryption': () => ({}),
+        'S3Client.GetBucketVersioning': () => ({ Status: 'Enabled' }),
+        'S3Client.GetBucketLogging': () => ({ LoggingEnabled: {} }),
+    });
+    const report = await readAccount(aws({}), { signal: abort.signal });
+    expect(report.posture).toMatchObject({
+        buckets: 20,
+        checked: 1,
+        notRead: 19,
+        leftOut: 0,
+    });
+    expect(accountSummary(aws({}), report)).toMatchObject({
+        status: 'partial',
+        coverage: { region: 'us-east-1', buckets: { read: 1, notRead: 19 } },
+    });
+});
+
+it('follows Security Hub pages, reads only, and says when the page cap was hit', async () => {
+    const calls = mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'SecurityHubClient.GetFindings': ({
+            NextToken,
+            Filters,
+        }: {
+            NextToken?: string;
+            Filters: { ProductName: { Comparison: string }[] };
+        }) => {
+            // The controls group has 3 pages; the other group is empty.
+            if (Filters.ProductName[0].Comparison !== 'EQUALS')
+                return { Findings: [] };
+            const n = NextToken ? Number(NextToken) : 1;
+            return {
+                Findings: [finding(n)],
+                ...(n < 3 && { NextToken: String(n + 1) }),
+            };
+        },
+    });
+    const report = await readAccount(aws({ threats: true }));
+    expect(report.findings.map((f) => f.title)).toEqual([
+        'Control 1',
+        'Control 2',
+        'Control 3',
+    ]);
+    expect(report.threats).toMatchObject({ pages: 4 });
+    expect(report.threats?.capped).toBeUndefined();
+    expect(new Set(calls.filter((c) => !/^(Get|List)/.test(c)))).toEqual(
+        new Set(['STS'].filter(() => false)),
+    );
+    jest.restoreAllMocks();
+    const endless = mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'SecurityHubClient.GetFindings': () => ({
+            Findings: [finding(1)],
+            NextToken: 'more',
+        }),
+    });
+    const capped = await readAccount(aws({ threats: true }));
+    expect(capped.threats).toMatchObject({
+        capped: true,
+        pages: 2 * MAX_HUB_PAGES,
+    });
+    expect(endless.filter((c) => c === 'GetFindings')).toHaveLength(
+        2 * MAX_HUB_PAGES,
+    );
+});
+
+it('keeps what Security Hub answered when it fails partway, and says GuardDuty was read when it did not answer at all', async () => {
+    let page = 0;
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'SecurityHubClient.GetFindings': ({
+            Filters,
+        }: {
+            Filters: { ProductName: { Comparison: string }[] };
+        }) => {
+            if (Filters.ProductName[0].Comparison !== 'EQUALS')
+                return { Findings: [] };
+            if (page++) throw named('ThrottlingException');
+            return { Findings: [finding(1)], NextToken: 'x' };
+        },
+    });
+    const partly = await readAccount(aws({ threats: true }));
+    expect(partly.findings).toHaveLength(1);
+    expect(partly.threats).toMatchObject({ incomplete: 'error' });
+    expect(accountSummary(aws({}), partly).status).toBe('partial');
+    jest.restoreAllMocks();
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'GuardDutyClient.ListDetectors': () => ({ DetectorIds: [] }),
+    });
+    const off = await readAccount(aws({ threats: true }));
+    expect(off.threats).toEqual({ source: 'none', hub: 'not-available' });
 });

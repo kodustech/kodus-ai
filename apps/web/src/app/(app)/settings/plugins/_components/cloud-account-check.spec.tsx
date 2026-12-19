@@ -1,8 +1,13 @@
 /** @jest-environment jsdom */
+import { kinds } from "@services/security-scans/cloud-issues";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
-import { AccountCheckPanel } from "./cloud-account-check";
+import {
+    AccountCheckPanel,
+    coverageNotes,
+    emptyText,
+} from "./cloud-account-check";
 
 const mockRequest = jest.fn();
 jest.mock("@services/security-scans/cloud", () => ({
@@ -95,7 +100,11 @@ it("puts exposure first and groups one problem across resources into one issue",
     expect(within(packages).getByText(/2 CVEs · 3 resources/)).toBeTruthy();
     expect(within(packages).getByText(/fixed in 1\.3\.2/)).toBeTruthy();
     // Sections with nothing say so, instead of disappearing.
-    expect(screen.getByText("No failed security controls.")).toBeTruthy();
+    expect(
+        screen.getByText(
+            /No failed security controls of medium severity and above found in what was read/,
+        ),
+    ).toBeTruthy();
 });
 
 it("opens how to fix from Fix first, with the console link and each resource's command", async () => {
@@ -213,7 +222,11 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
     const first = screen.getByRole("region", { name: "Fix first" });
     expect(within(first).queryByText("Bucket is public")).toBeNull();
     expect(within(first).getByText("zlib")).toBeTruthy();
-    expect(screen.getByText("Nothing exposed to anyone.")).toBeTruthy();
+    expect(
+        screen.getByText(
+            /No public buckets found in what was read: 2 of 2 buckets/,
+        ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(mockRequest).toHaveBeenLastCalledWith("team", {
         operation: "ignore",
@@ -300,7 +313,7 @@ it("shows account governance under account controls even without Security Hub", 
     });
     expect(within(controls).getByText("Root user has no MFA")).toBeTruthy();
     // Threats were never read: no section claims there are none.
-    expect(screen.queryByText("No signs of an attack.")).toBeNull();
+    expect(screen.queryByText(/No signs of an attack/)).toBeNull();
 });
 
 it("names a refused governance read instead of showing the account as clean", async () => {
@@ -312,7 +325,7 @@ it("names a refused governance read instead of showing the account as clean", as
     expect(
         await screen.findByText(/AWS refused the Account governance read/),
     ).toBeTruthy();
-    expect(screen.queryByText("No failed security controls.")).toBeNull();
+    expect(screen.queryByText(/No failed security controls/)).toBeNull();
 });
 
 it("says what governance checked, not that every control passed, when Security Hub was not read", async () => {
@@ -326,7 +339,7 @@ it("says what governance checked, not that every control passed, when Security H
             "Nothing found in Account governance. Threats not read.",
         ),
     ).toBeTruthy();
-    expect(screen.queryByText("No failed security controls.")).toBeNull();
+    expect(screen.queryByText(/No failed security controls/)).toBeNull();
 });
 
 it("shows Google Cloud governance, exposure included, and names Google Cloud when it refuses", async () => {
@@ -405,4 +418,85 @@ it("brings an accepted risk back once its review date passed", async () => {
         screen.getByText(/1 accepted risk passed its review date/),
     ).toBeTruthy();
     expect(screen.queryByText(/Not acted on/)).toBeNull();
+});
+
+describe("emptyText and coverageNotes", () => {
+    const base = {
+        modules: { posture: "read", threats: "read" },
+    } as const;
+    it("says what was read and the filter, never a bare claim", () => {
+        const report = {
+            ...base,
+            region: "eu-west-1",
+            posture: {
+                buckets: 52,
+                checked: 41,
+                notRead: 11,
+                truncated: false,
+            },
+            threats: {
+                source: "Security Hub" as const,
+                pages: 2,
+            },
+        };
+        const text = emptyText("exposure", report);
+        expect(text).toContain("41 of 52 buckets");
+        expect(text).toContain("region eu-west-1");
+        expect(emptyText("threat", report)).toBe(
+            "No signs of an attack found in what was read: Security Hub findings of medium severity and above, active and not yet reviewed, region eu-west-1 (2 pages read).",
+        );
+        expect(emptyText("hygiene", report)).toBe(
+            "Versioning, encryption and access logs are on in the 41 of 52 buckets read.",
+        );
+        for (const kind of kinds)
+            expect(emptyText(kind, report)).not.toMatch(
+                /Nothing exposed to anyone/,
+            );
+    });
+    it("takes the region from the connection for older reports", () => {
+        expect(
+            emptyText("vulnerability", base, { region: "us-east-2" }),
+        ).toContain("region us-east-2");
+    });
+    it("says how many buckets were not read, and why", () => {
+        const posture = (over: object) => ({
+            region: "eu-west-1",
+            posture: {
+                buckets: 52,
+                checked: 41,
+                notRead: 11,
+                leftOut: 0,
+                truncated: false,
+                ...over,
+            },
+        });
+        expect(coverageNotes(posture({ deniedChecks: ["policy"] }))).toEqual([
+            "41 of 52 buckets read, 11 not readable. Not readable: the role was denied public access status.",
+        ]);
+        expect(
+            coverageNotes(
+                posture({ buckets: 100, notRead: 59, timedOut: true }),
+            ),
+        ).toEqual([
+            "41 of 100 buckets read before the time limit. 59 were not read.",
+        ]);
+        expect(
+            coverageNotes(
+                posture({
+                    buckets: 240,
+                    checked: 100,
+                    notRead: 0,
+                    leftOut: 140,
+                }),
+            ),
+        ).toEqual(["100 of 240 buckets read (limit 100). 140 were not read."]);
+        expect(
+            coverageNotes({
+                region: "eu-west-1",
+                threats: { source: "Security Hub", capped: true },
+            }),
+        ).toEqual([
+            "Read the first 500 findings of this kind in region eu-west-1. More exist: open Security Hub to see them.",
+        ]);
+    });
 });

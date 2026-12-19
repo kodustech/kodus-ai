@@ -8,6 +8,7 @@ import { agentPrompt, fixPrompt } from "@services/security-scans/agent-prompt";
 import {
     cloudRequest,
     type AccountCheck,
+    type AccountReport,
     type CloudModule,
     type Connection,
 } from "@services/security-scans/cloud";
@@ -42,13 +43,129 @@ const moduleNames: Record<CloudModule, string> = {
     keys: "Leaked keys",
     governance: "Account governance",
 };
-const empty: Record<Kind, string> = {
-    threat: "No signs of an attack.",
-    exposure: "Nothing exposed to anyone.",
-    account: "No failed security controls.",
-    vulnerability: "No critical, high or medium CVEs.",
-    hygiene: "Versioning, encryption and access logs are on.",
-};
+const CHECK_NAMES = {
+    policy: "public access status",
+    encryption: "default encryption",
+    versioning: "versioning",
+    logging: "access logging",
+} as const;
+/** Security Hub reads at most this many findings of each kind: see MAX_HUB_PAGES. */
+const HUB_CAP = 500;
+
+/**
+ * What a section says when it holds nothing: always what was read, and the
+ * filter, never a bare claim. Older reports lack some facts: the sentence
+ * then names less, never more.
+ */
+export function emptyText(
+    kind: Kind,
+    report: Pick<AccountReport, "region" | "posture" | "threats" | "modules">,
+    connection: { region?: string } = {},
+): string {
+    const region = report.region ?? connection.region;
+    const at = region ? ", region " + region : "";
+    const posture = report.posture;
+    const buckets = posture
+        ? posture.checked + " of " + plural(posture.buckets, "bucket")
+        : "";
+    const threats = report.threats;
+    switch (kind) {
+        case "threat":
+            return threats?.source === "GuardDuty"
+                ? "No active GuardDuty findings of medium severity and above found in what was read" +
+                      at +
+                      "."
+                : "No signs of an attack found in what was read: Security Hub findings of medium severity and above, active and not yet reviewed" +
+                      at +
+                      (threats?.pages
+                          ? " (" + plural(threats.pages, "page") + " read)"
+                          : "") +
+                      ".";
+        case "exposure":
+            return (
+                (posture
+                    ? "No public buckets found in what was read: " +
+                      buckets +
+                      at +
+                      "."
+                    : "No exposed resources found in what was read: account governance checks" +
+                      at +
+                      ".") +
+                (posture?.deniedChecks?.includes("policy")
+                    ? " The public access status was not readable on some buckets."
+                    : "")
+            );
+        case "account": {
+            const read = [
+                threats?.source === "Security Hub" &&
+                    "Security Hub" + (region ? " (region " + region + ")" : ""),
+                report.modules.governance === "read" && "IAM account checks",
+            ].filter(Boolean);
+            return (
+                "No failed security controls of medium severity and above found in what was read: " +
+                (read.length ? read.join(" and ") : "the account checks") +
+                "."
+            );
+        }
+        case "vulnerability":
+            return (
+                "No critical, high or medium CVEs found in what was read: Security Hub findings" +
+                at +
+                "."
+            );
+        case "hygiene":
+            return (
+                "Versioning, encryption and access logs are on in the " +
+                (posture ? buckets : "buckets") +
+                " read."
+            );
+    }
+}
+
+/** How much of the account's storage and findings the read covered, one line each. */
+export function coverageNotes(
+    report: Pick<AccountReport, "region" | "posture" | "threats">,
+    connection: { region?: string } = {},
+): string[] {
+    const notes: string[] = [];
+    const region = report.region ?? connection.region ?? "this region";
+    const p = report.posture;
+    if (p) {
+        const notRead = p.notRead ?? 0;
+        const leftOut = p.leftOut ?? 0;
+        if (p.timedOut)
+            notes.push(
+                `${p.checked} of ${plural(p.buckets, "bucket")} read before the time limit. ${p.buckets - p.checked} were not read.`,
+            );
+        else if (notRead > 0 && p.deniedChecks?.length)
+            notes.push(
+                `${p.checked} of ${plural(p.buckets - leftOut, "bucket")} read, ${notRead} not readable. Not readable: the role was denied ${p.deniedChecks.map((c) => CHECK_NAMES[c]).join(", ")}.`,
+            );
+        if (leftOut > 0)
+            notes.push(
+                `${p.checked} of ${plural(p.buckets, "bucket")} read (limit ${p.buckets - leftOut}). ${leftOut} were not read.`,
+            );
+        else if (p.notRead === undefined && p.truncated)
+            // Older reports: only the first buckets were read.
+            notes.push(
+                `The account has ${p.buckets} buckets; the scan read the first ${p.checked}.`,
+            );
+    }
+    const t = report.threats;
+    if (t?.capped && t.source === "Security Hub")
+        notes.push(
+            `Read the first ${HUB_CAP} findings of this kind in region ${region}. More exist: open Security Hub to see them.`,
+        );
+    if (t?.incomplete)
+        notes.push(
+            `Security Hub stopped answering in region ${region} before every page was read. The findings read so far are shown.`,
+        );
+    if (t?.hub === "not-available" && t.source === "GuardDuty")
+        notes.push(
+            `Security Hub did not answer in region ${region}; GuardDuty was read instead.`,
+        );
+    return notes;
+}
 function ago(iso: string, now: number) {
     const minutes = Math.round((now - Date.parse(iso)) / 60_000);
     if (minutes < 1) return "just now";
@@ -84,7 +201,7 @@ export function AccountCheckPanel({
 }: {
     teamId: string;
     connection: Pick<Connection, "id" | "modules"> &
-        Partial<Pick<Connection, "provider">>;
+        Partial<Pick<Connection, "provider" | "region">>;
 }) {
     const cloud = connection.provider === "gcp" ? "Google Cloud" : "AWS";
     const [error, setError] = useState("");
@@ -141,7 +258,7 @@ export function AccountCheckPanel({
     const read = (m: CloudModule) =>
         report?.modules[m] === "read" && (hub || m !== "threats");
     /** A section some of whose modules were not read never says it is clean. */
-    const partly = (modules: CloudModule[]) => {
+    const partly = (kind: Kind, modules: CloudModule[]) => {
         const missing = modules.filter((m) => !read(m));
         return missing.length
             ? "Nothing found in " +
@@ -152,7 +269,9 @@ export function AccountCheckPanel({
                   ". " +
                   missing.map((m) => moduleNames[m]).join(", ") +
                   " not read."
-            : undefined;
+            : report
+              ? emptyText(kind, report, connection)
+              : "";
     };
     async function ignore(key: string, reason?: string, until?: string) {
         setError("");
@@ -197,7 +316,8 @@ export function AccountCheckPanel({
                                             plural(
                                                 report.posture.buckets,
                                                 "bucket",
-                                            ),
+                                            ) +
+                                            " read",
                                     report.threats &&
                                         report.threats.source !== "none" &&
                                         "findings from " +
@@ -250,12 +370,12 @@ export function AccountCheckPanel({
                     file.
                 </p>
             )}
-            {report?.posture?.truncated && (
-                <p className="text-text-secondary text-xs">
-                    The account has {report.posture.buckets} buckets; the scan
-                    read the first {report.posture.checked}.
-                </p>
-            )}
+            {report &&
+                coverageNotes(report, connection).map((note) => (
+                    <p key={note} className="text-text-secondary text-xs">
+                        {note}
+                    </p>
+                ))}
             {report && !report.signIn && (
                 <>
                     <FixFirst issues={fixFirst(issues)} onShow={show} />
@@ -301,7 +421,7 @@ export function AccountCheckPanel({
                             <KindSection
                                 key={k}
                                 kind={k}
-                                emptyText={partly(sources(k))}
+                                emptyText={partly(k, sources(k))}
                                 issues={issues.filter((i) => i.kind === k)}
                                 open={open}
                                 onToggle={(key, isOpen) =>
@@ -450,7 +570,7 @@ function KindSection({
 }: {
     kind: Kind;
     /** Says what was read when only part of the section's modules was. */
-    emptyText?: string;
+    emptyText: string;
     issues: Issue[];
     open: string[];
     onToggle: (key: string, open: boolean) => void;
@@ -498,7 +618,7 @@ function KindSection({
                 </ul>
             ) : (
                 <p className="text-text-secondary rounded-lg border px-3 py-2 text-xs">
-                    {emptyText ?? empty[kind]}
+                    {emptyText}
                 </p>
             )}
         </section>
