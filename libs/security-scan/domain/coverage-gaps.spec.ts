@@ -1,4 +1,8 @@
-import { MAX_NOT_EXAMINED, notExaminedAreas } from './coverage-gaps';
+import {
+    classCoverage,
+    MAX_NOT_EXAMINED,
+    notExaminedAreas,
+} from './coverage-gaps';
 
 const unit = (id: string, priority: number, classes: string[]) =>
     ({
@@ -70,5 +74,63 @@ describe('notExaminedAreas', () => {
         );
         expect(areas).toHaveLength(MAX_NOT_EXAMINED);
         expect(total).toBe(MAX_NOT_EXAMINED + 5);
+    });
+});
+
+describe('classCoverage', () => {
+    it('says per class whether the scan read every area that called for it, some, or none', () => {
+        const coverage = classCoverage(
+            [
+                unit('a', 1, ['authz', 'injection']),
+                unit('b', 2, ['authz']),
+                unit('c', 3, ['ssrf']),
+                unit('d', 4, ['injection']),
+            ],
+            [
+                { unitId: 'a', state: 'done', findings: 0 },
+                // authz read before it failed; injection not.
+                {
+                    unitId: 'b',
+                    state: 'failed',
+                    findings: 0,
+                    lensesExamined: [],
+                },
+                { unitId: 'c', state: 'skipped_budget', findings: 0 },
+                {
+                    unitId: 'd',
+                    state: 'failed',
+                    findings: 0,
+                    examinedByClass: [
+                        {
+                            vulnerabilityClass: 'injection',
+                            filePaths: ['src/d.ts'],
+                        },
+                    ],
+                },
+            ] as any,
+        );
+        expect(coverage).toEqual([
+            {
+                vulnerabilityClass: 'ssrf',
+                state: 'not_read',
+                read: 0,
+                total: 1,
+            },
+            { vulnerabilityClass: 'authz', state: 'partly', read: 1, total: 2 },
+            {
+                vulnerabilityClass: 'injection',
+                state: 'read',
+                read: 2,
+                total: 2,
+            },
+        ]);
+    });
+
+    it('leaves out classes no area called for: the plan never asked, which is not "not read"', () => {
+        expect(
+            classCoverage([unit('a', 1, ['authz'])], [
+                { unitId: 'a', state: 'done', findings: 0 },
+            ] as any).map((c) => c.vulnerabilityClass),
+        ).toEqual(['authz']);
     });
 });

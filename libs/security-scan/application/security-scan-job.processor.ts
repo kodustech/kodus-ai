@@ -8,7 +8,7 @@ import {
     keptChain,
     proposeChains,
 } from './attack-chains';
-import { notExaminedAreas } from '../domain/coverage-gaps';
+import { classCoverage, notExaminedAreas } from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
 import type { AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
@@ -1133,9 +1133,14 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             unitsTotal: result.units.length,
             ...(() => {
                 const gaps = notExaminedAreas(result.units, result.progress);
-                return gaps.total
-                    ? { notExamined: gaps.areas, notExaminedTotal: gaps.total }
-                    : {};
+                const byClass = classCoverage(result.units, result.progress);
+                return {
+                    ...(gaps.total && {
+                        notExamined: gaps.areas,
+                        notExaminedTotal: gaps.total,
+                    }),
+                    ...(byClass.length && { byClass }),
+                };
             })(),
             unitsDone: result.progress.filter((p) => p.state === 'done').length,
             unitsFailed: result.progress.filter((p) => p.state === 'failed')

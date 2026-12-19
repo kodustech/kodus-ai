@@ -130,6 +130,8 @@ export interface SecurityScanCoverage {
      */
     notExamined?: import('./coverage-gaps').ScanNotExamined[];
     notExaminedTotal?: number;
+    /** How far the scan read each class it planned; see classCoverage. */
+    byClass?: import('./coverage-gaps').ClassCoverage[];
 }
 
 export interface SecurityScanRecord {

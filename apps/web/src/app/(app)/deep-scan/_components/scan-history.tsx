@@ -35,6 +35,7 @@ import { ScanReport } from "./application-context";
 import { CancelScanButton } from "./cancel-scan-button";
 import { DependencyAdvisories } from "./dependency-advisories";
 import { InstructionReview } from "./instruction-review";
+import { ClassCoverage } from "./class-coverage";
 import { NotExaminedAreas } from "./not-examined-areas";
 import { RefutedFindings } from "./refuted-findings";
 import { SchedulesButton } from "./schedules-dialog";
@@ -181,6 +182,7 @@ const ScanRow = ({
             <CancelScanButton scan={scan} size="xs" />
         </span>
         <NotExaminedAreas scan={scan} />
+        <ClassCoverage scan={scan} />
         <RefutedFindings scan={scan} />
         <InstructionReview scan={scan} />
         {showReport &&

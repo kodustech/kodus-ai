@@ -79,6 +79,13 @@ export type SecurityScan = {
             state: "failed" | "not_reached";
         }[];
         notExaminedTotal?: number;
+        /** How far the scan read each class it planned. */
+        byClass?: {
+            vulnerabilityClass: SecurityVulnerabilityClass;
+            state: "read" | "partly" | "not_read";
+            read: number;
+            total: number;
+        }[];
     };
     outcome?: {
         created: number;

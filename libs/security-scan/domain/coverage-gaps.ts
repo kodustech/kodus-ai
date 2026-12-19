@@ -52,3 +52,62 @@ export function notExaminedAreas(
         total: failedFirst.length,
     };
 }
+
+/**
+ * How far this scan read each class of vulnerability across its plan:
+ * read (every area that called for it was read to the end), partly (some
+ * were), not_read (none were). Classes no area called for are left out:
+ * the plan never asked for them, which says nothing about the code.
+ */
+export interface ClassCoverage {
+    vulnerabilityClass: VulnClass;
+    state: 'read' | 'partly' | 'not_read';
+    read: number;
+    total: number;
+}
+
+export function classCoverage(
+    units: readonly ScanUnit[],
+    progress: readonly ScanUnitProgress[],
+): ClassCoverage[] {
+    const byId = new Map(progress.map((p) => [p.unitId, p]));
+    const tally = new Map<VulnClass, { read: number; total: number }>();
+    for (const unit of units) {
+        const p = byId.get(unit.id);
+        const read = new Set<VulnClass>(
+            p?.state === 'done'
+                ? unit.classes
+                : [
+                      ...(p?.examinedByClass ?? []).map(
+                          (e) => e.vulnerabilityClass,
+                      ),
+                      ...(p?.lensesExamined ?? []),
+                      ...(p?.lensesInherited ?? []),
+                  ],
+        );
+        for (const c of unit.classes ?? []) {
+            const t = tally.get(c) ?? { read: 0, total: 0 };
+            t.total++;
+            if (read.has(c)) t.read++;
+            tally.set(c, t);
+        }
+    }
+    return [...tally]
+        .map(([vulnerabilityClass, { read, total }]) => ({
+            vulnerabilityClass,
+            state:
+                read === total
+                    ? ('read' as const)
+                    : read
+                      ? ('partly' as const)
+                      : ('not_read' as const),
+            read,
+            total,
+        }))
+        .sort(
+            (a, b) =>
+                ['not_read', 'partly', 'read'].indexOf(a.state) -
+                    ['not_read', 'partly', 'read'].indexOf(b.state) ||
+                b.total - a.total,
+        );
+}
