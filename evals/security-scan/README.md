@@ -79,3 +79,19 @@ The dataset is a production scan's stored issues with a judged verdict, expected
 ## Linked repositories
 
 `MODEL=deepseek-v4.1-flash@litellm node evals/security-scan/linked.js [alone|vuln|safe]` scans `linked/orders`, a service that trusts the identity headers its gateway sets, three times: alone, linked to `linked/gateway` (keeps a client-sent `X-Tenant-Id` and `X-User-Role`) and linked to `linked/gateway-safe` (drops them). The gateways are cloned from local mirrors through production's linked-repository access, the way a scan with "Read linked repositories while auditing" clones them. It passes when the vulnerable gateway ships the header spoof at high or above, citing the gateway's middleware, in at most two issues, and the safe gateway ships no header spoof above low. `OUT=<file>` keeps the full result. `scanRepository({ linked: [{ repo, ref, url?, token?, instructions }] })` in `scan-repo.js` does the same for any repository.
+
+## Decoys (`--set=decoys`)
+
+> - **Answers:** On small repositories with one real defect and a safe look-alike beside it, how many real spots does a scan find, and how many look-alikes does it report?
+> - **Runs:** on demand, before a change to the planner, the budget or the lens prompts ships (`libs/security-scan/`).
+> - **Run it:** `node evals/security-scan/run.js --set=decoys --gate [--budget=1] [--output=<run.json>]`
+> - **Gate:** exit 2 when a lens failed or the limit cut a case in (not measured), 1 when the share of decoys reported is above `decoys.decoyHitMax` or the share of real spots found is below `decoys.pairedRecallMin` (`targets.json`), else 0. The table lists, per family, real found, decoys reported, real spot skipped (no lens read the real file) and spend per case.
+> - **Cost:** 12 repositories of a few files each, one scan per case.
+
+`decoys-cases.json` holds the repositories (inline files, no fetch, no customer code, no sandbox reproduction): authorization (scoped read, UI-only guard), injection (concatenation, shell), secrets (provider key beside a placeholder, a masked value, a test fixture and an env template; a default the deploy overrides, which may be listed at lower severity), cookies, generated files and sinks two files from the entry. Each decoy names its file, line window, class, a one-line reason it is safe, and two reviewers; `pending` marks a second review not yet given. Provider-shaped values are written as `%%NAME%%` and built when the run starts.
+
+A finding is a decoy hit by location and class only, never by its text, so reworded findings score the same and the saved judgments in `adjudications.json` are untouched. A decoy hit never consumes the real advisory next to it, even inside the 15-line window; a finding on a line of the real spot stays a real match.
+
+Compare two arms (three or more saved runs each): `node evals/security-scan/run.js --compare=a1.json,a2.json,a3.json --against=b1.json,b2.json,b3.json` prints the advisories lost and gained, and the ones found less often; it exits 1 on any lost and 2 under three repeats per arm. A change that adds a decoy-set loss to the baseline should not ship by default.
+
+What this is, and is not: the decoys measure recall on paired spots and the decoy hit rate. They are a determinism check, not a proof for a prompt change without a paid run. The recall floor stays `null` in `targets.json`; `decoys.js` refuses to enable one until two recorded runs agree within one advisory. The two decoy floors are starting values with no paid run behind them. The paid run that settles whether a change lowered recall is this set only, about 12 repositories x 3 repeats x 2 arms on deepseek-v4-flash, estimated under USD 15 (not measured).

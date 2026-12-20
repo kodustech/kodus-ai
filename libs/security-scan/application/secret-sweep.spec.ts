@@ -559,6 +559,31 @@ describe('secret precision', () => {
         ).toEqual([]);
     });
 
+    it('lists a real provider key in config high, and a placeholder, a masked value, a test key and an env template low or not at all', async () => {
+        const risks = await sweepSecrets(
+            sandboxWith(
+                [
+                    `/repo/src/config.ts:2:const token = '${GH}';`,
+                    '/repo/.env.example:2:GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+                    '/repo/src/log.ts:5:// token ghp_****************************** was rejected',
+                    `/repo/test/github.test.ts:3:const FAKE = '${GH.replace('a1B2', 'z9Y8')}';`,
+                    `/repo/.env.example:3:GITHUB_TOKEN=${GH.replace('a1B2', 'k4M5')}`,
+                ].join('\n'),
+            ) as any,
+        );
+        const high = risks.filter((r) => r.severity === 'high');
+        expect(high.map((r) => [r.path, r.line])).toEqual([
+            ['src/config.ts', 2],
+        ]);
+        // Everything else is a sample (low) or dropped; none rises above low.
+        for (const r of risks.filter((x) => x.path !== 'src/config.ts')) {
+            expect(r.severity).toBe('low');
+            expect(r.rule).toBe('repository-secret-sample');
+        }
+        expect(risks.map((r) => r.path)).not.toContain('src/log.ts');
+        expect(JSON.stringify(risks)).not.toContain('xxxxxxxx');
+    });
+
     it('still emits an AWS key in a sample path with its key ID', async () => {
         const risks = await sweep([`/repo/test/fixtures/a.json:1:${AWS}`]);
         expect(risks[0]).toMatchObject({ severity: 'low', keyId: AWS });
