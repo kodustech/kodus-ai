@@ -208,6 +208,7 @@ const SYSTEM = [
     'A sentence that names a request (a route, a parameter, a field) and what it returns or does always gets a probe, even when the text gives no exact value: then assert what it does give (the status, a length, a field it names, a rule between fields). Only a text that states no behavior of any request gets {"probes":[]}.',
     'quote is the exact sentence the probe checks, copied character for character from its source (the description, or one linked task), never paraphrased and never from the title. source is "description" or "task:<id>" of that task. When the only source is "kody-summary", it is a summary Kody wrote from the code, not what the author required: assert only behavior of a request it states, and skip sentences that describe how the code is written.',
     'The expected values come only from the text, never from a template. Leave out an assertion whose value the text does not give.',
+    'Never quote a sentence about the problem the pull request fixes (under a heading such as Motivation, Context, Problem, Bug or Steps to reproduce, or one reporting what was seen before the change: "seen in production", "currently returns 401"): what it says the app answers is the bug the pull request removes, never what it must answer.',
     'Never quote a sentence about the pull request\'s tests or how it was verified (a test file, "Verified:", "Tested:", "unit tests cover ..."): what its tests send carries their credentials and fixtures, so it states nothing a probe can check.',
     'request: {"method":"GET|POST|PUT|PATCH|DELETE","path":"/route?query","body":<JSON value, optional>}. requestTemplates are requests that reach these routes: copy the shape of the one for your route (its body fields, such as a required item) and change only values. The text wins: when it names a route, a parameter or a field, use the name the text gives even where a template differs (a template may copy a bug). Never add a field neither the text nor a template has. Never send a value neither the text nor a template gives (a probe with an exact assertion that does is dropped): use the values of the examples and the seed the text gives.',
     'assertions, at most 6 per probe, only these: {"kind":"status","status":400}; {"kind":"equals","path":"$.total","value":320}; {"kind":"sameAs","path":"$.charge","other":"$.total"}; {"kind":"computed","path":"$.total","expr":"$.unitPrice * $.quantity","tolerance":0.01}; {"kind":"every","path":"$[*].item","value":"keyboard"} (every element of an array, also $.items[*].sku; an empty array fails unless "allowEmpty":true); {"kind":"includes","path":"$","value":"at most 10 units per order"} (the string at a path, or on $ any string of the answer, contains the text). Paths are $ (the whole JSON answer), then .key or [index]; .length is the length of an array ($.length, $.items.length). expr uses + - * /, numbers, parentheses, $.path of the answer and $request.path of the JSON body of the request ($request.quantity, never $request.body.quantity). tolerance is absolute, 0.01 by default.',
@@ -285,6 +286,44 @@ const quotesTests = (quoted: string, raw: string | undefined) =>
         .split('\n')
         .flatMap((line) => normalized(line).split(/(?<=[.!?])\s+/))
         .some((sentence) => sentence.includes(quoted) && isAboutTests(sentence));
+
+/**
+ * A sentence about the problem the PR fixes, not about what the PR makes the app do: it sits under a heading of the
+ * motivation, the problem or the bug ("## Motivação", "**Problem:**", "Steps to reproduce"), or it reports what was
+ * observed before the change ("seen in production", "visto em produção", "currently returns"). What it says the app
+ * answers is the bug the PR removes, so asserting it would flag the fix as a mismatch (a 401 the PR stops causing).
+ */
+const PROBLEM_HEADING =
+    /^(?:motiva[çc][ãa]o|motivation|context(?:o)?|background|problem(?:a)?|the problem|bug|issue|why|por ?qu[eê]|root cause|causa(?: raiz)?|symptoms?|sintomas?|current behaviou?r|comportamento atual|before|antes|steps to reproduce|how to reproduce|reprodu[çc][ãa]o|como reproduzir)$/i;
+const OBSERVED_BEFORE =
+    /\b(?:seen|observed|reproduced|reported|happens|happening)\s+(?:in|on)\s+(?:production|prod|staging)\b|\b(?:visto|vista|observad[oa]|reproduzid[oa]|reportad[oa])\s+em\s+(?:produ[çc][ãa]o|prod|staging)\b|\bcurrently\b|\batualmente\b|\bbefore this (?:pr|pull request|change|fix)\b|\bantes (?:desta|dessa|deste|desse) (?:pr|pull request|mudan[çc]a|corre[çc][ãa]o)\b/i;
+/** A markdown heading's text, or a line that is only a bold label ("**Problem:**"): the section the lines below it sit in. */
+const sectionOf = (line: string) => {
+    const t = line.trim();
+    const m = /^#{1,6}\s+(.+?)\s*#*$/.exec(t) ?? /^\*\*([^*]+?)\*\*\s*:?\s*$/.exec(t);
+    return m ? m[1].replace(/[:*_`]/g, '').trim() : undefined;
+};
+/** A line that opens with a bold label of its own ("**Problem:** the modal..."): the label of that line only. */
+const inlineLabelOf = (line: string) => /^\s*(?:[-*+]\s+|\d+[.)]\s+)?\*\*([^*]+?):?\*\*\s*:?\s*\S/.exec(line)?.[1].replace(/[:*_`]/g, '').trim();
+export const reportsObservedProblem = (sentence: string) => OBSERVED_BEFORE.test(sentence);
+/** The quote reports what was observed before the PR, or sits in a section (or behind a label) of its source about the problem. */
+export function quotesProblem(quoted: string, raw: string | undefined): boolean {
+    if (reportsObservedProblem(quoted)) return true;
+    let section: string | undefined;
+    for (const line of (raw ?? '').split('\n')) {
+        const opened = sectionOf(line);
+        if (opened !== undefined) {
+            section = opened;
+            continue;
+        }
+        const text = normalized(line);
+        if (!text.includes(quoted)) continue;
+        const label = inlineLabelOf(line) ?? section;
+        if (label !== undefined && PROBLEM_HEADING.test(label)) return true;
+        if (text.split(/(?<=[.!?])\s+/).some((sentence) => sentence.includes(quoted) && reportsObservedProblem(sentence))) return true;
+    }
+    return false;
+}
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /**
@@ -422,7 +461,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
             // and one with no quote and source to keep cannot be repaired without citing something new.
             // A quote about the PR's tests is dropped below whatever its shape, so a repair turn would be wasted on it.
             const cite = CiteSchema.safeParse(raw);
-            const guard = cite.success ? (citeProblem(at, cite.data, sources) ?? testsProblem(at, cite.data, rawSources)) : undefined;
+            const guard = cite.success ? (citeProblem(at, cite.data, sources) ?? quoteProblem(at, cite.data, rawSources)) : undefined;
             if (cite.success && !guard) refuse(i, reason);
             else dropped.push({ reason: guard ?? reason });
             continue;
@@ -436,7 +475,7 @@ export function checkIntentProbes(text: string, input: IntentAuthorInput): Check
         const sourceText = sources.get(source)!;
         const quoted = normalized(quote);
         // The quote is in its source (citeProblem above); one about the PR's tests says nothing of what the app does.
-        const tests = testsProblem(at, { quote, source }, rawSources);
+        const tests = quoteProblem(at, { quote, source }, rawSources);
         if (tests) {
             dropped.push({ reason: tests });
             continue;
@@ -525,9 +564,11 @@ export function withRepairedProbes(text: string, checked: CheckedIntentProbes, r
 
 const CiteSchema = z.object({ quote: z.string(), source: z.string() });
 
-/** Why a quote found in its source still states nothing of the app: it is about the PR's tests or how it was verified. */
-function testsProblem(at: string, { quote, source }: { quote: string; source: string }, rawSources: ReadonlyMap<string, string>): string | undefined {
-    return quotesTests(normalized(quote), rawSources.get(source)) ? `${at}: the quote is about the pull request's tests or how it was verified, not what the app does` : undefined;
+/** Why a quote found in its source still states nothing the PR makes the app do: it is about the PR's tests or how it was verified, or about the problem it fixes. */
+function quoteProblem(at: string, { quote, source }: { quote: string; source: string }, rawSources: ReadonlyMap<string, string>): string | undefined {
+    const quoted = normalized(quote);
+    if (quotesTests(quoted, rawSources.get(source))) return `${at}: the quote is about the pull request's tests or how it was verified, not what the app does`;
+    return quotesProblem(quoted, rawSources.get(source)) ? `${at}: the quote describes the problem the pull request fixes, not what it makes the app do` : undefined;
 }
 
 /** Why a probe's quote or source fails its guard: a source the PR does not give, or a quote not in it. */
@@ -599,8 +640,9 @@ function checkPages(items: unknown[], input: IntentAuthorInput, sources: Map<str
             dropped.push({ reason: `${at}: the quote is not in the ${source === 'description' ? 'description' : 'task it cites'}` });
             continue;
         }
-        if (quotesTests(quoted, rawSources.get(source))) {
-            dropped.push({ reason: `${at}: the quote is about the pull request's tests or how it was verified, not what the app does` });
+        const textProblem = quoteProblem(at, { quote, source }, rawSources);
+        if (textProblem) {
+            dropped.push({ reason: textProblem });
             continue;
         }
         const page = pagePathOf(item.data.page);

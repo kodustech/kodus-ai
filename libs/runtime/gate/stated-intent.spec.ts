@@ -955,3 +955,29 @@ describe('a rule-only intent: a quoted sentence whose request needs data made fi
         });
     });
 });
+
+describe('decideStatedIntent: an HTML page answered where the text names an API route', () => {
+    // A single-page app's static server answers its index.html for any path. A probe of `GET /till/history`
+    // sent to it gets that page, 200 on both sides, main and the PR differing only in the bundle's hash. A sentence
+    // that says the route answers 401 is then neither held nor failed: the request never reached that route.
+    const page = (bundle: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/index.${bundle}.js"></script></head><body><div id="app"></div></body></html>`;
+    const p = probe('intent-1', 'GET', '/till/history');
+    const htmlRound = (side: 'base' | 'pr', r: number, bundle: string): GateStep => {
+        const result = { executor: 'observer', imageId: IMAGE, transport: 'ok', http: { status: 200, headers: { 'content-type': 'text/html' }, body: page(bundle) } } as unknown as ProbeResult;
+        return { stepId: `h${++n}`, probeId: p.id, side, round: r, executor: 'observer', imageId: IMAGE, transport: 'ok', vmHealth: 'ok', timedOut: false, fields: normalizeFields(p, result), readyStatus: READY };
+    };
+    const steps = [htmlRound('base', 1, 'ad2027a1'), htmlRound('base', 2, 'ad2027a1'), htmlRound('pr', 1, 'ed95d1f4')];
+    const said = check('intent-1', '`GET /till/history` responde 401 e o modal fica no erro.', { kind: 'status', status: 401 });
+    const decision = { verdict: 'not_reproduced' as const, reason: 'same on both sides' };
+
+    it('is no intent mismatch on a request no entry point of the diff backs', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'unmapped', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('not_reproduced');
+        expect(out.statedIntents).toEqual([expect.objectContaining({ assertions: 1, held: 0, inconclusive: 1, failures: [] })]);
+    });
+
+    it('still decides on a route of the diff that serves the page itself', () => {
+        const out = decideStatedIntent(decision, steps, [said], { entryPoint: 'GET /till/history', mismatch: true, pinnedImageId: IMAGE });
+        expect(out.decision.verdict).toBe('intent_mismatch');
+    });
+});
