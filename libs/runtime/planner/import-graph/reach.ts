@@ -548,11 +548,14 @@ type ReachSource = {
     deadline?: number;
 };
 
+/** A source whose reading deadline is set. */
+type TimedSource = ReachSource & { deadline: number };
+
 /** The source with its one reading deadline, set at the first phase that runs. */
 const withDeadline = <T extends { deadline?: number }>(source: T): T & { deadline: number } => ({ ...source, deadline: source.deadline ?? Date.now() + IMPORT_GRAPH_LIMITS.millis });
 
 /** The routes reaching each target, and the graph they were found in (for the entry finder). */
-async function reachGraph(source: ReachSource & { deadline: number }, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
+async function reachGraph(source: TimedSource, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
     const wanted = targets.filter(isGraphFile);
     if (!wanted.length) return undefined;
     try {
@@ -601,6 +604,9 @@ export interface GraphOutcome {
     /** Files whose read failed and so read as none (an edge the graph lost); absent when none failed. */
     readFailures?: number;
 }
+
+/** The stops where the walk ran out of a budget before the routes or the end of the repository: what it did not read could still reach a route. */
+export const GRAPH_BUDGET_STOPS: ReadonlySet<GraphOutcome['stopped']> = new Set<GraphOutcome['stopped']>(['reads', 'time', 'calls', 'scan']);
 
 /**
  * The HTTP entry points that reach each changed target: the routes of the
@@ -674,7 +680,7 @@ export async function entriesReaching(
  * `reads` files: the app that mounts a router and the index that exports a function live near it and are
  * never read when the routes alone settle the plan.
  */
-async function readAbove(source: ReachSource & { deadline: number }, r: Reached, routeFiles: string[], reads: number): Promise<void> {
+async function readAbove(source: TimedSource, r: Reached, routeFiles: string[], reads: number): Promise<void> {
     const { nodes, view: g, spend } = r;
     const near = [...new Set(routeFiles)];
     if (!near.length) return;
@@ -722,7 +728,7 @@ function projectOf(text: string | null): string | undefined {
 }
 
 async function reach(
-    source: Pick<ReachSource, 'base' | 'head' | 'texts' | 'signal' | 'budget'> & { deadline: number },
+    source: Pick<TimedSource, 'base' | 'head' | 'texts' | 'signal' | 'budget' | 'deadline'>,
     g: CommitGraph,
     changedPaths: readonly string[],
     wanted: string[],
@@ -731,7 +737,10 @@ async function reach(
     const maxReads = importGraphReadsOf(source.budget);
     // A platform that reads one call a file spends the shared rate limit: once most reads were single calls (a batch that
     // leaves out a few large files does not count), the walk keeps the lower budget.
-    const readCap = () => ((source.base.singleReads?.() ?? 0) * 2 > Math.max(reads, IMPORT_GRAPH_LIMITS.batch) ? Math.min(maxReads, IMPORT_GRAPH_LIMITS.singleCallReads) : maxReads);
+    const readCap = () => {
+        const mostlySingle = (source.base.singleReads?.() ?? 0) * 2 > Math.max(reads, IMPORT_GRAPH_LIMITS.batch);
+        return mostlySingle ? Math.min(maxReads, IMPORT_GRAPH_LIMITS.singleCallReads) : maxReads;
+    };
     const outOfTime = () => Date.now() > source.deadline || source.signal?.aborted === true;
     const changed = new Set(changedPaths.filter(isGraphFile));
     // The changed files as the PR has them; the base graph never stores them.
