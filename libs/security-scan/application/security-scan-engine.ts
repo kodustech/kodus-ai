@@ -78,8 +78,9 @@ import { checkReaders } from '../domain/fix-readers';
 import {
     buildForecast,
     LensCostLedger,
-    MIN_LENSES_FOR_MEAN,
+    type LensCostHistory,
     refineForecast,
+    shouldRefine,
     TYPICAL_LENS_RUN_USAGE,
     type PlanForecast,
 } from '../domain/plan-forecast';
@@ -343,6 +344,12 @@ export interface SecurityScanEngineParams {
      * forecast prices a typical scan at the model's rates.
      */
     lensCostBasis?: { usdPerLensRun: number };
+    /**
+     * What the last scans of this model spent per lens run, all in: the
+     * forecast is made again every few lens runs from the higher of this
+     * scan's mean and this median, with the dearest of them as its high end.
+     */
+    lensCostHistory?: LensCostHistory;
     /** The forecast of a plan carried on from an earlier run of this scan. */
     forecast?: PlanForecast;
     /** The forecast was refined from this scan's own first lenses. */
@@ -834,7 +841,7 @@ export class SecurityScanEngine {
         this.onLensCost = async () => {
             if (
                 !forecast ||
-                this.gate.ledger.count !== MIN_LENSES_FOR_MEAN ||
+                !shouldRefine(this.gate.ledger.count) ||
                 params.meter.headroom()?.unit === 'tokens'
             ) {
                 return;
@@ -843,6 +850,8 @@ export class SecurityScanEngine {
                 forecast,
                 this.gate.ledger.mean,
                 this.gate.ledger.count,
+                params.lensCostHistory,
+                this.gate.ledger.max,
             );
             if (refined === forecast) return;
             forecast = refined;
@@ -2105,6 +2114,7 @@ export class SecurityScanEngine {
                     if (verdict.assumption) {
                         finding.assumption = verdict.assumption;
                     }
+                    if (verdict.foothold) finding.foothold = verdict.foothold;
                     if (repeats.length) this.sightOwnPlace(finding, sighted);
                     if (
                         !repeats.length ||

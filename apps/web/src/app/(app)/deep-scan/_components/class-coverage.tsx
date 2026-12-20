@@ -1,4 +1,7 @@
-import { coverageSummaryLines } from "@services/security-scans/plan-forecast";
+import {
+    actualCostLines,
+    coverageSummaryLines,
+} from "@services/security-scans/plan-forecast";
 import type { SecurityScan } from "@services/security-scans/types";
 
 import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
@@ -31,7 +34,7 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
     const ended = ["completed", "stopped_by_budget", "failed"].includes(
         scan.status,
     );
-    const summary =
+    const stated =
         ended && scan.coverage
             ? coverageSummaryLines(
                   scan.coverage,
@@ -39,6 +42,11 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
                   scan.status,
               )
             : [];
+    // A scan that read its whole plan still says what it spent per lens run.
+    const summary =
+        stated.length || !ended
+            ? stated
+            : actualCostLines(scan.coverage?.forecast);
     if (!rows.length && !summary.length) return null;
     const gaps = rows.filter((r) => r.state !== "read").length;
     return (
@@ -70,6 +78,15 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
                             Types the code gave no reason to check are not
                             listed.
                         </p>
+                        {scan.coverage?.examinedFiles && (
+                            <p className="text-text-tertiary text-xs">
+                                Files the findings could cite:{" "}
+                                {scan.coverage.examinedFiles.length.toLocaleString(
+                                    "en-US",
+                                )}
+                                .
+                            </p>
+                        )}
                         <ul className="divide-y text-xs">
                             {rows.map((r) => (
                                 <li
@@ -82,9 +99,10 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
                                     </span>
                                     <span
                                         className={`${STATE_CLASS[r.state]} tabular-nums`}>
-                                        {STATE_TEXT[r.state]} · {r.read} of{" "}
-                                        {r.total}{" "}
-                                        {r.total === 1 ? "area" : "areas"}
+                                        {STATE_TEXT[r.state]}:{" "}
+                                        {r.read.toLocaleString("en-US")} of{" "}
+                                        {r.total.toLocaleString("en-US")}{" "}
+                                        {r.total === 1 ? "file" : "files"}
                                     </span>
                                 </li>
                             ))}

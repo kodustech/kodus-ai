@@ -194,7 +194,7 @@ it("says how much the code read when the scan stopped at the spending limit, wit
 
     expect(
         screen.getByText(
-            "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
+            "Code: 6 of 2,028 files read in full. A next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
         ),
     ).toBeTruthy();
     expect(
@@ -231,7 +231,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
 
         expect(
             screen.getByText(
-                "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
+                "Code: 6 of 2,028 files read in full. A next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
             ),
         ).toBeTruthy();
         expect(
@@ -241,7 +241,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
         ).toBeTruthy();
         expect(
             screen.getByText(
-                "Forecast at this limit: about 7-10 files. Read: 6.",
+                "Forecast at this limit: about 7-10 files. Read in full: 6.",
             ),
         ).toBeTruthy();
         expect(document.body.textContent).not.toMatch(
@@ -262,7 +262,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
         const paragraphs = [...container.querySelectorAll("p")].map(
             (p) => p.textContent,
         );
-        expect(paragraphs[1]).toMatch(/^4 of 10 files read, 6 not examined/);
+        expect(paragraphs[1]).toMatch(/^Code: 4 of 10 files read in full\./);
     });
 
     it("shows the forecast under the progress bar once the plan is made, as a range with its basis", () => {

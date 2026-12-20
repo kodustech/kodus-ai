@@ -94,6 +94,34 @@ describe('releaseGate', () => {
     });
 });
 
+describe('releaseGate what each blocking issue needs', () => {
+    it('names the precondition, the files touched and the owner, and nothing when unknown', () => {
+        const verdict = releaseGate({
+            scan,
+            issues: [
+                issue({
+                    foothold: 'code already running inside a claim',
+                    attackPath: [
+                        { file: 'a.ts', line: 1, note: 'entry' },
+                        { file: 'b.ts', line: 2, note: 'sink' },
+                    ],
+                    owner: 'billing-team',
+                }),
+                issue({ uuid: 'i2' }),
+            ],
+        });
+        expect(verdict.blocking[0]).toMatchObject({
+            needs: 'Needs: code already running inside a claim',
+            touches: 2,
+            owner: 'billing-team',
+        });
+        expect(verdict.blocking[1]).not.toHaveProperty('needs');
+        expect(verdict.blocking[1]).not.toHaveProperty('owner');
+        // The severity is the stored one.
+        expect(verdict.blocking[0].severity).toBe('high');
+    });
+});
+
 describe('scanIsPartial', () => {
     const coverage = {
         unitsFailed: 0,

@@ -66,6 +66,123 @@ export function deepScanRefusal(path: string): string {
     return `${path} is a credential file. Deep Scan does not read it.`;
 }
 
+/**
+ * Bulk data is not application code: eval datasets, large JSON, lockfiles and
+ * minified bundles. A lens search that returns their lines spends the scan on
+ * text no check can use. They are left out of search output and capped on a
+ * direct read; the credential deny-list runs first and is independent.
+ */
+const LOCKFILE_NAMES = new Set([
+    'package-lock.json',
+    'pnpm-lock.yaml',
+    'yarn.lock',
+    'bun.lock',
+    'bun.lockb',
+    'go.sum',
+    'cargo.lock',
+    'poetry.lock',
+]);
+const DATA_EXTENSION = /\.(jsonl|ndjson|csv|tsv|parquet)$/i;
+const MINIFIED = /\.(min\.js|min\.css|map)$/i;
+const DATA_DIRECTORY =
+    /(^|\/)(evals?|datasets?|fixtures?|__fixtures__|testdata|benchmarks?|security-benchmark|snapshots?|__snapshots__)\//i;
+
+/** A search line from a data file longer than this is left out. */
+export const BULK_LINE_BYTES = 2000;
+/** A direct read of a data file returns at most this much. */
+export const BULK_READ_BYTES = 8 * 1024;
+/** Left-out paths kept by name on the manifest. */
+export const MAX_LEFT_OUT_PATHS = 50;
+const MAX_LEFT_OUT_TRACKED = 5000;
+
+export type BulkKind = 'lockfile' | 'bundle' | 'data';
+
+/** Why a path is bulk data (not app code), or undefined for app code. */
+export function bulkDataKind(path: string): BulkKind | undefined {
+    const clean = normalized(path);
+    if (!clean) return undefined;
+    const name = (clean.split('/').pop() ?? '').toLowerCase();
+    if (LOCKFILE_NAMES.has(name)) return 'lockfile';
+    if (MINIFIED.test(name)) return 'bundle';
+    if (DATA_EXTENSION.test(name)) return 'data';
+    if (/\.json$/i.test(name) && DATA_DIRECTORY.test(clean)) return 'data';
+    return undefined;
+}
+
+export function isBulkDataPath(path: string): boolean {
+    return bulkDataKind(path) !== undefined;
+}
+
+/** Whether a search line of this size from this path is left out. */
+export function leavesOutSearchLine(path: string, lineBytes: number): boolean {
+    const kind = bulkDataKind(path);
+    return !!kind && (kind !== 'data' || lineBytes > BULK_LINE_BYTES);
+}
+
+/**
+ * Whether one search output line (`path:line:text`) is left out as bulk data.
+ * Every boundary before a line number is tried, as a path can hold ":" or "-".
+ */
+function bulkLine(tagged: string): { path: string; bytes: number } | undefined {
+    const line = tagged.replace(REPOSITORY_TAG, '');
+    const bytes = Buffer.byteLength(tagged, 'utf8') + 1;
+    BOUNDARY.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BOUNDARY.exec(line))) {
+        if (match.index === 0) continue;
+        if (match.index > MAX_PATH_LENGTH) break;
+        const path = line.slice(0, match.index);
+        if (!bulkDataKind(path)) continue;
+        return leavesOutSearchLine(path, bytes) ? { path, bytes } : undefined;
+    }
+    return undefined;
+}
+
+/** Search output without the long lines of data files, and what fell. */
+export function withoutBulkLines(output: string): {
+    text: string;
+    left: Array<{ path: string; bytes: number }>;
+} {
+    const left: Array<{ path: string; bytes: number }> = [];
+    const out: string[] = [];
+    for (const line of output.split('\n')) {
+        const bulk = line ? bulkLine(line) : undefined;
+        if (bulk) left.push(bulk);
+        else out.push(line);
+    }
+    if (!left.length) return { text: output, left };
+    const paths = new Set(left.map((l) => l.path));
+    while (out.length && out[out.length - 1] === '') out.pop();
+    out.push(
+        `kodus: ${left.length} lines from ${paths.size} data files left out (large data, lockfiles, minified bundles). Read a file directly to see its head.`,
+    );
+    return { text: out.join('\n'), left };
+}
+
+function sizeText(bytes: number): string {
+    if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${bytes} bytes`;
+}
+
+/** The first BULK_READ_BYTES of a data file's text, whole lines, with a note. */
+export function cappedDataRead(path: string, text: string): string {
+    const size = Buffer.byteLength(text, 'utf8');
+    if (size <= BULK_READ_BYTES) return text;
+    let head = '';
+    for (const line of text.split('\n')) {
+        const next = head ? `${head}\n${line}` : line;
+        if (Buffer.byteLength(next, 'utf8') > BULK_READ_BYTES) break;
+        head = next;
+    }
+    // A single line longer than the cap: cut it by bytes.
+    if (!head)
+        head = Buffer.from(text, 'utf8')
+            .subarray(0, BULK_READ_BYTES)
+            .toString('utf8');
+    return `${head}\nkodus: ${path} is a data file (${sizeText(size)}); the first 8 KiB are shown.`;
+}
+
 /** The file text each prefixed line of a search came from. */
 const REPOSITORY_TAG = /^\[([^\]\s]+)\] /;
 const BOUNDARY = /[:-]\d+[:-]/g;
@@ -226,6 +343,8 @@ export interface DataManifest {
     };
     /** Paths past the listed ones. */
     truncated?: number;
+    /** Bulk data kept out of search output: counts and names, never text. */
+    leftOut?: { lines: number; paths: number; bytes: number; names?: string[] };
     /** Reads made after the scan closed (fix checks). */
     later?: Array<{
         at: string;
@@ -285,6 +404,9 @@ export class DataManifestRecorder {
     private provider = 'unknown';
     private model = '';
     private dirty = false;
+    private left = { lines: 0, bytes: 0 };
+    private leftAll = new Set<string>();
+    private carriedLeftPaths = 0;
     private lateEntries: NonNullable<DataManifest['later']> = [];
 
     /** Continues a stored manifest: a scan's later jobs add to it. */
@@ -303,6 +425,17 @@ export class DataManifestRecorder {
         recorder.provider = stored.provider;
         recorder.model = stored.model;
         recorder.lateEntries = [...(stored.later ?? [])];
+        if (stored.leftOut) {
+            recorder.left = {
+                lines: stored.leftOut.lines,
+                bytes: stored.leftOut.bytes,
+            };
+            for (const n of stored.leftOut.names ?? []) recorder.leftAll.add(n);
+            recorder.carriedLeftPaths = Math.max(
+                0,
+                stored.leftOut.paths - recorder.leftAll.size,
+            );
+        }
         // Paths past the cap were not kept: their totals carry over.
         recorder.carriedPaths = stored.truncated ?? 0;
         recorder.carriedBytes =
@@ -357,6 +490,17 @@ export class DataManifestRecorder {
         const key = `${repo ?? ''}\0${normalized(path) || path}`;
         this.refusals.set(key, (this.refusals.get(key) ?? 0) + 1);
         this.dirty = true;
+    }
+
+    /** Lines of bulk data kept out of a search: counted, never stored. */
+    leaveOut(items: Array<{ path: string; bytes: number }>): void {
+        for (const item of items) {
+            this.left.lines += 1;
+            this.left.bytes += item.bytes;
+            if (this.leftAll.size < MAX_LEFT_OUT_TRACKED)
+                this.leftAll.add(normalized(item.path) || item.path);
+        }
+        if (items.length) this.dirty = true;
     }
 
     addUnattributed(bytes: number): void {
@@ -426,6 +570,14 @@ export class DataManifestRecorder {
                 promptInputTokens: inputTokens,
             },
             ...(hidden > 0 && { truncated: hidden }),
+            ...(this.left.lines > 0 && {
+                leftOut: {
+                    lines: this.left.lines,
+                    paths: this.leftAll.size + this.carriedLeftPaths,
+                    bytes: this.left.bytes,
+                    names: [...this.leftAll].slice(0, MAX_LEFT_OUT_PATHS),
+                },
+            }),
             ...(this.lateEntries.length && {
                 later: this.lateEntries.slice(-200),
             }),
@@ -477,7 +629,9 @@ export function guardRemoteCommands<T extends GuardedCommands>(
                 recorder.refuse(path, repo);
                 return deepScanRefusal(path);
             }
-            const text = await rc.read(path, start, end, root);
+            let text = await rc.read(path, start, end, root);
+            if (isBulkDataPath(path) && typeof text === 'string')
+                text = cappedDataRead(path, text);
             recorder.recordText(path, text, via, repo);
             return text;
         },
@@ -488,8 +642,10 @@ export function guardRemoteCommands<T extends GuardedCommands>(
             }
             const out = await rc.grep(pattern, path, glob, options);
             if (typeof out !== 'string') return out;
-            const { text, dropped } = withoutDeniedLines(out);
-            for (const d of dropped) recorder.refuse(d.path, d.repo);
+            const denied = withoutDeniedLines(out);
+            for (const d of denied.dropped) recorder.refuse(d.path, d.repo);
+            const { text, left } = withoutBulkLines(denied.text);
+            recorder.leaveOut(left);
             recorder.recordOutput(text, via);
             return text;
         },
@@ -510,8 +666,10 @@ export function guardRemoteCommands<T extends GuardedCommands>(
                 };
             }
             const result = await exec(command);
-            const { text, dropped } = withoutDeniedLines(result.stdout ?? '');
-            for (const d of dropped) recorder.refuse(d.path, d.repo);
+            const denied = withoutDeniedLines(result.stdout ?? '');
+            for (const d of denied.dropped) recorder.refuse(d.path, d.repo);
+            const { text, left } = withoutBulkLines(denied.text);
+            recorder.leaveOut(left);
             recorder.recordOutput(text, 'exec');
             return { ...result, stdout: text };
         };

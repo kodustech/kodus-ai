@@ -78,14 +78,24 @@ export function describeGate(
     );
     const blocking = (answer.blocking ?? []).slice(0, MAX_BLOCKING_SHOWN);
     const blockingLines = () => [
-        ...blocking.map(
-            (b) =>
+        ...blocking.flatMap((b) => {
+            const second = [
+                b.touches
+                    ? `Touches ${b.touches} ${b.touches === 1 ? 'file' : 'files'}`
+                    : '',
+                b.owner ? `Owner: ${plain(b.owner, 100)}` : '',
+            ].filter(Boolean);
+            return [
                 `  ${plain(b.severity, 10).toUpperCase()} ${plain(b.title)}${
                     b.filePath
                         ? ` (${plain(b.filePath)}${b.startLine ? ':' + b.startLine : ''})`
                         : ''
                 }`,
-        ),
+                // Older servers send neither: no line, never a placeholder.
+                ...(b.needs ? [`    ${plain(b.needs, 260)}`] : []),
+                ...(second.length ? [`    ${second.join(' · ')}`] : []),
+            ];
+        }),
         ...((answer.blocking?.length ?? 0) > MAX_BLOCKING_SHOWN
             ? [`  and ${answer.blocking.length - MAX_BLOCKING_SHOWN} more`]
             : []),

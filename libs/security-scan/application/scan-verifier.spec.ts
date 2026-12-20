@@ -1,4 +1,8 @@
-import { readScanVerdict, SCAN_VERIFY_TOOL } from './scan-verifier';
+import {
+    readScanVerdict,
+    SCAN_VERDICT_SCHEMA,
+    SCAN_VERIFY_TOOL,
+} from './scan-verifier';
 
 const state = (over: Record<string, unknown>) =>
     ({
@@ -89,5 +93,47 @@ describe('readScanVerdict', () => {
                 }),
             ),
         ).toMatchObject({ keep: true, judged: false });
+    });
+});
+
+describe('readScanVerdict foothold', () => {
+    it('lists foothold in the schema without requiring it', () => {
+        expect(Object.keys(SCAN_VERDICT_SCHEMA.properties!)).toContain(
+            'foothold',
+        );
+        expect(SCAN_VERDICT_SCHEMA.required).not.toContain('foothold');
+    });
+
+    const verdictOf = (payload: Record<string, unknown>) =>
+        readScanVerdict(
+            state({ artifacts: [{ type: SCAN_VERIFY_TOOL, payload }] }),
+        );
+
+    it('reads the optional foothold, cleaned and capped at 200 characters', () => {
+        const verdict = verdictOf({
+            keep: true,
+            severity: 'high',
+            assumption: '',
+            foothold: `an authenticated <b>user</b> of the tenant ${'x'.repeat(400)}`,
+            rationale: 'reached',
+        });
+        expect(verdict.foothold).toBeDefined();
+        expect(verdict.foothold!.length).toBeLessThanOrEqual(200);
+        expect(verdict.foothold).toMatch(/^an authenticated buser/);
+        expect(verdict.foothold).not.toMatch(/[<>`]/);
+    });
+
+    it('still reads a verdict without one, and an empty one is none', () => {
+        expect(
+            verdictOf({ keep: true, severity: 'low', rationale: 'x' }).foothold,
+        ).toBeUndefined();
+        expect(
+            verdictOf({
+                keep: true,
+                severity: 'low',
+                foothold: '  ',
+                rationale: 'x',
+            }).foothold,
+        ).toBeUndefined();
     });
 });

@@ -8,7 +8,12 @@ import {
     keptChain,
     proposeChains,
 } from './attack-chains';
-import { classCoverage, notExaminedAreas } from '../domain/coverage-gaps';
+import {
+    checksOf,
+    classCoverage,
+    notExaminedAreas,
+    unitsPartlyRead,
+} from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
 import type { AccountSummary, AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
@@ -101,7 +106,11 @@ import {
     LENS_PASSES,
     SCAN_MAX_UNITS,
 } from '../domain/env-limits';
-import { lastScanCostPerLens, lensRunsOf } from '../domain/plan-forecast';
+import {
+    lastScanCostHistory,
+    lensRunsOf,
+    type LensCostHistory,
+} from '../domain/plan-forecast';
 import { mergeTrace } from '../domain/lens-trace';
 import {
     consolidateOpenIssues,
@@ -471,22 +480,23 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
     }
 
     /**
-     * What this repository's last scans spent per lens run, all in, for the
-     * forecast of a plan made now. Advice: a read that fails gives none.
+     * What this repository's last scans of this model spent per lens run, all
+     * in (the median and the largest), for the forecast of a plan made now
+     * and for the forecast as the scan runs. Advice: a read that fails gives
+     * none.
      */
-    private async lastLensCost(
+    private async lastLensCosts(
         scan: SecurityScanRecord,
         repositoryKey: { platform: string; host: string; id: string },
         model: { modelName: string },
-    ): Promise<{ usdPerLensRun: number } | undefined> {
-        if (scan.units?.length) return undefined;
+    ): Promise<LensCostHistory> {
         try {
             const recent = await this.scans.findRecent(
                 scan.organizationId,
                 [repositoryKey],
                 6,
             );
-            const usdPerLensRun = lastScanCostPerLens(
+            return lastScanCostHistory(
                 recent
                     .filter((r) => r.uuid !== scan.uuid)
                     .map((r) => ({
@@ -495,9 +505,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     })),
                 model.modelName,
             );
-            return usdPerLensRun ? { usdPerLensRun } : undefined;
         } catch {
-            return undefined;
+            return {};
         }
     }
 
@@ -1103,7 +1112,21 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             reproduce: true,
             // The cost of a lens run from what the repository's last scans
             // spent per lens run, when they say; advice, never a failure.
-            lensCostBasis: await this.lastLensCost(scan, repositoryKey, model),
+            ...(await (async () => {
+                const history = await this.lastLensCosts(
+                    scan,
+                    repositoryKey,
+                    model,
+                );
+                return {
+                    // A carried-on plan keeps the forecast it was made with.
+                    lensCostBasis:
+                        !scan.units?.length && history.median
+                            ? { usdPerLensRun: history.median }
+                            : undefined,
+                    lensCostHistory: history,
+                };
+            })()),
             forecast: scan.coverage?.forecast,
             onForecast: async (forecast) => {
                 if (liveCoverage) liveCoverage = { ...liveCoverage, forecast };
@@ -1308,7 +1331,11 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         notExamined: gaps.areas,
                         notExaminedTotal: gaps.total,
                     }),
-                    ...(byClass.length && { byClass }),
+                    ...(byClass.length && {
+                        byClass,
+                        ...checksOf(byClass),
+                    }),
+                    unitsPartly: unitsPartlyRead(result.units, result.progress),
                 };
             })(),
             unitsDone: result.progress.filter((p) => p.state === 'done').length,
@@ -1766,6 +1793,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         ...(finding.assumption
                             ? { assumption: finding.assumption }
                             : {}),
+                        ...(finding.foothold
+                            ? { foothold: finding.foothold }
+                            : {}),
                         ...(finding.verified !== undefined
                             ? { verified: finding.verified }
                             : {}),
@@ -1958,6 +1988,7 @@ function toReported(
             ? { verified: finding.verified }
             : {}),
         ...(finding.assumption ? { assumption: finding.assumption } : {}),
+        ...(finding.foothold ? { foothold: finding.foothold } : {}),
     };
 }
 

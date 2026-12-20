@@ -9,15 +9,19 @@ import {
     COST_SPREAD,
     filesWithin,
     coverageSummaryLines,
+    forecastBasisText,
     forecastFromLast,
     forecastOneLine,
     forecastLines,
     hitBearingCost,
     LensCostLedger,
+    actualCostLines,
+    lastScanCostHistory,
     lastScanCostPerLens,
     lensRunsOf,
     MIN_LENSES_FOR_MEAN,
     refineForecast,
+    shouldRefine,
     usdRangeText,
 } from './plan-forecast';
 
@@ -177,7 +181,7 @@ describe('refineForecast and filesWithin', () => {
             6,
         );
         expect(forecastLines(refined, 3).join(' ')).toContain(
-            'first 8 lenses of this scan',
+            'first 8 lens runs of this scan',
         );
     });
 
@@ -366,9 +370,9 @@ describe('coverageSummaryLines', () => {
                 'stopped_by_budget',
             ),
         ).toEqual([
-            '6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.',
+            'Code: 6 of 2,028 files read in full. A next run that is not a full scan carries on with the files not yet read if the branch has not moved.',
             '3,896 more files fall past the plan limit and are not planned.',
-            'Forecast at this limit: about 7-10 files. Read: 6.',
+            'Forecast at this limit: about 7-10 files. Read in full: 6.',
         ]);
     });
 
@@ -380,7 +384,7 @@ describe('coverageSummaryLines', () => {
                     3,
                     status,
                 ),
-            ).toEqual(['8 of 10 files read, 2 not examined.']);
+            ).toEqual(['Code: 8 of 10 files read in full.']);
         }
     });
 
@@ -445,5 +449,110 @@ describe('forecastOneLine', () => {
                 3,
             ),
         ).not.toMatch(/USD/);
+    });
+});
+
+describe('forecast recalibration (a scan that spent 0.0763 per lens run against 0.042-0.058)', () => {
+    const base = () =>
+        buildForecast({
+            units: [{ file: 'a.ts', classes: [1, 2, 3, 4] }],
+            hitBearingFiles: new Set(),
+            passes: 1,
+            usdPerLensRun: 0.02,
+            basis: 'default',
+        });
+
+    it('is made again at 16 and 24 lens runs, not only at 8', () => {
+        expect([7, 8, 12, 16, 24].map(shouldRefine)).toEqual([
+            false,
+            true,
+            false,
+            true,
+            true,
+        ]);
+        expect(refineForecast(base(), 0.0434, 16).refinedAfter).toBe(16);
+        expect(refineForecast(base(), 0.0434, 24).refinedAfter).toBe(24);
+    });
+
+    it('takes the higher of the running mean and the last scans, and the dearest lens as the high end', () => {
+        // Running mean 0.0467 all in (0.0434 lens only); last scans' median 0.0763.
+        const refined = refineForecast(
+            base(),
+            0.0434,
+            8,
+            { median: 0.0763, max: 0.0763 },
+            0.0434,
+        );
+        expect(refined.usdPerLensRun!.low).toBeCloseTo(0.0763 * 0.9, 6);
+        expect(refined.usdPerLensRun!.high).toBeCloseTo(0.0763 * 1.25, 6);
+        expect(refined.refinedWithLastScans).toBe(true);
+        // The scan-4 actual lands inside the range.
+        expect(0.0763).toBeGreaterThanOrEqual(refined.usdPerLensRun!.low);
+        expect(0.0763).toBeLessThanOrEqual(refined.usdPerLensRun!.high);
+        expect(forecastBasisText(refined)).toBe(
+            'Updated from the first 8 lens runs of this scan, and the last scans of this model.',
+        );
+        // A dear lens in this scan widens the high end past the spread.
+        const wide = refineForecast(base(), 0.0434, 8, { median: 0.0763 }, 0.2);
+        expect(wide.usdPerLensRun!.high).toBeCloseTo(0.2 / 0.93, 6);
+    });
+
+    it('keeps the running mean when no earlier scan of the model says', () => {
+        const refined = refineForecast(base(), 0.0434, 8);
+        expect(refined.usdPerLensRun!.low).toBeCloseTo(
+            (0.0434 / 0.93) * 0.9,
+            6,
+        );
+        expect(refined.refinedWithLastScans).toBeUndefined();
+        expect(forecastBasisText(refined)).toBe(
+            'Updated from the first 8 lens runs of this scan.',
+        );
+    });
+
+    it('gives the median and the largest cost of the last scans of the model', () => {
+        const scan = (model: string, usd: number, runs: number) => ({
+            modelName: model,
+            forecast: { ...base(), actual: { lensRuns: runs, usd } },
+        });
+        expect(
+            lastScanCostHistory(
+                [scan('m', 4, 40), scan('m', 8, 40), scan('x', 99, 40)],
+                'm',
+            ),
+        ).toEqual({ median: 0.1, max: 0.2 });
+        expect(lastScanCostHistory([], 'm')).toEqual({});
+    });
+
+    it('tells the actual after the scan, and says when it was above the forecast', () => {
+        const forecast = {
+            ...base(),
+            usdPerLensRun: { low: 0.042, high: 0.058 },
+            actual: { lensRuns: 36, usd: 2.7463 },
+        };
+        expect(actualCostLines(forecast)).toEqual([
+            'Cost: 0.0763 USD per lens run (36 runs, 2.75 USD). Forecast: 0.0420 to 0.0580.',
+            'This was above the forecast; the forecast for the next run uses it.',
+        ]);
+        expect(
+            actualCostLines({
+                ...forecast,
+                usdPerLensRun: { low: 0.07, high: 0.09 },
+            }),
+        ).toHaveLength(1);
+        expect(actualCostLines(undefined)).toEqual([]);
+        // On a scan that did not read its plan the lines follow the summary.
+        const lines = coverageSummaryLines({
+            unitsTotal: 2028,
+            unitsDone: 4,
+            forecast,
+        });
+        expect(lines).toContain(
+            'Cost: 0.0763 USD per lens run (36 runs, 2.75 USD). Forecast: 0.0420 to 0.0580.',
+        );
+        // The next scan starts from what this one spent.
+        expect(forecastFromLast(forecast).usdPerLensRun!.low).toBeCloseTo(
+            0.0763 * 0.9,
+            4,
+        );
     });
 });

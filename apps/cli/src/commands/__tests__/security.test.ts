@@ -89,6 +89,31 @@ describe('kodus security gate', () => {
         );
     });
 
+    it('says what each blocking issue needs, the files it touches and its owner, and nothing for an older server', async () => {
+        gate.mockResolvedValue({
+            ...base,
+            result: 'fail',
+            reason: 'verified-findings',
+            blocking: [
+                {
+                    title: 'SQL in search',
+                    severity: 'high',
+                    filePath: 'a.ts',
+                    startLine: 3,
+                    needs: 'Needs: an authenticated user of the tenant',
+                    touches: 2,
+                    owner: 'billing',
+                },
+                { title: 'Old', severity: 'high' },
+            ],
+        });
+        expect(await run()).toBe(1);
+        expect(out).toContain(
+            '  HIGH SQL in search (a.ts:3)\n    Needs: an authenticated user of the tenant\n    Touches 2 files · Owner: billing',
+        );
+        expect(out).not.toMatch(/HIGH Old[^\n]*\n    /);
+    });
+
     it('exits 2 on unknown, with the reason in words', async () => {
         gate.mockResolvedValue({
             ...base,

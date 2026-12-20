@@ -81,6 +81,11 @@ export interface IIssueEvidence {
      */
     assumption?: string;
     /**
+     * What an attacker must already have or control for the finding to work,
+     * in one sentence, when the scan's verifier said.
+     */
+    foothold?: string;
+    /**
      * Whether the scan's independent check judged the finding: false when it
      * could not, and the finding was kept as first reported.
      */

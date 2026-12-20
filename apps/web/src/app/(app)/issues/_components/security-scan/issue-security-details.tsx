@@ -10,6 +10,11 @@ import {
 import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
 import { SyntaxHighlight } from "@components/ui/syntax-highlight";
+import {
+    findingNeeds,
+    findingTouches,
+    touchesText,
+} from "@libs/security-scan/domain/fix-queue";
 import type {
     IssueFixCheck,
     IssueItem,
@@ -145,7 +150,10 @@ export const IssueSecurityEvidence = ({
 }: {
     issue: Pick<IssueItem, "security" | "language"> &
         Partial<
-            Pick<IssueItem, "fileLink" | "status" | "repository" | "severity">
+            Pick<
+                IssueItem,
+                "fileLink" | "status" | "repository" | "severity" | "owner"
+            >
         >;
     /** Set where the issue can be reopened. */
     issueId?: string;
@@ -155,6 +163,10 @@ export const IssueSecurityEvidence = ({
     const attackPath = evidence?.attackPath ?? [];
     const reproduction = evidence?.reproduction;
     const assumption = evidence?.assumption?.trim();
+    // Line one: what the finding needs, else where it starts. Never invented.
+    const needs = findingNeeds(evidence);
+    const touches = findingTouches(evidence);
+    const owner = issue.owner ? formatOwner(issue.owner) : undefined;
     const occurrences = issue.security?.occurrences ?? [];
     const duplicateOf = issue.security?.duplicateOf;
     const proof = findingProof(evidence);
@@ -168,6 +180,7 @@ export const IssueSecurityEvidence = ({
         fixChecks.length === 0 &&
         !closedWithoutEvidence &&
         !proof &&
+        !needs &&
         attackPath.length === 0 &&
         !reproduction &&
         !assumption &&
@@ -181,6 +194,28 @@ export const IssueSecurityEvidence = ({
 
     return (
         <div className="mt-10 flex flex-col gap-10 px-6">
+            {(needs || touches || owner) && (
+                <div className="flex flex-col gap-1 text-sm">
+                    {needs && (
+                        <p
+                            className="text-text-primary font-medium break-words"
+                            data-testid="finding-needs">
+                            {needs}
+                        </p>
+                    )}
+                    {(touches || owner) && (
+                        <p className="text-text-secondary text-xs">
+                            {[
+                                touches ? touchesText(touches) : undefined,
+                                owner ? `Owner: ${owner}` : undefined,
+                            ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                        </p>
+                    )}
+                </div>
+            )}
+
             {proof && (
                 <p
                     className={cn(

@@ -101,6 +101,12 @@ export interface OpenScanFindingVerdict {
     verified?: boolean;
     /** Its reproduction test ran and reproduced the issue. */
     reproduced?: boolean;
+    /** What the finding needs, as the verifier and the auditor wrote it. */
+    foothold?: string;
+    assumption?: string;
+    attackPath?: { file: string; line: number; note: string }[];
+    /** The owner's name, from CODEOWNERS or the history. */
+    owner?: string;
 }
 
 /** One more place of an issue's root cause, found by a scan. */

@@ -171,7 +171,7 @@ it("shows what a scan stopped at the spending limit did and did not read, per ar
         name: /Code security.*Stopped at the spending limit/,
     });
     screen.getByText(
-        "Code: 6 of 2,028 files read (0.3 percent). The scan stopped at the spending limit.",
+        "Code: 6 of 2,028 files read in full. The scan stopped at the spending limit.",
     );
     screen.getByText("3,896 files past the plan were never planned.");
     screen.getByRole("button", { name: /Dependencies.*Partly read/ });

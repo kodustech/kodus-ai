@@ -161,35 +161,37 @@ describe('codeCoverageText', () => {
     };
     it('leads with how much was read, then why it stopped', () => {
         expect(codeCoverageText('stopped_by_budget', stopped)).toBe(
-            'Code: 6 of 2,028 files read (0.3 percent). The scan stopped at the spending limit. 3,896 files past the plan were never planned.',
+            'Code: 6 of 2,028 files read in full. The scan stopped at the spending limit. 3,896 files past the plan were never planned.',
         );
         expect(
             codeCoverageText('failed', { ...stopped, filesBeyondPlan: 1 }),
         ).toBe(
-            'Code: 6 of 2,028 files read (0.3 percent). The scan failed. 1 file past the plan was never planned.',
+            'Code: 6 of 2,028 files read in full. The scan failed. 1 file past the plan was never planned.',
         );
     });
-    it('rounds by size and never shows a small share as 0', () => {
+    it('says files read in full with both numbers and the noun', () => {
         expect(
             codeCoverageText('stopped_by_budget', {
                 unitsTotal: 100,
                 unitsDone: 0,
             }),
-        ).toContain('(0 percent)');
+        ).toBe(
+            'Code: 0 of 100 files read in full. The scan stopped at the spending limit.',
+        );
         expect(
             codeCoverageText('completed', {
                 unitsTotal: 10000,
                 unitsDone: 1,
                 unitsSkippedByBudget: 1,
             }),
-        ).toBe('Code: 1 of 10,000 files read (under 0.1 percent).');
+        ).toBe('Code: 1 of 10,000 files read in full.');
         expect(
             codeCoverageText('completed', {
                 unitsTotal: 3,
                 unitsDone: 2,
                 unitsFailed: 1,
             }),
-        ).toContain('(67 percent)');
+        ).toBe('Code: 2 of 3 files read in full.');
     });
     it('is empty when nothing is missing or coverage is unknown', () => {
         expect(
@@ -209,6 +211,26 @@ it('raises no secrets gap when the sweep flagged neither more nor unread', () =>
     ).not.toContain('secrets');
 });
 
+describe('codeCoverageText with files read in part', () => {
+    it('adds the files read in part and the files not read', () => {
+        expect(
+            codeCoverageText('stopped_by_budget', {
+                unitsTotal: 2028,
+                unitsDone: 4,
+                unitsPartly: 5,
+                unitsSkippedByBudget: 3,
+            }),
+        ).toBe(
+            'Code: 4 of 2,028 files read in full, 5 more read in part, 2,019 not read. The scan stopped at the spending limit.',
+        );
+        expect(
+            coverageHeadline({
+                coverage: { unitsTotal: 2028, unitsDone: 4, unitsPartly: 5 },
+            }),
+        ).toBe('4 of 2,028 files read in full, 5 more in part');
+    });
+});
+
 describe('coverageHeadline', () => {
     it('says 4 of 2,027 files read, never clean, when the plan left files out', () => {
         expect(
@@ -219,7 +241,7 @@ describe('coverageHeadline', () => {
                     filesBeyondPlan: 3896,
                 },
             }),
-        ).toBe('4 of 2,027 files read');
+        ).toBe('4 of 2,027 files read in full');
     });
     it('says nothing when all of it was read or nothing is known', () => {
         expect(

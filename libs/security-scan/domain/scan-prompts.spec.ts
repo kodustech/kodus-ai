@@ -10,6 +10,7 @@ import {
     mappableCweId,
     MAP_SYSTEM_PROMPT,
     REPRO_SYSTEM_PROMPT,
+    VERIFY_SYSTEM_PROMPT,
 } from './scan-prompts';
 
 describe('fenced', () => {
@@ -161,5 +162,29 @@ describe('the fix must keep the callers it names', () => {
             { cwd: process.cwd() },
         ).toString();
         expect(hits.trim()).toBe('');
+    });
+});
+
+describe('verifier prompt foothold', () => {
+    it('asks for what an attacker must already have, and for no more than that', () => {
+        expect(VERIFY_SYSTEM_PROMPT).toContain(
+            '- foothold: what an attacker must already have or control',
+        );
+        expect(VERIFY_SYSTEM_PROMPT).toContain(
+            'code already running inside a claim',
+        );
+        expect(
+            buildVerifyUserPrompt({
+                vulnClass: 'authz',
+                title: 't',
+                severity: 'high',
+                filePath: 'a.ts',
+                startLine: 1,
+                endLine: 2,
+                description: 'd',
+                attackPath: [],
+                code: 'c',
+            }),
+        ).toContain('foothold (when you can say)');
     });
 });

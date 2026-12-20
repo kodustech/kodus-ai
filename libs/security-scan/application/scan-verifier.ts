@@ -30,6 +30,8 @@ import { createLogger } from '@libs/core/log/logger';
 import { createAgentRunContext } from '@libs/llm/agent-run-context';
 import { extractLastJsonObjectWith } from '@libs/llm/structured-output-repair';
 
+import { FOOTHOLD_MAX } from '../domain/fix-queue';
+import { clean } from '../domain/repository-checks';
 import type { ScanFinding } from '../domain/security-scan.types';
 
 const logger = createLogger('SecurityScanVerifier');
@@ -39,13 +41,14 @@ const VERIFY_MAX_STEPS = 14;
 
 const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 
-const SCAN_VERDICT_SCHEMA: JSONSchema = {
+export const SCAN_VERDICT_SCHEMA: JSONSchema = {
     type: 'object',
     additionalProperties: false,
     properties: {
         keep: { type: 'boolean' },
         severity: { type: 'string', enum: [...SEVERITIES] },
         assumption: { type: 'string' },
+        foothold: { type: 'string' },
         rationale: { type: 'string' },
     },
     required: ['keep', 'severity', 'assumption', 'rationale'],
@@ -56,6 +59,8 @@ export interface ScanVerdict {
     /** Unset when the verifier did not judge it (its run failed). */
     severity?: ScanFinding['severity'];
     assumption?: string;
+    /** What an attacker must already have or control; empty when nothing. */
+    foothold?: string;
     rationale: string;
     /** False when no verdict was read: the finding is kept as reported. */
     judged: boolean;
@@ -170,6 +175,10 @@ export function readScanVerdict(state: RunState): ScanVerdict {
                 ? (severity as ScanFinding['severity'])
                 : undefined,
             assumption: assumption || undefined,
+            foothold:
+                (typeof raw.foothold === 'string'
+                    ? clean(raw.foothold, FOOTHOLD_MAX)
+                    : '') || undefined,
             rationale: verdict.rationale ?? '',
             judged: true,
         };

@@ -4524,7 +4524,7 @@ describe('SecurityScanEngine lens admission, forecast and trace', () => {
         expect(result.forecast!.lensRuns).toBeGreaterThan(0);
     });
 
-    it('refines the forecast once, after the first 8 lenses, from the scan own cost', async () => {
+    it('refines the forecast again every 8 lenses, from the scan own cost', async () => {
         const onForecast = jest.fn(async () => undefined);
         const result = await run(
             costedLens(),
@@ -4532,15 +4532,29 @@ describe('SecurityScanEngine lens admission, forecast and trace', () => {
             { onForecast },
         );
 
-        // The plan holds 19 lens runs: the 8th refines it, and only once.
-        expect(onForecast).toHaveBeenCalledTimes(1);
-        const after = (onForecast.mock.calls[0] as any[])[0];
-        expect(after.basis).toBe('running_mean');
-        expect(after.refinedAfter).toBe(8);
+        // The plan holds 19 lens runs: the 8th and the 16th refine it.
+        expect(onForecast).toHaveBeenCalledTimes(2);
+        const first = (onForecast.mock.calls[0] as any[])[0];
+        expect(first.basis).toBe('running_mean');
+        expect(first.refinedAfter).toBe(8);
         // Mean lens cost 0.10; all in, that is 0.10 / 0.93, spread 0.9-1.25.
-        expect(after.usdPerLensRun.low).toBeCloseTo((0.1 / 0.93) * 0.9, 2);
+        expect(first.usdPerLensRun.low).toBeCloseTo((0.1 / 0.93) * 0.9, 2);
+        const after = (onForecast.mock.calls[1] as any[])[0];
+        expect(after.refinedAfter).toBe(16);
         expect(after.plan).toBe(result.units.length);
         expect(result.forecast).toEqual(after);
+    });
+
+    it('prices the forecast at the higher of the scan mean and the last scans of the model', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        await run(costedLens(), new ScanBudgetMeter({ maxUsd: 100 }, RATES), {
+            onForecast,
+            lensCostHistory: { median: 0.3, max: 0.4 },
+        });
+        const first = (onForecast.mock.calls[0] as any[])[0];
+        expect(first.refinedWithLastScans).toBe(true);
+        expect(first.usdPerLensRun.low).toBeCloseTo(0.3 * 0.9, 4);
+        expect(first.usdPerLensRun.high).toBeCloseTo(0.4, 4);
     });
 
     it('does not refine a plan too small to show a mean, and never invents a forecast for a carried plan', async () => {

@@ -457,6 +457,7 @@ Then submit your verdict:
 - keep: true when the evidence supports an exploitable vulnerability; false when you found what stops it in every deployment, that nothing reaches it, or that no boundary is crossed. Say which in the rationale, with file and line. When you could not settle a question, keep it and name what it depends on in assumption.
 - severity: from what you read, not from the finding's wording. critical: remote, unauthenticated, full compromise or mass data access in a deployed service. high: an authenticated user reaches other users' or tenants' data or runs code. medium: limited data, needs unusual conditions, or depends on an assumption you could not check. low: hardening with a small concrete impact, or anything in developer, CI or test tooling.
 - assumption: one sentence naming the deployment or configuration fact the conclusion depends on (for example "the metrics port is reachable from outside the cluster"), or an empty string when it depends on none.
+- foothold: what an attacker must already have or control for this to work, in one sentence (for example "code already running inside a claim", "an authenticated user of the tenant", or "nothing"). Leave it out when you cannot say.
 - rationale: two or three sentences with the evidence.`;
 
 export function buildVerifyUserPrompt(params: {
@@ -500,7 +501,7 @@ ${fenced(steps)}
 Code around the location:
 ${fenced(params.code)}
 ${cloudBlock(params.cloud)}${teamBlock(params.team)}${linkedBlock(params.linked)}
-Verify it and call submitVerdict with keep, severity, assumption and rationale.`;
+Verify it and call submitVerdict with keep, severity, assumption, foothold (when you can say) and rationale.`;
 }
 
 export const ROOT_CAUSE_SYSTEM_PROMPT = `You decide whether a new security finding is the same problem as one already reported, so a developer gets one issue per thing to fix instead of one per place a scanner noticed it.

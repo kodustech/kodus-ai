@@ -1,4 +1,11 @@
-import { cloudFindingId, diffQueues, fixedSince, fixQueue } from './fix-queue';
+import {
+    cloudFindingId,
+    diffQueues,
+    findingNeeds,
+    findingTouches,
+    fixedSince,
+    fixQueue,
+} from './fix-queue';
 
 it('puts every area in one order: severity, then how sure, then area', () => {
     const queue = fixQueue({
@@ -426,4 +433,78 @@ it('keeps every place of a check, not five, and the table lines when it has them
     });
     expect(table.places).toEqual(['o/a v1 → a.yml:1', 'o/b v2 → b.yml:2']);
     expect(table.promptHint).toBe('Never guess a SHA.');
+});
+
+describe('what a code finding needs', () => {
+    const path = [
+        { file: 'src/a.ts', line: 3, note: 'POST /claims reaches the handler' },
+        { file: 'src/b.ts', line: 9, note: 'the id goes to the query' },
+        { file: 'src/a.ts', line: 20, note: 'the row is returned' },
+    ];
+
+    it('prefers the foothold, then the assumption, then the entry point, never a placeholder', () => {
+        expect(
+            findingNeeds({
+                foothold: 'code already running inside a claim',
+                assumption: 'port 9000 is public',
+                attackPath: path,
+            }),
+        ).toBe('Needs: code already running inside a claim');
+        expect(
+            findingNeeds({
+                assumption: 'port 9000 is public',
+                attackPath: path,
+            }),
+        ).toBe('Needs: port 9000 is public');
+        expect(findingNeeds({ foothold: ' ', attackPath: path })).toBe(
+            'Entry: POST /claims reaches the handler (src/a.ts:3)',
+        );
+        expect(findingNeeds({ attackPath: [] })).toBeUndefined();
+        expect(findingNeeds({})).toBeUndefined();
+        expect(findingNeeds(undefined)).toBeUndefined();
+    });
+
+    it('cleans and caps a line at 200 characters', () => {
+        const line = findingNeeds({ foothold: `x<y>\n${'z'.repeat(500)}` })!;
+        expect(line.length).toBeLessThanOrEqual('Needs: '.length + 200);
+        expect(line).not.toMatch(/[<>\n]/);
+    });
+
+    it('counts the distinct files of the attack path', () => {
+        expect(findingTouches({ attackPath: path })).toBe(2);
+        expect(findingTouches({ attackPath: [] })).toBeUndefined();
+        expect(findingTouches(undefined)).toBeUndefined();
+    });
+
+    it('puts the line and the count on the code row of the queue', () => {
+        const [row] = fixQueue({
+            findings: [
+                {
+                    uuid: 'a',
+                    title: 'IDOR on invoices',
+                    severity: 'high',
+                    status: 'open',
+                    owner: '@team-billing',
+                    evidence: {
+                        verified: true,
+                        foothold: 'an authenticated user of the tenant',
+                        attackPath: path,
+                    },
+                },
+            ],
+        });
+        expect(row).toMatchObject({
+            needs: 'Needs: an authenticated user of the tenant',
+            touches: 2,
+            owner: '@team-billing',
+            severity: 'high',
+        });
+        const [bare] = fixQueue({
+            findings: [
+                { uuid: 'b', title: 't', severity: 'low', status: 'open' },
+            ],
+        });
+        expect(bare).not.toHaveProperty('needs');
+        expect(bare).not.toHaveProperty('touches');
+    });
 });

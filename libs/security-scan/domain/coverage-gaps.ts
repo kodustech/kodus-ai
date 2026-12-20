@@ -116,3 +116,42 @@ export function classCoverage(
                 b.total - a.total,
         );
 }
+
+/**
+ * Files stopped halfway: not done, with at least one check that finished
+ * (read by this scan, an earlier slice or inherited). Files read in full
+ * are `unitsDone`; these are the other files the per-type table counts.
+ */
+export function unitsPartlyRead(
+    units: readonly ScanUnit[],
+    progress: readonly ScanUnitProgress[],
+): number {
+    const byId = new Map(progress.map((p) => [p.unitId, p]));
+    let partly = 0;
+    for (const unit of units) {
+        const p = byId.get(unit.id);
+        if (!p || p.state === 'done') continue;
+        const read = new Set<VulnClass>([
+            ...(p.examinedByClass ?? []).map((e) => e.vulnerabilityClass),
+            ...(p.lensesExamined ?? []),
+            ...(p.lensesInherited ?? []),
+        ]);
+        if ((unit.classes ?? []).some((c) => read.has(c))) partly++;
+    }
+    return partly;
+}
+
+/**
+ * Checks done and planned: one check is one file for one type of
+ * vulnerability, the unit the per-type table counts. The sum of the table's
+ * reads is the checks done.
+ */
+export function checksOf(byClass: readonly ClassCoverage[]): {
+    checksDone: number;
+    checksPlanned: number;
+} {
+    return {
+        checksDone: byClass.reduce((sum, c) => sum + c.read, 0),
+        checksPlanned: byClass.reduce((sum, c) => sum + c.total, 0),
+    };
+}

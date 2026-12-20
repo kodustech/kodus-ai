@@ -2,8 +2,10 @@
  * What an application context scan could not read, so no view shows it as
  * clean (see ApplicationReport): a cloud account that refused or only partly answered, packages
  * never matched against advisories, files left out of the inventory. Pure,
- * type imports only: the web bundles it.
+ * imports only the forecast wording: the web bundles both.
  */
+import { codeReadSentence } from './plan-forecast';
+
 export type ReadGap =
     | 'cloud'
     | 'advisories'
@@ -21,6 +23,8 @@ export type ViewGap = ReadGap | 'code';
 export type CodeCoverage = {
     unitsTotal?: number;
     unitsDone?: number;
+    /** Files read in part; absent on a scan stored before it was counted. */
+    unitsPartly?: number;
     unitsFailed?: number;
     unitsSkippedByBudget?: number;
     notExaminedTotal?: number;
@@ -46,14 +50,6 @@ export function codeReadGap(coverage?: CodeCoverage): boolean {
     );
 }
 
-function share(done: number, total: number): string {
-    if (done <= 0 || total <= 0) return '0';
-    const k = (done / total) * 100;
-    if (k >= 10) return String(Math.round(k));
-    const one = Math.round(k * 10) / 10;
-    return one < 0.1 ? 'under 0.1' : String(one);
-}
-
 /**
  * The code line of a scan that did not read all of it: how much was read,
  * then why it stopped. Empty when nothing is missing or nothing is known.
@@ -75,7 +71,11 @@ export function codeCoverageText(
             : status === 'failed'
               ? ' The scan failed.'
               : '';
-    const head = `Code: ${n(done)} of ${n(total)} files read (${share(done, total)} percent).`;
+    const head = codeReadSentence({
+        unitsTotal: total,
+        unitsDone: done,
+        unitsPartly: coverage.unitsPartly,
+    });
     const past = beyond
         ? beyond === 1
             ? ' 1 file past the plan was never planned.'
@@ -97,7 +97,12 @@ export function coverageHeadline(scan: {
     const total = c.unitsTotal ?? 0;
     if (total <= 0) return undefined;
     const n = (v: number) => v.toLocaleString('en-US');
-    return `${n(c.unitsDone ?? 0)} of ${n(total)} files read`;
+    const done = c.unitsDone ?? 0;
+    const partly =
+        c.unitsPartly === undefined
+            ? ''
+            : `, ${n(Math.min(total - done, c.unitsPartly))} more in part`;
+    return `${n(done)} of ${n(total)} files read in full${partly}`;
 }
 
 /** What the cloud account says about itself; see AccountSummary. */

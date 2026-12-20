@@ -48,6 +48,8 @@ export interface PlanForecast {
     basis: ForecastBasis;
     /** Lenses the running mean was taken over, when basis is running_mean. */
     refinedAfter?: number;
+    /** The refined cost also rests on the last scans of this model. */
+    refinedWithLastScans?: true;
     /**
      * Written when the scan ends: what it did, to set against the forecast.
      * Only what this scan ran and spent: a scan that carries a plan on does
@@ -133,22 +135,51 @@ export function buildForecast(input: {
 }
 
 /**
- * The forecast with this scan's own running mean as the cost of a lens run.
- * `lensOnlyMean` is what the lenses cost alone: the rest of the spend is
- * added back. Never reports more files than the plan holds (see filesWithin).
+ * What the last scans of a model spent per lens run, all in: the median is
+ * the basis and the largest is a floor for the high end of the range.
+ */
+export interface LensCostHistory {
+    median?: number;
+    max?: number;
+}
+
+/**
+ * The forecast with this scan's own cost of a lens run. `lensOnlyMean` is
+ * what the lenses cost alone: the rest of the spend is added back. Early
+ * lenses are cheaper than later ones, so the basis is the higher of this
+ * scan's mean and the median of the last scans of the model; the high end
+ * is the larger of the spread and the dearest lens seen (`lensOnlyMax`, or
+ * the dearest of the last scans). Never reports more files than the plan
+ * holds (see filesWithin). Applied again every MIN_LENSES_FOR_MEAN lenses.
  */
 export function refineForecast(
     forecast: PlanForecast,
     lensOnlyMean: number,
     lenses: number,
+    history?: LensCostHistory,
+    lensOnlyMax?: number,
 ): PlanForecast {
     if (!(lensOnlyMean > 0) || lenses < MIN_LENSES_FOR_MEAN) return forecast;
+    const running = lensOnlyMean / LENS_SHARE_OF_SPEND;
+    const last = history?.median && history.median > 0 ? history.median : 0;
+    const basis = Math.max(running, last);
+    const range = costRange(basis);
+    const dearest = Math.max(
+        lensOnlyMax && lensOnlyMax > 0 ? lensOnlyMax / LENS_SHARE_OF_SPEND : 0,
+        history?.max && history.max > 0 ? history.max : 0,
+    );
     return {
         ...forecast,
-        usdPerLensRun: costRange(lensOnlyMean / LENS_SHARE_OF_SPEND),
+        usdPerLensRun: { low: range.low, high: Math.max(range.high, dearest) },
         basis: 'running_mean',
         refinedAfter: lenses,
+        ...(last > 0 ? { refinedWithLastScans: true as const } : {}),
     };
+}
+
+/** Whether the lens count is one at which the forecast is made again. */
+export function shouldRefine(lenses: number): boolean {
+    return lenses >= MIN_LENSES_FOR_MEAN && lenses % MIN_LENSES_FOR_MEAN === 0;
 }
 
 /**
@@ -215,6 +246,14 @@ export function lastScanCostPerLens(
     scans: ReadonlyArray<{ modelName?: string; forecast?: PlanForecast }>,
     modelName?: string,
 ): number | undefined {
+    return lastScanCostHistory(scans, modelName).median;
+}
+
+/** The median and the largest per-lens cost of the last scans of a model. */
+export function lastScanCostHistory(
+    scans: ReadonlyArray<{ modelName?: string; forecast?: PlanForecast }>,
+    modelName?: string,
+): LensCostHistory {
     const costs = scans
         .filter((scan) => !modelName || scan.modelName === modelName)
         .map((scan) => scan.forecast?.actual)
@@ -227,7 +266,11 @@ export function lastScanCostPerLens(
         .slice(0, 3)
         .map((actual) => actual.usd / actual.lensRuns)
         .sort((a, b) => a - b);
-    return costs.length ? costs[Math.floor((costs.length - 1) / 2)] : undefined;
+    if (!costs.length) return {};
+    return {
+        median: costs[Math.floor((costs.length - 1) / 2)],
+        max: costs[costs.length - 1],
+    };
 }
 
 const n = (v: number) => Math.round(v).toLocaleString('en-US');
@@ -250,13 +293,13 @@ const BASIS_TEXT: Record<ForecastBasis, string> = {
     last_scan: 'Based on the last scan of this repository.',
     default:
         'Based on a typical scan at your model price, not on this repository.',
-    running_mean: 'Updated from the first lenses of this scan.',
+    running_mean: 'Updated from the first lens runs of this scan.',
     none: 'The model has no known price, so there is no cost estimate.',
 };
 
 export function forecastBasisText(forecast: PlanForecast): string {
     return forecast.basis === 'running_mean' && forecast.refinedAfter
-        ? `Updated from the first ${forecast.refinedAfter} lenses of this scan.`
+        ? `Updated from the first ${forecast.refinedAfter} lens runs of this scan${forecast.refinedWithLastScans ? ', and the last scans of this model' : ''}.`
         : BASIS_TEXT[forecast.basis];
 }
 
@@ -315,16 +358,75 @@ export function forecastOneLine(
 }
 
 /**
+ * The code line of a coverage: files read in full, in part and not read. A
+ * scan stored before the partial count existed says only what it read in
+ * full: it cannot say how many of the others were read in part.
+ */
+export function codeReadSentence(coverage: {
+    unitsTotal: number;
+    unitsDone: number;
+    unitsPartly?: number;
+}): string {
+    const total = coverage.unitsTotal ?? 0;
+    const full = Math.min(total, coverage.unitsDone ?? 0);
+    if (coverage.unitsPartly === undefined) {
+        return `Code: ${n(full)} of ${n(total)} files read in full.`;
+    }
+    const part = Math.min(total - full, coverage.unitsPartly);
+    return `Code: ${n(full)} of ${n(total)} files read in full, ${n(part)} more read in part, ${n(total - full - part)} not read.`;
+}
+
+/** The checks line: one check is one file for one type of vulnerability. */
+export function checksSentence(coverage: {
+    checksDone?: number;
+    checksPlanned?: number;
+}): string | undefined {
+    if (coverage.checksDone === undefined || !coverage.checksPlanned)
+        return undefined;
+    return `Checks: ${n(coverage.checksDone)} of ${n(coverage.checksPlanned)} done (one check is one file for one type of vulnerability).`;
+}
+
+/** A per-lens price, to four decimals: 0.0763. */
+const price = (v: number) => v.toFixed(4);
+
+/**
+ * What the scan spent per lens run, set against the forecast it was made
+ * with. Empty when the scan ran no lens or no forecast was priced.
+ */
+export function actualCostLines(forecast?: PlanForecast): string[] {
+    const actual = forecast?.actual;
+    if (!forecast || !actual || actual.lensRuns <= 0 || !(actual.usd > 0))
+        return [];
+    const perRun = actual.usd / actual.lensRuns;
+    const range = forecast.usdPerLensRun;
+    const lines = [
+        `Cost: ${price(perRun)} USD per lens run (${n(actual.lensRuns)} runs, ${actual.usd.toFixed(2)} USD).` +
+            (range
+                ? ` Forecast: ${price(range.low)} to ${price(range.high)}.`
+                : ''),
+    ];
+    if (range && perRun > range.high) {
+        lines.push(
+            'This was above the forecast; the forecast for the next run uses it.',
+        );
+    }
+    return lines;
+}
+
+/**
  * Where a scan that did not read its whole plan stands, in words, first line
- * first: how many files it read and how many it did not examine, where the
- * next incremental run picks up, the files past the plan's limit, and the
- * forecast set against what it did. Empty when the plan was read in full and
- * nothing fell past it.
+ * first: how many files it read in full and in part, how many checks ran,
+ * where the next incremental run picks up, the files past the plan's limit,
+ * and the forecast set against what it did. Empty when the plan was read in
+ * full and nothing fell past it.
  */
 export function coverageSummaryLines(
     coverage: {
         unitsTotal: number;
         unitsDone: number;
+        unitsPartly?: number;
+        checksDone?: number;
+        checksPlanned?: number;
         filesBeyondPlan?: number;
         forecast?: PlanForecast;
     },
@@ -342,14 +444,16 @@ export function coverageSummaryLines(
     const lines: string[] = [];
     if (total > 0 && read < total) {
         lines.push(
-            `${n(read)} of ${n(total)} files read, ${n(total - read)} not examined` +
+            codeReadSentence(coverage) +
                 // A run that is not a full scan carries the plan on, on the
                 // same model, while the branch has not moved (the start use
                 // case and the job decide it): said as the condition it is.
                 (status === 'stopped_by_budget'
-                    ? `; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.`
-                    : '.'),
+                    ? ` A next run that is not a full scan carries on with the files not yet read if the branch has not moved.`
+                    : ''),
         );
+        const checks = checksSentence(coverage);
+        if (checks) lines.push(checks);
     }
     if (beyond > 0) {
         lines.push(
@@ -364,9 +468,10 @@ export function coverageSummaryLines(
             : undefined;
     if (fits) {
         lines.push(
-            `Forecast at this limit: about ${fits.low === fits.high ? n(fits.low) : `${n(fits.low)}-${n(fits.high)}`} files. Read: ${n(read)}.`,
+            `Forecast at this limit: about ${fits.low === fits.high ? n(fits.low) : `${n(fits.low)}-${n(fits.high)}`} files. Read in full: ${n(read)}.`,
         );
     }
+    if (lines.length) lines.push(...actualCostLines(coverage.forecast));
     return lines;
 }
 
@@ -431,6 +536,11 @@ export class LensCostLedger {
         return this.costs.length
             ? this.costs.reduce((a, b) => a + b, 0) / this.costs.length
             : 0;
+    }
+
+    /** The dearest lens so far. */
+    get max(): number {
+        return this.costs.length ? Math.max(...this.costs) : 0;
     }
 
     /** The cost 80 percent of the lenses so far stayed under. */

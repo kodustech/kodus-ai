@@ -242,7 +242,7 @@ it("never reads 'No open code findings' as clean when only part of the code was 
         );
         expect(
             screen.getByText(
-                "No open code findings in the 4 of 2,027 files read",
+                "No open code findings in the 4 of 2,027 files read in full",
             ),
         ).toBeTruthy();
     } finally {

@@ -113,6 +113,8 @@ export type IssueSecurityDetails = {
         };
         /** The deployment or configuration fact the finding depends on. */
         assumption?: string;
+        /** What an attacker must already have or control for it to work. */
+        foothold?: string;
         /** False when the independent check could not judge it. */
         verified?: boolean;
         /** Who else reads what the fix would change, found by literal search. */
@@ -170,7 +172,12 @@ export type IssueListItem = {
     cwe?: string;
     owner?: IssueOwner;
     /** Deep scan findings: whether a second read judged it, and what it assumed. */
-    evidence?: { verified?: boolean; assumption?: string };
+    evidence?: {
+        verified?: boolean;
+        assumption?: string;
+        foothold?: string;
+        attackPath?: { file: string; line: number; note: string }[];
+    };
 };
 
 export type IssueItem = {

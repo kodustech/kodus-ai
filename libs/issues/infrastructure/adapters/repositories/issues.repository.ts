@@ -159,6 +159,11 @@ export class IssuesRepository implements IIssuesRepository {
                 // Only what the list's confidence label reads, not the proof.
                 'evidence.verified': 1,
                 'evidence.assumption': 1,
+                // The precondition line of a code finding's row.
+                'evidence.foothold': 1,
+                'evidence.attackPath.file': 1,
+                'evidence.attackPath.line': 1,
+                'evidence.attackPath.note': 1,
             })
             .exec();
         return mapSimpleModelsToEntities(docs, IssuesEntity);
@@ -815,6 +820,12 @@ export class IssuesRepository implements IIssuesRepository {
                     'filePath': 1,
                     'startLine': 1,
                     'evidence.verified': 1,
+                    'owner': 1,
+                    'evidence.foothold': 1,
+                    'evidence.assumption': 1,
+                    'evidence.attackPath.file': 1,
+                    'evidence.attackPath.line': 1,
+                    'evidence.attackPath.note': 1,
                     'evidence.reproduction.executed': 1,
                     'evidence.reproduction.reproduced': 1,
                 },
@@ -845,6 +856,26 @@ export class IssuesRepository implements IIssuesRepository {
                               reproduced:
                                   d.evidence?.reproduction?.executed === true &&
                                   d.evidence?.reproduction?.reproduced === true,
+                              ...(d.evidence?.foothold
+                                  ? { foothold: d.evidence.foothold }
+                                  : {}),
+                              ...(d.evidence?.assumption
+                                  ? { assumption: d.evidence.assumption }
+                                  : {}),
+                              ...(d.evidence?.attackPath?.length
+                                  ? {
+                                        attackPath: d.evidence.attackPath.map(
+                                            (s) => ({
+                                                file: s.file,
+                                                line: s.line,
+                                                note: s.note,
+                                            }),
+                                        ),
+                                    }
+                                  : {}),
+                              ...(d.owner?.username
+                                  ? { owner: d.owner.username }
+                                  : {}),
                           },
                       ]
                     : [],

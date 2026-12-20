@@ -108,3 +108,39 @@ describe("DataManifest", () => {
         click.mockRestore();
     });
 });
+
+describe("DataManifest bytes, tokens and what was left out", () => {
+    const open = (m: Manifest) => {
+        render(<DataManifest scanId="s1" manifest={m} />);
+        fireEvent.click(screen.getByRole("button", { name: /What was sent/ }));
+    };
+
+    it("says bytes are not comparable with tokens, and shows the metered tokens apart", () => {
+        open(manifest);
+        expect(
+            screen.getByText(
+                "Bytes are the text of files that entered the model's context (search output and reads), counted once per line returned. They are not comparable with tokens: tokens also count the instructions and the conversation re-sent at each step.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText("The provider metered 12,000 input tokens."),
+        ).toBeTruthy();
+    });
+
+    it("shows what was left out only when the manifest says so", () => {
+        open({
+            ...manifest,
+            leftOut: { lines: 137, paths: 37, bytes: 19_938_024 },
+        });
+        expect(
+            screen.getByText(
+                "Left out: 19.0 MB from 37 data files (large data, lockfiles, minified bundles).",
+            ),
+        ).toBeTruthy();
+    });
+
+    it("renders an older manifest as before, with no left-out line", () => {
+        open(manifest);
+        expect(screen.queryByText(/Left out:/)).toBeNull();
+    });
+});

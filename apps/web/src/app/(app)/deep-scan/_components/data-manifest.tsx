@@ -84,16 +84,34 @@ export function DataManifest({
                             {plural(sent.pathsSent, "file", "files")},{" "}
                             {sizeOf(sent.bytesSent)}
                         </dd>
-                        <dt className="text-text-secondary">Metered</dt>
-                        <dd>
-                            {plural(
-                                sent.promptInputTokens,
-                                "input token",
-                                "input tokens",
-                            )}{" "}
-                            by the provider
-                        </dd>
                     </dl>
+                    <p className="text-text-secondary">
+                        Bytes are the text of files that entered the
+                        model&apos;s context (search output and reads), counted
+                        once per line returned. They are not comparable with
+                        tokens: tokens also count the instructions and the
+                        conversation re-sent at each step.
+                    </p>
+                    <p>
+                        The provider metered{" "}
+                        {plural(
+                            sent.promptInputTokens,
+                            "input token",
+                            "input tokens",
+                        )}
+                        .
+                    </p>
+                    {manifest.leftOut && manifest.leftOut.paths > 0 && (
+                        <p>
+                            Left out: {sizeOf(manifest.leftOut.bytes)} from{" "}
+                            {plural(
+                                manifest.leftOut.paths,
+                                "data file",
+                                "data files",
+                            )}{" "}
+                            (large data, lockfiles, minified bundles).
+                        </p>
+                    )}
                     {sent.unattributedBytes > 0 && (
                         <p>
                             Plus {sizeOf(sent.unattributedBytes)} of command

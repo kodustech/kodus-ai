@@ -9,6 +9,7 @@ import {
     diffQueues,
     fixQueue,
     type QueueItem,
+    touchesText,
 } from "@libs/security-scan/domain/fix-queue";
 import {
     areaComparable,
@@ -442,9 +443,24 @@ export function FixQueue({
                                 Still open since {date}
                             </span>
                         )}
-                        {(item.where || item.owner) && (
+                        {item.needs && (
+                            <span
+                                className="text-text-primary w-full pl-8 text-xs break-words"
+                                data-testid="queue-needs">
+                                {item.needs}
+                            </span>
+                        )}
+                        {(item.where || item.owner || item.touches) && (
                             <span className="text-text-secondary w-full pl-8 text-xs break-all">
-                                {[item.where, item.owner]
+                                {[
+                                    item.where,
+                                    item.touches
+                                        ? touchesText(item.touches)
+                                        : undefined,
+                                    item.owner && item.area === "code"
+                                        ? `Owner: ${item.owner}`
+                                        : item.owner,
+                                ]
                                     .filter(Boolean)
                                     .join(" · ")}
                             </span>

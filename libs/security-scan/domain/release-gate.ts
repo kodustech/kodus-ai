@@ -1,4 +1,6 @@
+import { findingNeeds, findingTouches } from './fix-queue';
 import { type CodeCoverage, codeReadGap, readGaps } from './read-gaps';
+import { clean } from './repository-checks';
 
 /**
  * The release gate: may this repository ship, as far as the deep scan knows?
@@ -39,6 +41,10 @@ export type GateIssue = {
     verified?: boolean;
     /** Its reproduction test ran and reproduced the issue. */
     reproduced?: boolean;
+    foothold?: string;
+    assumption?: string;
+    attackPath?: { file: string; line: number; note: string }[];
+    owner?: string;
 };
 
 export type GateScan = {
@@ -227,6 +233,12 @@ export type GateVerdict = {
         filePath?: string;
         startLine?: number;
         reproduced: boolean;
+        /** What it needs, one line (see findingNeeds); unset when unknown. */
+        needs?: string;
+        /** Distinct files its attack path touches. */
+        touches?: number;
+        /** CODEOWNERS first, then the history; the name only. */
+        owner?: string;
     }[];
     counts: {
         /** Open verified issues, by severity. */
@@ -406,6 +418,11 @@ export function releaseGate(input: {
             ...(issue.filePath ? { filePath: issue.filePath } : {}),
             ...(issue.startLine ? { startLine: issue.startLine } : {}),
             reproduced: issue.reproduced === true,
+            ...(findingNeeds(issue) ? { needs: findingNeeds(issue) } : {}),
+            ...(findingTouches(issue)
+                ? { touches: findingTouches(issue) }
+                : {}),
+            ...(issue.owner ? { owner: clean(issue.owner, 100) } : {}),
         });
     }
     blocking.sort(

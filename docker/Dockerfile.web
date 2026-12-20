@@ -65,8 +65,9 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #   - libs/security-scan/domain/fix-queue.ts, repository-checks.ts,
 #     read-gaps.ts, report-changes.ts and cloud-sign-in.ts — the deep-scan fix queue, repository
 #     checks, partly-read notice, since-last-scan changes and cloud sign-in causes use the same rules
-#     as the scan. Their imports are type-only, so
-#     only the files are copied.
+#     as the scan. Their imports are type-only or among these copied files
+#     (fix-queue.ts reads repository-checks.ts, read-gaps.ts reads
+#     plan-forecast.ts), so only the files are copied.
 #   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
 #     banner say what a spending limit reaches with the rules the scan made the
 #     forecast with. It imports nothing.

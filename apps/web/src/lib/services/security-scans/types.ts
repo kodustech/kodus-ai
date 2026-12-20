@@ -62,6 +62,8 @@ export type DataManifest = {
         promptInputTokens: number;
     };
     truncated?: number;
+    /** Bulk data kept out of search output: counts and names, never text. */
+    leftOut?: { lines: number; paths: number; bytes: number; names?: string[] };
     later?: Array<{
         at: string;
         kind: "fix-check";
@@ -99,6 +101,11 @@ export type SecurityScan = {
         unitsDone: number;
         unitsFailed: number;
         unitsSkippedByBudget: number;
+        /** Files not read in full with a finished check; absent on older scans. */
+        unitsPartly?: number;
+        /** One check is one file for one type of vulnerability. */
+        checksDone?: number;
+        checksPlanned?: number;
         languages: string[];
         /** Languages whose pattern search failed: the plan may miss their files. */
         mapFailedLanguages?: string[];

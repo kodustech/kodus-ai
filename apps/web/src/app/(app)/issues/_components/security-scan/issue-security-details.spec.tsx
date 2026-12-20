@@ -356,3 +356,62 @@ describe("fix check", () => {
         expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
     });
 });
+
+describe("what a finding needs on line one", () => {
+    const path = [
+        { file: "src/a.ts", line: 3, note: "POST /claims reaches the handler" },
+        { file: "src/b.ts", line: 9, note: "the id goes to the query" },
+    ];
+    const show = (evidence: object, owner?: object) =>
+        render(
+            <IssueSecurityEvidence
+                issue={{
+                    language: "typescript",
+                    ...(owner ? { owner: owner as never } : {}),
+                    security: { evidence: { attackPath: path, ...evidence } },
+                }}
+            />,
+        );
+
+    it("puts the foothold first, then the files touched and the owner", () => {
+        const { container } = show(
+            { foothold: "code already running inside a claim" },
+            { gitId: "x", username: "billing", origin: "codeowners" },
+        );
+        expect(screen.getByTestId("finding-needs").textContent).toBe(
+            "Needs: code already running inside a claim",
+        );
+        expect(container.textContent).toContain("Touches 2 files");
+        expect(container.textContent).toContain("Owner: @billing");
+        expect(
+            container.firstElementChild!.firstElementChild!.contains(
+                screen.getByTestId("finding-needs"),
+            ),
+        ).toBe(true);
+    });
+
+    it("falls back to the assumption, then to the entry point, never a placeholder", () => {
+        const { unmount } = show({ assumption: "port 9000 is public" });
+        expect(screen.getByTestId("finding-needs").textContent).toBe(
+            "Needs: port 9000 is public",
+        );
+        unmount();
+        show({});
+        expect(screen.getByTestId("finding-needs").textContent).toBe(
+            "Entry: POST /claims reaches the handler (src/a.ts:3)",
+        );
+    });
+
+    it("shows no line when the evidence names nothing", () => {
+        render(
+            <IssueSecurityEvidence
+                issue={{
+                    language: "typescript",
+                    security: { evidence: { attackPath: [], verified: true } },
+                }}
+            />,
+        );
+        expect(screen.queryByTestId("finding-needs")).toBeNull();
+        expect(document.body.textContent).not.toMatch(/Needs:|Entry:|unknown/i);
+    });
+});

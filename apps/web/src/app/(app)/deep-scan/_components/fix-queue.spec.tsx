@@ -452,3 +452,40 @@ it("calls a finding nobody re-checked reported, not confirmed", () => {
     expect(screen.getAllByText("Reported, not re-checked")).toHaveLength(2);
     expect(screen.queryByText("Confirmed by a second read")).toBeNull();
 });
+
+it("shows what a code finding needs, the files it touches and its owner under its title", () => {
+    const findings = [
+        {
+            uuid: "n1",
+            title: "IDOR on invoices",
+            severity: "high",
+            status: "open",
+            filePath: "src/invoices.ts",
+            owner: { gitId: "x", username: "billing", origin: "codeowners" },
+            evidence: {
+                verified: true,
+                foothold: "an authenticated user of the tenant",
+                attackPath: [
+                    { file: "src/a.ts", line: 1, note: "entry" },
+                    { file: "src/b.ts", line: 2, note: "sink" },
+                ],
+            },
+        },
+        {
+            uuid: "n2",
+            title: "No hint",
+            severity: "high",
+            status: "open",
+            evidence: { verified: false },
+        },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[]} findings={findings} />);
+    const needs = screen.getAllByTestId("queue-needs");
+    expect(needs).toHaveLength(1);
+    expect(needs[0].textContent).toBe(
+        "Needs: an authenticated user of the tenant",
+    );
+    expect(screen.getByText(/Touches 2 files/).textContent).toContain(
+        "Owner: @billing",
+    );
+});

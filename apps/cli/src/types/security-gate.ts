@@ -22,6 +22,10 @@ export interface SecurityGateAnswer {
         severity: string;
         filePath?: string;
         startLine?: number;
+        /** What it needs, one line ("Needs: ..."); absent from older servers. */
+        needs?: string;
+        touches?: number;
+        owner?: string;
     }>;
     concerns?: Array<{ code: string; count?: number; note: string }>;
     scan?: {

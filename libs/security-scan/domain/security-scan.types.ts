@@ -110,6 +110,14 @@ export interface SecurityScanCoverage {
     unitsDone: number;
     unitsFailed: number;
     unitsSkippedByBudget: number;
+    /**
+     * Files not read in full with at least one finished check; see
+     * unitsPartlyRead. Absent on scans before it existed.
+     */
+    unitsPartly?: number;
+    /** Checks done and planned (one file for one type); see checksOf. */
+    checksDone?: number;
+    checksPlanned?: number;
     /** Languages the repository holds and how the map handled them. */
     languages: string[];
     /**
@@ -294,6 +302,12 @@ export interface ScanFinding {
      */
     assumption?: string;
     /**
+     * What an attacker must already have or control for this to work, in one
+     * sentence (cleaned, at most 200 characters). Unset on findings from
+     * before it was asked, and when the verifier gave none.
+     */
+    foothold?: string;
+    /**
      * Whether the independent check judged it: false when its run failed or
      * ended without a verdict and the finding was kept as the lens reported
      * it. Unset on findings from before it was recorded.
@@ -336,7 +350,7 @@ export type ScanReportedFinding = Pick<
     Partial<
         Pick<
             ScanFinding,
-            'attackPath' | 'symbol' | 'verified' | 'assumption'
+            'attackPath' | 'symbol' | 'verified' | 'assumption' | 'foothold'
         >
     > & {
         /** The issue it was stored as: a scan carrying it on sights it too. */

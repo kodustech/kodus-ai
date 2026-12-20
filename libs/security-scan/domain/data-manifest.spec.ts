@@ -11,6 +11,9 @@ import {
     deepScanRefusal,
     deniedPathInCommand,
     guardRemoteCommands,
+    isBulkDataPath,
+    leavesOutSearchLine,
+    BULK_READ_BYTES,
     isDeepScanDeniedPath,
     MAX_LISTED_PATHS,
     providerHost,
@@ -356,6 +359,205 @@ describe('guardRemoteCommands', () => {
         const m = recorder.snapshot();
         expect(m.paths[0].repo).toBe('acme/api');
         expect(m.refused[0].repo).toBe('acme/api');
+    });
+});
+
+describe('bulk data kept out of lens search results', () => {
+    const dataset = 'scripts/security-benchmark/dataset.json';
+    const bigLine = `${dataset}:1:${'x'.repeat(17_000)}`;
+
+    function sandboxWith(stdout: string, files: Record<string, string> = {}) {
+        const { rc } = fakeSandbox(files);
+        rc.exec = async () => ({ stdout, stderr: '', exitCode: 0 });
+        rc.grep = async () => stdout;
+        return rc;
+    }
+
+    it('drops a 17 KB dataset line, keeps the code line and says so', async () => {
+        const rc = sandboxWith([bigLine, 'apps/api/src/a.ts:3:x'].join('\n'));
+        const recorder = new DataManifestRecorder();
+        const guarded = guardRemoteCommands(rc, recorder);
+        const out = (await guarded.exec!('rg -n x .')).stdout;
+        expect(out).not.toContain('xxxx');
+        expect(out).toContain('apps/api/src/a.ts:3:x');
+        expect(out).toContain(
+            'kodus: 1 lines from 1 data files left out (large data, lockfiles, minified bundles). Read a file directly to see its head.',
+        );
+        const m = recorder.snapshot();
+        expect(m.paths.map((p) => p.path)).toEqual(['apps/api/src/a.ts']);
+        expect(m.leftOut).toMatchObject({ lines: 1, paths: 1 });
+        expect(m.leftOut!.bytes).toBe(Buffer.byteLength(bigLine) + 1);
+        expect(JSON.stringify(m)).not.toContain('xxxx');
+        // The same holds for the search tool.
+        const viaGrep = await guardRemoteCommands(
+            sandboxWith(bigLine),
+            new DataManifestRecorder(),
+        ).grep('x', '.');
+        expect(viaGrep).toContain('left out');
+        expect(viaGrep).not.toContain('xxxx');
+    });
+
+    it('sorts bulk from app code by path and line length', () => {
+        expect(leavesOutSearchLine('package-lock.json', 40)).toBe(true);
+        expect(leavesOutSearchLine('web/pnpm-lock.yaml', 10)).toBe(true);
+        expect(leavesOutSearchLine('dist/app.min.js', 5000)).toBe(true);
+        expect(leavesOutSearchLine('dist/app.js.map', 5000)).toBe(true);
+        expect(leavesOutSearchLine('data/x.jsonl', 2500)).toBe(true);
+        expect(leavesOutSearchLine('data/x.jsonl', 500)).toBe(false);
+        expect(leavesOutSearchLine('package.json', 500)).toBe(false);
+        expect(leavesOutSearchLine('docs/openapi.json', 3000)).toBe(false);
+        expect(leavesOutSearchLine('evals/a/datasets/x.json', 3000)).toBe(true);
+        expect(leavesOutSearchLine('evals/a/datasets/x.json', 300)).toBe(false);
+        expect(leavesOutSearchLine('apps/api/src/a.ts', 90_000)).toBe(false);
+    });
+
+    it('drops a lockfile line whatever its length and a 5 KB minified line', async () => {
+        const rc = sandboxWith(
+            [
+                'package-lock.json:12:"a": 1',
+                `dist/app.min.js:1:${'y'.repeat(5000)}`,
+                `package.json:4:${'z'.repeat(500)}`,
+                `docs/openapi.json:9:${'w'.repeat(3000)}`,
+            ].join('\n'),
+        );
+        const recorder = new DataManifestRecorder();
+        const out = await guardRemoteCommands(rc, recorder).grep('x', '.');
+        expect(out).toContain('package.json:4:');
+        expect(out).toContain('docs/openapi.json:9:');
+        expect(out).not.toContain('package-lock.json:12');
+        expect(out).not.toContain('yyyy');
+        expect(out).toContain('2 lines from 2 data files left out');
+    });
+
+    it('caps a direct read of a data file and passes an app file whole', async () => {
+        const big = 'row,' + 'a'.repeat(100) + '\n';
+        const files = {
+            'evals/investigation/datasets/x.json': big.repeat(30_000),
+            'apps/web/package.json': '{"name":"web"}',
+        };
+        const recorder = new DataManifestRecorder();
+        const guarded = guardRemoteCommands(sandboxWith('', files), recorder);
+        const head = await guarded.read(
+            'evals/investigation/datasets/x.json',
+            0,
+            0,
+        );
+        expect(Buffer.byteLength(head)).toBeLessThan(BULK_READ_BYTES + 200);
+        expect(head).toContain(
+            'kodus: evals/investigation/datasets/x.json is a data file (',
+        );
+        expect(head).toContain('the first 8 KiB are shown.');
+        expect(await guarded.read('apps/web/package.json', 0, 0)).toBe(
+            '{"name":"web"}',
+        );
+        const m = recorder.snapshot();
+        expect(
+            m.paths.find((p) => p.path.endsWith('x.json'))!.bytes,
+        ).toBeLessThan(BULK_READ_BYTES + 200);
+    });
+
+    it('checks credentials before bulk data', async () => {
+        const rc = sandboxWith('');
+        const recorder = new DataManifestRecorder();
+        const guarded = guardRemoteCommands(rc, recorder);
+        expect(await guarded.read('.npmrc', 0, 0)).toBe(
+            deepScanRefusal('.npmrc'),
+        );
+        expect(recorder.snapshot().refused[0].path).toBe('.npmrc');
+        expect(recorder.snapshot().leftOut).toBeUndefined();
+        // A credential file that is also under a data directory is refused,
+        // not counted as left out.
+        const out = await guardRemoteCommands(
+            sandboxWith(`evals/datasets/x.tfstate:1:${'k'.repeat(3000)}`),
+            recorder,
+        ).grep('x', '.');
+        expect(out).not.toContain('kkkk');
+        expect(recorder.snapshot().leftOut).toBeUndefined();
+        expect(isBulkDataPath('evals/datasets/x.tfstate')).toBe(false);
+    });
+
+    it('keeps the left-out record across jobs and names at most 50 paths', () => {
+        const recorder = new DataManifestRecorder();
+        recorder.leaveOut(
+            Array.from({ length: 70 }, (_, i) => ({
+                path: `evals/datasets/d${i}.jsonl`,
+                bytes: 10,
+            })),
+        );
+        const m = recorder.snapshot();
+        expect(m.leftOut).toMatchObject({ lines: 70, paths: 70, bytes: 700 });
+        expect(m.leftOut!.names).toHaveLength(50);
+        const again = DataManifestRecorder.from(m);
+        again.leaveOut([{ path: 'evals/datasets/d0.jsonl', bytes: 5 }]);
+        expect(again.snapshot().leftOut).toMatchObject({ lines: 71 });
+    });
+
+    it('measures the rule on the shapes of a real scan: data paths out, app paths kept', () => {
+        // Paths and byte counts only. 34 datasets, 3 lockfiles, app files.
+        const dataBytes: Array<[number, number]> = [
+            [2369482, 137],
+            [1862589, 20],
+            [1639427, 97],
+            [1538897, 30],
+            [1283587, 35],
+            [1246616, 30],
+            [1089922, 36],
+            [983608, 20],
+            [963788, 10],
+            [837092, 22],
+            [754799, 15],
+            [692097, 56],
+            [526038, 20],
+            [510175, 173],
+            [488915, 25],
+            [416213, 21],
+            [352584, 15],
+            [347458, 10],
+            [330822, 27],
+            [237911, 5],
+            [229164, 26],
+            [219906, 15],
+            [196686, 15],
+            [138923, 5],
+            [113553, 5],
+            [111900, 10],
+            [99183, 5],
+            [94153, 5],
+            [62425, 5],
+            [57659, 5],
+            [43220, 5],
+            [40433, 5],
+            [32282, 5],
+            [17344, 5],
+        ];
+        const paths: Array<[string, number, number]> = [
+            ...dataBytes.map(([b, r], i): [string, number, number] => [
+                i === 0
+                    ? 'scripts/security-benchmark/dataset.json'
+                    : `evals/set${i}/datasets/d.json`,
+                b,
+                r,
+            ]),
+            ['apps/a/package-lock.json', 4358, 20],
+            ['pnpm-lock.yaml', 3788, 71],
+            ['apps/b/yarn.lock', 1027, 9],
+            ['apps/cell/cmd/egress/main.go', 577_993, 1598],
+            ['apps/api/src/big.ts', 12_000_000, 40_000],
+            ['apps/api/src/other.ts', 13_940_178, 60_000],
+        ];
+        const total = paths.reduce((s, [, b]) => s + b, 0);
+        expect(total).toBe(46_456_195);
+        let removed = 0;
+        let removedPaths = 0;
+        for (const [p, b, r] of paths) {
+            if (leavesOutSearchLine(p, b / r)) {
+                removed += b;
+                removedPaths++;
+            }
+        }
+        expect(removedPaths).toBe(37);
+        expect(removed).toBe(19_938_024);
+        expect(removed / total).toBeGreaterThanOrEqual(0.4);
     });
 });
 

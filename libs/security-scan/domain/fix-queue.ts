@@ -3,6 +3,8 @@
  * findings, repository checks, dependency alerts and cloud priorities, in
  * one order. Pure and import-free: the web bundles it.
  */
+import { clean } from './repository-checks';
+
 export type QueueSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type QueueArea = 'code' | 'repository' | 'dependency' | 'cloud';
 export type QueueItem = {
@@ -39,7 +41,56 @@ export type QueueItem = {
     promptHint?: string;
     /** Code only: the finding's id, what the copy-fix prompt takes. */
     issueId?: string;
+    /** Code only: what the finding needs, as a line (see findingNeeds). */
+    needs?: string;
+    /** Code only: distinct files the attack path touches (see findingTouches). */
+    touches?: number;
 };
+
+/** The longest precondition shown on a finding. */
+export const FOOTHOLD_MAX = 200;
+
+/** What a finding's evidence says about what it needs. */
+export type FindingNeedsEvidence = {
+    foothold?: string;
+    assumption?: string;
+    attackPath?: { file: string; line: number; note: string }[];
+};
+
+/**
+ * The precondition of a code finding, for the first line of its row: what an
+ * attacker must already have (the verifier's foothold), else the deployment
+ * fact it depends on, else the entry point of its attack path. Never
+ * invented: nothing when the evidence holds none of them.
+ */
+export function findingNeeds(
+    evidence?: FindingNeedsEvidence,
+): string | undefined {
+    if (!evidence) return undefined;
+    const foothold = clean(evidence.foothold ?? '', FOOTHOLD_MAX);
+    if (foothold) return 'Needs: ' + foothold;
+    const assumption = clean(evidence.assumption ?? '', FOOTHOLD_MAX);
+    if (assumption) return 'Needs: ' + assumption;
+    const entry = evidence.attackPath?.[0];
+    const note = entry ? clean(entry.note ?? '', FOOTHOLD_MAX) : '';
+    if (entry && note)
+        return `Entry: ${note} (${clean(entry.file ?? '', 300)}:${entry.line})`;
+    return undefined;
+}
+
+/** Distinct files an attack path runs through; none when it names no file. */
+export function findingTouches(
+    evidence?: FindingNeedsEvidence,
+): number | undefined {
+    const files = new Set(
+        (evidence?.attackPath ?? []).map((s) => s.file).filter(Boolean),
+    );
+    return files.size || undefined;
+}
+
+/** "Touches 3 files", singular for one. */
+export const touchesText = (n: number) =>
+    `Touches ${n} ${n === 1 ? 'file' : 'files'}`;
 
 /** The first sentence of a text: a queue row stays short. */
 export const firstSentence = (text: string) =>
@@ -139,7 +190,7 @@ export function fixQueue(input: {
         filePath?: string;
         owner?: string;
         /** Code: a second read judged it (true), or it stands as reported. */
-        evidence?: { verified?: boolean; assumption?: string };
+        evidence?: { verified?: boolean } & FindingNeedsEvidence;
     }[];
     checks?: {
         key: string;
@@ -184,6 +235,12 @@ export function fixQueue(input: {
                 title: f.title,
                 ...(f.filePath ? { where: f.filePath } : {}),
                 ...(f.owner ? { owner: f.owner } : {}),
+                ...(findingNeeds(f.evidence)
+                    ? { needs: findingNeeds(f.evidence) }
+                    : {}),
+                ...(findingTouches(f.evidence)
+                    ? { touches: findingTouches(f.evidence) }
+                    : {}),
                 // Confirmed only when the second read judged it: a failed or
                 // missing verdict is a report, not a confirmation.
                 sure: f.evidence?.verified === true ? 'confirmed' : 'reported',
