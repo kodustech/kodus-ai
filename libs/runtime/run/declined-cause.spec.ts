@@ -1,6 +1,6 @@
 import { CANNOT_PROVE_CAUSES } from '@libs/runtime/contracts/run-plan';
 
-import { diagnoseRun, mostlyNeedLogin, type RunDiagnosisInput } from './run-diagnosis';
+import { allNeedLogin, diagnoseRun, type RunDiagnosisInput } from './run-diagnosis';
 import { DECLINED_CAUSE_WORDS, declinedCauseOf, noProbeWordsOf, UncoveredSchema } from './run-report';
 
 describe('the planner\'s declined cause in the report', () => {
@@ -34,14 +34,18 @@ describe('diagnosis of a Run where nothing was tested because the planner declin
     const declined = (declinedCause?: string) => ({ reason: 'no_probe', noProbeCause: 'planner_declined', ...(declinedCause ? { declinedCause } : {}) });
     const input = (uncovered: RunDiagnosisInput['uncovered']): RunDiagnosisInput => ({ state: 'partly_tested', requestedAt: '2026-01-01T00:00:00.000Z', testedEntryPoints: 0, uncovered });
 
-    it('mostly needs_login: gives the login fix; a tie or fewer does not', () => {
-        expect(mostlyNeedLogin([declined('needs_login'), declined('needs_login'), declined('other')])).toBe(true);
-        expect(mostlyNeedLogin([declined('needs_login'), declined('other')])).toBe(false);
-        expect(mostlyNeedLogin([])).toBe(false);
-        const d = diagnoseRun(input([declined('needs_login'), declined('needs_login'), declined('could_not_trace')]));
+    it('all needs_login: gives the login fix; a mix does not', () => {
+        expect(allNeedLogin([declined('needs_login'), declined('needs_login')])).toBe(true);
+        expect(allNeedLogin([declined('needs_login'), declined('needs_login'), declined('other')])).toBe(false);
+        expect(allNeedLogin([])).toBe(false);
+        const d = diagnoseRun(input([declined('needs_login'), declined('needs_login')]));
         expect(d.verdict).toBe('Nothing tested');
         expect(d.cause).toBe('not_authenticated');
         expect(d.fix).toContain('Test Accounts & Auth');
+    });
+
+    it('two declined for a login and one for another cause keep the generic diagnosis: there is more than one fix', () => {
+        expect(diagnoseRun(input([declined('needs_login'), declined('needs_login'), declined('could_not_trace')])).cause).toBe('partly_tested');
     });
 
     it('keeps the generic diagnosis when the causes are mixed, absent, or something was tested', () => {
