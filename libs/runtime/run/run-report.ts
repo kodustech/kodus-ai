@@ -264,7 +264,7 @@ export const NO_PROBE_CAUSE_WORDS: Record<NoProbeCause, string> = {
 export const DECLINED_CAUSE_WORDS: Record<CannotProveCause, string> = {
     no_request_reaches: 'Kody judged that no request can reach it',
     could_not_trace: 'Kody could not find the request that reaches it',
-    needs_login: 'the request that reaches it needs a login and this environment has no test account for it (add one under Test Accounts & Auth on the environment page)',
+    needs_login: 'the request that reaches it needs a login and Kody had no test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
     port_not_target: 'it is served on a port no target covers',
     other: 'Kody could not test it',
 };
