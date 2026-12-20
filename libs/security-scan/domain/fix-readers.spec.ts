@@ -437,6 +437,16 @@ describe('helpers', () => {
             ['ERR_BAD_THING', 'sso_handoff', 'x-request-id'].sort(),
         );
     });
+    it('never keeps a signing secret that sits on a cookie line', () => {
+        const lines = [
+            "app.use(cookieParser('hunter2-signing-key-9x'));",
+            "res.cookie('sid', t, { secret: 'Tr0ub4dor-and-3-horses' });",
+            "res.cookie('sso_handoff', t);",
+        ];
+        expect(keyedLiterals(lines, 1, 3).map((l) => l.value)).toEqual([
+            'sso_handoff',
+        ]);
+    });
     it('classifies paths', () => {
         expect(readerKind('tests/e2e/a.mjs')).toBe('test');
         expect(readerKind('x/a_test.go')).toBe('test');

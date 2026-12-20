@@ -161,6 +161,10 @@ export function enclosingCall(
     return { from: start, to: last };
 }
 
+/** A line that carries a signing secret or passphrase: no literal on it is kept. */
+const SECRET_LINE =
+    /secret|passphrase|passwd|password|signing|\bsalt\b|\bkeys?\s*[:=\[(]|cookie-?parser\s*\(|cookie-?session\s*\(/i;
+
 const SHAPE = /^[A-Za-z][A-Za-z0-9_.:-]*[A-Za-z0-9]$/;
 
 function kindOf(value: string, line: string): LiteralKind | undefined {
@@ -190,6 +194,7 @@ export function keyedLiterals(
     const out = new Map<string, Literal>();
     for (let i = from; i <= to; i++) {
         const line = lines[i - 1] ?? '';
+        if (SECRET_LINE.test(line)) continue;
         const quoted = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
         let m: RegExpExecArray | null;
         while ((m = quoted.exec(line))) {

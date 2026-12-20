@@ -81,6 +81,7 @@ describe('mcp-lookalike-package', () => {
         ])
             expect(lookalikeOf(parseSpec(spec)!.name)).toBeUndefined();
         expect(lookalikeOf('pytest')).toBeUndefined();
+        expect(lookalikeOf('request')).toBeUndefined();
         expect(lookalikeOf('oxlint')).toBeUndefined();
         const body = JSON.stringify({
             mcpServers: {

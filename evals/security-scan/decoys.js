@@ -97,8 +97,9 @@ function formatTable(rows) {
 const caseNotMeasured = (c) => !!(c.coverage?.failed || c.coverage?.skippedByBudget || c.coverage?.stoppedByBudget || c.requestFailures?.rateLimited);
 
 /** { exit: 0|1|2, reasons } for `--set=decoys --gate`. */
-function gateDecision(cases, errors, targets) {
+function gateDecision(cases, errors, targets, pendingReviews = 0) {
     const reasons = [];
+    if (pendingReviews) reasons.push(`${pendingReviews} decoy label(s) wait for a second reviewer`);
     const unmeasured = cases.filter(caseNotMeasured).map((c) => c.id);
     if (errors.length || !cases.length) reasons.push(`${errors.length} case(s) errored`);
     if (unmeasured.length) reasons.push(`a lens failed or the limit cut it in: ${unmeasured.join(', ')}`);

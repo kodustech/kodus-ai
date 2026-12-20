@@ -29,15 +29,13 @@ describe('isGeneratedMark', () => {
 
 describe('generated file names', () => {
     it('skips the generator suffixes, keeps a normal file', () => {
-        for (const f of [
-            'internal/types_gen.go',
-            'internal/constants_gen.go',
-            'src/api.gen.ts',
-            'lib/model.g.dart',
-            'src/schema_generated.rs',
-        ])
+        for (const f of ['src/api.gen.ts', 'lib/model.g.dart'])
             expect(isSkippedPath(f)).toBe(true);
         expect(isSkippedPath('internal/generator.go')).toBe(false);
+        // Ambiguous names (key generation, not generator output) stay in; a
+        // real generated file is caught by its mark.
+        expect(isSkippedPath('internal/session_token_gen.go')).toBe(false);
+        expect(isSkippedPath('src/key_generated.rs')).toBe(false);
     });
 });
 

@@ -347,7 +347,7 @@ export function coverageSummaryLines(
                 // same model, while the branch has not moved (the start use
                 // case and the job decide it): said as the condition it is.
                 (status === 'stopped_by_budget'
-                    ? `; a next run that is not a full scan carries on at file ${n(read + 1)} if the branch has not moved.`
+                    ? `; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.`
                     : '.'),
         );
     }

@@ -15,19 +15,27 @@ import {
 export const ScanForecast = ({
     repositoryId,
     maxUsd,
+    modelId,
+    mode,
 }: {
     repositoryId: string;
     /** The limit typed, when it is in USD. */
     maxUsd?: number;
+    /** The model picked for the new run; unset is the Deep scan routing. */
+    modelId?: string;
+    /** The new run's mode: only a full run has the last scan's plan. */
+    mode?: "incremental" | "full";
 }) => {
     const { data: scans } = useSecurityScans();
     const last = scans.find(
         (scan) =>
             scan.repository.id === repositoryId &&
+            (scan.modelId ?? undefined) === (modelId ?? undefined) &&
+            (scan.mode ?? "full") === "full" &&
             ["completed", "stopped_by_budget"].includes(scan.status) &&
             scan.coverage?.forecast,
     );
-    if (!last?.coverage?.forecast) return null;
+    if (mode === "incremental" || !last?.coverage?.forecast) return null;
 
     const lines = forecastLines(
         forecastFromLast(last.coverage.forecast),

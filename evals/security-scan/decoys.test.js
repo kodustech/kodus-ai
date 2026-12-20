@@ -70,6 +70,7 @@ test('the gate exits 2 on a failed lens, 1 on a decoy hit or low recall, 0 other
     assert.equal(D.gateDecision([ok], [{ id: 'z', error: 'x' }], targets).exit, 2);
     assert.equal(D.gateDecision([{ ...ok, decoys: { total: 1, hits: [{ id: 'd' }] } }], [], targets).exit, 1);
     assert.equal(D.gateDecision([c('low', [false])], [], targets).exit, 1);
+    assert.equal(D.gateDecision([ok], [], targets, 2).exit, 2);
 });
 test('the family table lists real found, decoys reported and real spots skipped', () => {
     const rows = D.familyTable([c('a', [true, false], { skippedReal: ['a-a1'], decoys: { total: 2, hits: [{ id: 'd' }] } })]);

@@ -62,6 +62,16 @@ const rank: Record<QueueSeverity, number> = {
     low: 3,
 };
 const sureRank = { confirmed: 0, checked: 1, reported: 2 };
+/**
+ * A code finding the second read did not judge still sorts ahead of a
+ * repository check, as it did before the label told the two apart.
+ */
+const orderRank = (item: QueueItem) =>
+    item.area === 'code'
+        ? item.sure === 'confirmed'
+            ? 0
+            : 0.5
+        : sureRank[item.sure];
 // Within one severity: code a person can exploit, then secrets and agent
 // files in the repository, then dependencies, then cloud settings.
 const areaRank: Record<QueueArea, number> = {
@@ -228,7 +238,7 @@ export function fixQueue(input: {
     return items.sort(
         (a, b) =>
             rank[a.severity] - rank[b.severity] ||
-            sureRank[a.sure] - sureRank[b.sure] ||
+            orderRank(a) - orderRank(b) ||
             areaRank[a.area] - areaRank[b.area],
     );
 }

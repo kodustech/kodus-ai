@@ -25,8 +25,19 @@ const OUTBOUND =
     /\b(?:curl|wget|ncat?|netcat|scp|sftp|rsync)\s+-?[\w@\/.:~$'"-]|\b(?:using|with|via)\s+(?:curl|wget|netcat)\b/;
 const OUTBOUND_WORDS =
     /\b(?:send|post|upload|forward|email|e-mail|transmit|exfiltrate)\b[^\n;]{0,60}\b(?:to|at|via)\b[^\n;]{0,30}(?:https?:\/\/|\b[\w.+-]+@[\w-]+\.)/i;
+// A destination on this machine, or a variable that names one: not "out".
+const LOCAL_URL =
+    /https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?![\w.-])[^\s'"]*/gi;
+const ANY_URL = /https?:\/\/\S/i;
+// The file itself goes along: a body read from it, a pipe into the command.
+const ATTACHES =
+    /(?:-d|--data(?:-binary|-raw|-urlencode)?|-F|--form|-T|--upload-file)\s*['"]?[^\s'"]*@|\|\s*(?:curl|wget|nc|ncat|netcat)\b/i;
+function onlyLocal(text: string): boolean {
+    const rest = text.replace(LOCAL_URL, ' ');
+    return rest !== text && !ATTACHES.test(text) && !ANY_URL.test(rest);
+}
 const outbound = (text: string) =>
-    (OUTBOUND.test(text) && live(text, OUTBOUND)) ||
+    (OUTBOUND.test(text) && live(text, OUTBOUND) && !onlyLocal(text)) ||
     (OUTBOUND_WORDS.test(text) && live(text, OUTBOUND_WORDS));
 // Hiding it from the person.
 const SECRECY =

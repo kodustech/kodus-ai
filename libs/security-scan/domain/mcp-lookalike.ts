@@ -34,12 +34,19 @@ const split = (name: string): { scope?: string; name: string } => {
 };
 
 const KNOWN = new Set(KNOWN_PACKAGES);
+/** Real packages that sit one edit from a listed one: never a look-alike. */
+const HONEST_NEIGHBOURS = new Set(['request', 'requests-oauthlib']);
 const PARTS = KNOWN_PACKAGES.map((n) => ({ full: n, ...split(n) }));
 
 /** The known name this one imitates, or nothing. */
 export function lookalikeOf(candidate: string): string | undefined {
     const name = candidate.toLowerCase();
-    if (name.length < MIN_LENGTH || KNOWN.has(name)) return undefined;
+    if (
+        name.length < MIN_LENGTH ||
+        KNOWN.has(name) ||
+        HONEST_NEIGHBOURS.has(name)
+    )
+        return undefined;
     const c = split(name);
     for (const k of PARTS) {
         if (!!c.scope !== !!k.scope) continue;

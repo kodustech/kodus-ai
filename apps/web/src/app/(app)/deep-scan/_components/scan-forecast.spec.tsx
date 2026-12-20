@@ -62,4 +62,30 @@ describe("ScanForecast", () => {
         );
         expect(container.innerHTML).toBe("");
     });
+
+    it("is silent when the picked model or the mode is not the last scan's", () => {
+        scans.push(lastScan({ modelId: "expensive" }));
+        const { container, rerender } = render(
+            <ScanForecast repositoryId="repo-1" maxUsd={3} modelId="cheap" />,
+        );
+        expect(container.innerHTML).toBe("");
+        rerender(
+            <ScanForecast
+                repositoryId="repo-1"
+                maxUsd={3}
+                modelId="expensive"
+                mode="incremental"
+            />,
+        );
+        expect(container.innerHTML).toBe("");
+        rerender(
+            <ScanForecast
+                repositoryId="repo-1"
+                maxUsd={3}
+                modelId="expensive"
+                mode="full"
+            />,
+        );
+        expect(screen.getByTestId("scan-forecast")).toBeTruthy();
+    });
 });

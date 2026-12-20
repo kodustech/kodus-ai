@@ -410,6 +410,10 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                         <ScanForecast
                             repositoryId={repositoryId}
                             maxUsd={limitBy === "usd" ? limitValue : undefined}
+                            modelId={
+                                modelId === ROUTING_MODEL ? undefined : modelId
+                            }
+                            mode={mode}
                         />
                     )}
                     <BusinessPolicies

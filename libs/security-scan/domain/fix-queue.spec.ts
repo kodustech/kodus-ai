@@ -308,6 +308,20 @@ describe('the confidence of a code finding', () => {
             ['failed', 'reported'],
         ]);
     });
+    it('keeps an unjudged code finding ahead of a check of the same severity', () => {
+        const queue = fixQueue({
+            findings: [code('unset')],
+            checks: [
+                {
+                    key: 'cfg',
+                    severity: 'high',
+                    title: 'cfg',
+                    resources: [],
+                } as any,
+            ],
+        });
+        expect(queue.map((i) => i.area)).toEqual(['code', 'repository']);
+    });
     it('keeps the severity order whatever the confidence', () => {
         const queue = fixQueue({
             findings: [

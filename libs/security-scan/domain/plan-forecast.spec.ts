@@ -366,7 +366,7 @@ describe('coverageSummaryLines', () => {
                 'stopped_by_budget',
             ),
         ).toEqual([
-            '6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on at file 7 if the branch has not moved.',
+            '6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.',
             '3,896 more files fall past the plan limit and are not planned.',
             'Forecast at this limit: about 7-10 files. Read: 6.',
         ]);

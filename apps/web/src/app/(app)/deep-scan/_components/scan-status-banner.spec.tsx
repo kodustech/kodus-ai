@@ -128,7 +128,7 @@ it("says how much the code read when the scan stopped at the spending limit, wit
 
     expect(
         screen.getByText(
-            "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on at file 7 if the branch has not moved.",
+            "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
         ),
     ).toBeTruthy();
     expect(
@@ -165,7 +165,7 @@ describe("ScanStatusBanner forecast and stopped scans", () => {
 
         expect(
             screen.getByText(
-                "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on at file 7 if the branch has not moved.",
+                "6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on with the files not yet read if the branch has not moved.",
             ),
         ).toBeTruthy();
         expect(
