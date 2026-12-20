@@ -10,6 +10,7 @@ import {
     agentUnreadSummary,
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
+import { liveCheckOf } from "@services/security-scans/container-issues";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     isDirect,
@@ -713,6 +714,10 @@ export function ScanReport({
                             repositoryId={scan.repository?.id}>
                             <SecretChecks
                                 sources={report.sources}
+                                live={liveCheckOf(
+                                    report.accounts,
+                                    scan.analyses?.includes("cloud"),
+                                )}
                                 focus={focus}
                             />
                             <SensitiveChecks

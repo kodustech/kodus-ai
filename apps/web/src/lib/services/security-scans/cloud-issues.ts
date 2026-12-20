@@ -60,6 +60,8 @@ export type Issue = {
     fixedIn?: string;
     /** 'dev': development and test files, listed apart and never in Fix first. */
     group?: "dev" | "context";
+    /** One line that stands for the places, which the screen folds. */
+    summary?: string;
     /** Unpinned actions: one row per action (repository-checks.ts). */
     actionTable?: UnpinnedActionTable;
     /** Table lines and a closing sentence for the copied prompt. */

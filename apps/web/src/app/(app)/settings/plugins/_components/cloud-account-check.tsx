@@ -939,93 +939,202 @@ export function IssueRow({
                             "agent:workflow-unpinned-action",
                         ) && <UnpinnedActionsOld />
                     )}
-                    <div className="space-y-1">
-                        <p className="font-medium">
-                            Affected{" "}
-                            {issue.resources.length === 1
-                                ? "resource"
-                                : "resources"}
-                        </p>
-                        <ul className="space-y-1">
-                            {shown.map((r) => (
-                                <li
-                                    key={r.id + r.title}
-                                    className="flex items-center justify-between gap-2">
-                                    <span className="min-w-0">
-                                        <code className="block truncate">
-                                            {r.id}
-                                        </code>
-                                        {r.note && (
-                                            <span className="text-text-secondary block truncate">
-                                                {r.note}
-                                            </span>
-                                        )}
-                                        {r.owner && (
-                                            <span className="text-text-secondary block truncate">
-                                                Owner: {r.owner}
-                                            </span>
-                                        )}
-                                        {r.code && (
-                                            <span className="text-text-secondary block truncate">
-                                                {r.code.repository} ·{" "}
-                                                {r.code.file}:{r.code.line} ·{" "}
-                                                {r.code.address}
-                                            </span>
-                                        )}
-                                    </span>
-                                    {onIgnore && r.key && (
+                    {issue.summary && (
+                        <p className="text-text-secondary">{issue.summary}</p>
+                    )}
+                    {issue.summary ? (
+                        <details className="rounded-lg border px-3 py-2">
+                            <summary className="cursor-pointer font-medium">
+                                Show the {issue.resources.length}{" "}
+                                {issue.resources.length === 1
+                                    ? "place"
+                                    : "places"}
+                            </summary>
+                            <div className="pt-2">
+                                <div className="space-y-1">
+                                    <p className="font-medium">
+                                        Affected{" "}
+                                        {issue.resources.length === 1
+                                            ? "resource"
+                                            : "resources"}
+                                    </p>
+                                    <ul className="space-y-1">
+                                        {shown.map((r) => (
+                                            <li
+                                                key={r.id + r.title}
+                                                className="flex items-center justify-between gap-2">
+                                                <span className="min-w-0">
+                                                    <code className="block truncate">
+                                                        {r.id}
+                                                    </code>
+                                                    {r.note && (
+                                                        <span className="text-text-secondary block truncate">
+                                                            {r.note}
+                                                        </span>
+                                                    )}
+                                                    {r.owner && (
+                                                        <span className="text-text-secondary block truncate">
+                                                            Owner: {r.owner}
+                                                        </span>
+                                                    )}
+                                                    {r.code && (
+                                                        <span className="text-text-secondary block truncate">
+                                                            {r.code.repository}{" "}
+                                                            · {r.code.file}:
+                                                            {r.code.line} ·{" "}
+                                                            {r.code.address}
+                                                        </span>
+                                                    )}
+                                                </span>
+                                                {onIgnore && r.key && (
+                                                    <Button
+                                                        size="xs"
+                                                        variant="cancel"
+                                                        onClick={() =>
+                                                            open_([r.key!])
+                                                        }>
+                                                        Accept this place
+                                                    </Button>
+                                                )}
+                                                {r.then && (
+                                                    <Button
+                                                        size="xs"
+                                                        variant="cancel"
+                                                        leftIcon={<Copy />}
+                                                        onClick={() => {
+                                                            ClipboardHelpers.copyTextToClipboard(
+                                                                r.then!,
+                                                            );
+                                                            setCopied(
+                                                                r.id + "#then",
+                                                            );
+                                                        }}>
+                                                        {copied ===
+                                                        r.id + "#then"
+                                                            ? "Copied"
+                                                            : "Copy lifecycle command"}
+                                                    </Button>
+                                                )}
+                                                {r.command && (
+                                                    <Button
+                                                        size="xs"
+                                                        variant="cancel"
+                                                        leftIcon={<Copy />}
+                                                        onClick={() => {
+                                                            ClipboardHelpers.copyTextToClipboard(
+                                                                r.command!,
+                                                            );
+                                                            setCopied(r.id);
+                                                        }}>
+                                                        {copied === r.id
+                                                            ? "Copied"
+                                                            : (issue.commandLabel ??
+                                                              "Copy fix command")}
+                                                    </Button>
+                                                )}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                    {issue.resources.length > SHOWN && !all && (
                                         <Button
                                             size="xs"
                                             variant="cancel"
-                                            onClick={() => open_([r.key!])}>
-                                            Accept this place
+                                            onClick={() => setAll(true)}>
+                                            Show all {issue.resources.length}
                                         </Button>
                                     )}
-                                    {r.then && (
-                                        <Button
-                                            size="xs"
-                                            variant="cancel"
-                                            leftIcon={<Copy />}
-                                            onClick={() => {
-                                                ClipboardHelpers.copyTextToClipboard(
-                                                    r.then!,
-                                                );
-                                                setCopied(r.id + "#then");
-                                            }}>
-                                            {copied === r.id + "#then"
-                                                ? "Copied"
-                                                : "Copy lifecycle command"}
-                                        </Button>
-                                    )}
-                                    {r.command && (
-                                        <Button
-                                            size="xs"
-                                            variant="cancel"
-                                            leftIcon={<Copy />}
-                                            onClick={() => {
-                                                ClipboardHelpers.copyTextToClipboard(
-                                                    r.command!,
-                                                );
-                                                setCopied(r.id);
-                                            }}>
-                                            {copied === r.id
-                                                ? "Copied"
-                                                : (issue.commandLabel ??
-                                                  "Copy fix command")}
-                                        </Button>
-                                    )}
-                                </li>
-                            ))}
-                        </ul>
-                        {issue.resources.length > SHOWN && !all && (
-                            <Button
-                                size="xs"
-                                variant="cancel"
-                                onClick={() => setAll(true)}>
-                                Show all {issue.resources.length}
-                            </Button>
-                        )}
-                    </div>
+                                </div>
+                            </div>
+                        </details>
+                    ) : (
+                        <div className="space-y-1">
+                            <p className="font-medium">
+                                Affected{" "}
+                                {issue.resources.length === 1
+                                    ? "resource"
+                                    : "resources"}
+                            </p>
+                            <ul className="space-y-1">
+                                {shown.map((r) => (
+                                    <li
+                                        key={r.id + r.title}
+                                        className="flex items-center justify-between gap-2">
+                                        <span className="min-w-0">
+                                            <code className="block truncate">
+                                                {r.id}
+                                            </code>
+                                            {r.note && (
+                                                <span className="text-text-secondary block truncate">
+                                                    {r.note}
+                                                </span>
+                                            )}
+                                            {r.owner && (
+                                                <span className="text-text-secondary block truncate">
+                                                    Owner: {r.owner}
+                                                </span>
+                                            )}
+                                            {r.code && (
+                                                <span className="text-text-secondary block truncate">
+                                                    {r.code.repository} ·{" "}
+                                                    {r.code.file}:{r.code.line}{" "}
+                                                    · {r.code.address}
+                                                </span>
+                                            )}
+                                        </span>
+                                        {onIgnore && r.key && (
+                                            <Button
+                                                size="xs"
+                                                variant="cancel"
+                                                onClick={() => open_([r.key!])}>
+                                                Accept this place
+                                            </Button>
+                                        )}
+                                        {r.then && (
+                                            <Button
+                                                size="xs"
+                                                variant="cancel"
+                                                leftIcon={<Copy />}
+                                                onClick={() => {
+                                                    ClipboardHelpers.copyTextToClipboard(
+                                                        r.then!,
+                                                    );
+                                                    setCopied(r.id + "#then");
+                                                }}>
+                                                {copied === r.id + "#then"
+                                                    ? "Copied"
+                                                    : "Copy lifecycle command"}
+                                            </Button>
+                                        )}
+                                        {r.command && (
+                                            <Button
+                                                size="xs"
+                                                variant="cancel"
+                                                leftIcon={<Copy />}
+                                                onClick={() => {
+                                                    ClipboardHelpers.copyTextToClipboard(
+                                                        r.command!,
+                                                    );
+                                                    setCopied(r.id);
+                                                }}>
+                                                {copied === r.id
+                                                    ? "Copied"
+                                                    : (issue.commandLabel ??
+                                                      "Copy fix command")}
+                                            </Button>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
+                            {issue.resources.length > SHOWN && !all && (
+                                <Button
+                                    size="xs"
+                                    variant="cancel"
+                                    onClick={() => setAll(true)}>
+                                    Show all {issue.resources.length}
+                                </Button>
+                            )}
+                        </div>
+                    )}
                     {!onIgnore ? null : target === null ? (
                         placeKeys.length === 0 ? (
                             <Button

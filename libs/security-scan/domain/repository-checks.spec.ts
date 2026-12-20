@@ -5,6 +5,8 @@ import {
     containerIssues,
     imageIssues,
     digestCommand,
+    liveCheckOf,
+    secretIssues,
     isBuildContextIssue,
     secretIssues,
     SAMPLE_PATH,
@@ -926,5 +928,78 @@ describe('digestCommand', () => {
     it('returns no command for a reference with a space or a shell character', () => {
         for (const ref of ['a b', 'a;b', "a'; rm -rf / #", 'a$(x)', 'a|b'])
             expect(digestCommand(ref)).toBeUndefined();
+    });
+});
+
+describe('secret rows in tests and keys not checked live', () => {
+    const risk = (path: string, facts: string[], extra = {}) => ({
+        rule: 'repository-secret',
+        severity: 'medium' as const,
+        path,
+        line: 1,
+        facts,
+        ...extra,
+    });
+    const source = (secretRisks: ReturnType<typeof risk>[]) => ({
+        repository: { fullName: 'o/r' },
+        resources: [],
+        secretRisks,
+    });
+
+    it('keeps a real-looking value in a test file above the samples, and still demotes an old medium row', () => {
+        const issues = secretIssues([
+            source([
+                risk('src/a.spec.ts', [
+                    'GitHub token',
+                    'in a test file, looks real',
+                ]),
+                risk('src/b.spec.ts', ['GitHub token']),
+            ]),
+        ]);
+        expect(
+            issues.map((i) => [i.key, i.severity, i.resources.length]),
+        ).toEqual([
+            ['secret:repository-secret', 'medium', 1],
+            ['secret:repository-secret-sample', 'low', 1],
+        ]);
+    });
+
+    it('says an AWS key was not checked live, in both variants', () => {
+        const aws = risk('src/a.ts', ['AWS access key'], {
+            severity: 'high' as const,
+            hint: 'AKIA…M4PL',
+        });
+        const notes = (live?: 'read' | 'not read' | 'none') =>
+            secretIssues([source([aws])], live)[0].resources[0].note;
+        expect(notes('not read')).toContain(
+            'not checked live: cloud account not read',
+        );
+        expect(notes('none')).toContain(
+            'not checked live: no cloud account connected',
+        );
+        expect(notes('read')).not.toContain('not checked live');
+        expect(notes()).not.toContain('not checked live');
+        expect(liveCheckOf(undefined)).toBe('none');
+        expect(liveCheckOf([{ status: 'failed' }])).toBe('not read');
+        expect(liveCheckOf([{ status: 'partial' }])).toBe('read');
+    });
+
+    it('folds 30 sample places into one summary line', () => {
+        const rows = Array.from({ length: 30 }, (_, i) =>
+            risk(
+                'test/f' + (i % 10) + '.json',
+                ['GitHub token', 'development or sample'],
+                {
+                    rule: 'repository-secret-sample',
+                    severity: 'low' as const,
+                    line: i + 1,
+                },
+            ),
+        );
+        const [issue] = secretIssues([source(rows)]);
+        expect(issue.resources).toHaveLength(30);
+        expect(issue.summary).toBe(
+            'Development or sample values: 30 places in 10 files (GitHub token x30).',
+        );
     });
 });

@@ -214,3 +214,35 @@ export function weakPassword(url: string): boolean {
 export function commentExample(line: string): boolean {
     return /^\s*(\*|\/\/|\/\*|#)/.test(line);
 }
+
+const SEQUENTIAL = (() => {
+    const runs = [
+        'abcdefghijklmnopqrstuvwxyz',
+        '0123456789',
+        'zyxwvutsrqponmlkjihgfedcba',
+        '9876543210',
+    ];
+    return runs.flatMap((r) =>
+        Array.from({ length: r.length - 5 }, (_, i) => r.slice(i, i + 6)),
+    );
+})();
+
+/**
+ * A provider-shaped value that looks made up: a long run of one character
+ * (ghp_aaaa…), a sequential run (abcdef, 123456), few distinct characters
+ * in a long value, or one that repeats across this sweep (3 or more places
+ * or 2 or more files). The match is read here and never kept. A database URL
+ * has its own rules and is never judged by this.
+ */
+export function looksLikeFixture(
+    kind: string,
+    match: string,
+    repeat: { places: number; files: number } = { places: 1, files: 1 },
+): boolean {
+    if (kind === 'database URL with a password') return false;
+    if (repeat.places >= 3 || repeat.files >= 2) return true;
+    if (/(.)\1{5,}/.test(match)) return true;
+    const lower = match.toLowerCase();
+    if (SEQUENTIAL.some((s) => lower.includes(s))) return true;
+    return match.length >= 30 && new Set(match).size < 8;
+}

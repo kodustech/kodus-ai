@@ -3,6 +3,7 @@ import {
     credentialKind,
     firstCredential,
     KNOWN_KEY_FORMAT,
+    looksLikeFixture,
     bareServiceHost,
     commentExample,
     credentialMatches,
@@ -198,5 +199,36 @@ describe('a database URL read by its password, not its host', () => {
         expect(
             credentialMatches(`const u = process.env.DB_URL || "${url}"`),
         ).toHaveLength(1);
+    });
+});
+
+describe('looksLikeFixture', () => {
+    const real = 'ghp_' + 'Qw3Rt5Yu7Io9Pa1Sd2Fg4Hj6Kl8Zx0Cv3Bn5';
+    it('reads shape and repetition, never a database URL', () => {
+        expect(looksLikeFixture('GitHub token', real)).toBe(false);
+        expect(looksLikeFixture('GitHub token', 'ghp_' + 'a'.repeat(36))).toBe(
+            true,
+        );
+        expect(
+            looksLikeFixture('GitHub token', 'ghp_abcdefQw3Rt5Yu7Io9Pa1'),
+        ).toBe(true);
+        expect(
+            looksLikeFixture('GitHub token', 'ghp_Qw3Rt5Yu7123456Pa1Sd2'),
+        ).toBe(true);
+        expect(
+            looksLikeFixture('GitHub token', real, { places: 3, files: 1 }),
+        ).toBe(true);
+        expect(
+            looksLikeFixture('GitHub token', real, { places: 2, files: 2 }),
+        ).toBe(true);
+        expect(
+            looksLikeFixture('GitHub token', real, { places: 2, files: 1 }),
+        ).toBe(false);
+        expect(
+            looksLikeFixture('database URL with a password', 'a'.repeat(40), {
+                places: 9,
+                files: 9,
+            }),
+        ).toBe(false);
     });
 });

@@ -22,6 +22,7 @@ import {
     secretIssues,
     sensitiveIssues,
     terraformIssues,
+    type LiveCheck,
 } from "@services/security-scans/container-issues";
 import type { DecisionEntry } from "@services/security-scans/decisions";
 import {
@@ -379,11 +380,14 @@ export function AgentChecks({
 export function SecretChecks({
     sources,
     focus,
+    live,
 }: {
     sources: Sources;
     focus?: string;
+    /** What the scan could say about AWS keys: see liveCheckOf. */
+    live?: LiveCheck;
 }) {
-    const issues = secretIssues(sources);
+    const issues = secretIssues(sources, live);
     const unread = sources.some((s) => s.secretsUnread);
     if (!issues.length && !unread) return null;
     // Counts are of the places still shown, not the ones accepted.

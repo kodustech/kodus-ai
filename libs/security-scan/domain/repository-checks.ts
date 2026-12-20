@@ -29,6 +29,8 @@ export type CheckIssue = {
      * 'context': names a Dockerfile passes in as build contexts, not images.
      */
     group?: 'dev' | 'context';
+    /** One line that stands for the places, when the screen folds them. */
+    summary?: string;
     /** Unpinned actions: one row per action (see unpinnedActionTable). */
     actionTable?: UnpinnedActionTable;
     /**
@@ -807,6 +809,25 @@ export const SECRET_RULES: RuleCopy = {
     },
 };
 
+export const LOOKS_REAL_FACT = 'in a test file, looks real';
+
+/** What the report says about the cloud account, for keys not checked live. */
+export type LiveCheck = 'read' | 'not read' | 'none';
+
+export function liveCheckOf(
+    accounts: { status: string; signIn?: unknown }[] | undefined,
+    /**
+     * The scan asked for the cloud. Without accounts then, they were left out
+     * of this view (managers only): the state is unknown, not 'none'.
+     */
+    cloudRequested = false,
+): LiveCheck | undefined {
+    if (!accounts?.length) return cloudRequested ? undefined : 'none';
+    return accounts.some((a) => a.status !== 'failed' && !a.signIn)
+        ? 'read'
+        : 'not read';
+}
+
 const keyWords: Record<KeyCheck['state'], string> = {
     active: 'active in',
     inactive: 'inactive in',
@@ -863,6 +884,8 @@ function withKey<R extends Risk & { hint?: string; key?: KeyCheck }>(
  * before it still show the new tier.
  */
 function asSample<R extends Risk>(risk: R): R {
+    // A real-looking value in a test file stays above the samples.
+    if (risk.facts?.includes(LOOKS_REAL_FACT)) return risk;
     // Rows the sweep already marks (rule repository-secret-sample, low) pass as they are.
     return risk.rule === 'repository-secret' &&
         (SAMPLE_PATH.test(risk.path) || risk.severity === 'medium')
@@ -875,13 +898,32 @@ function asSample<R extends Risk>(risk: R): R {
         : risk;
 }
 
-export const secretIssues = (sources: CheckSource[]) =>
+/** A key the account could not answer for says why it was not checked. */
+function notChecked<R extends Risk & { key?: KeyCheck }>(
+    risk: R,
+    live: LiveCheck | undefined,
+): R {
+    if (!live || live === 'read' || risk.key) return risk;
+    if (risk.facts?.[0] !== 'AWS access key') return risk;
+    return {
+        ...risk,
+        facts: [
+            ...(risk.facts ?? []),
+            live === 'none'
+                ? 'not checked live: no cloud account connected'
+                : 'not checked live: cloud account not read',
+        ],
+    };
+}
+
+export const secretIssues = (sources: CheckSource[], live?: LiveCheck) =>
     ruleIssues(
         sources,
-        (s) => s.secretRisks?.map((r) => asSample(withKey(r))),
+        (s) =>
+            s.secretRisks?.map((r) => asSample(notChecked(withKey(r), live))),
         SECRET_RULES,
         'secret',
-    );
+    ).map(withSampleSummary);
 
 export const containerIssues = (sources: CheckSource[]) =>
     ruleIssues(
@@ -891,6 +933,38 @@ export const containerIssues = (sources: CheckSource[]) =>
         'container',
         true,
     );
+
+/**
+ * One line for the development and sample places: how many, in how many
+ * files, and which kinds. The places stay in the list; the screen folds it.
+ */
+function withSampleSummary(issue: CheckIssue): CheckIssue {
+    if (issue.key !== 'secret:repository-secret-sample') return issue;
+    const files = new Set(
+        issue.resources.map((r) => r.id.replace(/:\d+$/, '')),
+    );
+    const kinds = new Map<string, number>();
+    for (const r of issue.resources) {
+        const kind = (r.note ?? '').split(' · ')[0] || 'credential';
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    }
+    const list = [...kinds.entries()]
+        .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+        .map(([k, n]) => k + ' x' + n)
+        .join(', ');
+    return {
+        ...issue,
+        summary:
+            'Development or sample values: ' +
+            issue.resources.length +
+            (issue.resources.length === 1 ? ' place in ' : ' places in ') +
+            files.size +
+            (files.size === 1 ? ' file' : ' files') +
+            ' (' +
+            list +
+            ').',
+    };
+}
 
 /**
  * Credential files the tree lists by name. The scan never opens them: the
@@ -1307,9 +1381,12 @@ export function imageIssues(
 }
 
 /** Every check of an inventory, worst first. */
-export function repositoryChecks(sources: CheckSource[]): CheckIssue[] {
+export function repositoryChecks(
+    sources: CheckSource[],
+    live?: LiveCheck,
+): CheckIssue[] {
     return [
-        ...secretIssues(sources),
+        ...secretIssues(sources, live),
         ...sensitiveIssues(sources),
         ...agentIssues(sources),
         ...containerIssues(sources),

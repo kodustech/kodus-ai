@@ -442,3 +442,27 @@ it("lists development and test files apart, out of Fix first, and build-context 
     ).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Fix first" })).toBeNull();
 });
+
+it("shows 30 sample places as one line and folds the list", () => {
+    const rows = Array.from({ length: 30 }, (_, i) => ({
+        rule: "repository-secret-sample",
+        severity: "low",
+        path: `test/f${i % 10}.json`,
+        line: i + 1,
+        facts: ["GitHub token", "development or sample"],
+    }));
+    render(
+        <SecretChecks
+            sources={[
+                { ...(source([]) as object), secretRisks: rows } as never,
+            ]}
+        />,
+    );
+    expect(
+        screen.getByText(
+            "Development or sample values: 30 places in 10 files (GitHub token x30).",
+        ),
+    ).toBeTruthy();
+    const folded = screen.getByText("Show the 30 places").closest("details");
+    expect(folded?.hasAttribute("open")).toBe(false);
+});

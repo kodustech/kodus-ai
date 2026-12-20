@@ -54,11 +54,12 @@ it('keeps the kind and the line of each credential, never its value', async () =
             facts: ['database URL with a password'],
         },
         {
-            rule: 'repository-secret-sample',
-            severity: 'low',
+            // One value, once, in a test file: it still looks real.
+            rule: 'repository-secret',
+            severity: 'medium',
             path: 'test/fixtures/keys.json',
             line: 1,
-            facts: ['GitHub token', 'development or sample'],
+            facts: ['GitHub token', 'in a test file, looks real'],
         },
     ]);
     const checks = JSON.stringify(
@@ -343,7 +344,9 @@ it('ranks a key in a benchmark or a samples file below one in real code', async 
     );
     expect(risks.map((r) => [r.path, r.severity])).toEqual([
         ['src/deploy.ts', 'high'],
-        ['scripts/security-benchmark/secret-samples.mjs', 'low'],
+        // Looks real, once, in a samples file: above the repeated fixture.
+        ['scripts/security-benchmark/secret-samples.mjs', 'medium'],
+        // The same token as in src/deploy.ts: it repeats, so it is a fixture.
         ['benchmarks/run.ts', 'low'],
     ]);
 });
@@ -575,18 +578,71 @@ describe('secret precision', () => {
         expect(high.map((r) => [r.path, r.line])).toEqual([
             ['src/config.ts', 2],
         ]);
-        // Everything else is a sample (low) or dropped; none rises above low.
-        for (const r of risks.filter((x) => x.path !== 'src/config.ts')) {
-            expect(r.severity).toBe('low');
-            expect(r.rule).toBe('repository-secret-sample');
-        }
+        // The placeholder is dropped; two distinct real-looking values in a
+        // test file and an env template stay medium; nothing else rises.
+        const rest = risks.filter((x) => x.path !== 'src/config.ts');
+        expect(rest.map((r) => [r.path, r.rule, r.severity]).sort()).toEqual(
+            [
+                ['.env.example', 'repository-secret', 'medium'],
+                ['test/github.test.ts', 'repository-secret', 'medium'],
+            ].sort(),
+        );
         expect(risks.map((r) => r.path)).not.toContain('src/log.ts');
         expect(JSON.stringify(risks)).not.toContain('xxxxxxxx');
     });
 
     it('still emits an AWS key in a sample path with its key ID', async () => {
         const risks = await sweep([`/repo/test/fixtures/a.json:1:${AWS}`]);
-        expect(risks[0]).toMatchObject({ severity: 'low', keyId: AWS });
+        expect(risks[0]).toMatchObject({ severity: 'medium', keyId: AWS });
+    });
+
+    describe('a provider key in a test file', () => {
+        const T = 'ghp_' + 'Qw3Rt5Yu7Io9Pa1Sd2Fg4Hj6Kl8Zx0Cv3Bn5';
+        const one = async (rows: string[]) =>
+            sweepSecrets(sandboxWith(rows.join('\n')) as any);
+
+        it('stays above a sample when it looks real, once', async () => {
+            const [r] = await one([`/repo/src/__tests__/a.spec.ts:3:${T}`]);
+            expect(r).toMatchObject({
+                rule: 'repository-secret',
+                severity: 'medium',
+                facts: ['GitHub token', 'in a test file, looks real'],
+            });
+        });
+
+        it('is a sample when the same value repeats across test files', async () => {
+            const risks = await one(
+                ['a', 'b', 'c'].map(
+                    (n) => `/repo/src/__tests__/${n}.spec.ts:3:${T}`,
+                ),
+            );
+            expect(risks.length).toBeGreaterThan(0);
+            for (const r of risks)
+                expect(r).toMatchObject({
+                    rule: 'repository-secret-sample',
+                    severity: 'low',
+                });
+        });
+
+        it('is a sample when its shape is made up', async () => {
+            const [r] = await one([
+                `/repo/src/__tests__/a.spec.ts:3:ghp_${'a1'.repeat(18)}`,
+            ]);
+            expect(r).toMatchObject({
+                rule: 'repository-secret-sample',
+                severity: 'low',
+            });
+        });
+
+        it('leaves a database URL to its own rules', async () => {
+            const [r] = await one([
+                `/repo/test/a.spec.ts:3:${DB.replace('db.internal', 'db.example.net')}`,
+            ]);
+            expect(r).toMatchObject({
+                rule: 'repository-secret-sample',
+                severity: 'low',
+            });
+        });
     });
 });
 

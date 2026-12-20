@@ -15,6 +15,7 @@ import { isValidObjectId } from 'mongoose';
 
 import {
     fixPrompt,
+    liveCheckOf,
     repositoryChecks,
     visiblePlaces,
     type CheckIssue,
@@ -299,7 +300,13 @@ export class GetSecurityScansUseCase {
             const accepted = await this.accepted
                 ?.activeKeys(organizationId, scan.repository)
                 .catch(() => new Set<string>());
-            const all = repositoryChecks(sources).filter(
+            const all = repositoryChecks(
+                sources,
+                liveCheckOf(
+                    full.applicationReport?.accounts,
+                    !!scan.analyses?.includes('cloud'),
+                ),
+            ).filter(
                 (i) => !keys || keys.has(i.key),
             );
             // A place is left out only by a mark of its own; the prompt is

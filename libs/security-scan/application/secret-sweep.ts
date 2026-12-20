@@ -8,10 +8,11 @@ import {
     credentialMatches,
     generatedPassword,
     KNOWN_KEY_FORMAT,
+    looksLikeFixture,
     privateKeyBody,
     weakPassword,
 } from '../domain/credential-shapes';
-import { SAMPLE_PATH } from '../domain/repository-checks';
+import { LOOKS_REAL_FACT, SAMPLE_PATH } from '../domain/repository-checks';
 
 /** Places kept per sweep, and per file; matches read before ranking. */
 export const SWEEP_PLACES = 30;
@@ -123,7 +124,8 @@ async function dropEmptyHeaders(
     return dropped;
 }
 
-const tier = (r: SecretRisk) => (r.severity === 'high' ? 0 : 1);
+const tier = (r: SecretRisk) =>
+    r.severity === 'high' ? 0 : r.severity === 'medium' ? 1 : 2;
 const awsFirst = (r: SecretRisk) => (r.facts[0] === 'AWS access key' ? 0 : 1);
 const byPlace = (a: SecretRisk, b: SecretRisk) =>
     a.path < b.path
@@ -142,8 +144,10 @@ const byPlace = (a: SecretRisk, b: SecretRisk) =>
  * leaks. Documentation placeholders were dropped before this.
  */
 function isSample(path: string, kind: string, match: string, line: string) {
-    if (SAMPLE_PATH.test(path)) return true;
+    // A database URL is judged here; a provider key in a test path waits for
+    // its shape and repetition (see looksReal).
     if (kind !== 'database URL with a password') return false;
+    if (SAMPLE_PATH.test(path)) return true;
     // A host that only resolves inside a Compose network or a cluster is a
     // development stack, unless the password looks generated.
     if (bareServiceHost(match)) return !generatedPassword(match);
@@ -202,6 +206,8 @@ export async function sweepSecrets(
     // alone on its line, the file the sandbox reads next.
     const matchHash = new Map<SecretRisk, string>();
     const headerOnly = new Map<SecretRisk, string>();
+    // A provider key in a test path: kept in memory until repetition is known.
+    const inTestPath = new Map<SecretRisk, { kind: string; shape: boolean }>();
     for (const row of rows) {
         const m = /^(.{1,400}?):(\d{1,7}):(.+)$/.exec(row);
         if (!m) continue;
@@ -225,10 +231,52 @@ export async function sweepSecrets(
                     : {}),
             };
             matchHash.set(risk, hashOf(kind + '\0' + match));
+            if (
+                kind !== 'database URL with a password' &&
+                SAMPLE_PATH.test(path)
+            )
+                inTestPath.set(risk, {
+                    kind,
+                    shape: looksLikeFixture(kind, match),
+                });
             if (kind === 'private key' && privateKeyBody(match) === 'empty')
                 headerOnly.set(risk, m[1]);
             found.push(risk);
         }
+    }
+    // The same value in 3 places or 2 files is a shared fixture; one that
+    // only looks made up by its shape is too. Anything else in a test file
+    // stays above the samples.
+    const repeats = new Map<string, { places: number; files: Set<string> }>();
+    for (const r of found) {
+        const h = matchHash.get(r)!;
+        const seenAt = repeats.get(h) ?? { places: 0, files: new Set() };
+        seenAt.places++;
+        seenAt.files.add(r.path);
+        repeats.set(h, seenAt);
+    }
+    for (const [r, { kind, shape }] of inTestPath) {
+        const rep = repeats.get(matchHash.get(r)!)!;
+        const fixture =
+            shape ||
+            looksLikeFixture(kind, '', {
+                places: rep.places,
+                files: rep.files.size,
+            });
+        Object.assign(
+            r,
+            fixture
+                ? {
+                      rule: 'repository-secret-sample',
+                      severity: 'low',
+                      facts: [kind, SAMPLE_FACT],
+                  }
+                : {
+                      rule: 'repository-secret',
+                      severity: 'medium',
+                      facts: [kind, LOOKS_REAL_FACT],
+                  },
+        );
     }
     // Ripgrep reads in parallel: put the rows in a fixed order before the
     // first of each path and kind is kept, so the same checkout gives the
