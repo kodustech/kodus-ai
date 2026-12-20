@@ -599,10 +599,14 @@ describe('renderReportComment (screen 7)', () => {
 
         it('Why partly tested: files with one cause share a line with its words, files with different causes do not', () => {
             const reasonsOf = (uncovered: RuntimeRunReport['uncovered']) => partlyTestedReasons(report({ state: 'partly_tested', uncovered }), links).join('\n');
-            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'needs_login')])).toContain('`a.ts` and `b.ts`: the request that reaches it needs a login');
-            const mixed = reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace')]);
-            expect(mixed).not.toContain('`a.ts` and `b.ts`:');
-            expect(reasonsOf([declined('a.ts', 'could_not_trace')])).toContain('`a.ts`: Kody could not find the request that reaches it');
+            const login = 'the request that reaches it needs a login and Kody had no test account it could use for it (add or check one under Test Accounts & Auth on the environment page)';
+            const byHand = (many: boolean) => `Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.`;
+            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'needs_login')])).toBe(`\`a.ts\` and \`b.ts\`: ${login}, so their behavior on this pull request is unknown. ${byHand(true)}`);
+            // Different causes: one sentence each, none hidden behind a generic one.
+            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace')])).toBe(
+                [`\`a.ts\`: ${login}, so its behavior on this pull request is unknown. ${byHand(false)}`, `\`b.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`].join('\n'),
+            );
+            expect(reasonsOf([declined('a.ts', 'could_not_trace')])).toBe(`\`a.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`);
         });
     });
 

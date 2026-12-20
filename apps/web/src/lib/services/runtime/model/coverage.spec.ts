@@ -177,13 +177,14 @@ describe("report facts in plain words", () => {
         const say = (declinedCause?: any) =>
             untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "planner_declined", ...(declinedCause ? { declinedCause } : {}) }, "env-1");
         expect(plainText(say("no_request_reaches").detail)).toBe("No test for this file: Kody judged that no request can reach it.");
-        expect(plainText(say("could_not_trace").detail)).toContain("could not find the request that reaches it");
-        expect(plainText(say("port_not_target").detail)).toContain("a port no target covers");
+        expect(plainText(say("could_not_trace").detail)).toBe("No test for this file: Kody could not find the request that reaches it.");
+        expect(plainText(say("port_not_target").detail)).toBe("No test for this file: it is served on a port no target covers.");
         expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
         expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");
         const login = say("needs_login");
-        expect(plainText(login.detail)).toContain("needs a login");
-        expect(plainText(login.detail)).toContain("Test Accounts & Auth");
+        expect(plainText(login.detail)).toBe(
+            "No test for this file: the request that reaches it needs a login and Kody had no test account it could use for it. Add or check one under Test Accounts & Auth on the environment page.",
+        );
         expect(login.action?.href).toContain("env-1");
     });
 

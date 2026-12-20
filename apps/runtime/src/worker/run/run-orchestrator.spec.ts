@@ -1778,6 +1778,19 @@ describe('a changed page served by a service the recipe does not expose', () => 
         expect(stored.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'target_not_exposed', unreachableTarget: { service: 'dashboard', port: 8080 } }]);
     });
 
+    it('run.finished counts only the declined causes the report keeps: a file of a service that did not boot is not counted', async () => {
+        const h = inMemoryRunDeps({ env: new FakeEnvironmentRuntime(SCENARIOS) });
+        const base = shopRunRequest();
+        const req = shopRunRequest({ diff: [{ path: 'src/views/Card.vue', patch: PATCH, content: VUE }], environment: { ...base.environment, services: [{ name: 'dashboard', sourceRoots: ['src/views'] }] } });
+        jest.spyOn(h.deps.agent, 'plan').mockResolvedValue({ probes: [], tests: [], claims: [], rejected: [], cannotProve: ['src/views/Card.vue: needs a login'], explored: 1, declinedCauses: [{ entryPoint: 'unmapped:src/views/Card.vue', cause: 'needs_login' }] });
+        await seed(h.projection, req);
+        await runRuntimeRun(req, h.deps);
+        expect((await h.projection.get(req.runId))!.uncovered).toEqual([{ entryPoint: 'unmapped:src/views/Card.vue', reason: 'no_probe', noProbeCause: 'service_not_booted', notBootedService: 'dashboard' }]);
+        const finished = h.logged.filter((l: any) => l.msg === 'run.finished');
+        expect(finished).toHaveLength(1);
+        expect(finished[0]).not.toHaveProperty('declined');
+    });
+
     it('keeps planner_declined when the service did not boot or the port is already exposed', async () => {
         for (const bad of [{ service: 'ghost', port: 8080 }, { service: 'web', port: 3000 }]) {
             const { projection, req } = await run([{ entryPoint: 'unmapped:src/views/Card.vue', ...bad }]);
