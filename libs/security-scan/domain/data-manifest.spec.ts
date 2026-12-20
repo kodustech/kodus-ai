@@ -118,6 +118,21 @@ describe('command text', () => {
             deniedPathInCommand("rg -n 'token' src/a.ts .npmrc.example"),
         ).toBeUndefined();
     });
+
+    it('judges the path and globs of a search, not its pattern', () => {
+        const rg = (pattern: string, path = '.', glob = '') =>
+            `rg${glob} -n -C 2 -e '${pattern}' -- '${path}'`;
+        expect(
+            deniedPathInCommand(rg('kubeconfig|KUBECONFIG')),
+        ).toBeUndefined();
+        expect(
+            deniedPathInCommand(rg('config/service-account.json', 'src')),
+        ).toBeUndefined();
+        expect(deniedPathInCommand(rg('x', '.npmrc'))).toBe('.npmrc');
+        expect(deniedPathInCommand(rg('x', '.', " --glob '*.pem'"))).toBe(
+            '*.pem',
+        );
+    });
 });
 
 describe('DataManifestRecorder', () => {
@@ -245,6 +260,18 @@ function fakeSandbox(files: Record<string, string>) {
     return { rc, calls };
 }
 
+describe('guardRemoteCommands search', () => {
+    it('lets a search for a credential word run, and tells a refused one', async () => {
+        const { rc, calls } = fakeSandbox({});
+        const guarded = guardRemoteCommands(rc, new DataManifestRecorder());
+        await guarded.exec!("rg -n -e 'kubeconfig' -- '.'");
+        expect(calls.exec).toBe(1);
+        const refused = await guarded.exec!("rg -n -e 'x' -- '.npmrc'");
+        expect(calls.exec).toBe(1);
+        expect(refused.stdout).toContain('not allowed');
+    });
+});
+
 describe('guardRemoteCommands', () => {
     const files = {
         '.npmrc': `//registry.example.test/:_authToken=${SENTINEL}`,
@@ -291,7 +318,7 @@ describe('guardRemoteCommands', () => {
         const guarded = guardRemoteCommands(rc, new DataManifestRecorder());
         const out = await guarded.exec!('cat .npmrc');
         expect(out.exitCode).toBe(1);
-        expect(out.stdout).toBe('');
+        expect(out.stdout).toContain('credential file');
         expect(calls.exec).toBe(0);
     });
 

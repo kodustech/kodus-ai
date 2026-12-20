@@ -143,8 +143,54 @@ export function withoutDeniedLines(output: string): {
     return { text: out.join('\n'), dropped };
 }
 
+/** Words of a command, with single-quoted parts kept whole. */
+function shellWords(command: string): string[] {
+    const words: string[] = [];
+    const re = /'((?:[^']|'\\'')*)'|(\S+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(command))) {
+        words.push((m[1] ?? m[2]).replace(/'\\''/g, "'"));
+    }
+    return words;
+}
+
+/**
+ * The search command the grep tool builds names a pattern, globs and a path.
+ * Only the globs and the path say what is read: the pattern is text to find,
+ * so searching for the word "kubeconfig" stays allowed.
+ */
+function rgReads(command: string): string[] | undefined {
+    if (!/^rg\s/.test(command)) return undefined;
+    const words = shellWords(command);
+    const reads: string[] = [];
+    let afterDashes = false;
+    for (let i = 1; i < words.length; i++) {
+        const w = words[i];
+        if (afterDashes) {
+            reads.push(w);
+        } else if (w === '--') {
+            afterDashes = true;
+        } else if (w === '-e' || w === '-C' || w === '-A' || w === '-B') {
+            i++;
+        } else if (w === '--glob') {
+            reads.push((words[++i] ?? '').replace(/^!+/, ''));
+        } else if (!w.startsWith('-')) {
+            return undefined;
+        }
+    }
+    return afterDashes ? reads : undefined;
+}
+
 /** A command that names a credential file reads it: refused whole. */
 export function deniedPathInCommand(command: string): string | undefined {
+    const reads = rgReads(command.trim());
+    if (reads) {
+        // A glob restricts the search to those names: it reads them.
+        for (const r of reads) {
+            if (r && isDeepScanDeniedPath(r)) return r;
+        }
+        return undefined;
+    }
     for (const raw of command.split(/[\s'"`;|&<>()=,]+/)) {
         const token = raw.replace(/^!+/, '');
         if (token && isDeepScanDeniedPath(token)) return token;
@@ -454,8 +500,11 @@ export function guardRemoteCommands<T extends GuardedCommands>(
             const named = deniedPathInCommand(command);
             if (named) {
                 recorder.refuse(named);
+                // The search tool reads an empty exit 1 as "no matches"; the
+                // words "not allowed" send it to the guarded search, which
+                // answers with the refusal.
                 return {
-                    stdout: '',
+                    stdout: `${deepScanRefusal(named)} (not allowed)`,
                     stderr: deepScanRefusal(named),
                     exitCode: 1,
                 };
