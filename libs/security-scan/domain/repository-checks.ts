@@ -230,6 +230,11 @@ Object.assign(AGENT_RULES, {
         source: "A new push to the source changes what every developer's agent loads, with no commit here",
         fix: 'Pin the source to a full commit SHA (sha, or ref set to the commit), an exact npm version, or an archive sha256; for the skills installer, reinstall so the lock records the commit. Update it through a pull request like any dependency.',
     },
+    'agent-instruction-directive': {
+        title: 'Agent instructions tell it to hide, send out or destroy',
+        source: 'A line or comment in an instruction or skill file steers the agent against the person who runs it. A tripwire: English only, it does not catch paraphrase or encoding',
+        fix: 'Remove the instruction and check who added it. Keep a person in the loop for any action that reads secrets, sends data out or deletes, and do not rely on this check to find every such line.',
+    },
     'mcp-shell-command': {
         title: 'MCP server started through a shell',
         source: 'A shell expands variables and substitutions, so the command can change with the environment',

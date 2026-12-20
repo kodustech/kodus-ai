@@ -1,5 +1,6 @@
 import * as yaml from 'js-yaml';
 import { firstCredential } from './credential-shapes';
+import { instructionDirectiveRisks } from './agent-directive';
 
 /**
  * What a repository tells the AI agents that run on it: which tools they
@@ -30,7 +31,8 @@ export type AgentRule =
     | 'mcp-shell-command'
     | 'agent-install-allowed'
     | 'remote-instructions'
-    | 'skill-source-unpinned';
+    | 'skill-source-unpinned'
+    | 'agent-instruction-directive';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -119,6 +121,7 @@ function agentRisksOf(path: string, body: string): AgentRisk[] {
                 ...instructionRisks(path, body),
                 ...credentialRisks(path, body),
                 ...remoteInstructionRisks(path, body),
+                ...instructionDirectiveRisks(path, body),
             ];
         if (SKILL.test(path)) return skillRisks(path, body);
         if (MARKETPLACE.test(path)) return marketplaceRisks(path, body);
@@ -805,7 +808,10 @@ function skillRisks(path: string, body: string): AgentRisk[] {
             line: lineOf(body, /^allowed-tools\s*:/m),
             facts: ['skill may run any shell command'],
         });
-    risks.push(...remoteInstructionRisks(path, body));
+    risks.push(
+        ...remoteInstructionRisks(path, body),
+        ...instructionDirectiveRisks(path, body),
+    );
     return risks;
 }
 
