@@ -1,4 +1,5 @@
 import {
+    requiresAppendOnlyHistory,
     normalizeAnthropicModelName,
     resolveAnthropicModelTraits,
     supportsSamplingParams,
@@ -30,14 +31,20 @@ describe('normalizeAnthropicModelName', () => {
         const pairs: Array<[string, string]> = [
             ['global.anthropic.claude-opus-4-7', 'claude-opus-4-7'],
             ['eu.anthropic.claude-opus-4-8', 'claude-opus-4-8'],
-            ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', 'claude-sonnet-4-5'],
+            [
+                'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+                'claude-sonnet-4-5',
+            ],
             ['anthropic.claude-sonnet-4-6', 'claude-sonnet-4-6'],
         ];
         for (const [hosted, bare] of pairs) {
             expect({
                 id: hosted,
                 traits: resolveAnthropicModelTraits(hosted),
-            }).toEqual({ id: hosted, traits: resolveAnthropicModelTraits(bare) });
+            }).toEqual({
+                id: hosted,
+                traits: resolveAnthropicModelTraits(bare),
+            });
         }
     });
 });
@@ -106,7 +113,10 @@ describe('resolveAnthropicModelTraits', () => {
             'anthropic.claude-opus-5-5',
             'claude-opus-5-5@20260901',
         ]) {
-            expect({ model, traits: resolveAnthropicModelTraits(model) }).toEqual({
+            expect({
+                model,
+                traits: resolveAnthropicModelTraits(model),
+            }).toEqual({
                 model,
                 traits: {
                     generation: 'adaptive-unrecognized',
@@ -137,8 +147,10 @@ describe('resolveAnthropicModelTraits', () => {
             ['anthropic.claude-v1', 'pre-thinking'],
         ];
         for (const [model, generation] of cases) {
-            expect({ model, generation: resolveAnthropicModelTraits(model).generation })
-                .toEqual({ model, generation });
+            expect({
+                model,
+                generation: resolveAnthropicModelTraits(model).generation,
+            }).toEqual({ model, generation });
         }
     });
 
@@ -199,6 +211,32 @@ describe('supportsSamplingParams', () => {
         // Biased toward the request succeeding: a newer-than-known Claude 400s
         // on temperature, while dropping it only costs determinism.
         expect(supportsSamplingParams(true, undefined)).toBe(false);
-        expect(supportsSamplingParams(true, 'claude-something-new')).toBe(false);
+        expect(supportsSamplingParams(true, 'claude-something-new')).toBe(
+            false,
+        );
+    });
+});
+
+describe('requiresAppendOnlyHistory', () => {
+    it('holds for Fable and Mythos however the host decorates the id', () => {
+        for (const id of [
+            'claude-fable-5-2',
+            'anthropic:claude-fable-5-2',
+            'anthropic/claude-fable-5-2',
+            'global.anthropic.claude-mythos-5-2',
+        ]) {
+            expect(requiresAppendOnlyHistory(id)).toBe(true);
+        }
+    });
+
+    it('does not hold for the Claude models already benchmarked or other vendors', () => {
+        for (const id of [
+            'claude-opus-5-5',
+            'claude-sonnet-5-5',
+            'gpt-6.3-astra',
+            undefined,
+        ]) {
+            expect(requiresAppendOnlyHistory(id)).toBe(false);
+        }
     });
 });

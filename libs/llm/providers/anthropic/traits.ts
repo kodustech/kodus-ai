@@ -191,6 +191,22 @@ export function resolveAnthropicModelTraits(
     };
 }
 
+/**
+ * Whether the model rejects a conversation history that is not append-only.
+ * Claude Fable 5.2 (and the Mythos line) binds each thinking block to the
+ * exact request it came from: a later request that changes the tool list or
+ * drops an earlier message is a 400 ("Invalid `signature` in `thinking`
+ * block"). Agents running such a model keep the same tools on every step and
+ * keep every steering note in the history instead of sending it once.
+ */
+export function requiresAppendOnlyHistory(modelName?: string): boolean {
+    const name = normalizeAnthropicModelName(modelName).replace(
+        /^anthropic\//,
+        '',
+    );
+    return ALWAYS_THINKING.test(name);
+}
+
 function resolveGeneration(name: string): AnthropicGeneration {
     if (!name) return 'unknown';
 

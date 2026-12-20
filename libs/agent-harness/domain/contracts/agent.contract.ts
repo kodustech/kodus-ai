@@ -49,6 +49,12 @@ export interface AgentSpec {
      *  by a policy (e.g. CompletionGatePolicy.doneToolName) — same tool,
      *  distinct roles. */
     readonly resultToolName?: string;
+    /** The model rejects a history that is not append-only (Claude Fable 5.2:
+     *  thinking blocks are bound to the request that made them). The runner
+     *  then ignores `activeTools` directives, so every step sends the same
+     *  tools, and keeps each injected note in the conversation on the steps
+     *  after it instead of sending it once. */
+    readonly appendOnlyHistory?: boolean;
 }
 
 /** The single agent loop. The ENTIRE harness has exactly one of these.
@@ -65,7 +71,10 @@ export interface AgentRunInput {
     /** Opening user message(s) that frame the task. */
     readonly prompt: string;
     /** Optional seed messages (prior context). */
-    readonly seedMessages?: readonly { role: 'user' | 'assistant'; content: string }[];
+    readonly seedMessages?: readonly {
+        role: 'user' | 'assistant';
+        content: string;
+    }[];
     /** Langfuse observation metadata (org / team / repo / provider ...). Passed
      *  to LLM.run, which builds the vendor telemetry shape — so the caller hands
      *  over the RAW metadata, not a pre-built SDK payload. Opaque here to keep the

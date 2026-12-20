@@ -22,6 +22,7 @@ import type {
 } from '@libs/agent-harness/domain/contracts/verifier.contract';
 import { BudgetPolicy } from '@libs/agent-harness/infrastructure/policies/budget.policy';
 import { ForceTextFinalizePolicy } from '@libs/agent-harness/infrastructure/policies/force-text-finalize.policy';
+import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 import { InMemoryToolRegistry } from '@libs/agent-harness/infrastructure/tools/in-memory-tool-registry';
 
 import {
@@ -137,6 +138,10 @@ export function buildVerifierAgentSpec(
             }),
         ],
         maxSteps: params.maxSteps ?? 6,
+        // Claude Fable 5.2: same tools on every step, notes kept (see AgentSpec).
+        appendOnlyHistory:
+            requiresAppendOnlyHistory(params.modelId) ||
+            requiresAppendOnlyHistory(params.fallbackModelId),
         // CAPTURE: the runner materializes submitVerdict's payload into
         // RunState.artifacts — extractVerdict reads that, never re-scans steps.
         resultToolName: VERIFY_DONE_TOOL,

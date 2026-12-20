@@ -21,6 +21,11 @@ export interface ForceFinalizePolicyOptions {
     readonly doneToolName: string;
     /** Force within this many steps of maxSteps. Default 2 (mirrors legacy). */
     readonly withinLastSteps?: number;
+    /** The model rejects a tool list that changes mid-run (append-only
+     *  history, see AgentSpec): keep every tool and say where the run stands
+     *  instead. A short run (under 6 steps, which BudgetPolicy leaves
+     *  silent) hears it from the first step. */
+    readonly keepTools?: boolean;
 }
 
 export class ForceFinalizePolicy implements AgentPolicy {
@@ -30,6 +35,7 @@ export class ForceFinalizePolicy implements AgentPolicy {
 
     prepareStep(view: StepView): StepDirectives {
         const within = this.opts.withinLastSteps ?? 2;
+        if (this.opts.keepTools) return this.stepNote(view, within);
         if (view.stepNumber < view.maxSteps - within) {
             return {};
         }
@@ -46,6 +52,33 @@ export class ForceFinalizePolicy implements AgentPolicy {
                     detail: {
                         stepNumber: view.stepNumber,
                         maxSteps: view.maxSteps,
+                    },
+                },
+            ],
+        };
+    }
+
+    private stepNote(view: StepView, within: number): StepDirectives {
+        const step = view.stepNumber + 1;
+        const last = view.maxSteps;
+        const shortRun = last < 6;
+        if (!shortRun && view.stepNumber < last - within) return {};
+        const done = this.opts.doneToolName;
+        const content =
+            step >= last
+                ? `You are on step ${last} of ${last}. Call ${done} now with the findings you have.`
+                : step === last - 1
+                  ? `You are on step ${step} of ${last}. On the next step you must call ${done} with your findings.`
+                  : `You are on step ${step} of ${last}. On step ${last} you must call ${done} with your findings.`;
+        return {
+            injectNote: { role: 'user', content },
+            emit: [
+                {
+                    kind: 'force-finalize',
+                    detail: {
+                        stepNumber: view.stepNumber,
+                        maxSteps: view.maxSteps,
+                        keepTools: true,
                     },
                 },
             ],

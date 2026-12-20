@@ -148,16 +148,28 @@ export class AiSdkAgentRunner implements AgentRunner {
         // prepareStep: merge directives from all policies. Model switching is NOT
         // applied — every consumer runs a single model and LLM.run owns it, so a
         // policy's modelId stays trace-only (mergeDirectives records the conflict).
+        // appendOnlyHistory: each note sent so far, at the index it took in the
+        // conversation, put back on every later step (see AgentSpec).
+        const stickyNotes: { at: number; message: ModelMessage }[] = [];
         const policyPrepareStep = async ({
             stepNumber,
             messages: msgs,
         }: any) => {
             const active = [...allToolNames];
             const view = buildView(stepNumber, msgs ?? messages, active);
-            const merged = await this.mergeDirectives(spec.policies, view, emit);
+            const merged = await this.mergeDirectives(
+                spec.policies,
+                view,
+                emit,
+            );
             const out: Record<string, unknown> = {};
 
-            if (merged.activeTools) {
+            if (merged.activeTools && spec.appendOnlyHistory) {
+                emit('runner', {
+                    kind: 'active-tools-ignored',
+                    detail: { stepNumber, reason: 'append-only history' },
+                });
+            } else if (merged.activeTools) {
                 out.activeTools = merged.activeTools;
             }
             // injectNote -> trailing message (cache-prefix friendly)
@@ -167,18 +179,31 @@ export class AiSdkAgentRunner implements AgentRunner {
             // from the uncompressed original (msgs ?? messages), so a
             // concurrent compression was discarded and the hard per-request
             // context clamp was bypassed (#1808).
-            const baseMessages = merged.messages
+            // A compressed window already rewrote the history, so the notes'
+            // indexes no longer apply to it.
+            const sticky = !!spec.appendOnlyHistory && !merged.messages;
+            let baseMessages = merged.messages
                 ? merged.messages.map(toModelMessage)
                 : ((msgs ?? messages) as ModelMessage[]);
+            if (sticky && stickyNotes.length) {
+                baseMessages = [...baseMessages];
+                for (const n of stickyNotes) {
+                    baseMessages.splice(n.at, 0, n.message);
+                }
+            }
             if (merged.injectNote) {
-                out.messages = [
-                    ...baseMessages,
-                    {
-                        role: merged.injectNote.role,
-                        content: merged.injectNote.content,
-                    },
-                ];
-            } else if (merged.messages) {
+                const note = {
+                    role: merged.injectNote.role,
+                    content: merged.injectNote.content,
+                } as ModelMessage;
+                if (sticky) {
+                    stickyNotes.push({
+                        at: baseMessages.length,
+                        message: note,
+                    });
+                }
+                out.messages = [...baseMessages, note];
+            } else if (merged.messages || (sticky && stickyNotes.length)) {
                 out.messages = baseMessages;
             }
             // HARD invariant: the conversation array must NEVER contain a
@@ -236,8 +261,7 @@ export class AiSdkAgentRunner implements AgentRunner {
         // PR/team for cost attribution: the code-review finder opts these in via
         // `runtimeContext`; other callers hand over raw `telemetryMetadata`.
         const runMeta = (input.runtimeContext ?? input.telemetryMetadata) as
-            | { pullRequestId?: number; teamId?: string }
-            | undefined;
+            { pullRequestId?: number; teamId?: string } | undefined;
 
         try {
             // ── the model call: ONE door. LLM.run resolves the slot → model +
