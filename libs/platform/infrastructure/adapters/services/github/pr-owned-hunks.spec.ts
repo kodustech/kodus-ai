@@ -450,9 +450,6 @@ describe('pr-owned hunks', () => {
 
 /** Line diff printed like git: 3 context lines, a block's deletions first. */
 function unifiedDiff(a: string[], b: string[]): string {
-    const lcs = Array.from({ length: a.length + 1 }, () =>
-        new Array<number>(b.length + 1).fill(0),
-    );
     // Equal prefix/suffix are trimmed so the large-block case stays linear.
     let pre = 0;
     while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
@@ -468,7 +465,12 @@ function unifiedDiff(a: string[], b: string[]): string {
     const ops: Array<[' ' | '-' | '+', string]> = a
         .slice(0, pre)
         .map((l) => [' ', l]);
-    if (am.length && bm.length && am.length * bm.length < 1e6) {
+    // A large middle is printed as one block, without the LCS matrix.
+    const small = am.length * bm.length < 1e6;
+    const lcs = Array.from({ length: small ? am.length + 1 : 0 }, () =>
+        new Array<number>(bm.length + 1).fill(0),
+    );
+    if (small) {
         for (let i = am.length - 1; i >= 0; i--) {
             for (let j = bm.length - 1; j >= 0; j--) {
                 lcs[i][j] =
@@ -496,7 +498,7 @@ function unifiedDiff(a: string[], b: string[]): string {
             j++;
         } else if (
             j >= bm.length ||
-            (i < am.length && lcs[i + 1][j] >= lcs[i][j + 1])
+            (i < am.length && (!small || lcs[i + 1][j] >= lcs[i][j + 1]))
         ) {
             dels.push(am[i++]);
         } else {
