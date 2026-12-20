@@ -1,6 +1,10 @@
 import { LLM } from '@libs/llm/llm';
 import { BYOKProvider } from '@libs/llm/model-providers';
-import { inventoryEvidence, reviewInventory } from './inventory-review';
+import {
+    guardInfrastructureReview,
+    inventoryEvidence,
+    reviewInventory,
+} from './inventory-review';
 import type { ApplicationReport } from '../domain/application-report';
 
 it('keeps bounded samples, advisory priority and counts without raw files or profiles', () => {
@@ -201,4 +205,107 @@ it('tells the review that Dependency alerts are off, and not when OSV failed', (
     expect(
         inventoryEvidence(report(true), ['supply']).supply,
     ).not.toHaveProperty('dependencyAlertsOff');
+});
+
+describe('infrastructure review', () => {
+    const report = (over: object = {}): ApplicationReport => ({
+        catalog: false,
+        partial: false,
+        buckets: [],
+        sources: [
+            {
+                repository: {
+                    id: '1',
+                    platform: 'GITHUB',
+                    host: 'github.com',
+                },
+                partial: false,
+                resources: [],
+                packages: [],
+                containerFiles: 4,
+                agentCoverage: {
+                    workflows: { found: 3, read: 3 },
+                    instructions: { found: 2, read: 2 },
+                },
+                containerRisks: [
+                    {
+                        rule: 'container-runs-as-root',
+                        severity: 'low',
+                        path: 'a',
+                    },
+                ],
+                ...over,
+            } as never,
+        ],
+    });
+
+    it('gives the model which checks ran and what each rule found', () => {
+        const infra = inventoryEvidence(report(), [
+            'infrastructure',
+        ]).infrastructure!;
+        expect(infra.checksRun).toEqual({
+            containerFiles: 4,
+            terraformFiles: 0,
+            workflowFiles: 3,
+            agentFilesRead: 5,
+            secretSearch: 'finished',
+        });
+        expect(infra.issuesByRule).toEqual([['container-runs-as-root', 1]]);
+        expect(
+            inventoryEvidence(report({ secretsUnread: true }), [
+                'infrastructure',
+            ]).infrastructure!.checksRun.secretSearch,
+        ).toBe('unfinished');
+    });
+
+    it('rewrites a sentence that says the list covers only images when other checks ran', () => {
+        const run = {
+            containerFiles: 4,
+            terraformFiles: 0,
+            workflowFiles: 3,
+            agentFilesRead: 5,
+            secretSearch: 'finished' as const,
+        };
+        const out = guardInfrastructureReview(
+            'This list covers only images. Pin the base image of the API.',
+            run,
+        );
+        expect(out).toBe(
+            'Checks run: 4 Dockerfiles and compose files, 3 workflow files, 5 agent files, the credential search. Pin the base image of the API.',
+        );
+        // Only images ran: the text is left as it is.
+        const only = {
+            containerFiles: 4,
+            terraformFiles: 0,
+            workflowFiles: 0,
+            agentFilesRead: 0,
+            secretSearch: 'unfinished' as const,
+        };
+        const text = 'This list covers only images.';
+        expect(guardInfrastructureReview(text, only)).toBe(text);
+    });
+
+    it('asks the model to say which checks ran', async () => {
+        const run = jest.spyOn(LLM, 'run').mockResolvedValue({
+            infrastructure: 'The list covers only images.',
+        } as never);
+        try {
+            const review = await reviewInventory(
+                report(),
+                ['infrastructure'],
+                {
+                    provider: BYOKProvider.OPENAI_COMPATIBLE,
+                    model: 'test',
+                    apiKey: 'fixture',
+                } as never,
+                'org',
+            );
+            expect(
+                (run.mock.calls[0][0] as { system: string }).system,
+            ).toContain('infrastructure.checksRun');
+            expect(review.infrastructure).toMatch(/^Checks run: 4 Dockerfiles/);
+        } finally {
+            run.mockRestore();
+        }
+    });
 });
