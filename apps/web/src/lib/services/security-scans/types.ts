@@ -140,7 +140,14 @@ export type SecurityScan = {
                 >
             >;
             coverage?: {
+                region?: string;
                 buckets?: { total: number; read: number };
+                threats?: {
+                    source: "Security Hub" | "GuardDuty" | "none";
+                    filter?: string;
+                    capped?: true;
+                    incomplete?: "error";
+                };
             };
             total: number;
             /** The worst findings, capped: older than 50 may be left out of this list. */

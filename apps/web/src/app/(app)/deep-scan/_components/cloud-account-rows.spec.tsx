@@ -64,3 +64,29 @@ it("renders an old scan without a cause and says it did not record why", () => {
         ),
     ).toBeTruthy();
 });
+
+it("names the region and the threat filter the account was read with", () => {
+    render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...partial,
+                    modules: { threats: "read" as const },
+                    coverage: {
+                        region: "us-east-1",
+                        threats: {
+                            source: "Security Hub" as const,
+                            filter: "medium severity and above",
+                            capped: true as const,
+                        },
+                    },
+                },
+            ]}
+        />,
+    );
+    expect(
+        screen.getByText(
+            "Read: Threats. Threats from Security Hub: medium severity and above, page limit reached. Region: us-east-1.",
+        ),
+    ).toBeTruthy();
+});

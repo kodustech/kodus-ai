@@ -36,11 +36,15 @@ export function readText(account: Account) {
     const denied = names(
         entries.filter(([, v]) => v === "denied").map(([k]) => k),
     );
-    const buckets = account.coverage?.buckets;
+    const { region, buckets, threats } = account.coverage ?? {};
     return [
         read.length && `Read: ${read.join(", ")}.`,
         denied.length && `Not readable: ${denied.join(", ")} (access denied).`,
         buckets && `${buckets.read} of ${buckets.total} buckets read.`,
+        threats &&
+            threats.source !== "none" &&
+            `Threats from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? ", page limit reached" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
+        region && `Region: ${region}.`,
     ]
         .filter(Boolean)
         .join(" ");
