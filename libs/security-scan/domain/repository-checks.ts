@@ -142,6 +142,16 @@ export const AGENT_RULES: RuleCopy = {
         source: 'A title, comment, branch name or commit message becomes a command on the runner',
         fix: 'Pass the value through env: (for example TITLE: ${{ github.event.issue.title }}) and use "$TITLE" in the script, quoted. Inside ${{ }} in run: the text is pasted into the script before it runs.',
     },
+    'workflow-unpinned-action': {
+        title: 'CI workflow uses an action that is not pinned to a commit',
+        source: "A tag or branch can be moved by whoever controls that action, so the next run executes different code with your repository's token and secrets",
+        fix: 'Pin each third-party action to its full 40-character commit SHA and keep the tag as a comment, for example uses: owner/action@<sha> # v1.2.3. Keep the pins fresh with Dependabot (package-ecosystem: github-actions) or Renovate, which open a pull request when the action releases.',
+    },
+    'workflow-default-permissions': {
+        title: 'CI workflow does not limit its token permissions',
+        source: "Jobs get the repository's default token permissions, which may include write access to code, packages and pull requests",
+        fix: 'Add permissions: contents: read at the top of the workflow, and grant write scopes only to the job that needs them (for example pull-requests: write on the job that comments).',
+    },
     'hook-remote-script': {
         title: 'Agent hook runs a script from the internet',
         source: "Whoever controls that URL runs code on every developer's machine",
@@ -290,6 +300,8 @@ export const STANDARDS: Record<string, string[]> = {
     'workflow-untrusted-input': ['CWE-1427', 'LLM01:2025'],
     'workflow-untrusted-checkout': ['CWE-829'],
     'workflow-script-injection': ['CWE-78'],
+    'workflow-unpinned-action': ['CWE-829'],
+    'workflow-default-permissions': ['CWE-250'],
     'hook-remote-script': ['CWE-494', 'LLM03:2025'],
     'agent-unrestricted-shell': ['CWE-250', 'LLM06:2025'],
     'mcp-unpinned': ['CWE-829', 'LLM03:2025'],

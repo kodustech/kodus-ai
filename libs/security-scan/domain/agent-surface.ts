@@ -13,6 +13,8 @@ export type AgentRule =
     | 'workflow-untrusted-input'
     | 'workflow-untrusted-checkout'
     | 'workflow-script-injection'
+    | 'workflow-unpinned-action'
+    | 'workflow-default-permissions'
     | 'hook-remote-script'
     | 'agent-unrestricted-shell'
     | 'mcp-unpinned'
@@ -333,12 +335,101 @@ function ciRisks(
     return risks;
 }
 
+const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+const VERSION_TAG = /^v?\d+(\.\d+){0,2}([-+][\w.]+)?$/;
+
+/**
+ * Supply-chain hygiene on any workflow, whatever its triggers: third-party
+ * actions that a tag or branch can move, and jobs that run with the
+ * repository's default token permissions. One risk per file for each, so a
+ * repository with many workflows gets one row per file, never one per use.
+ * GitHub's own actions (actions/*, github/*) on a version tag are not
+ * flagged: the platform vendor maintains them and flagging them would only
+ * add noise; on a branch they are.
+ */
+function workflowSupplyRisks(
+    path: string,
+    body: string,
+    doc: any,
+): AgentRisk[] {
+    const risks: AgentRisk[] = [];
+    const jobs = Object.entries<any>(doc.jobs).slice(0, 50);
+    const unpinned: string[] = [];
+    const lines: number[] = [];
+    for (const [, job] of jobs) {
+        const uses: unknown[] = [job?.uses];
+        if (Array.isArray(job?.steps))
+            for (const s of job.steps.slice(0, 100)) uses.push(s?.uses);
+        for (const u of uses) {
+            if (typeof u !== 'string') continue;
+            const ref = u.trim();
+            if (ref.startsWith('./') || ref.startsWith('docker://')) continue;
+            const at = ref.lastIndexOf('@');
+            const target = at < 0 ? ref : ref.slice(0, at);
+            const version = at < 0 ? '' : ref.slice(at + 1);
+            if (COMMIT_SHA.test(version)) continue;
+            const owner = target.split('/')[0].toLowerCase();
+            if (
+                (owner === 'actions' || owner === 'github') &&
+                VERSION_TAG.test(version)
+            )
+                continue;
+            unpinned.push(target);
+            const line = lineOf(body, new RegExp(escape(ref)));
+            if (line) lines.push(line);
+        }
+    }
+    if (unpinned.length) {
+        const names = [...new Set(unpinned)]
+            .map(named)
+            .filter((n): n is string => !!n)
+            .slice(0, 3);
+        risks.push({
+            rule: 'workflow-unpinned-action',
+            severity: 'medium',
+            path,
+            line: lines.length ? Math.min(...lines) : undefined,
+            facts: [
+                unpinned.length +
+                    (unpinned.length === 1
+                        ? ' third-party action not pinned to a commit'
+                        : ' third-party actions not pinned to a commit'),
+                ...(names.length ? [names.join(', ')] : []),
+            ],
+        });
+    }
+    if (doc.permissions === undefined) {
+        const bare = jobs.filter(([, job]) => job?.permissions === undefined);
+        if (bare.length)
+            risks.push({
+                rule: 'workflow-default-permissions',
+                severity: 'medium',
+                path,
+                line: lineOf(
+                    body,
+                    new RegExp('^\\s*' + escape(bare[0][0]) + ':', 'm'),
+                ),
+                facts: [
+                    'token permissions not set (repository default)',
+                    bare.length +
+                        ' of ' +
+                        jobs.length +
+                        ' jobs without permissions',
+                ],
+            });
+    }
+    return risks;
+}
+
 function workflowRisks(path: string, body: string): AgentRisk[] {
     const doc = yaml.load(body, { json: true }) as any;
     if (!doc?.jobs || typeof doc.jobs !== 'object') return [];
     const on = triggers(doc);
     const untrusted = on.filter((t) => UNTRUSTED.has(t));
-    const risks = ciRisks(path, body, doc, on);
+    const risks = [
+        ...ciRisks(path, body, doc, on),
+        ...workflowSupplyRisks(path, body, doc),
+    ];
     if (!untrusted.length) return risks;
     for (const [id, job] of Object.entries<any>(doc.jobs).slice(0, 50)) {
         const steps: any[] = Array.isArray(job?.steps) ? job.steps : [];

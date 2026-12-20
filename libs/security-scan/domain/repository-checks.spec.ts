@@ -9,6 +9,8 @@ import {
     visiblePlaces,
     isBroadKey,
     fixPrompt,
+    AGENT_RULES,
+    STANDARDS,
 } from './repository-checks';
 import { fixQueue } from './fix-queue';
 
@@ -309,5 +311,19 @@ describe('fixPrompt for account settings', () => {
         expect(fixPrompt([issue('bucket-1')])).not.toContain(
             'This is an account setting, not code.',
         );
+    });
+});
+
+describe('workflow supply-chain copy', () => {
+    it('has our copy and CWE ids for both rules', () => {
+        expect(AGENT_RULES['workflow-unpinned-action'].fix).toContain(
+            'Dependabot',
+        );
+        expect(AGENT_RULES['workflow-unpinned-action'].fix).toContain(
+            'github-actions',
+        );
+        expect(AGENT_RULES['workflow-default-permissions'].title).toBeTruthy();
+        expect(STANDARDS['workflow-unpinned-action']).toEqual(['CWE-829']);
+        expect(STANDARDS['workflow-default-permissions']).toEqual(['CWE-250']);
     });
 });
