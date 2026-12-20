@@ -125,6 +125,12 @@ export interface SecurityScanCoverage {
      */
     unchangedFiles?: number;
     /**
+     * Files left out because they mark themselves generated (a comment in
+     * their first lines), at most 200 by path and the count in all.
+     */
+    notAppCode?: string[];
+    notAppCodeTotal?: number;
+    /**
      * Areas of the plan this scan did not read to the end, by name (at most
      * MAX_NOT_EXAMINED) and in all: what a clean result does not cover.
      */
@@ -261,7 +267,13 @@ export interface ScanFinding {
     endLine: number;
     language: string;
     symbol?: string;
-    attackPath: { file: string; line: number; note: string }[];
+    attackPath: {
+        file: string;
+        line: number;
+        note: string;
+        /** Where the note's code was found: see checkSteps. Unset on older findings. */
+        located?: 'exact' | 'near' | 'unlocated';
+    }[];
     suggestedFix?: string;
     /** One setting the whole application shares, not this place's own bug. */
     appWide?: boolean;
@@ -310,7 +322,12 @@ export type ScanReportedFinding = Pick<
     | 'startLine'
     | 'endLine'
 > &
-    Partial<Pick<ScanFinding, 'attackPath' | 'symbol'>> & {
+    Partial<
+        Pick<
+            ScanFinding,
+            'attackPath' | 'symbol' | 'verified' | 'assumption'
+        >
+    > & {
         /** The issue it was stored as: a scan carrying it on sights it too. */
         fingerprint?: string;
         /**

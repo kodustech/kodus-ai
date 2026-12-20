@@ -46,8 +46,11 @@ export function isPlaceholder(value: string): boolean {
     // path (`db.prod.internal...`) is prose around a real URL.
     const pw = URL_PASSWORD.exec(value)?.[1];
     if (pw !== undefined) {
+        // The placeholder words are read in the password alone: a host or a
+        // path that says "example" or "fake" belongs to a real URL. The colon
+        // and @ keep the whole-URL forms (`:password@`, `:secret@`) in play.
         return (
-            WHOLE_PLACEHOLDER.test(value) ||
+            WHOLE_PLACEHOLDER.test(`:${pw}@`) ||
             PASSWORD_PLACEHOLDER.test(pw) ||
             // A masked password: [REDACTED], [password]…
             /[\[\]]/.test(pw)

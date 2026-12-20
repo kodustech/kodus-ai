@@ -133,3 +133,34 @@ describe("reader check", () => {
         expect(screen.queryByText("apps/web/page.tsx:17")).toBeNull();
     });
 });
+
+describe("attack path steps", () => {
+    it("marks an approximate line only on unlocated steps", () => {
+        render(
+            <IssueSecurityEvidence
+                issue={{
+                    language: "go",
+                    fileLink: { label: "a.go", url: "https://x.test/a.go" },
+                    security: {
+                        evidence: {
+                            attackPath: [
+                                { file: "a.go", line: 1, note: "exact", located: "exact" },
+                                { file: "b.go", line: 2, note: "near", located: "near" },
+                                { file: "c.go", line: 3, note: "gone", located: "unlocated" },
+                                { file: "d.go", line: 4, note: "old scan" },
+                            ],
+                        },
+                    },
+                }}
+            />,
+        );
+        expect(screen.getAllByText("(approximate line)")).toHaveLength(1);
+        expect(screen.getByText("c.go:3").nextSibling?.textContent).toBe(
+            "(approximate line)",
+        );
+        expect(screen.getByText("b.go:2").getAttribute("title")).toMatch(
+            /same function/,
+        );
+        expect(screen.getByText("a.go:1").getAttribute("title")).toBeNull();
+    });
+});

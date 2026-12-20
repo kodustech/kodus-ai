@@ -155,6 +155,9 @@ export class IssuesRepository implements IIssuesRepository {
                 'source': 1,
                 'cwe': 1,
                 'owner': 1,
+                // Only what the list's confidence label reads, not the proof.
+                'evidence.verified': 1,
+                'evidence.assumption': 1,
             })
             .exec();
         return mapSimpleModelsToEntities(docs, IssuesEntity);

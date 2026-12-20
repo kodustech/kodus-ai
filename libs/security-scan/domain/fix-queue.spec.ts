@@ -10,6 +10,7 @@ it('puts every area in one order: severity, then how sure, then area', () => {
                 status: 'open',
                 filePath: 'src/invoices.ts',
                 owner: '@team-billing',
+                evidence: { verified: true },
             },
             {
                 uuid: 'b',
@@ -283,4 +284,40 @@ it('gives every item its fix text, where to look and, for code, the finding id',
         link: { view: 'infrastructure' },
     });
     expect(by('Credential').issueId).toBeUndefined();
+});
+
+describe('the confidence of a code finding', () => {
+    const code = (uuid: string, evidence?: { verified?: boolean }) => ({
+        uuid,
+        title: uuid,
+        severity: 'high',
+        status: 'open',
+        ...(evidence ? { evidence } : {}),
+    });
+    it('is confirmed only when a second read judged it', () => {
+        const queue = fixQueue({
+            findings: [
+                code('unset'),
+                code('failed', { verified: false }),
+                code('judged', { verified: true }),
+            ],
+        });
+        expect(queue.map((i) => [i.issueId, i.sure])).toEqual([
+            ['judged', 'confirmed'],
+            ['unset', 'reported'],
+            ['failed', 'reported'],
+        ]);
+    });
+    it('keeps the severity order whatever the confidence', () => {
+        const queue = fixQueue({
+            findings: [
+                { ...code('low-judged', { verified: true }), severity: 'low' },
+                { ...code('high-unjudged'), severity: 'high' },
+            ],
+        });
+        expect(queue.map((i) => i.issueId)).toEqual([
+            'high-unjudged',
+            'low-judged',
+        ]);
+    });
 });

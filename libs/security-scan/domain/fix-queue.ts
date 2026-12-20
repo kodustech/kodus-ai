@@ -106,6 +106,8 @@ export function fixQueue(input: {
         status: string;
         filePath?: string;
         owner?: string;
+        /** Code: a second read judged it (true), or it stands as reported. */
+        evidence?: { verified?: boolean; assumption?: string };
     }[];
     checks?: {
         key: string;
@@ -145,7 +147,9 @@ export function fixQueue(input: {
                 title: f.title,
                 ...(f.filePath ? { where: f.filePath } : {}),
                 ...(f.owner ? { owner: f.owner } : {}),
-                sure: 'confirmed',
+                // Confirmed only when the second read judged it: a failed or
+                // missing verdict is a report, not a confirmation.
+                sure: f.evidence?.verified === true ? 'confirmed' : 'reported',
                 issueId: f.uuid,
                 link: { view: 'findings', peek: f.uuid },
             })),

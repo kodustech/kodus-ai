@@ -274,22 +274,61 @@ it('lists a credential in a test or example file apart and low, unless the accou
     ]);
 });
 
-it('keeps real places before test files when there are more than it lists, and says so', async () => {
-    const rows = [
-        ...Array.from(
-            { length: SWEEP_PLACES },
-            (_, i) => `/repo/internal/p${i}_test.go:1:${GH}`,
-        ),
-        `/repo/src/config.ts:4:${GH}`,
-    ].join('\n');
-    const risks = await sweepSecrets(sandboxWith(rows) as any);
+it('keeps real places before test files, and says more only when a real place was cut', async () => {
+    const samples = Array.from(
+        { length: SWEEP_PLACES },
+        (_, i) => `/repo/internal/p${i}_test.go:1:${GH}`,
+    );
+    // One real place and 30 samples: the sample cut was only a sample.
+    const risks = await sweepSecrets(
+        sandboxWith(
+            [...samples, `/repo/src/config.ts:4:${GH}`].join('\n'),
+        ) as any,
+    );
     expect(risks).toHaveLength(SWEEP_PLACES);
     expect(risks[0]).toMatchObject({ path: 'src/config.ts', severity: 'high' });
-    expect(risks.more).toBe(true);
-    expect(withSecrets({}, risks)).toMatchObject({ secretsMore: true });
+    expect(risks.more).toBeUndefined();
+    // More real places than it lists: one of them was cut.
+    const real = Array.from(
+        { length: SWEEP_PLACES + 1 },
+        (_, i) => `/repo/src/r${String(i).padStart(2, '0')}.ts:1:${GH}`,
+    );
+    const cut = await sweepSecrets(sandboxWith(real.join('\n')) as any);
+    expect(cut).toHaveLength(SWEEP_PLACES);
+    expect(cut.more).toBe(true);
+    expect(withSecrets({}, cut)).toMatchObject({ secretsMore: true });
     const few = await sweepSecrets(sandboxWith(`/repo/a.ts:1:${GH}`) as any);
     expect(few.more).toBeUndefined();
     expect(withSecrets({}, few)).not.toHaveProperty('secretsMore');
+});
+
+it('does not raise the secrets gap for 40 sample places and no real one', async () => {
+    const rows = Array.from(
+        { length: 40 },
+        (_, i) => `/repo/test/fixtures/f${i}.json:1:${GH}`,
+    );
+    const risks = await sweepSecrets(sandboxWith(rows.join('\n')) as any);
+    expect(risks).toHaveLength(SWEEP_PLACES);
+    expect(risks.every((r) => r.severity === 'low')).toBe(true);
+    expect(risks.more).toBeUndefined();
+});
+
+it('keeps a strong password behind a host that says example, and the process.env fallback high', async () => {
+    const strong =
+        'postgres://app:' + 'Qw8ZkL3mN7xV' + '@db.prod.example.net/x';
+    const risks = await sweepSecrets(
+        sandboxWith(
+            [
+                `/repo/src/db.ts:3:const url = process.env.DATABASE_URL || "${strong}";`,
+                `/repo/src/db.ts:3:${strong}`,
+            ].join('\n'),
+        ) as any,
+    );
+    expect(risks).toHaveLength(1);
+    expect(risks[0]).toMatchObject({
+        severity: 'high',
+        facts: ['database URL with a password'],
+    });
 });
 
 it('ranks a key in a benchmark or a samples file below one in real code', async () => {
@@ -525,3 +564,45 @@ describe('secret precision', () => {
         expect(risks[0]).toMatchObject({ severity: 'low', keyId: AWS });
     });
 });
+
+const COMMIT = 'e980fa5d7564197f4b7519dac314f36b5078d01f';
+let haveCommit = rg;
+try {
+    execFileSync('git', ['cat-file', '-e', `${COMMIT}^{commit}`], {
+        stdio: 'ignore',
+    });
+} catch {
+    haveCommit = false;
+}
+// This repository at the commit the round-2 scan read: no high place is a
+// real secret, and the 30 rows are all samples.
+(haveCommit ? it : it.skip)(
+    'finds no high secret in this repository at the round-2 commit',
+    async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'sweep-e980-'));
+        try {
+            const archive = execFileSync('git', ['archive', COMMIT], {
+                maxBuffer: 1024 * 1024 * 1024,
+            });
+            execFileSync('tar', ['-x', '-C', dir], { input: archive });
+            const sandbox = {
+                repoDir: dir,
+                run: async (command: string) => ({
+                    exitCode: 0,
+                    stdout: execFileSync('sh', ['-c', command], {
+                        encoding: 'utf8',
+                        maxBuffer: 64 * 1024 * 1024,
+                    }),
+                    stderr: '',
+                }),
+            };
+            const risks = await sweepSecrets(sandbox as any);
+            expect(risks.filter((r) => r.severity === 'high')).toEqual([]);
+            expect(risks).toHaveLength(SWEEP_PLACES);
+            expect(risks.more).toBeUndefined();
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    },
+    180_000,
+);

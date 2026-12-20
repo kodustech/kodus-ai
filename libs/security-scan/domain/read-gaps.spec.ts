@@ -191,3 +191,13 @@ describe('codeCoverageText', () => {
         expect(codeCoverageText('failed', undefined)).toBe('');
     });
 });
+
+it('raises no secrets gap when the sweep flagged neither more nor unread', () => {
+    expect(
+        readGaps({
+            partial: false,
+            catalog: true,
+            sources: [{ packages: [], partial: false }],
+        }),
+    ).not.toContain('secrets');
+});

@@ -42,7 +42,13 @@ export interface IIssueReproduction {
 }
 
 export interface IIssueEvidence {
-    attackPath: { file: string; line: number; note: string }[];
+    attackPath: {
+        file: string;
+        line: number;
+        note: string;
+        /** See checkSteps in the security scan's finding-path. */
+        located?: 'exact' | 'near' | 'unlocated';
+    }[];
     reproduction?: IIssueReproduction;
     /**
      * The deployment or configuration fact the finding depends on, when the

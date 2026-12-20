@@ -1221,6 +1221,16 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                           scan.coverage?.unchangedFiles,
                   }
                 : {}),
+            ...((result.notAppCode ?? scan.coverage?.notAppCode)?.length
+                ? {
+                      notAppCode: (
+                          result.notAppCode ?? scan.coverage?.notAppCode
+                      )!.slice(0, 200),
+                      notAppCodeTotal:
+                          result.notAppCode?.length ??
+                          scan.coverage?.notAppCodeTotal,
+                  }
+                : {}),
             // Made with the plan; its continuations keep it. What the scan
             // did so far is set against it, for the next scan's basis and
             // for the banner.
@@ -1809,6 +1819,10 @@ function toReported(
         startLine: finding.startLine,
         endLine: finding.endLine,
         attackPath: finding.attackPath,
+        ...(finding.verified !== undefined
+            ? { verified: finding.verified }
+            : {}),
+        ...(finding.assumption ? { assumption: finding.assumption } : {}),
     };
 }
 

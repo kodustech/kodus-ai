@@ -220,9 +220,20 @@ export const IssueSecurityEvidence = ({
                     <ol className="text-text-secondary list-outside list-decimal space-y-2 pl-5 text-sm">
                         {attackPath.map((step, i) => (
                             <li key={`${step.file}:${step.line}:${i}`}>
-                                <code className="text-text-primary break-all">
+                                <code
+                                    className="text-text-primary break-all"
+                                    title={
+                                        step.located === "near"
+                                            ? "The code this note describes is in the same function, a few lines from this line."
+                                            : undefined
+                                    }>
                                     {step.file}:{step.line}
                                 </code>
+                                {step.located === "unlocated" && (
+                                    <span className="text-text-tertiary ml-1 text-xs">
+                                        (approximate line)
+                                    </span>
+                                )}
                                 {step.note && <> — {step.note}</>}
                             </li>
                         ))}

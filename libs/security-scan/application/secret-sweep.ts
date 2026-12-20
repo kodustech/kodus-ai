@@ -281,14 +281,17 @@ export async function sweepSecrets(
     // Real places first, so test and example files cannot push a real key
     // out; then AWS keys, then by path and line: nothing depends on the
     // order ripgrep read the files in.
-    const ranked: Sweep = risks
-        .sort(
-            (a, b) =>
-                tier(a) - tier(b) || awsFirst(a) - awsFirst(b) || byPlace(a, b),
-        )
-        .slice(0, SWEEP_PLACES);
-    // More places than kept, or more matches than read.
-    if (risks.length > SWEEP_PLACES || rows.length >= READ_ROWS)
+    const sorted = risks.sort(
+        (a, b) =>
+            tier(a) - tier(b) || awsFirst(a) - awsFirst(b) || byPlace(a, b),
+    );
+    const ranked: Sweep = sorted.slice(0, SWEEP_PLACES);
+    // More matches than read, or a cut place that could matter: samples rank
+    // last, so cutting only samples loses nothing a reader would act on.
+    if (
+        sorted.slice(SWEEP_PLACES).some((r) => r.severity !== 'low') ||
+        rows.length >= READ_ROWS
+    )
         ranked.more = true;
     if (incomplete) ranked.incomplete = incomplete;
     return ranked;

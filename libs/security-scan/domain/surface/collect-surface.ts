@@ -65,9 +65,13 @@ export const SCAN_EXCLUDE_GLOBS = [
     '**/*.pb.go',
     '**/*_pb2.py',
     '**/*.generated.*',
+    '**/*_gen.go',
+    '**/*.gen.ts',
+    '**/*.g.dart',
+    '**/*_generated.*',
 ];
 const SKIP_FILE =
-    /(?:\.(?:spec|test|e2e-spec|stories)\.\w+|_test\.(?:go|py|rb|exs?|dart|c|cc|cpp)|_spec\.rb|\.min\.\w+|\.d\.ts|\.pb\.go|_pb2\.py|\.generated\.\w+|(?:^|\/)test_[^/]*\.py|(?:^|\/)conftest\.py|[a-z0-9](?:Tests?|Spec|IT)\.(?:java|kt|scala|cs|swift))$/;
+    /(?:\.(?:spec|test|e2e-spec|stories)\.\w+|_test\.(?:go|py|rb|exs?|dart|c|cc|cpp)|_spec\.rb|\.min\.\w+|\.d\.ts|\.pb\.go|_pb2\.py|\.generated\.\w+|_gen\.go|\.gen\.ts|\.g\.dart|_generated\.\w+|(?:^|\/)test_[^/]*\.py|(?:^|\/)conftest\.py|[a-z0-9](?:Tests?|Spec|IT)\.(?:java|kt|scala|cs|swift))$/;
 
 /** Tests, fixtures, vendored deps and build output are not the app's attack surface.
  *  `target/` is not here: the listing is tracked files, where a Maven or Cargo

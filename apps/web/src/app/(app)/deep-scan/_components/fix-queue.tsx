@@ -35,7 +35,7 @@ const areaCopy = {
     cloud: "Cloud",
 } as const;
 const sureCopy = {
-    confirmed: "Confirmed by a second agent",
+    confirmed: "Confirmed by a second read",
     checked: "Found by a check",
     reported: "Published advisory",
 } as const;
@@ -275,6 +275,7 @@ export function FixQueue({
             status: f.status,
             filePath: f.filePath,
             ...(f.owner ? { owner: formatOwner(f.owner) } : {}),
+            ...(f.evidence ? { evidence: f.evidence } : {}),
         })),
         ...(latest
             ? {
@@ -341,7 +342,9 @@ export function FixQueue({
                         </span>
                         <Badge variant="helper">{areaCopy[item.area]}</Badge>
                         <span className="text-text-secondary text-xs">
-                            {sureCopy[item.sure]}
+                            {item.area === "code" && item.sure === "reported"
+                                ? "Reported, not re-checked"
+                                : sureCopy[item.sure]}
                         </span>
                         {newKeys.has(item.key) && (
                             <Badge variant="helper">New</Badge>

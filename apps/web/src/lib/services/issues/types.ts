@@ -62,7 +62,13 @@ export type IssueSecurityDetails = {
     verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
     lastSeenAt?: string;
     evidence?: {
-        attackPath: { file: string; line: number; note: string }[];
+        attackPath: {
+            file: string;
+            line: number;
+            note: string;
+            /** `unlocated`: the note's code was not found near this line. */
+            located?: "exact" | "near" | "unlocated";
+        }[];
         reproduction?: {
             path: string;
             content: string;
@@ -118,6 +124,8 @@ export type IssueListItem = {
     source?: IssueSource;
     cwe?: string;
     owner?: IssueOwner;
+    /** Deep scan findings: whether a second read judged it, and what it assumed. */
+    evidence?: { verified?: boolean; assumption?: string };
 };
 
 export type IssueItem = {

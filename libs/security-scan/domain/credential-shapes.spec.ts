@@ -162,3 +162,41 @@ describe('placeholders and key bodies', () => {
         expect(credentialMatches('postgres://u:pa...ss12@h/db')).toEqual([]);
     });
 });
+
+describe('a database URL read by its password, not its host', () => {
+    it('reports a strong password behind a host that says example', () => {
+        const url = key(
+            'postgres://app:',
+            'Qw8ZkL3mN7xV',
+            '@db.prod.example.net/x',
+        );
+        expect(credentialKind(url)).toBe('database URL with a password');
+        expect(credentialMatches(`DB = "${url}"`).map((m) => m.kind)).toEqual([
+            'database URL with a password',
+        ]);
+    });
+    it.each([
+        'postgres://user:password@host/db',
+        'mongodb://user:secret@host/db',
+        'postgres://app:example@db.prod.internal/x',
+        'postgres://app:[REDACTED]@db.prod.internal/x',
+        'postgres://app:<password>@db.prod.internal/x',
+    ])('still drops the placeholder %s', (url) => {
+        expect(credentialKind(url)).toBeUndefined();
+    });
+    it('reads a private key header followed by prose as none', () => {
+        expect(privateKeyBody('-----BEGIN RSA PRIVATE KEY----- ...')).toBe(
+            'none',
+        );
+    });
+    it('keeps a process.env fallback URL high', () => {
+        const url = key(
+            'postgres://app:',
+            'Qw8ZkL3mN7xV',
+            '@db.prod.example.net/x',
+        );
+        expect(
+            credentialMatches(`const u = process.env.DB_URL || "${url}"`),
+        ).toHaveLength(1);
+    });
+});

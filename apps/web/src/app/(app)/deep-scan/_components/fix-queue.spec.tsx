@@ -78,11 +78,12 @@ it("lists code, repository and earlier-scan fixes in one queue", async () => {
             severity: "high",
             status: "open",
             filePath: "src/invoices.ts",
+            evidence: { verified: true },
         },
     ] as IssueListItem[];
     render(<FixQueue scans={scans} findings={findings} />);
     expect(screen.getByText("IDOR on invoices")).toBeTruthy();
-    expect(screen.getByText("Confirmed by a second agent")).toBeTruthy();
+    expect(screen.getByText("Confirmed by a second read")).toBeTruthy();
     expect(await screen.findByText(/1 fixed since the scan of/)).toBeTruthy();
 });
 
@@ -371,4 +372,20 @@ it("never says fixed since for a credential area the stopped scan did not read i
     );
     await screen.findByText(/Not compared with the scan of/);
     expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
+});
+
+it("calls a finding nobody re-checked reported, not confirmed", () => {
+    const findings = [
+        { uuid: "u", title: "Unjudged", severity: "high", status: "open" },
+        {
+            uuid: "j",
+            title: "Failed check",
+            severity: "high",
+            status: "open",
+            evidence: { verified: false },
+        },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[]} findings={findings} />);
+    expect(screen.getAllByText("Reported, not re-checked")).toHaveLength(2);
+    expect(screen.queryByText("Confirmed by a second read")).toBeNull();
 });

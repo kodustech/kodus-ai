@@ -92,7 +92,15 @@ import {
     rankCandidates,
     withRevisits,
 } from '../domain/scan-units';
-import { admitFindingPath } from '../domain/finding-path';
+import {
+    generatedFilesCommand,
+    generatedFromRows,
+} from '../domain/surface/generated-files';
+import {
+    admitFindingPath,
+    checkSteps,
+    resolveStepPath,
+} from '../domain/finding-path';
 import {
     boundedEnvInt,
     LENS_PASSES,
@@ -385,6 +393,8 @@ export interface SecurityScanEngineResult {
      * left out because what an earlier scan concluded about them still holds.
      */
     unchangedFiles?: number;
+    /** Tracked files that mark themselves generated: left out of the plan. */
+    notAppCode?: string[];
     surfaceErrors?: SurfaceMap['errors'];
     /** What the plan and the limit buy; refined after the first lenses. */
     forecast?: PlanForecast;
@@ -542,9 +552,19 @@ export class SecurityScanEngine {
         budgetSignal: AbortSignal,
         abortAll: () => void,
     ): Promise<SecurityScanEngineResult> {
-        const { files: listing, complete } = await this.listFiles(
+        const { files: fullListing, complete } = await this.listFiles(
             params.sandbox,
         );
+        // Files that say they are generated are not the app's code: left out
+        // of the plan and the map, named in the coverage.
+        const generated = await this.generatedFiles(
+            params.sandbox,
+            fullListing,
+            params,
+        );
+        const listing = generated.length
+            ? fullListing.filter((f) => !generated.includes(f))
+            : fullListing;
         const existingFiles = new Set(listing);
         this.gate = { ledger: new LensCostLedger(), inFlight: 0 };
         this.trace = emptyTrace(LENS_MAX_STEPS);
@@ -1180,7 +1200,8 @@ export class SecurityScanEngine {
                     filePaths: [...files],
                 }),
             ),
-            ...(complete ? { trackedFiles: listing } : {}),
+            ...(complete ? { trackedFiles: fullListing } : {}),
+            ...(generated.length ? { notAppCode: generated } : {}),
         };
     }
 
@@ -1616,6 +1637,38 @@ export class SecurityScanEngine {
             .map((l) => l.replace(/^\.\//, ''))
             .filter((l) => l && !l.startsWith('Error:'));
         return { files, complete: tracked };
+    }
+
+    /**
+     * Tracked files whose first lines carry a generated-code mark. A failed
+     * search finds none: nothing is hidden on error.
+     */
+    private async generatedFiles(
+        sandbox: SandboxInstance,
+        listing: string[],
+        params: SecurityScanEngineParams,
+    ): Promise<string[]> {
+        const result = await sandbox
+            .run(generatedFilesCommand(sandbox.repoDir), { timeoutMs: 30_000 })
+            .catch(() => undefined);
+        if (!result?.stdout) return [];
+        const marked = generatedFromRows(result.stdout, sandbox.repoDir);
+        const files = listing.filter((f) => marked.has(f));
+        if (files.length) {
+            logger.log({
+                message: 'Security scan left generated files out of the plan',
+                context: SecurityScanEngine.name,
+                metadata: {
+                    organizationId: params.organizationId,
+                    teamId: params.teamId,
+                    repositoryId: params.repositoryId,
+                    reason: 'not_app_code',
+                    files: files.length,
+                    sample: files.slice(0, 20),
+                },
+            });
+        }
+        return files;
     }
 
     /**
@@ -2384,6 +2437,39 @@ export class SecurityScanEngine {
             .map((l) => l.trim())
             .find((l) => l && !/^entry:/i.test(l));
 
+        // Spelled as the listing spells them: the dedup matches a finding
+        // against another's steps by file. Then each step is checked against
+        // the text it cites: a label, never a reason to drop a step.
+        const spelled = (structured?.attackPath ?? [])
+            .filter((s) => s?.file && Number.isFinite(s.line))
+            .slice(0, 12)
+            .map((step) => ({
+                ...step,
+                file:
+                    resolveStepPath(step.file, files) ??
+                    step.file
+                        .trim()
+                        .replace(/\\/g, '/')
+                        .replace(/^(?:\.\/)+/, ''),
+            }));
+        const texts = new Map<string, string | undefined>([[filePath, whole]]);
+        for (const file of new Set(spelled.map((st) => st.file))) {
+            if (texts.has(file)) continue;
+            texts.set(
+                file,
+                files.has(file)
+                    ? await params.sandbox.remoteCommands
+                          .read(file, 0, 0)
+                          .catch(() => undefined)
+                    : undefined,
+            );
+        }
+        const located = checkSteps(spelled, (file) => texts.get(file));
+        const attackPath = spelled.map((step, i) => ({
+            ...step,
+            located: located[i],
+        }));
+
         return {
             unitId: unit.id,
             vulnerabilityClass: vulnClass,
@@ -2400,22 +2486,7 @@ export class SecurityScanEngine {
             symbol: enclosingSymbol(whole, startLine),
             // Spelled as the listing spells them: the dedup matches a finding
             // against another's steps by file.
-            attackPath: (structured?.attackPath ?? [])
-                .filter((s) => s?.file && Number.isFinite(s.line))
-                .slice(0, 12)
-                .map((step) => {
-                    const admitted = admitFindingPath(step.file, files);
-                    return {
-                        ...step,
-                        file:
-                            'file' in admitted
-                                ? admitted.file
-                                : step.file
-                                      .trim()
-                                      .replace(/\\/g, '/')
-                                      .replace(/^(?:\.\/)+/, ''),
-                    };
-                }),
+            attackPath,
             suggestedFix: structured?.fix,
             appWide: structured?.appWide === true,
         };
