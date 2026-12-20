@@ -1,4 +1,4 @@
-import { ClaimBindingSchema } from '@libs/runtime/contracts/environment-bindings';
+import { ClaimBindingSchema, MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import { z } from 'zod';
 import { BrowserExploreRequestSchema, BrowserExploreResultSchema } from '@libs/runtime/contracts/browser-exploration';
 import { SessionOpenRequestSchema, SessionOpenResultSchema } from '@libs/runtime/contracts/login-session';
@@ -1259,6 +1259,9 @@ export const MessageBodySchemas = {
         path: ['secrets'],
     }).refine((b) => !!b.bindingToken === !!b.environmentBindings?.length && (!b.environmentBindings || b.consumer !== 'setup'), {
         message: 'environment bindings require claim authority on an execution claim',
+        path: ['environmentBindings'],
+    }).refine((b) => (b.environmentBindings ?? []).filter((e) => e.consumer === 'login').length <= MAX_ENVIRONMENT_ACCOUNTS, {
+        message: `a claim carries at most ${MAX_ENVIRONMENT_ACCOUNTS} login bindings`,
         path: ['environmentBindings'],
     }).refine((b) => b.secretsToken === undefined || (b.secrets?.length ?? 0) > 0, {
         message: 'a secrets token goes with secrets',
