@@ -134,6 +134,10 @@ export type SecurityScan = {
             status: "read" | "partial" | "failed";
             /** Why it was not read in full. Older scans lack it. */
             cause?: import("./cloud-sign-in").AccountCause;
+            /** The error name of a refused sign-in. Older scans lack it. */
+            error?: string;
+            /** Whose side a refused sign-in broke on. Older scans lack it. */
+            stage?: "kodus" | "aws";
             /** Which modules were read, refused or off. Older scans lack it. */
             modules?: Partial<
                 Record<

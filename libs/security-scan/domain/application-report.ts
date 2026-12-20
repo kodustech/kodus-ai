@@ -138,6 +138,10 @@ export type AccountSummary = {
     status: 'read' | 'partial' | 'failed';
     /** Why the cloud refused the sign-in, when that is why nothing was read. */
     signIn?: import('./cloud-sign-in').SignInCause;
+    /** The error name of a refused sign-in, for the failed row. Older scans lack it. */
+    error?: string;
+    /** Whose side a refused sign-in broke on. Older scans lack it. */
+    stage?: 'kodus' | 'aws';
     /** Why the account was not read in full. Older scans lack it. */
     cause?: import('./cloud-sign-in').AccountCause;
     /** Which modules were read, refused or off. Older scans lack it. */

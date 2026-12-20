@@ -10,6 +10,8 @@ import {
     untrusted,
 } from './cloud-account';
 import { accountSummary } from './application-context';
+import { CloudSignerUnavailableError } from '../infrastructure/cloud-signer';
+import { CloudIssuerAddressError } from './cloud-identity';
 
 const aws = (modules: Record<string, boolean>, buckets: string[] = []) =>
     ({
@@ -114,6 +116,7 @@ it('reports a refused sign-in as such, without blaming any module', async () => 
     expect(report.signIn).toEqual({
         error: 'InvalidIdentityToken',
         cause: 'token-rejected',
+        stage: 'aws',
     });
     expect(report.modules).toEqual({});
     expect(report.findings).toEqual([]);
@@ -333,6 +336,7 @@ it('says the stack trusts an older Kodus address when AWS finds no matching prov
     expect(report.signIn).toEqual({
         error: 'InvalidIdentityToken',
         cause: 'issuer-changed',
+        stage: 'aws',
     });
 });
 
@@ -572,4 +576,141 @@ it('pairs the versioning command with a lifecycle rule and keeps a public bucket
     expect(fix?.then).toContain('put-bucket-lifecycle-configuration');
     expect(fix?.then).toContain('NoncurrentVersionExpiration');
     expect(fix?.text).toContain('get-bucket-lifecycle-configuration');
+});
+
+describe('sign-in cause and retry', () => {
+    const withToken = (issue: () => Promise<string>) =>
+        ({
+            ...(aws({ threats: true }) as object),
+            issueAssertion: issue,
+        }) as never;
+    const sts = (send: () => unknown) =>
+        jest
+            .spyOn(STSClient.prototype, 'send')
+            .mockImplementation(send as never);
+    const ok = {
+        Credentials: {
+            AccessKeyId: 'a',
+            SecretAccessKey: 's',
+            SessionToken: 't',
+        },
+    };
+    const run = async (profile: never, signal?: AbortSignal) => {
+        jest.useFakeTimers();
+        try {
+            const p = readAccount(profile, { signal });
+            await jest.advanceTimersByTimeAsync(4000);
+            return await p;
+        } finally {
+            jest.useRealTimers();
+        }
+    };
+
+    it('blames Kodus, not AWS, when our address is not public HTTPS, and never calls STS', async () => {
+        mockAws({});
+        const send = sts(() => ok);
+        const report = await run(
+            withToken(async () => {
+                throw new CloudIssuerAddressError('private detail');
+            }),
+        );
+        expect(report.signIn).toEqual({
+            error: 'CloudIssuerAddressError',
+            cause: 'kodus-address',
+            stage: 'kodus',
+        });
+        expect(send).not.toHaveBeenCalled();
+        expect(JSON.stringify(report)).not.toContain('private detail');
+    });
+
+    it('names a secret store that does not answer as kodus-signer and retries it once', async () => {
+        mockAws({});
+        const issue = jest
+            .fn()
+            .mockRejectedValue(new CloudSignerUnavailableError('x'));
+        const send = sts(() => ok);
+        const report = await run(withToken(issue));
+        expect(report.signIn).toMatchObject({
+            cause: 'kodus-signer',
+            stage: 'kodus',
+            retried: true,
+        });
+        expect(issue).toHaveBeenCalledTimes(2);
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('retries a throttled sign-in once and reads on when the second try works', async () => {
+        mockAws({});
+        const send = sts(
+            jest
+                .fn()
+                .mockRejectedValueOnce(named('ThrottlingException'))
+                .mockResolvedValue(ok),
+        );
+        const report = await run(aws({ threats: true }));
+        expect(report.signIn).toBeUndefined();
+        expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('says AWS was unavailable after two failed tries, with exactly two STS calls', async () => {
+        mockAws({});
+        const send = sts(() => {
+            throw Object.assign(new Error('busy'), {
+                name: 'ServiceUnavailable',
+                $metadata: { httpStatusCode: 503 },
+            });
+        });
+        const report = await run(aws({ threats: true }));
+        expect(report.signIn).toEqual({
+            error: 'ServiceUnavailable',
+            cause: 'aws-unavailable',
+            stage: 'aws',
+            retried: true,
+        });
+        expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry a refusal', async () => {
+        mockAws({});
+        const send = sts(() => {
+            throw named('AccessDenied');
+        });
+        const report = await run(aws({ threats: true }));
+        expect(report.signIn).toMatchObject({ cause: 'trust-denied' });
+        expect(report.signIn).not.toHaveProperty('retried');
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry a read that was cancelled', async () => {
+        mockAws({});
+        const send = sts(() => {
+            throw named('ThrottlingException');
+        });
+        const controller = new AbortController();
+        controller.abort();
+        const report = await run(aws({ threats: true }), controller.signal);
+        expect(send.mock.calls.length).toBeLessThanOrEqual(1);
+        expect(report.signIn).not.toHaveProperty('retried');
+    });
+
+    it('shows the failed row with the error, the stage and the region', () => {
+        const summary = accountSummary(aws({ threats: true }), {
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            region: 'us-east-1',
+            signIn: {
+                error: 'CloudIssuerAddressError',
+                cause: 'kodus-address',
+                stage: 'kodus',
+            },
+        });
+        expect(summary).toMatchObject({
+            status: 'failed',
+            cause: 'kodus-address',
+            error: 'CloudIssuerAddressError',
+            stage: 'kodus',
+            coverage: { region: 'us-east-1' },
+        });
+    });
 });

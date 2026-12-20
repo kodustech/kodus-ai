@@ -26,7 +26,7 @@ import {
     type Issue,
     type Kind,
 } from "@services/security-scans/cloud-issues";
-import { SIGN_IN_TEXT } from "@services/security-scans/cloud-sign-in";
+import { signInText } from "@services/security-scans/cloud-sign-in";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
@@ -359,14 +359,24 @@ export function AccountCheckPanel({
                 <p role="alert" className="text-danger text-xs">
                     {error ||
                         (check?.status === "failed" && check.failure
-                            ? SIGN_IN_TEXT[check.failure.cause]
+                            ? signInText(
+                                  check.failure.cause,
+                                  check.failure.error,
+                              ) +
+                              (check.failure.error
+                                  ? ` (${check.failure.error})`
+                                  : "")
                             : "The last read of this account failed. Use Test connection to see why.")}
                 </p>
             )}
             {report?.signIn && (
                 <Notice>
                     Nothing was read:{" "}
-                    {SIGN_IN_TEXT[report.signIn.cause ?? "unknown"]}{" "}
+                    {signInText(
+                        report.signIn.cause ?? "unknown",
+                        report.signIn.error,
+                        report.signIn.stage,
+                    )}{" "}
                     <span className="text-text-tertiary">
                         ({report.signIn.error})
                     </span>

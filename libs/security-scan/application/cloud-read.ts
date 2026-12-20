@@ -5,6 +5,8 @@ import {
 } from '@aws-sdk/client-sts';
 import { S3Client, GetBucketVersioningCommand } from '@aws-sdk/client-s3';
 import type { CloudConnection } from '../domain/cloud-connection';
+import { CloudSignerUnavailableError } from '../infrastructure/cloud-signer';
+import { CloudIssuerAddressError } from './cloud-identity';
 export async function readStorage(
     profile: CloudConnection,
     signal?: AbortSignal,
@@ -76,6 +78,36 @@ export async function readStorage(
     return observations;
 }
 
+/**
+ * The token Kodus signs itself could not be issued: our side, never an AWS
+ * answer. `name` is the original error's name; the message is dropped.
+ */
+export class SignInStageError extends Error {
+    constructor(
+        readonly kind: 'kodus-address' | 'kodus-signer' | 'kodus-token',
+        name: string,
+    ) {
+        super(kind);
+        this.name = name;
+    }
+}
+
+async function issueToken(profile: Aws) {
+    try {
+        return await profile.issueAssertion!();
+    } catch (error) {
+        const name = String((error as Error)?.name || 'Error');
+        throw new SignInStageError(
+            error instanceof CloudIssuerAddressError
+                ? 'kodus-address'
+                : error instanceof CloudSignerUnavailableError
+                  ? 'kodus-signer'
+                  : 'kodus-token',
+            name,
+        );
+    }
+}
+
 export type Aws = Extract<CloudConnection, { provider: 'aws' }>;
 export async function awsCredentials(
     profile: Aws,
@@ -87,11 +119,13 @@ export async function awsCredentials(
         RoleSessionName: 'deep-scan',
         DurationSeconds: 900,
     };
+    // Our token first, so an error from it is never read as AWS's answer.
+    const token = profile.issueAssertion ? await issueToken(profile) : '';
     const { Credentials: c } = profile.issueAssertion
         ? await sts.send(
               new AssumeRoleWithWebIdentityCommand({
                   ...params,
-                  WebIdentityToken: await profile.issueAssertion(),
+                  WebIdentityToken: token,
               }),
               { abortSignal },
           )

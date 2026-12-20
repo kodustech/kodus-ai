@@ -107,7 +107,12 @@ export type AccountReport = {
         incomplete?: "error";
         hub?: "not-available";
     };
-    signIn?: { error: string; cause?: import("./cloud-sign-in").SignInCause };
+    signIn?: {
+        error: string;
+        cause?: import("./cloud-sign-in").SignInCause;
+        stage?: "kodus" | "aws";
+        retried?: true;
+    };
     /** The connection's Terraform: files read, findings traced, partial read. */
     code?: { files: number; mapped: number; partial: boolean };
 };
@@ -119,7 +124,11 @@ export type AccountCheck =
           finishedAt?: string;
           report?: AccountReport;
           /** Why the last read failed: a closed category. Older checks lack it. */
-          failure?: { cause: import("./cloud-sign-in").AccountCause };
+          failure?: {
+              cause: import("./cloud-sign-in").AccountCause;
+              error?: string;
+              region?: string;
+          };
           /** `until`: when the team decides again; `expired` once it passed. */
           ignored?: {
               key: string;

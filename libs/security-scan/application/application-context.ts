@@ -562,6 +562,9 @@ export function accountSummary(
             status: 'failed',
             signIn: report.signIn.cause ?? 'unknown',
             cause: report.signIn.cause ?? 'unknown',
+            error: report.signIn.error,
+            ...(report.signIn.stage && { stage: report.signIn.stage }),
+            ...(report.region && { coverage: { region: report.region } }),
             total: 0,
             findings: [],
         };

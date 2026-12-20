@@ -90,3 +90,42 @@ it("names the region and the threat filter the account was read with", () => {
         ),
     ).toBeTruthy();
 });
+
+it("names the region, the error and whose side a failed sign-in is on", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...failed,
+                    cause: "kodus-address",
+                    error: "CloudIssuerAddressError",
+                    stage: "kodus" as const,
+                    coverage: { region: "us-east-1" },
+                },
+            ]}
+        />,
+    );
+    screen.getByText("Nothing was read from this account. Region: us-east-1.");
+    expect(container.textContent).toContain("(CloudIssuerAddressError)");
+    expect(container.textContent).toContain("Do not redeploy the stack");
+    // Our side: the customer cannot fix it, so no link to the connection.
+    expect(screen.queryByText("Open the connection")).toBeNull();
+});
+
+it("says either side for a ServiceUnavailable stored before the stage was kept", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    ...failed,
+                    cause: "unknown",
+                    error: "ServiceUnavailableException",
+                },
+            ]}
+        />,
+    );
+    expect(container.textContent).toContain(
+        "Either Kodus could not create its sign-in token or AWS was unavailable",
+    );
+    expect(container.textContent).not.toMatch(/AWS refused/);
+});

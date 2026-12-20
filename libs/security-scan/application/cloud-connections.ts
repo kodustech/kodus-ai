@@ -65,7 +65,7 @@ type ReportEntry = Binding & {
     finishedAt?: Date;
     report?: AccountReport;
     /** Why the last read failed: a closed category, never a message. */
-    failure?: { cause: AccountCause };
+    failure?: { cause: AccountCause; error?: string; region?: string };
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
 };
@@ -207,11 +207,27 @@ export class CloudConnections {
                 ]);
                 return failed('cancelled');
             }
+            // A refused sign-in read nothing: failed, never a finished empty
+            // read. The last good report stays, as on the paths above.
+            if (report.signIn) {
+                await this.reports.updateOne(filter, {
+                    $set: {
+                        status: 'failed',
+                        finishedAt: new Date(),
+                        failure: {
+                            cause: report.signIn.cause ?? 'unknown',
+                            error: report.signIn.error,
+                            ...(report.region && { region: report.region }),
+                        },
+                    },
+                });
+                return report;
+            }
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
                 ?.read(binding, profile.iac ?? { kind: 'none' })
                 .catch(() => ({ declarations: [], files: 0, partial: true }));
-            if (code && !report.signIn) traceToCode(report, code);
+            if (code) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
                 $unset: { failure: '' },

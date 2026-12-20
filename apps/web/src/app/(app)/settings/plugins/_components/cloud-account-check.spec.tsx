@@ -282,6 +282,23 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
     expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
 });
 
+it("prints the Kodus-side cause and the error name for a failed check", async () => {
+    report = {
+        status: "failed",
+        startedAt: new Date().toISOString(),
+        failure: {
+            cause: "kodus-signer",
+            error: "CloudSignerUnavailableError",
+        },
+        ignored: [],
+    };
+    renderPanel();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/secret store did not answer/);
+    expect(alert.textContent).toContain("(CloudSignerUnavailableError)");
+    expect(alert.textContent).not.toMatch(/AWS refused/);
+});
+
 it("copies one prompt for the cloud issues picked, and only those", async () => {
     renderPanel();
     await screen.findByRole("region", { name: "Fix first" });

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import {
     isTransient,
-    SIGN_IN_TEXT,
+    signInText,
 } from "@services/security-scans/cloud-sign-in";
 import type { SecurityScan } from "@services/security-scans/types";
 
@@ -30,7 +30,7 @@ const names = (modules: string[]) =>
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
     if (account.status === "failed")
-        return "Nothing was read from this account.";
+        return `Nothing was read from this account.${account.coverage?.region ? ` Region: ${account.coverage.region}.` : ""}`;
     const entries = Object.entries(account.modules ?? {});
     const read = names(entries.filter(([, v]) => v === "read").map(([k]) => k));
     const denied = names(
@@ -52,7 +52,11 @@ export function readText(account: Account) {
 
 /** One cause and one action; a scan stored before causes were kept says so. */
 export function causeText(account: Account) {
-    if (account.cause) return SIGN_IN_TEXT[account.cause];
+    if (account.cause)
+        return (
+            signInText(account.cause, account.error, account.stage) +
+            (account.error ? ` (${account.error})` : "")
+        );
     if (account.status === "failed")
         return "The scan did not record why. Use Test connection to see why.";
     if (account.status === "partial" && account.modules)
@@ -76,7 +80,10 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
                 const tone =
                     TONE[a.cause === "cancelled" ? "warning" : status.tone];
                 const cause = causeText(a);
-                const retry = !!a.cause && isTransient(a.cause);
+                // Transient causes retry; Kodus-side ones are for whoever runs Kodus.
+                const retry =
+                    !!a.cause &&
+                    (isTransient(a.cause) || a.cause === "kodus-address");
                 return (
                     <li
                         key={a.connectionId}

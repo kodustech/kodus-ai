@@ -3,6 +3,7 @@ import {
     failureCause,
     isTransient,
     signInCause,
+    signInText,
     type AccountCause,
 } from './cloud-sign-in';
 
@@ -36,7 +37,7 @@ it('gives every cause one action, and the address change the stack update', () =
     expect(SIGN_IN_TEXT['issuer-changed']).toMatch(/update/);
 });
 
-it('has a sentence for every cause and calls only the five transient ones transient', () => {
+it('has a sentence for every cause and calls only the transient ones transient', () => {
     const causes = Object.keys(SIGN_IN_TEXT) as AccountCause[];
     expect(causes.sort()).toEqual(
         [
@@ -46,6 +47,9 @@ it('has a sentence for every cause and calls only the five transient ones transi
             'expired',
             'signer-unavailable',
             'network',
+            'kodus-address',
+            'kodus-signer',
+            'aws-unavailable',
             'unknown',
             'timeout',
             'cancelled',
@@ -58,6 +62,8 @@ it('has a sentence for every cause and calls only the five transient ones transi
         [
             'expired',
             'signer-unavailable',
+            'kodus-signer',
+            'aws-unavailable',
             'network',
             'timeout',
             'internal',
@@ -66,4 +72,53 @@ it('has a sentence for every cause and calls only the five transient ones transi
     expect(failureCause({ name: 'AbortError' })).toBe('timeout');
     expect(failureCause({ name: 'MongoServerError' })).toBe('internal');
     expect(failureCause(new Error('x'))).toBe('read-error');
+});
+
+it('attributes a ServiceUnavailable to the side that threw it', () => {
+    // Kodus's own token issue throws ServiceUnavailableException: never AWS busy.
+    expect(
+        signInCause('ServiceUnavailableException', '', 'kodus-address'),
+    ).toBe('kodus-address');
+    expect(signInCause('ServiceUnavailableException', '', 'kodus-signer')).toBe(
+        'kodus-signer',
+    );
+    expect(signInCause('ServiceUnavailableException', '', 'kodus-token')).toBe(
+        'unknown',
+    );
+    expect(signInCause('ServiceUnavailable', '', 'aws')).toBe(
+        'aws-unavailable',
+    );
+    expect(signInCause('ThrottlingException', '', 'aws')).toBe(
+        'aws-unavailable',
+    );
+    expect(signInCause('Whatever', '', 'aws', 503)).toBe('aws-unavailable');
+    // Without a stage a ServiceUnavailable is not claimed for AWS.
+    expect(signInCause('ServiceUnavailableException')).toBe('unknown');
+    expect(isTransient('aws-unavailable')).toBe(true);
+    expect(isTransient('kodus-signer')).toBe(true);
+    expect(isTransient('kodus-address')).toBe(false);
+});
+
+it('never tells anyone to redeploy for a cause that is not the stack', () => {
+    for (const c of [
+        'kodus-address',
+        'kodus-signer',
+        'aws-unavailable',
+        'unknown',
+    ] as const)
+        expect(SIGN_IN_TEXT[c]).not.toMatch(
+            /(?<!not )redeploy the stack|(?<!not re)deploy the stack/i,
+        );
+    expect(SIGN_IN_TEXT.unknown).not.toMatch(/AWS refused/);
+    expect(SIGN_IN_TEXT['kodus-address']).toMatch(/Do not redeploy the stack/);
+});
+
+it('keeps an honest either-side sentence for a record from before the stage was kept', () => {
+    expect(signInText('unknown', 'ServiceUnavailableException')).toMatch(
+        /Either Kodus could not create its sign-in token or AWS was unavailable/,
+    );
+    expect(signInText('unknown', 'ServiceUnavailableException', 'kodus')).toBe(
+        SIGN_IN_TEXT.unknown,
+    );
+    expect(signInText('unknown', 'Error')).toBe(SIGN_IN_TEXT.unknown);
 });

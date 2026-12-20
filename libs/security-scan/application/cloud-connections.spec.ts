@@ -228,6 +228,34 @@ describe('readAccountForScan failures', () => {
         );
     });
 
+    it('keeps a refused sign-in as failed with its cause and region, and leaves the report alone', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            region: 'us-east-1',
+            signIn: {
+                error: 'CloudIssuerAddressError',
+                cause: 'kodus-address',
+                stage: 'kodus',
+            },
+        });
+        const { store, updateOne } = setup();
+        await store.readAccountForScan(org, profile);
+        const sets = updateOne.mock.calls.map((c) => c[1].$set).filter(Boolean);
+        const final = sets[sets.length - 1];
+        expect(final).toMatchObject({
+            status: 'failed',
+            failure: {
+                cause: 'kodus-address',
+                error: 'CloudIssuerAddressError',
+                region: 'us-east-1',
+            },
+        });
+        expect(final).not.toHaveProperty('report');
+        expect(sets.some((x) => x.status === 'done')).toBe(false);
+    });
+
     it('maps other errors to read-error, and database errors to internal', async () => {
         throwing('Error');
         expect(

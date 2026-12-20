@@ -24,12 +24,13 @@ import {
     type CloudConnection,
     type CloudModule,
 } from '../domain/cloud-connection';
-import { awsCredentials, type Aws } from './cloud-read';
+import { awsCredentials, SignInStageError, type Aws } from './cloud-read';
 import {
     failureCause,
     signInCause,
     type AccountCause,
     type SignInCause,
+    type SignInStage,
 } from '../domain/cloud-sign-in';
 import { keysGranted } from './leaked-keys';
 import { governance } from './cloud-governance';
@@ -110,7 +111,14 @@ export type AccountReport = {
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
      */
-    signIn?: { error: string; cause?: SignInCause };
+    signIn?: {
+        error: string;
+        cause?: SignInCause;
+        /** Whose side the sign-in broke on. Older reports lack it. */
+        stage?: 'kodus' | 'aws';
+        /** The sign-in was tried a second time and failed again. */
+        retried?: true;
+    };
     /**
      * The connection's Terraform, when it names one: files read, findings
      * traced to a declaration, and whether some file could not be read.
@@ -137,6 +145,45 @@ const order: Record<Severity, number> = {
     medium: 2,
     low: 3,
 };
+
+/** Causes a second sign-in can fix without anyone changing anything. */
+const RETRY_SIGN_IN: SignInCause[] = [
+    'aws-unavailable',
+    'signer-unavailable',
+    'network',
+    'expired',
+    'kodus-signer',
+];
+
+/** The closed description of a sign-in error: name, cause, stage. Never the message. */
+function describeSignIn(error: unknown) {
+    const e = error as { name?: string; message?: string };
+    const stage: SignInStage =
+        error instanceof SignInStageError ? error.kind : 'aws';
+    return {
+        stage,
+        error: untrusted(e?.name || 'Error').slice(0, 80),
+        cause: signInCause(
+            String(e?.name ?? ''),
+            String(e?.message ?? ''),
+            stage,
+            (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
+                ?.httpStatusCode,
+        ),
+    };
+}
+
+/** Waits, ending early when the read is cancelled or times out. */
+const sleep = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+        const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            resolve();
+        };
+        const timer = setTimeout(done, ms);
+        signal.addEventListener('abort', done);
+    });
 
 /**
  * Reads what the connection's modules allow in its account, read-only, and
@@ -167,16 +214,30 @@ export async function readAccount(
     report.region = profile.region;
     const sts = new STSClient({ region: profile.region, maxAttempts: 2 });
     let c: Awaited<ReturnType<typeof awsCredentials>>;
+    let retried = false;
     try {
-        c = await awsCredentials(profile, sts, signal);
+        try {
+            c = await awsCredentials(profile, sts, signal);
+        } catch (first) {
+            // One repeat of the same sign-in, only when waiting can fix it.
+            if (
+                !RETRY_SIGN_IN.includes(describeSignIn(first).cause) ||
+                signal.aborted
+            )
+                throw first;
+            await sleep(2000 + Math.random() * 1000, signal);
+            if (signal.aborted) throw first;
+            retried = true;
+            c = await awsCredentials(profile, sts, signal);
+        }
     } catch (error) {
         sts.destroy();
+        const s = describeSignIn(error);
         report.signIn = {
-            error: untrusted((error as Error)?.name || 'Error').slice(0, 80),
-            cause: signInCause(
-                String((error as Error)?.name ?? ''),
-                String((error as Error)?.message ?? ''),
-            ),
+            error: s.error,
+            cause: s.cause,
+            stage: s.stage === 'aws' ? 'aws' : 'kodus',
+            ...(retried ? { retried: true as const } : {}),
         };
         return report;
     }
