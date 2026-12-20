@@ -226,6 +226,8 @@ export type SecurityScan = {
                 kind?: string;
                 title: string;
                 resource: string;
+                /** One setting on many buckets: the names; `resource` says how many. */
+                resources?: string[];
             }[];
         }[];
         /** The review's ranking of the account findings; plugin managers only. */
@@ -240,6 +242,7 @@ export type SecurityScan = {
                 kind?: string;
                 title: string;
                 resource: string;
+                resources?: string[];
                 source: string;
                 package?: string;
                 code?: { file: string; line: number };

@@ -104,3 +104,27 @@ it("shows a stored Security Hub exposure as an account control, and keeps a publ
         ])[0].kind,
     ).toBe("exposure");
 });
+
+it("reads a grouped bucket finding as one place per bucket, with the marks the per-bucket rows had", () => {
+    const finding = (over: object) =>
+        ({
+            module: "posture",
+            severity: "medium",
+            kind: "hygiene",
+            title: "Versioning is off",
+            source: "S3",
+            ...over,
+        }) as never;
+    const [grouped] = groupIssues([
+        finding({ resource: "2 buckets", resources: ["a", "b"] }),
+    ]);
+    const [old] = groupIssues([
+        finding({ resource: "a" }),
+        finding({ resource: "b" }),
+    ]);
+    expect(grouped.resources.map((r) => r.id)).toEqual(["a", "b"]);
+    expect(grouped.key).toBe(old.key);
+    expect(grouped.resources.map((r) => r.key)).toEqual(
+        old.resources.map((r) => r.key),
+    );
+});

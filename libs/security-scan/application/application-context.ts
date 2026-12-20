@@ -39,7 +39,11 @@ import {
     storageName,
 } from '../domain/cloud-connection';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
-import { untrusted, type AccountReport } from './cloud-account';
+import {
+    groupBucketFindings,
+    untrusted,
+    type AccountReport,
+} from './cloud-account';
 import type { AccountSummary } from '../domain/application-report';
 import { modulesOf, type CloudConnection } from '../domain/cloud-connection';
 
@@ -845,6 +849,9 @@ export function accountSummary(
                 ...(posture.deniedChecks && {
                     deniedChecks: posture.deniedChecks,
                 }),
+                ...(posture.publicAccessBlock && {
+                    publicAccessBlock: posture.publicAccessBlock,
+                }),
             },
         }),
         ...(report.threats && { threats: report.threats }),
@@ -860,11 +867,12 @@ export function accountSummary(
         ...(Object.keys(modules ?? {}).length && { modules }),
         ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,
-        findings: report.findings
+        findings: groupBucketFindings(report.findings)
             .slice(0, ACCOUNT_FINDINGS_LIMIT)
             .map(
                 ({
                     severity,
+                    resources,
                     kind,
                     module,
                     title,
@@ -881,6 +889,7 @@ export function accountSummary(
                     module,
                     title,
                     resource: withoutPeople(resource),
+                    ...(resources ? { resources } : {}),
                     source,
                     ...(detail ? { detail: untrusted(detail) } : {}),
                     ...(fix?.text ? { fixText: untrusted(fix.text) } : {}),

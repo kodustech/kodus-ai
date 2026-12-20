@@ -2,7 +2,10 @@ import { STSClient } from '@aws-sdk/client-sts';
 import { S3Client } from '@aws-sdk/client-s3';
 import { SecurityHubClient } from '@aws-sdk/client-securityhub';
 import { GuardDutyClient } from '@aws-sdk/client-guardduty';
+import { findingIds } from '../domain/fix-queue';
 import {
+    checkBucket,
+    groupBucketFindings,
     GUARDDUTY_FILTER,
     HUB_FILTER,
     MAX_HUB_PAGES,
@@ -81,13 +84,14 @@ it('lists every bucket and reports public, unencrypted, unversioned and unlogged
         notRead: 0,
         leftOut: 0,
         truncated: false,
+        // Of the one public policy: its Block Public Access was refused.
+        publicAccessBlock: { read: 0, notRead: 1 },
     });
     expect(report.region).toBe('us-east-1');
     expect(
         report.findings.map((f) => [f.severity, f.title, f.resource]),
     ).toEqual([
-        ['critical', 'Bucket is public', 'open'],
-        ['medium', 'Default encryption is off', 'open'],
+        ['high', 'Public by policy; Block Public Access not read', 'open'],
         ['medium', 'Versioning is off', 'open'],
         ['low', 'Access logging is off', 'open'],
     ]);
@@ -570,7 +574,9 @@ it('pairs the versioning command with a lifecycle rule and keeps a public bucket
     const byTitle = Object.fromEntries(
         report.findings.map((f) => [f.title, f]),
     );
-    expect(byTitle['Bucket is public'].kind).toBe('exposure');
+    expect(
+        byTitle['Public by policy; Block Public Access not read'],
+    ).toBeDefined();
     const fix = byTitle['Versioning is off'].fix;
     expect(fix?.command).toContain('put-bucket-versioning');
     expect(fix?.then).toContain('put-bucket-lifecycle-configuration');
@@ -712,5 +718,155 @@ describe('sign-in cause and retry', () => {
             stage: 'kodus',
             coverage: { region: 'us-east-1' },
         });
+    });
+});
+
+describe('bucket settings', () => {
+    const s3 = (
+        answers: Record<string, unknown>,
+        calls: string[] = [],
+    ): never =>
+        ({
+            send: async (command: Command) => {
+                const name = command.constructor.name.replace(/Command$/, '');
+                calls.push(name);
+                const answer = answers[name];
+                if (answer instanceof Error) throw answer;
+                return answer ?? {};
+            },
+        }) as never;
+    const open = {
+        GetBucketPolicyStatus: { PolicyStatus: { IsPublic: true } },
+        GetBucketVersioning: { Status: 'Enabled' },
+        GetBucketLogging: { LoggingEnabled: {} },
+        GetBucketEncryption: {},
+    };
+    const run = (
+        answers: Record<string, unknown>,
+        account?: 'restricts' | 'open' | 'not read',
+        calls: string[] = [],
+    ) =>
+        checkBucket(
+            s3({ ...open, ...answers }, calls),
+            'b',
+            '123456789012',
+            new AbortController().signal,
+            account,
+        );
+    const titles = (r: { findings: { severity: string; title: string }[] }) =>
+        r.findings.map((f) => [f.severity, f.title]);
+
+    it('says a public policy blocked by Block Public Access is low', async () => {
+        const r = await run({
+            GetPublicAccessBlock: {
+                PublicAccessBlockConfiguration: { RestrictPublicBuckets: true },
+            },
+        });
+        expect(titles(r)).toEqual([
+            ['low', 'Public by policy, blocked by Block Public Access'],
+        ]);
+    });
+
+    it('calls a public policy critical only when the bucket and the account both read open', async () => {
+        const calls: string[] = [];
+        const r = await run(
+            {
+                GetPublicAccessBlock: {
+                    PublicAccessBlockConfiguration: {
+                        RestrictPublicBuckets: false,
+                    },
+                },
+            },
+            'open',
+            calls,
+        );
+        expect(titles(r)).toEqual([['critical', 'Bucket is public']]);
+        expect(r.findings[0].detail).toBe(
+            'Its bucket policy grants access to anyone and Block Public Access does not block it. ACLs were not read.',
+        );
+        // The role has no ACL grant: it is never asked.
+        expect(calls).not.toContain('GetBucketAcl');
+    });
+
+    it('says high, never critical, when Block Public Access was refused or the account level was not read', async () => {
+        const denied = await run({
+            GetPublicAccessBlock: named('AccessDenied'),
+        });
+        expect(titles(denied)).toEqual([
+            ['high', 'Public by policy; Block Public Access not read'],
+        ]);
+        expect(denied.blockRead).toBe('not read');
+        const noAccount = await run({
+            GetPublicAccessBlock: {
+                PublicAccessBlockConfiguration: {
+                    RestrictPublicBuckets: false,
+                },
+            },
+        });
+        expect(titles(noAccount)[0][0]).toBe('high');
+    });
+
+    it('treats a missing default encryption as an answer, with no finding', async () => {
+        const r = await run({
+            GetBucketPolicyStatus: named('NoSuchBucketPolicy'),
+            GetBucketEncryption: named(
+                'ServerSideEncryptionConfigurationNotFoundError',
+            ),
+        });
+        expect(r.findings).toEqual([]);
+        expect(r.missing).toEqual([]);
+        const refused = await run({
+            GetBucketPolicyStatus: named('NoSuchBucketPolicy'),
+            GetBucketEncryption: named('AccessDenied'),
+        });
+        expect(refused.missing).toEqual(['encryption']);
+    });
+
+    it('groups a setting that is off on many buckets into one finding that keeps the old ids', () => {
+        const buckets = Array.from(
+            { length: 60 },
+            (_, i) => 'b' + String(i).padStart(2, '0'),
+        );
+        const per = buckets.map((resource) => ({
+            module: 'posture' as const,
+            severity: 'medium' as const,
+            title: 'Versioning is off',
+            resource,
+            source: 'S3' as const,
+            kind: 'hygiene' as const,
+            detail: 'A deleted or overwritten object cannot be recovered.',
+            fix: {
+                text: 'Turn on versioning.',
+                command: 'aws s3api x ' + resource,
+            },
+        }));
+        const other = {
+            module: 'posture' as const,
+            severity: 'critical' as const,
+            title: 'Bucket is public',
+            resource: 'open',
+            source: 'S3' as const,
+            kind: 'exposure' as const,
+        };
+        const grouped = groupBucketFindings([...per, other]);
+        expect(grouped).toHaveLength(2);
+        const g = grouped.find((f) => f.title === 'Versioning is off')!;
+        expect(g.resource).toBe('60 buckets');
+        expect(g.resources).toEqual(buckets);
+        expect(g.fix?.command).toBeUndefined();
+        const before = per.map((f) => findingIds('Prod', f)[0]);
+        expect(findingIds('Prod', g)).toEqual(before);
+        // The cap keeps the other findings: 40 rows used to fill it.
+        const summary = accountSummary(aws({}), {
+            checkedAt: 'now',
+            modules: { posture: 'read' },
+            findings: [...per, other],
+        });
+        // 60 rows used to fill the cap of 50 and push the public bucket out.
+        expect(summary.findings.map((f) => f.title)).toEqual([
+            'Versioning is off',
+            'Bucket is public',
+        ]);
+        expect(summary.total).toBe(61);
     });
 });

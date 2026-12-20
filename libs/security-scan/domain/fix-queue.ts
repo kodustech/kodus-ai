@@ -120,6 +120,26 @@ export const cloudFindingId = (
     f: { kind?: string; title?: string; resource?: string },
 ) => [account, f.kind ?? '', f.title ?? '', f.resource ?? ''].join('|');
 
+/**
+ * The ids a finding stands for: one per bucket when the report grouped them
+ * into one line, else its own. An old scan with one finding per bucket and a
+ * new one with a group give the same ids, so a fix is still seen as fixed.
+ */
+export const findingIds = (
+    account: string,
+    f: {
+        kind?: string;
+        title?: string;
+        resource?: string;
+        resources?: string[];
+    },
+) =>
+    f.resources?.length
+        ? f.resources.map((resource) =>
+              cloudFindingId(account, { ...f, resource }),
+          )
+        : [cloudFindingId(account, f)];
+
 /** A short stable hash (FNV-1a) of the sorted ids: one key per set of findings. */
 function memberKey(ids: string[]) {
     let h = 0x811c9dc5;

@@ -3,6 +3,7 @@ import {
     S3Client,
     ListBucketsCommand,
     GetBucketPolicyStatusCommand,
+    GetPublicAccessBlockCommand,
     GetBucketEncryptionCommand,
     GetBucketVersioningCommand,
     GetBucketLoggingCommand,
@@ -52,6 +53,11 @@ export type AccountFinding = {
     severity: Severity;
     title: string;
     resource: string;
+    /**
+     * One setting on many buckets, in the summary the report keeps: the
+     * names, sorted and capped. `resource` then reads "40 buckets".
+     */
+    resources?: string[];
     source: 'S3' | 'IAM' | 'Google Cloud' | 'Security Hub' | 'GuardDuty';
     detail?: string;
     observedAt?: string;
@@ -99,6 +105,11 @@ export type AccountReport = {
         timedOut?: true;
         /** Bucket settings the role was refused or that did not answer. */
         deniedChecks?: BucketCheck[];
+        /**
+         * Of the buckets whose policy is public: how many had their Block
+         * Public Access setting read. Counts only, never the setting.
+         */
+        publicAccessBlock?: { read: number; notRead: number };
     };
     threats?: {
         source: 'Security Hub' | 'GuardDuty' | 'none';
@@ -367,18 +378,22 @@ async function posture(
         }
         let checked = 0;
         let answered = 0;
+        const bpa = { read: 0, notRead: 0 };
         const denied = new Set<BucketCheck>();
         const queue = [...names];
         const worker = async () => {
             for (let Bucket = queue.shift(); Bucket; Bucket = queue.shift()) {
                 if (signal.aborted) return;
-                const { findings, missing } = await checkBucket(
+                const { findings, missing, blockRead } = await checkBucket(
                     s3,
                     Bucket,
                     owner,
                     signal,
                 );
                 report.findings.push(...findings);
+                if (blockRead === 'read') bpa.read++;
+                else if (blockRead === 'not read' && !signal.aborted)
+                    bpa.notRead++;
                 if (missing.length < 4) answered++;
                 // After the time limit a call fails because it was cut, not
                 // refused: such a bucket is neither read in full nor denied.
@@ -399,6 +414,7 @@ async function posture(
             ...(signal.aborted &&
                 checked < names.length && { timedOut: true as const }),
             ...(denied.size && { deniedChecks: [...denied] }),
+            ...(bpa.read + bpa.notRead > 0 && { publicAccessBlock: bpa }),
         };
         // Some bucket answered in part is still a read: the status says how many.
         report.modules.posture =
@@ -415,12 +431,23 @@ async function posture(
  * answered when it was read, or when S3 said it is absent (no policy, no
  * default encryption): that is an answer, not a refusal.
  */
-async function checkBucket(
+export async function checkBucket(
     s3: S3Client,
     Bucket: string,
     owner: string,
     abortSignal: AbortSignal,
-): Promise<{ findings: AccountFinding[]; missing: BucketCheck[] }> {
+    /**
+     * The account-level Block Public Access (S3 Control). Not read here: it
+     * needs a client the scan does not carry, so a public policy is never
+     * called confirmed.
+     */
+    accountBlock: 'restricts' | 'open' | 'not read' = 'not read',
+): Promise<{
+    findings: AccountFinding[];
+    missing: BucketCheck[];
+    /** Block Public Access of this bucket, read only when its policy is public. */
+    blockRead?: 'read' | 'not read';
+}> {
     const input = { Bucket, ExpectedBucketOwner: owner };
     const read = <T>(p: Promise<T>) =>
         p.then(
@@ -440,12 +467,15 @@ async function checkBucket(
     const failure = (r: { ok: boolean; name?: string }) =>
         r.ok ? undefined : r.name;
     const noPolicy = failure(status) === 'NoSuchBucketPolicy';
-    const noEncryption =
+    // S3 encrypts every object by default, so "no default encryption" is an
+    // answer, not a finding. Only a refusal leaves the check missing.
+    const encryptionAnswered =
+        encryption.ok ||
         failure(encryption) ===
-        'ServerSideEncryptionConfigurationNotFoundError';
+            'ServerSideEncryptionConfigurationNotFoundError';
     const missing: BucketCheck[] = [];
     if (!status.ok && !noPolicy) missing.push('policy');
-    if (!encryption.ok && !noEncryption) missing.push('encryption');
+    if (!encryptionAnswered) missing.push('encryption');
     if (!versioning.ok) missing.push('versioning');
     if (!logging.ok) missing.push('logging');
     const findings: AccountFinding[] = [];
@@ -468,30 +498,58 @@ async function checkBucket(
             kind,
             fix,
         });
-    if (status.ok && status.value.PolicyStatus?.IsPublic)
-        add(
-            'critical',
-            'Bucket is public',
-            'Its bucket policy grants access to anyone.',
-            'exposure',
-            {
-                text: 'Turn on Block Public Access. If the bucket serves a public site, put CloudFront with origin access control in front of it first, or the site goes down.',
-                url: consoleUrl('permissions'),
-                command: `aws s3api put-public-access-block --bucket ${Bucket} --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true`,
-            },
+    let blockRead: 'read' | 'not read' | undefined;
+    if (status.ok && status.value.PolicyStatus?.IsPublic) {
+        // Block Public Access decides whether the policy takes effect. Its
+        // own read says restricted, open or not read; ACLs are not read.
+        const block = await read(
+            s3.send(new GetPublicAccessBlockCommand(input), { abortSignal }),
         );
-    if (noEncryption)
-        add(
-            'medium',
-            'Default encryption is off',
-            'New objects are not encrypted by default.',
-            'hygiene',
-            {
-                text: 'Set SSE-S3 (or SSE-KMS) as the default encryption. Existing objects keep their current encryption.',
-                url: consoleUrl('properties'),
-                command: `aws s3api put-bucket-encryption --bucket ${Bucket} --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'`,
-            },
-        );
+        // No configuration is an answer: nothing restricts the bucket.
+        const none =
+            !block.ok &&
+            failure(block) === 'NoSuchPublicAccessBlockConfiguration';
+        blockRead = block.ok || none ? 'read' : 'not read';
+        const bucketBlock: 'restricts' | 'open' | 'not read' = block.ok
+            ? block.value.PublicAccessBlockConfiguration?.RestrictPublicBuckets
+                ? 'restricts'
+                : 'open'
+            : none
+              ? 'open'
+              : 'not read';
+        const fix = {
+            text: 'Turn on Block Public Access. If the bucket serves a public site, put CloudFront with origin access control in front of it first, or the site goes down.',
+            url: consoleUrl('permissions'),
+            command: `aws s3api put-public-access-block --bucket ${Bucket} --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true`,
+        };
+        if (bucketBlock === 'restricts' || accountBlock === 'restricts')
+            add(
+                'low',
+                'Public by policy, blocked by Block Public Access',
+                'Its bucket policy grants access to anyone, and Block Public Access restricts it. ACLs were not read.',
+                'hygiene',
+                {
+                    ...fix,
+                    text: 'The policy would let anyone in, but Block Public Access stops it. Fix the policy so it does not depend on that setting.',
+                },
+            );
+        else if (bucketBlock === 'open' && accountBlock === 'open')
+            add(
+                'critical',
+                'Bucket is public',
+                'Its bucket policy grants access to anyone and Block Public Access does not block it. ACLs were not read.',
+                'exposure',
+                fix,
+            );
+        else
+            add(
+                'high',
+                'Public by policy; Block Public Access not read',
+                'Its bucket policy grants access to anyone. Block Public Access was not read in full, so Kodus cannot say whether it blocks it. ACLs were not read.',
+                'account',
+                fix,
+            );
+    }
     if (versioning.ok && versioning.value.Status !== 'Enabled')
         add(
             'medium',
@@ -518,7 +576,72 @@ async function checkBucket(
                 url: consoleUrl('properties'),
             },
         );
-    return { findings, missing };
+    return { findings, missing, ...(blockRead && { blockRead }) };
+}
+
+/** Bucket settings the screen shows as one line per account. */
+const GROUPED_TITLES = new Set([
+    'Versioning is off',
+    'Versioning is suspended',
+    'Access logging is off',
+]);
+const MAX_GROUP_NAMES = 200;
+const GROUP_COPY: Record<string, string> = {
+    'Versioning is off': 'without versioning',
+    'Versioning is suspended': 'with versioning suspended',
+    'Access logging is off': 'without access logging',
+};
+
+/**
+ * One setting that is off on several buckets becomes one finding per
+ * account: `resource` says how many, `resources` lists them. Per-bucket
+ * rows crowd the account's finding cap otherwise. A bucket the code maps
+ * to Terraform keeps its own row, with its code link. The first bucket's
+ * command is dropped: the screen builds one per bucket from the names.
+ */
+export function groupBucketFindings(
+    findings: AccountFinding[],
+): AccountFinding[] {
+    const groups = new Map<string, AccountFinding[]>();
+    for (const f of findings) {
+        if (
+            f.source !== 'S3' ||
+            f.kind !== 'hygiene' ||
+            !GROUPED_TITLES.has(f.title) ||
+            f.code ||
+            (f as { usedIn?: unknown }).usedIn
+        )
+            continue;
+        const key = [f.title, f.kind, f.severity].join('\0');
+        groups.set(key, [...(groups.get(key) ?? []), f]);
+    }
+    const emitted = new Set<string>();
+    const out: AccountFinding[] = [];
+    for (const f of findings) {
+        const key = [f.title, f.kind, f.severity].join('\0');
+        const group = groups.get(key);
+        if (!group || group.length < 2 || !group.includes(f)) {
+            out.push(f);
+            continue;
+        }
+        if (emitted.has(key)) continue;
+        emitted.add(key);
+        const names = group.map((g) => g.resource).sort();
+        const { command: _c, then: _t, ...fix } = f.fix ?? {};
+        out.push({
+            ...f,
+            resource: names.length + ' buckets',
+            resources: names.slice(0, MAX_GROUP_NAMES),
+            detail:
+                (f.detail ? f.detail + ' ' : '') +
+                names.length +
+                ' buckets ' +
+                (GROUP_COPY[f.title] ?? '') +
+                '.',
+            fix,
+        });
+    }
+    return out;
 }
 
 async function threats(

@@ -75,6 +75,8 @@ export type AccountFinding = {
     severity: "critical" | "high" | "medium" | "low";
     title: string;
     resource: string;
+    /** One setting on many buckets: the names, sorted. `resource` says how many. */
+    resources?: string[];
     source: string;
     detail?: string;
     observedAt?: string;

@@ -141,21 +141,27 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
             issue.severity = f.severity;
         issue.fixedIn ||= f.fixedIn;
         if (!issue.fix?.text && f.fix?.text) issue.fix = f.fix;
-        if (
-            !issue.resources.some(
-                (r) => r.id === f.resource && r.title === f.title,
+        // A line the scan made for many buckets is read as one place per
+        // bucket: the same ids and marks as before it was grouped.
+        const names = f.resources?.length ? f.resources : [f.resource];
+        for (const name of names) {
+            if (
+                issue.resources.some(
+                    (r) => r.id === name && r.title === f.title,
+                )
             )
-        )
+                continue;
             issue.resources.push({
-                id: f.resource,
+                id: name,
                 title: f.title,
                 // One mark per place, inside the connection's own list (one
                 // list per account).
-                key: placeKey("cloud", key, f.resource),
+                key: placeKey("cloud", key, name),
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
                 ...(f.fix?.then ? { then: f.fix.then } : {}),
                 ...(f.code ? { code: f.code } : {}),
             });
+        }
     }
     return [...byKey.values()].sort(
         (a, b) =>

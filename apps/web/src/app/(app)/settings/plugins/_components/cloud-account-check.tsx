@@ -113,10 +113,10 @@ export function emptyText(
         case "exposure":
             return (
                 (posture
-                    ? "No public buckets found in what was read: " +
+                    ? "No public buckets by policy found in what was read: " +
                       buckets +
                       at +
-                      "."
+                      ". ACLs were not read."
                     : "No exposed resources found in what was read: account governance checks" +
                       at +
                       ".") +

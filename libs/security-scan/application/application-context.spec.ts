@@ -361,7 +361,9 @@ describe('the account read of a scan with Cloud Environment', () => {
             module: 'posture',
             severity: n ? 'low' : 'critical',
             kind: n ? 'hygiene' : 'exposure',
-            title: n ? 'Access logging is off' : 'Bucket is public',
+            // Distinct titles: the same bucket setting on many buckets is one
+            // finding (see groupBucketFindings), which would not reach the cap.
+            title: n ? 'Setting ' + n + ' is off' : 'Bucket is public',
             resource: 'bucket-' + n,
             source: 'S3',
             fix: { command: 'aws s3api put-public-access-block' },

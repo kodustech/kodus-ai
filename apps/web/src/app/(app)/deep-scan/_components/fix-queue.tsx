@@ -5,8 +5,8 @@ import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import {
-    cloudFindingId,
     diffQueues,
+    findingIds,
     fixQueue,
     touchesText,
     type QueueItem,
@@ -301,7 +301,7 @@ export function compareQueues(
     };
     const nowIds = new Set(
         (latest.report.accounts ?? []).flatMap((a) =>
-            (a.findings ?? []).map((f) => cloudFindingId(a.name, f)),
+            (a.findings ?? []).flatMap((f) => findingIds(a.name, f)),
         ),
     );
     const was = queueOf(earlier.report);

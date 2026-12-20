@@ -224,6 +224,8 @@ export type AccountSummary = {
             timedOut?: true;
             /** Bucket settings that did not answer: policy, encryption, versioning, logging. */
             deniedChecks?: string[];
+            /** Of the buckets with a public policy: Block Public Access read or not. Counts only. */
+            publicAccessBlock?: { read: number; notRead: number };
         };
         threats?: {
             source: 'Security Hub' | 'GuardDuty' | 'none';
@@ -241,6 +243,8 @@ export type AccountSummary = {
         module?: string;
         title: string;
         resource: string;
+        /** One setting on many buckets: their names, sorted. `resource` says how many. */
+        resources?: string[];
         source: string;
         /** Provider text, untrusted: what kind of finding it is. */
         detail?: string;

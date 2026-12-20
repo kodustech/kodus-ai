@@ -1,5 +1,5 @@
 import {
-    cloudFindingId,
+    findingIds,
     fixQueue,
     type QueueItem,
 } from "@libs/security-scan/domain/fix-queue";
@@ -13,10 +13,12 @@ export const cloudOf = (report: Report) =>
     report.cloudPriorities?.map((p) => ({
         title: p.title,
         fix: p.fix,
-        findings: p.findings.map((f) => ({
-            severity: f.severity,
-            id: cloudFindingId(f.account, f),
-        })),
+        findings: p.findings.flatMap((f) =>
+            findingIds(f.account, f).map((id) => ({
+                severity: f.severity,
+                id,
+            })),
+        ),
     }));
 
 /** Every check and cloud key the report lists, development places included. */
