@@ -87,6 +87,14 @@ describe('login sessions in a Run', () => {
         expect(s.marked).toEqual([{ code: 'not_signed_in', step: 3 }]);
         expect(s.failedSince).toEqual([dbNow]);
     });
+    it('a store with no database clock still passes the time the attempt began to the failure', async () => {
+        const s = setup({ base: 'fail', pr: 'open' });
+        delete (s.scripts as { databaseTime?: unknown }).databaseTime;
+        const before = Date.now();
+        await precheckLogins(common(s));
+        expect(s.failedSince).toHaveLength(1);
+        expect(s.failedSince[0]!.getTime()).toBeGreaterThanOrEqual(before);
+    });
     it('both sides open: the probe goes as planned, the session reopens after a machine.reset', async () => {
         const s = setup({ base: 'open', pr: 'open' });
         expect(await precheckLogins(common(s))).toEqual([]);
