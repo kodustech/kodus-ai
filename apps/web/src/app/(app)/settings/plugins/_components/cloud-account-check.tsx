@@ -232,6 +232,9 @@ export function AccountCheckPanel({
     const check = query.data;
     const running = check?.status === "running";
     const report = check && "report" in check ? check.report : undefined;
+    // A failed read is one state, never "read": a report that only records
+    // the refused sign-in is not shown, and the header says the read failed.
+    const failedRead = check?.status === "failed";
     // Cost issues ignored before the cost module was removed are not shown.
     const marks = ((check && "ignored" in check && check.ignored) || []).filter(
         (i) => !i.key.startsWith("cost:"),
@@ -354,29 +357,38 @@ export function AccountCheckPanel({
                     <p className="text-text-secondary text-xs leading-5">
                         {running
                             ? "Reading the account during the deep scan…"
-                            : report
-                              ? [
-                                    "Read by the deep scan " +
-                                        ago(report.checkedAt, now),
-                                    report.posture &&
-                                        report.posture.checked +
-                                            " of " +
-                                            plural(
-                                                report.posture.buckets,
-                                                "bucket",
-                                            ) +
-                                            " read",
-                                    report.threats &&
-                                        report.threats.source !== "none" &&
-                                        "findings from " +
-                                            report.threats.source,
-                                    report.code &&
-                                        plural(report.code.mapped, "finding") +
-                                            " traced to Terraform",
-                                ]
-                                    .filter(Boolean)
-                                    .join(" · ")
-                              : "Run a deep scan with Cloud Environment to read this account. The read is read-only and spends no tokens."}
+                            : failedRead
+                              ? "Not read by the deep scan." +
+                                (report && !report.signIn
+                                    ? " Showing the last good read, " +
+                                      ago(report.checkedAt, now) +
+                                      "."
+                                    : "")
+                              : report
+                                ? [
+                                      "Read by the deep scan " +
+                                          ago(report.checkedAt, now),
+                                      report.posture &&
+                                          report.posture.checked +
+                                              " of " +
+                                              plural(
+                                                  report.posture.buckets,
+                                                  "bucket",
+                                              ) +
+                                              " read",
+                                      report.threats &&
+                                          report.threats.source !== "none" &&
+                                          "findings from " +
+                                              report.threats.source,
+                                      report.code &&
+                                          plural(
+                                              report.code.mapped,
+                                              "finding",
+                                          ) + " traced to Terraform",
+                                  ]
+                                      .filter(Boolean)
+                                      .join(" · ")
+                                : "Run a deep scan with Cloud Environment to read this account. The read is read-only and spends no tokens."}
                     </p>
                 </div>
             </div>
@@ -384,7 +396,8 @@ export function AccountCheckPanel({
                 <p role="alert" className="text-danger text-xs">
                     {error ||
                         (check?.status === "failed" && check.failure
-                            ? signInText(
+                            ? `Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: ` +
+                              signInText(
                                   check.failure.cause,
                                   check.failure.error,
                                   check.failure.stage,
@@ -395,7 +408,7 @@ export function AccountCheckPanel({
                             : "The last read of this account failed. Use Test connection to see why.")}
                 </p>
             )}
-            {report?.signIn && (
+            {report?.signIn && !failedRead && (
                 <Notice>
                     Nothing was read:{" "}
                     {signInText(

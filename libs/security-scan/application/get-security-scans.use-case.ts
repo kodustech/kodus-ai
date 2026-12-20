@@ -146,6 +146,7 @@ export class GetSecurityScansUseCase {
                 (r) =>
                     r.contractReport ||
                     r.applicationReport ||
+                    r.cloudProgress?.length ||
                     r.businessPolicies?.length ||
                     r.customInstructions ||
                     r.instructionReview,
@@ -184,6 +185,7 @@ export class GetSecurityScansUseCase {
         if (
             !scan.contractReport &&
             !scan.applicationReport &&
+            !scan.cloudProgress?.length &&
             !scan.instructionReview &&
             !scan.dataManifest &&
             !scan.businessPolicies?.length &&
@@ -207,8 +209,42 @@ export class GetSecurityScansUseCase {
         organizationId: string,
         repositoryIds: string[] | undefined,
         issueRepositoryIds: string[] | null,
-        filter: { repository?: string; keys?: string[] } = {},
-    ): Promise<RepositoryChecks[]> {
+        filter?: {
+            repository?: string;
+            keys?: string[];
+            /** Page of repositories, in latest-scan order: default 0, 20 and at most 50. */
+            offset?: number;
+            limit?: number;
+        },
+        /** Answer `{repositories, total}`; false keeps the plain array of old clients. */
+        envelope?: false,
+    ): Promise<RepositoryChecks[]>;
+    async checks(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        filter: {
+            repository?: string;
+            keys?: string[];
+            offset?: number;
+            limit?: number;
+        },
+        envelope: true,
+    ): Promise<{ repositories: RepositoryChecks[]; total: number }>;
+    async checks(
+        organizationId: string,
+        repositoryIds: string[] | undefined,
+        issueRepositoryIds: string[] | null,
+        filter: {
+            repository?: string;
+            keys?: string[];
+            offset?: number;
+            limit?: number;
+        } = {},
+        envelope = false,
+    ): Promise<
+        RepositoryChecks[] | { repositories: RepositoryChecks[]; total: number }
+    > {
         const wanted = filter.repository?.trim().toLowerCase();
         const latest = new Map<string, SecurityScanRecord>();
         for (const scan of await this.list(
@@ -239,7 +275,18 @@ export class GetSecurityScansUseCase {
         }
         const keys = filter.keys?.length ? new Set(filter.keys) : undefined;
         const out: RepositoryChecks[] = [];
-        for (const scan of [...latest.values()].slice(0, 20)) {
+        // The scan list reads the 100 most recent scans (see list), so the
+        // repositories counted here are those with a finished scan among them.
+        const scansOfRepositories = [...latest.values()];
+        const pageSize = Math.min(
+            Math.max(Math.trunc(filter.limit ?? 20) || 20, 1),
+            50,
+        );
+        const offset = Math.max(Math.trunc(filter.offset ?? 0) || 0, 0);
+        for (const scan of scansOfRepositories.slice(
+            offset,
+            offset + pageSize,
+        )) {
             const full = await this.get(
                 organizationId,
                 scan.uuid,
@@ -272,7 +319,9 @@ export class GetSecurityScansUseCase {
                 prompt: issues.length ? fixPrompt(issues) : '',
             });
         }
-        return out;
+        return envelope
+            ? { repositories: out, total: scansOfRepositories.length }
+            : out;
     }
 
     /** Carries `hasReport` through every strip below: it holds no report content. */
@@ -295,6 +344,11 @@ export class GetSecurityScansUseCase {
         issues: ScanRepositoryKey[] | undefined,
         cloudAccounts = false,
     ): SecurityScanRecord {
+        // A running scan's cloud outcomes name accounts: managers only.
+        if (scan.cloudProgress && !cloudAccounts) {
+            const { cloudProgress: _progress, ...rest } = scan;
+            scan = rest;
+        }
         const report = scan.contractReport;
         // What the scan read of a cloud account, and the review written from
         // it, are shown only to who may see the account check itself.

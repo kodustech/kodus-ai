@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { render, screen } from "@testing-library/react";
 
-import { ScanForecast } from "./scan-forecast";
+import { ScanForecast, ScanPlanLine } from "./scan-forecast";
 
 const scans: any[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
@@ -87,5 +87,42 @@ describe("ScanForecast", () => {
             />,
         );
         expect(screen.getByTestId("scan-forecast")).toBeTruthy();
+    });
+});
+
+describe("ScanPlanLine", () => {
+    it("says how many of the repository's files the last plan holds, from the same forecast", () => {
+        scans.push(
+            lastScan({
+                coverage: {
+                    filesBeyondPlan: 3896,
+                    forecast: lastScan().coverage.forecast,
+                },
+            }),
+        );
+        render(<ScanPlanLine repositoryId="repo-1" mode="full" />);
+
+        expect(screen.getByTestId("scan-plan").textContent).toBe(
+            "Plan: 2,028 of 5,924 files in this repository. 3,896 are past the plan's limit and are never read.",
+        );
+    });
+
+    it("makes no estimate for a repository never scanned and says when the plan appears", () => {
+        scans.push(lastScan({ repository: { id: "other" } }));
+        render(<ScanPlanLine repositoryId="repo-1" mode="full" />);
+
+        const text = screen.getByTestId("scan-plan").textContent!;
+        expect(text).toBe(
+            "The plan is made when the scan starts. Its size appears in the banner within a minute.",
+        );
+        expect(text).not.toMatch(/\d/);
+    });
+
+    it("is silent for an incremental run of a repository that has a plan", () => {
+        scans.push(lastScan());
+        const { container } = render(
+            <ScanPlanLine repositoryId="repo-1" mode="incremental" />,
+        );
+        expect(container.innerHTML).toBe("");
     });
 });

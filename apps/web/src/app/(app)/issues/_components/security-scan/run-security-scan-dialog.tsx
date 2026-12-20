@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { Alert, AlertDescription } from "@components/ui/alert";
 import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
+import { Checkbox } from "@components/ui/checkbox";
 import {
     Dialog,
     DialogContent,
@@ -32,7 +33,7 @@ import {
 import type { SecurityScanMode } from "@services/security-scans/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
-import { ShieldIcon, XCircleIcon } from "lucide-react";
+import { AlertTriangleIcon, ShieldIcon, XCircleIcon } from "lucide-react";
 import { useAuth } from "src/core/providers/auth.provider";
 import { usePermissions } from "src/core/providers/permissions.provider";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
@@ -50,7 +51,10 @@ import {
 } from "../../../deep-scan/_components/custom-instructions";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
-import { ScanForecast } from "../../../deep-scan/_components/scan-forecast";
+import {
+    ScanForecast,
+    ScanPlanLine,
+} from "../../../deep-scan/_components/scan-forecast";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import { isNoKnownPriceMessage, parseScanLimit } from "./format";
 
@@ -119,9 +123,11 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
     const [modelId, setModelId] = useState(ROUTING_MODEL);
     const scanModels = useScanModels();
     const [limitBy, setLimitBy] = useState<LimitBy>("usd");
-    // Both optional: left empty, the scan covers the whole repository.
+    // No limit is a choice, never the default: Start waits for a limit or
+    // for the box below to be ticked.
     const [maxUsd, setMaxUsd] = useState("");
     const [maxTokens, setMaxTokens] = useState("");
+    const [noLimit, setNoLimit] = useState(false);
     const [policies, setPolicies] = useState("");
     const businessPolicies = policyLines(policies);
     const [apiError, setApiError] = useState<string>();
@@ -130,10 +136,19 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
     // Text inputs read strictly: a number input reports what it cannot parse
     // ("20usd", "1e") as empty, which would start the scan with no limit.
     const limit = limitBy === "usd" ? maxUsd.trim() : maxTokens.trim();
-    const { value: limitValue, error: limitError } = parseScanLimit(
-        limit,
-        limitBy,
-    );
+    const parsed = parseScanLimit(limit, limitBy);
+    // The API reads an omitted limit as no limit; the person chose it.
+    const limitValue = noLimit ? undefined : parsed.value;
+    const limitError = noLimit
+        ? undefined
+        : parsed.error?.replace(/,? or leave it empty/, "");
+    const limitChosen = noLimit || (!!limit && parsed.value !== undefined);
+    // Why Start waits, beside the button, so a disabled button explains itself.
+    const blockedBecause = !limitChosen
+        ? "Choose a usage limit, or tick Run without a limit."
+        : choice.cloud && !choice.valid
+          ? "Choose a cloud environment, or untick Cloud environments."
+          : undefined;
 
     const canSubmit =
         !policyError(businessPolicies) &&
@@ -141,7 +156,7 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
         !!repositoryId &&
         choice.valid &&
         !limitError &&
-        (!limit || limitValue !== undefined) &&
+        limitChosen &&
         !submitting;
 
     const submit = async () => {
@@ -292,10 +307,10 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                         </SelectTrigger>
                                         <SelectContent>
                                             <SelectItem value="incremental">
-                                                Changed or unscanned
+                                                Only new or changed files
                                             </SelectItem>
                                             <SelectItem value="full">
-                                                Entire repository
+                                                All planned files
                                             </SelectItem>
                                         </SelectContent>
                                     </Select>
@@ -364,13 +379,15 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                                 : "numeric"
                                         }
                                         className="rounded-r-none px-3 ring-0 focus:relative focus:z-10"
-                                        placeholder="No limit"
+                                        placeholder={
+                                            limitBy === "usd" ? "20" : "500000"
+                                        }
                                         value={
                                             limitBy === "usd"
                                                 ? maxUsd
                                                 : maxTokens
                                         }
-                                        disabled={submitting}
+                                        disabled={submitting || noLimit}
                                         error={limitError}
                                         onChange={(ev) =>
                                             (limitBy === "usd"
@@ -404,8 +421,38 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                                     {limitError}
                                 </FormControl.Error>
                             )}
+                            <label
+                                htmlFor="security-scan-no-limit"
+                                className="mt-1 flex w-fit cursor-pointer items-center gap-2 text-sm">
+                                <Checkbox
+                                    id="security-scan-no-limit"
+                                    size="icon-xs"
+                                    checked={noLimit}
+                                    disabled={submitting}
+                                    onCheckedChange={(on) => {
+                                        setNoLimit(on === true);
+                                        if (on === true) {
+                                            setMaxUsd("");
+                                            setMaxTokens("");
+                                        }
+                                    }}
+                                />
+                                Run without a limit
+                            </label>
                         </FormControl.Root>
                     </div>
+                    {noLimit && (
+                        <Alert variant="warning">
+                            <AlertTriangleIcon />
+                            <AlertDescription>
+                                Without a limit the scan reads every planned
+                                file and spends what that takes.
+                            </AlertDescription>
+                        </Alert>
+                    )}
+                    {repositoryId && choice.code && (
+                        <ScanPlanLine repositoryId={repositoryId} mode={mode} />
+                    )}
                     {repositoryId && choice.code && (
                         <ScanForecast
                             repositoryId={repositoryId}
@@ -431,6 +478,14 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                 </form>
 
                 <DialogFooter className="bg-card-lv1 mt-0 shrink-0 items-center px-6 py-3">
+                    {!canSubmit && blockedBecause && (
+                        <p
+                            id="security-scan-blocked"
+                            role="status"
+                            className="text-text-secondary mr-auto text-xs">
+                            {blockedBecause}
+                        </p>
+                    )}
                     <Button size="md" variant="cancel" onClick={onClose}>
                         Cancel
                     </Button>
@@ -441,6 +496,11 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                         form="run-security-scan"
                         leftIcon={<ShieldIcon />}
                         loading={submitting}
+                        aria-describedby={
+                            !canSubmit && blockedBecause
+                                ? "security-scan-blocked"
+                                : undefined
+                        }
                         disabled={!canSubmit}>
                         Start scan
                     </Button>

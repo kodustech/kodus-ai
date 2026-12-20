@@ -389,6 +389,37 @@ describe('the account read of a scan with Cloud Environment', () => {
         expect(result.partial).toBe(true);
     });
 
+    it('tells the scan each account outcome as soon as its read ends, and goes on when that write fails', async () => {
+        const { store } = setup({
+            checkedAt: new Date().toISOString(),
+            modules: {},
+            findings: [],
+            signIn: { error: 'ExpiredToken', cause: 'expired', stage: 'aws' },
+        });
+        const told: unknown[] = [];
+        const result = await buildReport(
+            { ...scan, contextProfile: connection },
+            [],
+            false,
+            undefined,
+            store as any,
+            undefined,
+            async (account) => {
+                told.push(account);
+                throw new Error('the write failed');
+            },
+        );
+        expect(told).toMatchObject([
+            {
+                connectionId: connection,
+                name: 'Prod',
+                status: 'failed',
+                cause: 'expired',
+            },
+        ]);
+        expect(result.accounts![0].status).toBe('failed');
+    });
+
     it('keeps the recommendation, detail and fixed version as plain text, never a link or a command', async () => {
         const { run } = setup({
             checkedAt: new Date().toISOString(),

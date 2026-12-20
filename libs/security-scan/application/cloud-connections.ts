@@ -184,7 +184,8 @@ export class CloudConnections {
      * Deep scan Cloud tab reads it from there, under the plugin settings
      * permission. A failed read is kept as failed with its cause and returns a
      * report that carries only that cause, so the scan goes on and the last
-     * good report stays.
+     * good report stays, unless that report is itself a refused sign-in or an
+     * empty read.
      */
     async readAccountForScan(
         org: Scope,
@@ -248,6 +249,22 @@ export class CloudConnections {
                         },
                     },
                 });
+                // A kept report that itself records a refused sign-in, or
+                // read nothing, is no good report: it would show beside the
+                // failure as if the account had been read.
+                await this.reports.updateOne(
+                    {
+                        ...filter,
+                        $or: [
+                            { 'report.signIn': { $exists: true } },
+                            {
+                                'report.modules': {},
+                                'report.findings': { $size: 0 },
+                            },
+                        ],
+                    },
+                    { $unset: { report: '' } },
+                );
                 return report;
             }
             // Code is a bonus: a failed read leaves the findings untraced.

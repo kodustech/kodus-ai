@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { useIssues } from "@services/issues/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useSecurityScans } from "@services/security-scans/hooks";
+import { coverageHeadline } from "@services/security-scans/read-gaps";
 import { isSecurityScanActive } from "@services/security-scans/types";
 import { ArrowRight, FolderIcon } from "lucide-react";
 import { useQueryState } from "nuqs";
@@ -153,6 +154,15 @@ export default function DeepScanPage() {
     );
 
     const open = findings.filter((f) => f.status === "open");
+    // The last code scan read only part of the code: "no findings" speaks
+    // for the files it read, never for the repository.
+    const codeRead = coverageHeadline(
+        scans.find(
+            (s) =>
+                s.analyses?.includes("code") !== false &&
+                ["completed", "stopped_by_budget"].includes(s.status),
+        ) ?? {},
+    );
     function navigate(value: string, tier: SeverityLevel | null = null) {
         setStatus("open");
         setSeverity(tier);
@@ -209,8 +219,15 @@ export default function DeepScanPage() {
                             <>
                                 {(scans.some(isSecurityScanActive) ||
                                     scans[0]?.status === "stopped_by_budget" ||
-                                    scans[0]?.status === "failed") && (
-                                    <ScanStatusBanner scans={scans} />
+                                    scans[0]?.status === "failed" ||
+                                    // Nothing scanned yet: say so, and where to start.
+                                    (scans.length === 0 &&
+                                        isFetched &&
+                                        !scansError)) && (
+                                    <ScanStatusBanner
+                                        scans={scans}
+                                        filtered={!!selectedRepository}
+                                    />
                                 )}
                                 <section className="bg-card-lv1 border-card-lv3/60 flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5">
                                     <div className="flex flex-col gap-2">
@@ -225,7 +242,10 @@ export default function DeepScanPage() {
                                                       (open.length === 1
                                                           ? ""
                                                           : "s")
-                                                    : "No open code findings"}
+                                                    : codeRead
+                                                      ? "No open code findings in the " +
+                                                        codeRead
+                                                      : "No open code findings"}
                                         </h2>
                                         {!issuesError && !isLoading && (
                                             <SeveritySummary

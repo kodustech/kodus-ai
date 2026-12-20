@@ -52,6 +52,10 @@ export type Source = {
     resources: Declaration[];
     partial: boolean;
     terraformIncomplete?: boolean;
+    /** Terraform files read and parsed; absent on scans before it. */
+    terraformFiles?: number;
+    /** Dockerfiles and compose files read; absent on scans before it. */
+    containerFiles?: number;
     /** What the repository lets its AI agents do; see agent-surface.ts. */
     agentRisks?: AgentRisk[];
     /** The agents, skills and MCP servers it declares; see agent-inventory.ts. */
@@ -261,6 +265,8 @@ export type Catalog = Map<string, string[]>;
 const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w@./:+-]{1,160}$/.test(s);
 
+const COMPOSE_FILE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/i;
+
 export function inventory(
     repository: ContractRepository,
     files: Map<string, string>,
@@ -367,6 +373,8 @@ export function inventory(
             (/\.ya?ml$/.test(path) && !/(^|\/)pnpm-lock\.yaml$/.test(path))
         ) {
             const { risks, images } = containerRisks(path, body);
+            if (DOCKERFILE.test(path) || COMPOSE_FILE.test(path))
+                source.containerFiles = (source.containerFiles ?? 0) + 1;
             if (risks.length) {
                 source.containerRisks ??= [];
                 source.containerRisks.push(
@@ -495,6 +503,7 @@ export function inventory(
             } else if (path.endsWith('.tf')) {
                 const [doc, error] = parseToObject(body);
                 if (error || !doc) throw Error();
+                source.terraformFiles = (source.terraformFiles ?? 0) + 1;
                 const tfRisks = terraformRisks(path, body, doc);
                 if (tfRisks.length) {
                     source.terraformRisks ??= [];

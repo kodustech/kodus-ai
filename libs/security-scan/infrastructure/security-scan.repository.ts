@@ -5,6 +5,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
 import {
+    CloudAccountProgress,
     ScanReportedFinding,
     ScanUnitProgress,
     SecurityScanRecord,
@@ -154,6 +155,15 @@ export interface ISecurityScanRepository {
      * one was lost. Returns how many.
      */
     failStale(organizationId: string, after: StaleScanWindows): Promise<number>;
+    /**
+     * Writes one cloud account's outcome to the active scan as the read
+     * records it, replacing the entry of the same connection. A scan that
+     * ended keeps what its report says: nothing is written to it.
+     */
+    recordCloudAccount(
+        uuid: string,
+        entry: CloudAccountProgress,
+    ): Promise<void>;
     /** What earlier scans concluded about the repository, per file and class. */
     findCoverage(
         organizationId: string,
@@ -233,6 +243,42 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         private readonly coverageModel?: Model<SecurityScanCoverageModel>,
         private readonly notifications?: ScanNotifications,
     ) {}
+
+    async recordCloudAccount(
+        uuid: string,
+        entry: CloudAccountProgress,
+    ): Promise<void> {
+        await this.model
+            .updateOne({ _id: uuid, status: { $in: ACTIVE } }, [
+                {
+                    $set: {
+                        cloudProgress: {
+                            $concatArrays: [
+                                {
+                                    $filter: {
+                                        input: {
+                                            $ifNull: ['$cloudProgress', []],
+                                        },
+                                        as: 'c',
+                                        cond: {
+                                            $ne: [
+                                                '$$c.connectionId',
+                                                {
+                                                    $literal:
+                                                        entry.connectionId,
+                                                },
+                                            ],
+                                        },
+                                    },
+                                },
+                                [{ $literal: entry }],
+                            ],
+                        },
+                    },
+                },
+            ])
+            .exec();
+    }
 
     async findCoverage(
         organizationId: string,
@@ -858,6 +904,9 @@ function toRecord(doc: any): SecurityScanRecord {
         ...(o.dataManifest && { dataManifest: o.dataManifest }),
         ...(o.contextProfile && { contextProfile: o.contextProfile }),
         ...(o.applicationReport && { applicationReport: o.applicationReport }),
+        // Only while the scan runs: the report holds the final answer.
+        ...(o.cloudProgress?.length &&
+            ACTIVE.includes(o.status) && { cloudProgress: o.cloudProgress }),
         ...(o.contractReport && { contractReport: o.contractReport }),
         requestedBy: o.requestedBy,
         error: o.error,

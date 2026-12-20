@@ -4,6 +4,8 @@ import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
+    areaReadLine,
+    cloudAreaState,
     codeCoverageText,
     codeReadGap,
     READ_GAP_AREAS,
@@ -117,6 +119,80 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
     );
 }
 
+type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
+
+/**
+ * What an area read and found clean, in the coverage vocabulary: 'Read 312
+ * Terraform files: no issues' only with nothing missing and nothing found.
+ * Counts come from the report; an older scan that lacks one says nothing.
+ */
+export function readLines(
+    area: Analysis,
+    sources: Sources | undefined,
+    gap: boolean,
+): string[] {
+    if (!sources?.length) return [];
+    const sum = (pick: (s: Sources[number]) => number) =>
+        sources.reduce((total, s) => total + pick(s), 0);
+    const lines: (string | undefined)[] = [];
+    if (area === "supply") {
+        // Only a lookup that ran can say "no advisories".
+        if (sources.some((s) => s.packages.length && !s.advisoriesChecked))
+            return [];
+        const read = sum((s) => s.packages.length);
+        lines.push(
+            areaReadLine({
+                unit: read === 1 ? "package" : "packages",
+                read,
+                total: read + sum((s) => s.uncheckedDeps ?? 0),
+                issues: sum((s) =>
+                    s.packages.reduce(
+                        (n, p) => n + (p.advisories.length ? 1 : 0),
+                        0,
+                    ),
+                ),
+                gap,
+                noun: ["advisory", "advisories"],
+            }),
+        );
+    }
+    if (area === "infrastructure") {
+        lines.push(
+            areaReadLine({
+                unit: "Terraform files",
+                read: sum((s) => s.terraformFiles ?? 0),
+                issues: sum((s) => s.terraformRisks?.length ?? 0),
+                gap: gap || sources.some((s) => s.terraformIncomplete),
+            }),
+            areaReadLine({
+                unit: "Dockerfiles and compose files",
+                read: sum((s) => s.containerFiles ?? 0),
+                issues: sum((s) => s.containerRisks?.length ?? 0),
+                gap,
+            }),
+        );
+        const agents = (key: "found" | "read") =>
+            sum((s) =>
+                Object.values(s.agentCoverage ?? {}).reduce(
+                    (n, c) => n + (c?.[key] ?? 0),
+                    0,
+                ),
+            );
+        lines.push(
+            areaReadLine({
+                unit: "workflow and agent files",
+                read: agents("read"),
+                total: agents("found"),
+                issues: sum((s) => s.agentRisks?.length ?? 0),
+                gap:
+                    gap ||
+                    sources.some((s) => s.agentsIncomplete || s.agentsMore),
+            }),
+        );
+    }
+    return lines.filter((l): l is string => !!l);
+}
+
 /** The code line's text in two sentences: how much was read, then the files never planned. */
 function splitCodeText(text: string) {
     const at = text.search(/\s(?=[\d,]+ files? past the plan)/);
@@ -135,107 +211,180 @@ export function SecurityOverview({
         <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">Latest scan by area</h2>
             <div className="bg-card-lv1 border-card-lv3/60 divide-card-lv3/60 divide-y overflow-hidden rounded-xl border">
-                {areas.map(([area, label, Icon, target]) => {
-                    const scan = scans.find((s) => includesArea(s, area));
-                    const status = scan
-                        ? statusFor(scan, area)
-                        : "No recent scan";
-                    const date = scan?.startedAt ?? scan?.createdAt;
-                    const ended = !!scan && ENDED.includes(scan.status);
-                    const hasReport = !!scan && reportPresent(scan);
-                    const gaps =
-                        scan && ended && (area === "code" || hasReport)
-                            ? gapsFor(scan, area)
-                            : [];
-                    const unread =
-                        !!scan &&
-                        area !== "code" &&
-                        scan.status !== "completed" &&
-                        ended &&
-                        !hasReport;
-                    const codeText =
-                        scan && ended && area === "code"
-                            ? codeCoverageText(scan.status, scan.coverage)
-                            : "";
-                    // Scans ran, none reviewed the code: say how to get it.
-                    const hint = unread
-                        ? "The scan ended before it read this area."
-                        : !scan && area === "code" && scans.length
-                          ? "Select Code Security when you run a scan: it reviews the code and fills the threat model."
-                          : area === "code" && codeText
-                            ? codeText
-                            : gaps.length
-                              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}. Not reading something is not the same as clean.`
-                              : undefined;
-                    const warn = gaps.length > 0 || !!codeText || unread;
-                    return (
-                        <button
-                            key={area}
-                            type="button"
-                            onClick={() =>
-                                navigate(
-                                    scan &&
-                                        (isSecurityScanActive(scan) ||
-                                            scan.status === "failed" ||
-                                            scan.status === "cancelled")
-                                        ? "scans"
-                                        : target,
-                                )
-                            }
-                            className="hover:bg-card-lv2 focus-visible:ring-primary-light grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 px-4 py-4 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset md:grid-cols-[auto_minmax(12rem,1fr)_minmax(0,1.5fr)_9rem_9rem_auto]">
-                            <Icon
-                                aria-hidden
-                                className="text-text-secondary size-4"
-                            />
-                            <span className="font-medium">{label}</span>
-                            <span className="text-text-secondary col-start-2 row-start-2 truncate text-xs md:col-auto md:row-auto md:text-sm">
-                                {scan?.repository.fullName}
-                            </span>
-                            <span className="text-text-secondary flex items-center gap-2 text-xs">
-                                {scan && (
-                                    <span
-                                        aria-hidden
-                                        className={`size-1.5 shrink-0 rounded-full ${status === "Completed" ? "bg-success" : scan.status === "failed" ? "bg-danger" : isSecurityScanActive(scan) ? "bg-info" : "bg-warning"}`}
-                                    />
-                                )}
-                                {status}
-                            </span>
-                            <span className="text-text-tertiary col-start-3 row-start-2 text-xs md:col-auto md:row-auto">
-                                {date && (
-                                    <time dateTime={date}>
-                                        {formatDistanceToNow(new Date(date), {
-                                            addSuffix: true,
-                                        })}
-                                    </time>
-                                )}
-                            </span>
-                            <ChevronRight
-                                aria-hidden
-                                className="text-text-tertiary col-start-4 row-span-2 row-start-1 size-4 md:col-auto md:row-auto"
-                            />
-                            {hint && (
-                                <span
-                                    className={`col-span-full text-xs ${warn ? "text-warning" : "text-text-secondary"}`}>
-                                    {area === "code" && codeText
-                                        ? splitCodeText(codeText).map(
-                                              (part, i) => (
-                                                  <span
-                                                      key={part}
-                                                      className={
-                                                          i ? "ml-1" : undefined
-                                                      }>
-                                                      {part}
-                                                  </span>
-                                              ),
-                                          )
-                                        : hint}
-                                </span>
-                            )}
-                        </button>
-                    );
-                })}
+                {areas.map(([area, label, Icon, target]) => (
+                    <AreaRow
+                        key={area}
+                        area={area}
+                        label={label}
+                        Icon={Icon}
+                        target={target}
+                        scan={scans.find((s) => includesArea(s, area))}
+                        hasAnyScan={scans.length > 0}
+                        navigate={navigate}
+                    />
+                ))}
             </div>
             {cloudScan && <CloudRows scan={cloudScan} />}
         </section>
+    );
+}
+
+type AreaRowProps = {
+    area: Analysis;
+    label: string;
+    Icon: (typeof areas)[number][2];
+    target: string;
+    scan?: SecurityScan;
+    hasAnyScan: boolean;
+    navigate: (view: string) => void;
+};
+
+/**
+ * One area row. The list leaves the report out, so the areas whose line says
+ * what was read (and the cloud one, whose accounts only managers see) read it
+ * with the query the cloud rows share; the others need no request.
+ */
+function AreaRow(props: AreaRowProps) {
+    const { area, scan } = props;
+    if (scan && area !== "code" && reportPresent(scan))
+        return <AreaRowLoaded {...props} />;
+    return <AreaRowView {...props} manage={false} />;
+}
+
+function AreaRowLoaded(props: AreaRowProps) {
+    const { area, scan } = props;
+    const manage = usePermission(Action.Update, ResourceType.PluginSettings);
+    const detail = useQuery({
+        queryKey: ["security-scan", scan?.uuid],
+        queryFn: () => getSecurityScan(scan!.uuid),
+        enabled: area !== "cloud" || manage,
+    });
+    return (
+        <AreaRowView
+            {...props}
+            manage={manage}
+            report={detail.data?.applicationReport}
+        />
+    );
+}
+
+function AreaRowView({
+    area,
+    label,
+    Icon,
+    target,
+    scan,
+    hasAnyScan,
+    navigate,
+    manage,
+    report,
+}: AreaRowProps & {
+    manage: boolean;
+    report?: SecurityScan["applicationReport"];
+}) {
+    const ended = !!scan && ENDED.includes(scan.status);
+    const hasReport = !!scan && reportPresent(scan);
+    const gaps =
+        scan && ended && (area === "code" || hasReport)
+            ? gapsFor(scan, area)
+            : [];
+    // One state per account: when every account failed the row says so,
+    // never "Partly read".
+    const cloudState =
+        area === "cloud" && manage && ended
+            ? cloudAreaState(report?.accounts)
+            : undefined;
+    const status = scan
+        ? (cloudState ?? statusFor(scan, area))
+        : "No recent scan";
+    const date = scan?.startedAt ?? scan?.createdAt;
+    const unread =
+        !!scan &&
+        area !== "code" &&
+        scan.status !== "completed" &&
+        ended &&
+        !hasReport;
+    const codeText =
+        scan && ended && area === "code"
+            ? codeCoverageText(scan.status, scan.coverage)
+            : "";
+    // Scans ran, none reviewed the code: say how to get it.
+    const hint = unread
+        ? "The scan ended before it read this area."
+        : !scan && area === "code" && hasAnyScan
+          ? "Select Code Security when you run a scan: it reviews the code and fills the threat model."
+          : area === "code" && codeText
+            ? codeText
+            : gaps.length
+              ? `${gaps.join("; ").replace(/^./, (c) => c.toUpperCase())}. Not reading something is not the same as clean.`
+              : undefined;
+    const warn = gaps.length > 0 || !!codeText || unread;
+    const reads = ended
+        ? readLines(area, report?.sources, gaps.length > 0)
+        : [];
+
+    return (
+        <button
+            type="button"
+            onClick={() =>
+                navigate(
+                    scan &&
+                        (isSecurityScanActive(scan) ||
+                            scan.status === "failed" ||
+                            scan.status === "cancelled")
+                        ? "scans"
+                        : target,
+                )
+            }
+            className="hover:bg-card-lv2 focus-visible:ring-primary-light grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 px-4 py-4 text-left text-sm transition-colors focus-visible:ring-2 focus-visible:ring-inset md:grid-cols-[auto_minmax(12rem,1fr)_minmax(0,1.5fr)_9rem_9rem_auto]">
+            <Icon aria-hidden className="text-text-secondary size-4" />
+            <span className="font-medium">{label}</span>
+            <span className="text-text-secondary col-start-2 row-start-2 truncate text-xs md:col-auto md:row-auto md:text-sm">
+                {scan?.repository.fullName}
+            </span>
+            <span className="text-text-secondary flex items-center gap-2 text-xs">
+                {scan && (
+                    <span
+                        aria-hidden
+                        className={`size-1.5 shrink-0 rounded-full ${status === "Completed" ? "bg-success" : scan.status === "failed" ? "bg-danger" : isSecurityScanActive(scan) ? "bg-info" : "bg-warning"}`}
+                    />
+                )}
+                {status}
+            </span>
+            <span className="text-text-tertiary col-start-3 row-start-2 text-xs md:col-auto md:row-auto">
+                {date && (
+                    <time dateTime={date}>
+                        {formatDistanceToNow(new Date(date), {
+                            addSuffix: true,
+                        })}
+                    </time>
+                )}
+            </span>
+            <ChevronRight
+                aria-hidden
+                className="text-text-tertiary col-start-4 row-span-2 row-start-1 size-4 md:col-auto md:row-auto"
+            />
+            {hint && (
+                <span
+                    className={`col-span-full text-xs ${warn ? "text-warning" : "text-text-secondary"}`}>
+                    {area === "code" && codeText
+                        ? splitCodeText(codeText).map((part, i) => (
+                              <span
+                                  key={part}
+                                  className={i ? "ml-1" : undefined}>
+                                  {part}
+                              </span>
+                          ))
+                        : hint}
+                </span>
+            )}
+            {reads.map((line) => (
+                <span
+                    key={line}
+                    className="text-text-secondary col-span-full text-xs">
+                    {line}
+                </span>
+            ))}
+        </button>
     );
 }

@@ -295,6 +295,30 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
     expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
 });
 
+it("shows one state for a failed read: no stale sign-in notice and no 'Read by the deep scan', the cause with its time", async () => {
+    report = {
+        status: "failed",
+        startedAt: new Date(Date.now() - 600_000).toISOString(),
+        finishedAt: new Date(Date.now() - 300_000).toISOString(),
+        failure: { cause: "expired", error: "ExpiredToken" },
+        // What an older read stored beside the failure.
+        report: {
+            checkedAt: new Date(Date.now() - 900_000).toISOString(),
+            modules: {},
+            findings: [],
+            signIn: { error: "ExpiredToken", cause: "expired" },
+        },
+        ignored: [],
+    };
+    renderPanel();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/^Failed 5 min ago: /);
+    expect(alert.textContent).toContain("(ExpiredToken)");
+    expect(screen.queryByText(/Nothing was read:/)).toBeNull();
+    expect(screen.queryByText(/Read by the deep scan/)).toBeNull();
+    screen.getByText(/Not read by the deep scan\./);
+});
+
 it("prints the Kodus-side cause and the error name for a failed check", async () => {
     report = {
         status: "failed",

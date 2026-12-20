@@ -258,6 +258,27 @@ describe('readAccountForScan failures', () => {
         expect(sets.some((x) => x.status === 'done')).toBe(false);
     });
 
+    it('drops a kept report that is itself a refused sign-in or an empty read, so no stale record shows beside the failure', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            signIn: { error: 'ExpiredToken', cause: 'expired', stage: 'aws' },
+        });
+        const { store, updateOne } = setup();
+        await store.readAccountForScan(org, profile);
+        const drop = updateOne.mock.calls.find(
+            (c) => c[1].$unset?.report === '',
+        );
+        expect(drop).toBeDefined();
+        // Only a report that carries a sign-in, or read nothing, goes.
+        expect(JSON.stringify(drop![0])).toContain('report.signIn');
+        expect(drop![0].$or).toContainEqual({
+            'report.modules': {},
+            'report.findings': { $size: 0 },
+        });
+    });
+
     it('maps other errors to read-error, and database errors to internal', async () => {
         throwing('Error');
         expect(

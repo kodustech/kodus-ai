@@ -548,3 +548,48 @@ describe('SecurityScanRepository.findPreviousAgents', () => {
         ).resolves.toBeNull();
     });
 });
+
+describe('SecurityScanRepository cloud progress', () => {
+    it('writes one entry per connection to an active scan only', async () => {
+        const updateOne = jest.fn().mockReturnValue({ exec: async () => ({}) });
+        const repository = new SecurityScanRepository({ updateOne } as any);
+        const entry = {
+            connectionId: 'c_1',
+            name: 'Prod',
+            status: 'failed' as const,
+            cause: 'expired' as const,
+            at: 'now',
+        };
+        await repository.recordCloudAccount('scan-1', entry);
+        const [filter, pipeline] = updateOne.mock.calls[0];
+        expect(filter).toEqual({
+            _id: 'scan-1',
+            status: { $in: ['queued', 'running'] },
+        });
+        // The same connection replaces its entry; the value goes in as data.
+        const json = JSON.stringify(pipeline);
+        expect(json).toContain('$concatArrays');
+        expect(json).toContain('$literal');
+    });
+
+    it('returns the progress for a running scan and drops it once the scan ended', async () => {
+        const doc = (status: string) => ({
+            _doc: {
+                _id: { toString: () => 'x' },
+                status,
+                cloudProgress: [{ connectionId: 'c_1', name: 'Prod' }],
+            },
+        });
+        const repository = new SecurityScanRepository({
+            findById: (id: string) => ({
+                exec: async () => doc(id),
+            }),
+        } as any);
+        expect(
+            (await repository.findById('running'))?.cloudProgress,
+        ).toHaveLength(1);
+        expect(
+            (await repository.findById('completed'))?.cloudProgress,
+        ).toBeUndefined();
+    });
+});

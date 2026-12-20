@@ -10,7 +10,7 @@ import {
 } from './attack-chains';
 import { classCoverage, notExaminedAreas } from '../domain/coverage-gaps';
 import { mergeRefuted } from '../domain/refuted-findings';
-import type { AttackChain } from '../domain/application-report';
+import type { AccountSummary, AttackChain } from '../domain/application-report';
 import { resourceUsage } from './resource-usage';
 import { sweepSecrets, withSecrets, type Sweep } from './secret-sweep';
 import { cloudFactsByFile } from '../domain/cloud-facts';
@@ -202,6 +202,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         @Optional()
         private readonly decisions?: DecisionLog,
     ) {}
+
+    /** Writes each cloud account's outcome to the scan as its read records it. */
+    private recordAccount(uuid: string) {
+        return (account: AccountSummary) =>
+            this.scans.recordCloudAccount(uuid, {
+                connectionId: account.connectionId,
+                name: account.name,
+                status: account.status,
+                ...((account.cause ?? account.signIn) && {
+                    cause: account.cause ?? account.signIn,
+                }),
+                ...(account.stage && { stage: account.stage }),
+                ...(account.error && { error: account.error }),
+                at: new Date().toISOString(),
+            });
+    }
 
     /**
      * Dependency alerts are on for this repository: its owner agreed to OSV.
@@ -705,6 +721,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         false,
                         signal,
                         this.cloudConnections,
+                        undefined,
+                        this.recordAccount(scan.uuid),
                     )),
             );
         const cloneParams = await this.codeManagementService.getCloneParams(
@@ -826,6 +844,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       signal,
                       this.cloudConnections,
                       inventory ? await this.osvAllowed(scan) : false,
+                      this.recordAccount(scan.uuid),
                   )
                 : undefined;
         // What changed in the repository's agents since the last scan that

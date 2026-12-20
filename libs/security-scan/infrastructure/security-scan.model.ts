@@ -114,6 +114,8 @@ export class SecurityScanModel extends CoreDocument {
 
     @Prop({ type: Object })
     public applicationReport?: import('../domain/application-report').ApplicationReport;
+    @Prop({ type: [Object], default: undefined })
+    public cloudProgress?: import('../domain/security-scan.types').CloudAccountProgress[];
     @Prop({ type: Object })
     public contractReport?: import('../domain/service-contracts').ContractReport;
 

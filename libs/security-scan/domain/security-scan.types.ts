@@ -235,6 +235,12 @@ export interface SecurityScanRecord {
     contextProfile?: string;
     analyses?: import('../domain/scan-analyses').Analysis[];
     applicationReport?: import('../domain/application-report').ApplicationReport;
+    /**
+     * Each cloud account's outcome, written as the read records it so a
+     * running scan can show a failure at once. Returned for active scans
+     * only; the report holds the final answer. Account data.
+     */
+    cloudProgress?: CloudAccountProgress[];
     contractReport?: import('./service-contracts').ContractReport;
     requestedBy?: { userId?: string; email?: string };
     error?: string;
@@ -341,3 +347,14 @@ export type ScanReportedFinding = Pick<
          */
         fingerprintAliases?: string[];
     };
+
+/** One cloud account's outcome while its scan runs. */
+export interface CloudAccountProgress {
+    connectionId: string;
+    name: string;
+    status: 'read' | 'partial' | 'failed';
+    cause?: import('./cloud-sign-in').AccountCause;
+    stage?: 'kodus' | 'aws';
+    error?: string;
+    at: string;
+}

@@ -1,5 +1,9 @@
 import {
+    accountState,
+    areaReadLine,
+    cloudAreaState,
     codeCoverageText,
+    coverageHeadline,
     codeReadGap,
     READ_GAP_AREAS,
     READ_GAP_TEXT,
@@ -200,4 +204,92 @@ it('raises no secrets gap when the sweep flagged neither more nor unread', () =>
             sources: [{ packages: [], partial: false }],
         }),
     ).not.toContain('secrets');
+});
+
+describe('coverageHeadline', () => {
+    it('says 4 of 2,027 files read, never clean, when the plan left files out', () => {
+        expect(
+            coverageHeadline({
+                coverage: {
+                    unitsDone: 4,
+                    unitsTotal: 2027,
+                    filesBeyondPlan: 3896,
+                },
+            }),
+        ).toBe('4 of 2,027 files read');
+    });
+    it('says nothing when all of it was read or nothing is known', () => {
+        expect(
+            coverageHeadline({ coverage: { unitsDone: 9, unitsTotal: 9 } }),
+        ).toBeUndefined();
+        expect(coverageHeadline({})).toBeUndefined();
+        expect(
+            coverageHeadline({ coverage: { filesBeyondPlan: 3 } }),
+        ).toBeUndefined();
+    });
+});
+
+describe('one state per cloud account', () => {
+    it('never calls a failed sign-in partly read', () => {
+        expect(accountState({ status: 'failed' })).toBe('failed');
+        expect(accountState({ status: 'partial', signIn: 'expired' })).toBe(
+            'failed',
+        );
+        expect(accountState({ status: 'partial', cause: 'trust-denied' })).toBe(
+            'failed',
+        );
+        expect(accountState({ status: 'partial' })).toBe('partial');
+        expect(accountState({ status: 'read' })).toBe('read');
+    });
+    it('names the area: all failed is Not read, some is Partly read with the count', () => {
+        const ok = { status: 'read' };
+        const bad = { status: 'failed' };
+        expect(cloudAreaState([bad])).toBe('Not read');
+        expect(cloudAreaState([bad, bad])).toBe('Not read');
+        expect(cloudAreaState([ok, bad])).toBe(
+            'Partly read: 1 of 2 accounts not read',
+        );
+        expect(cloudAreaState([ok, { status: 'partial' }])).toBeUndefined();
+        expect(cloudAreaState(undefined)).toBeUndefined();
+    });
+});
+
+describe('areaReadLine', () => {
+    it('says read and clean only with nothing missing and nothing found', () => {
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 0,
+                gap: false,
+            }),
+        ).toBe('Read 312 Terraform files: no issues');
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 2,
+                gap: false,
+            }),
+        ).toBeUndefined();
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 312,
+                issues: 0,
+                gap: true,
+            }),
+        ).toBeUndefined();
+    });
+    it('says what was not read when part of the area was', () => {
+        expect(
+            areaReadLine({
+                unit: 'Terraform files',
+                read: 280,
+                total: 312,
+                issues: 2,
+                gap: true,
+            }),
+        ).toBe('Read 280 of 312 Terraform files: 2 issues. 32 not read.');
+    });
 });

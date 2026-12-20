@@ -77,6 +77,103 @@ export function codeCoverageText(
     return head + reason + past;
 }
 
+/**
+ * What a banner or heading says of how much code was read, as '4 of 2,027
+ * files read', or nothing when all of it was read (or nothing is known). A
+ * scan that read a handful of files out of thousands is never shown as clean.
+ */
+export function coverageHeadline(scan: {
+    coverage?: CodeCoverage;
+}): string | undefined {
+    const c = scan.coverage;
+    if (!c || !codeReadGap(c)) return undefined;
+    const total = c.unitsTotal ?? 0;
+    if (total <= 0) return undefined;
+    const n = (v: number) => v.toLocaleString('en-US');
+    return `${n(c.unitsDone ?? 0)} of ${n(total)} files read`;
+}
+
+/** What the cloud account says about itself; see AccountSummary. */
+export type AccountStateInput = {
+    status: string;
+    cause?: string;
+    signIn?: string;
+};
+
+/** The causes of a refused sign-in: the account was never opened. */
+const SIGN_IN_CAUSES = new Set([
+    'issuer-changed',
+    'token-rejected',
+    'trust-denied',
+    'expired',
+    'signer-unavailable',
+    'network',
+    'kodus-address',
+    'kodus-signer',
+    'aws-unavailable',
+    'unknown',
+]);
+
+/**
+ * One state per cloud account, the same on every screen: Read, Partly read
+ * (signed in, some modules or buckets not read) or Not read (the sign-in or
+ * the read failed). A failed sign-in is never 'Partly read'.
+ */
+export function accountState(
+    account: AccountStateInput,
+): 'read' | 'partial' | 'failed' {
+    if (account.status === 'failed' || account.signIn) return 'failed';
+    if (
+        account.status === 'partial' &&
+        account.cause &&
+        SIGN_IN_CAUSES.has(account.cause)
+    )
+        return 'failed';
+    return account.status === 'partial' ? 'partial' : 'read';
+}
+
+/**
+ * The cloud row of the overview, from the accounts: all not read is 'Not
+ * read', some is 'Partly read: 1 of 2 accounts not read'. Undefined when every
+ * account was opened: the stored gaps decide then.
+ */
+export function cloudAreaState(
+    accounts: AccountStateInput[] | undefined,
+): string | undefined {
+    if (!accounts?.length) return undefined;
+    const failed = accounts.filter((a) => accountState(a) === 'failed').length;
+    if (!failed) return undefined;
+    if (failed === accounts.length) return 'Not read';
+    return `Partly read: ${failed} of ${accounts.length} accounts not read`;
+}
+
+/**
+ * One line per area on what was read: 'Read 312 Terraform files: no issues'
+ * only when all of it was read and nothing was found; with a gap, 'Read 280 of
+ * 312 Terraform files: 2 issues. 32 not read.'. `total` is what was found.
+ */
+export function areaReadLine(input: {
+    unit: string;
+    read: number;
+    total?: number;
+    issues: number;
+    gap: boolean;
+    /** What was found, singular and plural: 'issue' and 'issues' unless said. */
+    noun?: [string, string];
+}): string | undefined {
+    const n = (v: number) => v.toLocaleString('en-US');
+    const total = Math.max(input.total ?? input.read, input.read);
+    const [one, many] = input.noun ?? ['issue', 'issues'];
+    const issues =
+        input.issues === 1 ? `1 ${one}` : `${n(input.issues)} ${many}`;
+    if (total > input.read)
+        return `Read ${n(input.read)} of ${n(total)} ${input.unit}: ${issues}. ${n(total - input.read)} not read.`;
+    if (input.gap) return undefined;
+    if (input.read <= 0) return undefined;
+    if (input.issues > 0) return undefined;
+    return `Read ${n(input.read)} ${input.unit}: no ${many}`;
+}
+
 export function readGaps(report: {
     partial: boolean;
     catalog: boolean;

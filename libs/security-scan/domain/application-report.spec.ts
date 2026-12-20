@@ -272,3 +272,22 @@ it('reads other ecosystems and pinned runtimes, never the owner’s own Go modul
     expect(source.uncheckedDeps).toBe(2);
     expect(source.partial).toBe(false);
 });
+
+it('counts the Terraform, Dockerfile and compose files it read', () => {
+    const s = inventory(
+        repo,
+        new Map([
+            ['infra/main.tf', 'resource "aws_s3_bucket" "a" { bucket = "a" }'],
+            ['infra/more.tf', 'resource "aws_s3_bucket" "b" { bucket = "b" }'],
+            ['Dockerfile', 'FROM node:24'],
+            ['docker-compose.yml', 'services:\n  web:\n    image: nginx:1\n'],
+            ['README.md', 'hello'],
+        ]),
+        new Map(),
+    );
+    expect(s.terraformFiles).toBe(2);
+    expect(s.containerFiles).toBe(2);
+    expect(
+        inventory(repo, new Map(), new Map()).terraformFiles,
+    ).toBeUndefined();
+});

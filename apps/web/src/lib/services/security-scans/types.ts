@@ -157,6 +157,19 @@ export type SecurityScan = {
     customInstructions?: string;
     contextProfile?: string;
     analyses?: Analysis[];
+    /**
+     * Each cloud account's outcome while the scan runs, so a failure shows
+     * before the scan ends. Running scans only, and plugin managers only.
+     */
+    cloudProgress?: {
+        connectionId: string;
+        name: string;
+        status: "read" | "partial" | "failed";
+        cause?: import("./cloud-sign-in").AccountCause;
+        stage?: "kodus" | "aws";
+        error?: string;
+        at: string;
+    }[];
     applicationReport?: {
         monitoring?: AdvisoryMonitoring;
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
@@ -253,6 +266,14 @@ export type SecurityScan = {
                 platform?: string;
             };
             partial: boolean;
+            /** Dependencies left out of advisory checks: private, own or unpinned. */
+            uncheckedDeps?: number;
+            /** A Terraform file did not parse or the list was cut. */
+            terraformIncomplete?: boolean;
+            /** Terraform files read; absent on older scans. */
+            terraformFiles?: number;
+            /** Dockerfiles and compose files read; absent on older scans. */
+            containerFiles?: number;
             /** Looked up on OSV during the scan: Dependency alerts were on. */
             advisoriesChecked?: true;
             packages: {

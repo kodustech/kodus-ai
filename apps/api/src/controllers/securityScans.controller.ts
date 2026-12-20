@@ -687,7 +687,7 @@ export class SecurityScansController {
     @ApiOperation({
         summary: 'Repository checks',
         description:
-            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys).",
+            "The deterministic checks (AI agent files, containers, images) of each repository's latest finished scan you can see, with a prompt for your own coding agent. Narrow with repository (id, name or owner/name) and keys (comma-separated issue keys). Twenty repositories answer by default: page with offset and limit (at most 50), and send envelope=1 to receive {repositories, total} instead of the plain array.",
     })
     @UseGuards(PolicyGuard)
     @AppliesConnectionScope()
@@ -695,24 +695,46 @@ export class SecurityScansController {
     async checks(
         @Query('repository') repositoryParam?: unknown,
         @Query('keys') keysParam?: unknown,
+        @Query('offset') offsetParam?: unknown,
+        @Query('limit') limitParam?: unknown,
+        @Query('envelope') envelopeParam?: unknown,
     ) {
         // A repeated query parameter arrives as an array; only a string is read.
         const repository =
             typeof repositoryParam === 'string' ? repositoryParam : undefined;
         const keys = typeof keysParam === 'string' ? keysParam : undefined;
-        return this.getSecurityScans.checks(
-            await this.organizationId(),
-            (await this.visibleRepositories()) ?? undefined,
-            await this.issueRepositories(),
-            {
-                repository: repository?.slice(0, 200),
-                keys: keys
-                    ?.split(',')
-                    .map((k) => k.trim())
-                    .filter(Boolean)
-                    .slice(0, 100),
-            },
-        );
+        const whole = (v: unknown) => {
+            const n = typeof v === 'string' ? Number(v) : NaN;
+            return Number.isInteger(n) && n >= 0 ? n : undefined;
+        };
+        const filter = {
+            repository: repository?.slice(0, 200),
+            keys: keys
+                ?.split(',')
+                .map((k) => k.trim())
+                .filter(Boolean)
+                .slice(0, 100),
+            offset: whole(offsetParam),
+            limit: whole(limitParam),
+        };
+        const organizationId = await this.organizationId();
+        const visible = (await this.visibleRepositories()) ?? undefined;
+        const issues = await this.issueRepositories();
+        // Old clients read an array: the envelope is opt-in.
+        return envelopeParam === '1'
+            ? this.getSecurityScans.checks(
+                  organizationId,
+                  visible,
+                  issues,
+                  filter,
+                  true,
+              )
+            : this.getSecurityScans.checks(
+                  organizationId,
+                  visible,
+                  issues,
+                  filter,
+              );
     }
 
     @Get('schedules')

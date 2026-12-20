@@ -303,6 +303,31 @@ it('hides linked policy summaries and citations on list and detail after access 
     }
 });
 
+describe('cloud progress of a running scan', () => {
+    const running = {
+        uuid: id,
+        status: 'running',
+        organizationId: 'org',
+        repository,
+        cloudProgress: [
+            { connectionId: 'c_1', name: 'Prod', status: 'failed', at: 'now' },
+        ],
+    };
+    it('names the account to who manages plugins and to nobody else', async () => {
+        const { useCase, scans } = setup();
+        scans.findRecent.mockResolvedValue([running] as any);
+        const [seen] = await useCase.list('org', undefined, 20, [], {
+            cloudAccounts: true,
+        });
+        expect(seen.cloudProgress).toHaveLength(1);
+        const [hidden] = await useCase.list('org', undefined, 20, []);
+        expect(JSON.stringify(hidden)).not.toContain('Prod');
+        scans.findById.mockResolvedValue(running as any);
+        const detail = await useCase.get('org', id, undefined, []);
+        expect(JSON.stringify(detail)).not.toContain('Prod');
+    });
+});
+
 describe('repository checks', () => {
     const scan = (uuid: string, status: string, repo = repository) => ({
         uuid,
@@ -698,4 +723,77 @@ it('shows a reader limited to some repositories the data record of this one only
     // Organization-wide readers see all of it.
     const all = await useCase.get('org', id, undefined, null);
     expect(all.dataManifest).toEqual(manifest);
+});
+
+describe('repository checks paging', () => {
+    const many = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+            uuid: '507f1f77bcf86cd7994390' + String(10 + i),
+            status: 'completed',
+            organizationId: 'org',
+            repository: {
+                ...repository,
+                id: 'r' + i,
+                name: 'r' + i,
+                fullName: 'acme/r' + i,
+            },
+            contextProfile: 'repository',
+        }));
+    const report = {
+        partial: false,
+        sources: [
+            {
+                repository: { fullName: 'acme/r' },
+                packages: [],
+                resources: [
+                    {
+                        kind: 'image',
+                        name: 'node',
+                        path: 'Dockerfile',
+                        line: 1,
+                    },
+                ],
+            },
+        ],
+    };
+    const prepare = () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue(many(25) as any);
+        (scans.findById as jest.Mock).mockImplementation(
+            async (uuid: string) =>
+                ({
+                    ...many(25).find((m) => m.uuid === uuid),
+                    applicationReport: report,
+                }) as any,
+        );
+        return useCase;
+    };
+    it('keeps the plain 20-item array without the envelope', async () => {
+        const out = await prepare().checks('org', undefined, null);
+        expect(Array.isArray(out)).toBe(true);
+        expect(out).toHaveLength(20);
+    });
+    it('answers 20 of 25 with the envelope and the rest at offset 20', async () => {
+        const useCase = prepare();
+        const first = await useCase.checks('org', undefined, null, {}, true);
+        expect(first.total).toBe(25);
+        expect(first.repositories).toHaveLength(20);
+        const rest = await useCase.checks(
+            'org',
+            undefined,
+            null,
+            { offset: 20 },
+            true,
+        );
+        expect(rest.repositories).toHaveLength(5);
+        expect(rest.total).toBe(25);
+        const capped = await useCase.checks(
+            'org',
+            undefined,
+            null,
+            { limit: 500 },
+            true,
+        );
+        expect(capped.repositories).toHaveLength(25);
+    });
 });

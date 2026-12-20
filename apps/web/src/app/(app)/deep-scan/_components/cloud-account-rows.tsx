@@ -5,6 +5,7 @@ import {
     isTransient,
     signInText,
 } from "@services/security-scans/cloud-sign-in";
+import { accountState } from "@services/security-scans/read-gaps";
 import type { SecurityScan } from "@services/security-scans/types";
 
 import { moduleNames } from "../../settings/plugins/_components/cloud-account-check";
@@ -29,7 +30,7 @@ const names = (modules: string[]) =>
 
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
-    if (account.status === "failed")
+    if (accountState(account) === "failed")
         return `Nothing was read from this account.${account.coverage?.region ? ` Region: ${account.coverage.region}.` : ""}`;
     const entries = Object.entries(account.modules ?? {});
     const read = names(entries.filter(([, v]) => v === "read").map(([k]) => k));
@@ -57,7 +58,7 @@ export function causeText(account: Account) {
             signInText(account.cause, account.error, account.stage) +
             (account.error ? ` (${account.error})` : "")
         );
-    if (account.status === "failed")
+    if (accountState(account) === "failed")
         return "The scan did not record why. Use Test connection to see why.";
     if (account.status === "partial" && account.modules)
         return "Test the connection; the stack may be missing the grant for what was refused.";
@@ -76,7 +77,8 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
             aria-label="Cloud accounts in this scan"
             className="bg-card-lv1 border-card-lv3/60 divide-card-lv3/60 divide-y overflow-hidden rounded-xl border text-sm">
             {accounts.map((a) => {
-                const status = STATUS[a.status];
+                const state = accountState(a);
+                const status = STATUS[state];
                 const tone =
                     TONE[a.cause === "cancelled" ? "warning" : status.tone];
                 const cause = causeText(a);
@@ -100,7 +102,7 @@ export function CloudAccountRows({ accounts }: { accounts?: Account[] }) {
                         <span className="text-text-secondary space-y-1 text-xs">
                             <span className="block">{readText(a)}</span>
                             {cause && <span className="block">{cause}</span>}
-                            {a.status !== "read" && !retry && (
+                            {state !== "read" && !retry && (
                                 <Link
                                     href="/settings/plugins#cloud"
                                     className="text-primary-light block font-medium hover:underline">

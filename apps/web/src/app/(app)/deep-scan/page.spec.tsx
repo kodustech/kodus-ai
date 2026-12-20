@@ -23,9 +23,10 @@ let mockScans: unknown[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
     useSecurityScans: () => ({ data: mockScans, isFetched: true }),
 }));
+let mockNoIssues = false;
 jest.mock("@services/issues/hooks", () => ({
     useIssues: () => ({
-        data: ["billing", "shop"].map((name) => ({
+        data: (mockNoIssues ? [] : ["billing", "shop"]).map((name) => ({
             repository: {
                 id: name,
                 name,
@@ -202,4 +203,50 @@ it("hands the fix queue a navigate that switches the tab", () => {
     expect(
         screen.getByRole("tab", { name: "Dependencies", selected: true }),
     ).toBeTruthy();
+});
+
+it("says so when nothing was scanned yet: fetched, no scans, no error", () => {
+    mockScans = [];
+    render(
+        <NuqsTestingAdapter hasMemory>
+            <DeepScanPage />
+        </NuqsTestingAdapter>,
+    );
+    expect(screen.getByText("scan status banner")).toBeTruthy();
+});
+
+it("never reads 'No open code findings' as clean when only part of the code was read", () => {
+    mockNoIssues = true;
+    mockScans = [
+        {
+            uuid: "s",
+            organizationId: "org",
+            status: "completed",
+            analyses: ["code"],
+            repository: { id: "shop", fullName: "acme/shop" },
+            createdAt: "2026-12-17",
+            coverage: {
+                unitsTotal: 2027,
+                unitsDone: 4,
+                unitsFailed: 0,
+                unitsSkippedByBudget: 0,
+                filesBeyondPlan: 3896,
+            },
+        },
+    ];
+    try {
+        render(
+            <NuqsTestingAdapter hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(
+            screen.getByText(
+                "No open code findings in the 4 of 2,027 files read",
+            ),
+        ).toBeTruthy();
+    } finally {
+        mockNoIssues = false;
+        mockScans = [];
+    }
 });

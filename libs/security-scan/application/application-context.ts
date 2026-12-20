@@ -401,6 +401,12 @@ export async function buildReport(
      * packages are reported as not checked because the lookup failed.
      */
     osv?: boolean | 'unknown',
+    /**
+     * Told each cloud account's outcome the moment its read ends, so a
+     * running scan shows a failed account at once. A failure here never
+     * fails the scan.
+     */
+    onAccount?: (account: AccountSummary) => Promise<void>,
 ): Promise<ApplicationReport> {
     const profiles = await resolveCloud(
         scan.contextProfile,
@@ -421,12 +427,18 @@ export async function buildReport(
                     p.id !== 'legacy' &&
                     store,
             )
-            .map(async (profile) =>
-                accountSummary(
+            .map(async (profile) => {
+                const summary = accountSummary(
                     profile,
                     await store!.readAccountForScan(scan, profile, signal),
-                ),
-            ),
+                );
+                try {
+                    await onAccount?.(summary);
+                } catch {
+                    // The report holds the final answer.
+                }
+                return summary;
+            }),
     );
     const groups = await Promise.all(
         profiles.map(async (profile) => {

@@ -209,7 +209,9 @@ function EnvironmentPicker({
                 <span>Cloud environments · up to 3</span>
                 <a
                     className="text-primary-light"
-                    href="/settings/plugins#cloud">
+                    href="/settings/plugins#cloud"
+                    target="_blank"
+                    rel="noopener noreferrer">
                     Manage plugins
                 </a>
             </div>
