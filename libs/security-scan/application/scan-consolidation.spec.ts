@@ -18,22 +18,38 @@ describe('sameRootCause', () => {
     it('does not ask when nothing could share the cause', async () => {
         const call = jest.fn();
         const got = await sameRootCause(call, issue('a'), [
-            issue('b', { filePath: 'other.ts', symbol: 'x', cwe: 'CWE-89', title: 'sql' }),
+            issue('b', {
+                filePath: 'other.ts',
+                symbol: 'x',
+                cwe: 'CWE-89',
+                title: 'sql',
+            }),
         ]);
         expect(got).toBeNull();
         expect(call).not.toHaveBeenCalled();
     });
 
-    it.each(['c1', 'C1', 'id c1', '1'])('reads %j as the first candidate', async (sameAs) => {
-        const b = issue('b');
-        const got = await sameRootCause(async () => ({ sameAs, reason: 'r' }), issue('a'), [b]);
-        expect(got?.match).toBe(b);
-    });
+    it.each(['c1', 'C1', 'id c1', '1'])(
+        'reads %j as the first candidate',
+        async (sameAs) => {
+            const b = issue('b');
+            const got = await sameRootCause(
+                async () => ({ sameAs, reason: 'r' }),
+                issue('a'),
+                [b],
+            );
+            expect(got?.match).toBe(b);
+        },
+    );
 
     it('reads an empty or unknown id as none', async () => {
         for (const sameAs of ['', 'c9', 'none']) {
             expect(
-                await sameRootCause(async () => ({ sameAs, reason: '' }), issue('a'), [issue('b')]),
+                await sameRootCause(
+                    async () => ({ sameAs, reason: '' }),
+                    issue('a'),
+                    [issue('b')],
+                ),
             ).toBeNull();
         }
     });
@@ -65,7 +81,10 @@ describe('consolidateOpenIssues', () => {
         );
         expect(call).toHaveBeenCalledTimes(1);
         expect(absorbed).toEqual([
-            expect.objectContaining({ issue: issue('new'), into: issue('old') }),
+            expect.objectContaining({
+                issue: issue('new'),
+                into: issue('old'),
+            }),
         ]);
     });
 

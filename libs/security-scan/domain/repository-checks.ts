@@ -42,7 +42,12 @@ export type CheckIssue = {
 type Risk = Pick<
     AgentRisk | ContainerRisk | TerraformRisk,
     'severity' | 'path' | 'line' | 'name' | 'facts'
-> & { rule: string };
+> & {
+    rule: string;
+    /** The same row in other copies of a docs folder (secret sweep). */
+    alsoIn?: string[];
+    alsoInMore?: true;
+};
 
 export type CheckSource = {
     repository: { fullName?: string };
@@ -489,21 +494,28 @@ export function ruleIssues(
             }
             if (rank[severity] < rank[issue.severity])
                 issue.severity = severity;
-            const path = place(sources, source, risk.path);
-            issue.resources.push({
-                id: path + (risk.line ? ':' + risk.line : ''),
-                key: placeKey(
-                    prefix,
-                    risk.rule,
-                    path,
-                    prefix === 'secret'
-                        ? risk.facts?.[0]
-                        : risk.name || undefined,
-                ),
-                title: copy.title,
-                note: [risk.name, ...(risk.facts ?? [])]
-                    .filter(Boolean)
-                    .join(' · '),
+            const others = risk.alsoIn ?? [];
+            const places = [risk.path, ...others];
+            places.forEach((where, n) => {
+                const path = place(sources, source, where);
+                const facts = [risk.name, ...(risk.facts ?? [])];
+                if (n === 0 && others.length)
+                    facts.push(
+                        `also in ${others.length}${risk.alsoInMore ? '+' : ''} other ${others.length === 1 && !risk.alsoInMore ? 'language' : 'languages'}`,
+                    );
+                issue.resources.push({
+                    id: path + (risk.line ? ':' + risk.line : ''),
+                    key: placeKey(
+                        prefix,
+                        risk.rule,
+                        path,
+                        prefix === 'secret'
+                            ? risk.facts?.[0]
+                            : risk.name || undefined,
+                    ),
+                    title: copy.title,
+                    note: facts.filter(Boolean).join(' · '),
+                });
             });
         }
     return [...byRule.values()].sort(
@@ -525,8 +537,8 @@ export const SECRET_RULES: RuleCopy = {
     },
     'repository-secret-sample': {
         title: 'Looks like a development or sample value',
-        source: 'Found in a test, example or env template file, or a database URL with a common password such as postgres or admin on a service-name host or in a comment. It still may be real: check before you dismiss it.',
-        fix: 'Check that it is a placeholder or only works in local development. If it is real, move it out of the repository and rotate it. Otherwise replace it with an obviously fake value (changeme, ghp_xxxx).',
+        source: 'Found in a test, example or env template file, or in a database URL whose host is a service name that only resolves inside a Compose network, or with a password everybody guesses. It is stored at low severity. It can still be real: check before you dismiss it.',
+        fix: 'Check that the value only works in local development or is made up. If it opens anything real, move it out of the repository and change it. Otherwise replace it with an obviously fake value (changeme, ghp_xxxx) so scanners stop reading it.',
     },
     'repository-secret-live': {
         title: 'Active AWS key written in the repository',
@@ -591,6 +603,7 @@ function withKey<R extends Risk & { hint?: string; key?: KeyCheck }>(
  * before it still show the new tier.
  */
 function asSample<R extends Risk>(risk: R): R {
+    // Rows the sweep already marks (rule repository-secret-sample, low) pass as they are.
     return risk.rule === 'repository-secret' &&
         (SAMPLE_PATH.test(risk.path) || risk.severity === 'medium')
         ? {

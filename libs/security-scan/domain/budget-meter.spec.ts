@@ -20,7 +20,11 @@ const admitNow = (meter: ScanBudgetMeter, request: RequestCeiling) =>
     meter.admit(request) as Admission;
 
 const request = (input: number, output: number, cacheRead = 0) => ({
-    usage: { inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead },
+    usage: {
+        inputTokens: input,
+        outputTokens: output,
+        cacheReadTokens: cacheRead,
+    },
 });
 
 describe('ScanBudgetMeter', () => {
@@ -52,7 +56,9 @@ describe('ScanBudgetMeter', () => {
         let answered = 0;
         for (let i = 0; i < 10; i++) {
             try {
-                admitNow(meter, { inputTokens: 2, maxOutputTokens: 60 }).settle({});
+                admitNow(meter, { inputTokens: 2, maxOutputTokens: 60 }).settle(
+                    {},
+                );
                 answered++;
             } catch (error) {
                 expect(error).toBeInstanceOf(ScanBudgetReached);
@@ -91,7 +97,10 @@ describe('ScanBudgetMeter', () => {
             maxOutputTokens: 100_000,
         });
         // Only the one in flight crowds it out: it waits.
-        const waiting = meter.admit({ inputTokens: 400_000, maxOutputTokens: 100_000 });
+        const waiting = meter.admit({
+            inputTokens: 400_000,
+            maxOutputTokens: 100_000,
+        });
         expect(waiting).toBeInstanceOf(Promise);
         expect(meter.isExhausted()).toBe(false);
 
@@ -156,7 +165,10 @@ describe('ScanBudgetMeter', () => {
     it('holds an answered request until its caller records it, and counts it once', () => {
         const meter = new ScanBudgetMeter({ maxUsd: 1 }, RATES);
 
-        admitNow(meter, { inputTokens: 100_000, maxOutputTokens: 10_000 }).settle({
+        admitNow(meter, {
+            inputTokens: 100_000,
+            maxOutputTokens: 10_000,
+        }).settle({
             inputTokens: 300_000,
             outputTokens: 0,
         });
@@ -167,7 +179,10 @@ describe('ScanBudgetMeter', () => {
         ).toThrow(ScanBudgetReached);
 
         const fresh = new ScanBudgetMeter({ maxUsd: 1 }, RATES);
-        admitNow(fresh, { inputTokens: 100_000, maxOutputTokens: 10_000 }).settle({
+        admitNow(fresh, {
+            inputTokens: 100_000,
+            maxOutputTokens: 10_000,
+        }).settle({
             inputTokens: 300_000,
             outputTokens: 0,
         });
@@ -187,7 +202,9 @@ describe('ScanBudgetMeter', () => {
 
         // Both answered, not recorded yet: $1 and $0.10 held.
         admitNow(meter, { inputTokens: 100, maxOutputTokens: 10 }).settle(full);
-        admitNow(meter, { inputTokens: 100, maxOutputTokens: 10 }).settle(cached);
+        admitNow(meter, { inputTokens: 100, maxOutputTokens: 10 }).settle(
+            cached,
+        );
         // The cached one is recorded first: its own $0.10 is released.
         meter.record({ usage: cached });
 
@@ -201,9 +218,10 @@ describe('ScanBudgetMeter', () => {
     it('gives back the reservation of a request that failed unanswered', () => {
         const meter = new ScanBudgetMeter({ maxUsd: 1 }, RATES);
 
-        admitNow(meter, { inputTokens: 600_000, maxOutputTokens: 10_000 }).settle(
-            undefined,
-        );
+        admitNow(meter, {
+            inputTokens: 600_000,
+            maxOutputTokens: 10_000,
+        }).settle(undefined);
 
         expect(() =>
             admitNow(meter, { inputTokens: 600_000, maxOutputTokens: 10_000 }),
@@ -252,14 +270,29 @@ describe('ScanBudgetMeter', () => {
 
     it('sends an answer cap that fits beside the prompt in a small context window', () => {
         // A 32k window: a 20k prompt (25k with the margin) leaves 7.7k.
-        const meter = new ScanBudgetMeter({ maxTokens: 1_000_000 }, null, undefined, 32_768);
+        const meter = new ScanBudgetMeter(
+            { maxTokens: 1_000_000 },
+            null,
+            undefined,
+            32_768,
+        );
 
-        expect(admitNow(meter, { inputTokens: 20_000 }).maxOutputTokens).toBe(7_768);
+        expect(admitNow(meter, { inputTokens: 20_000 }).maxOutputTokens).toBe(
+            7_768,
+        );
         // A large window keeps the scan's own cap.
         expect(
-            admitNow(new ScanBudgetMeter({ maxTokens: 1_000_000 }, null, undefined, 200_000), {
-                inputTokens: 20_000,
-            }).maxOutputTokens,
+            admitNow(
+                new ScanBudgetMeter(
+                    { maxTokens: 1_000_000 },
+                    null,
+                    undefined,
+                    200_000,
+                ),
+                {
+                    inputTokens: 20_000,
+                },
+            ).maxOutputTokens,
         ).toBe(SCAN_ANSWER_CAP_TOKENS);
     });
 
@@ -270,9 +303,9 @@ describe('ScanBudgetMeter', () => {
             output: { default: 1e-6 },
         } as any);
 
-        expect(() => admitNow(meter, { inputTokens: 10, maxOutputTokens: 10 })).toThrow(
-            ScanBudgetReached,
-        );
+        expect(() =>
+            admitNow(meter, { inputTokens: 10, maxOutputTokens: 10 }),
+        ).toThrow(ScanBudgetReached);
     });
 
     it('reserves the reasoning budget the provider adds on top of the answer cap', () => {
@@ -307,7 +340,10 @@ describe('ScanBudgetMeter', () => {
         // Input doubles past 200k tokens of context.
         const tiered = {
             ...RATES,
-            input: { default: 1e-6, tiers: [{ threshold: 200_000, rate: 2e-6 }] },
+            input: {
+                default: 1e-6,
+                tiers: [{ threshold: 200_000, rate: 2e-6 }],
+            },
         };
         const meter = new ScanBudgetMeter({ maxUsd: 0.5 }, tiered);
 
@@ -328,8 +364,14 @@ describe('ScanBudgetMeter', () => {
         // Input and output both double past 200k tokens of context.
         const tiered = {
             ...RATES,
-            input: { default: 1e-6, tiers: [{ threshold: 200_000, rate: 2e-6 }] },
-            output: { default: 2e-6, tiers: [{ threshold: 200_000, rate: 4e-6 }] },
+            input: {
+                default: 1e-6,
+                tiers: [{ threshold: 200_000, rate: 2e-6 }],
+            },
+            output: {
+                default: 2e-6,
+                tiers: [{ threshold: 200_000, rate: 4e-6 }],
+            },
         };
         const meter = new ScanBudgetMeter({ maxUsd: 10 }, tiered);
 
@@ -405,16 +447,24 @@ describe('validateBudget', () => {
     });
 
     it('rejects a non-positive limit', () => {
-        expect(validateBudget({ maxUsd: 0 }, true)).toMatch(/greater than zero/);
-        expect(validateBudget({ maxTokens: -1 }, true)).toMatch(/greater than zero/);
+        expect(validateBudget({ maxUsd: 0 }, true)).toMatch(
+            /greater than zero/,
+        );
+        expect(validateBudget({ maxTokens: -1 }, true)).toMatch(
+            /greater than zero/,
+        );
     });
 });
 
 describe('ScanBudgetMeter — reservations on record', () => {
     const ceiling = (input: number, maxOutputTokens: number): RequestCeiling =>
-        ({ inputTokens: input, inputTokensUpperBound: input, maxOutputTokens }) as RequestCeiling;
+        ({
+            inputTokens: input,
+            inputTokensUpperBound: input,
+            maxOutputTokens,
+        }) as RequestCeiling;
 
-    it('has each request\'s reservation recorded before it leaves', async () => {
+    it("has each request's reservation recorded before it leaves", async () => {
         const meter = new ScanBudgetMeter({ maxTokens: 12_000 }, RATES);
         const recorded: number[] = [];
         meter.beforeEachRequest(async (c) => {
@@ -432,11 +482,18 @@ describe('ScanBudgetMeter — reservations on record', () => {
             throw new Error('scan lost');
         });
 
-        await expect(Promise.resolve(meter.admit(ceiling(4_000, 6_000)))).rejects.toThrow('scan lost');
-        expect(meter.committedSpend()).toEqual({ usd: 0, inputTokens: 0, outputTokens: 0, requests: 0 });
+        await expect(
+            Promise.resolve(meter.admit(ceiling(4_000, 6_000))),
+        ).rejects.toThrow('scan lost');
+        expect(meter.committedSpend()).toEqual({
+            usd: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            requests: 0,
+        });
     });
 
-    it('keeps a dead slice\'s requests charged in the next one, so the cap holds', async () => {
+    it("keeps a dead slice's requests charged in the next one, so the cap holds", async () => {
         // The first slice's worker died with a request in flight: what it
         // recorded is all the next slice knows of it.
         const first = new ScanBudgetMeter({ maxTokens: 12_000 }, RATES);
@@ -446,9 +503,14 @@ describe('ScanBudgetMeter — reservations on record', () => {
         });
         await first.admit(ceiling(4_000, 6_000));
 
-        const next = new ScanBudgetMeter({ maxTokens: 12_000 }, RATES, recorded);
+        const next = new ScanBudgetMeter(
+            { maxTokens: 12_000 },
+            RATES,
+            recorded,
+        );
 
-        expect(() => next.admit(ceiling(4_000, 6_000))).toThrow(ScanBudgetReached);
+        expect(() => next.admit(ceiling(4_000, 6_000))).toThrow(
+            ScanBudgetReached,
+        );
     });
 });
-

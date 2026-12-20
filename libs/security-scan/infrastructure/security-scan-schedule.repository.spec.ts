@@ -131,7 +131,9 @@ describe('SecurityScanScheduleRepository.save', () => {
                 createdBy: { userId: 'owner' },
             }),
         ).rejects.toEqual(
-            new ConflictException('The schedule changed. Reload it before saving.'),
+            new ConflictException(
+                'The schedule changed. Reload it before saving.',
+            ),
         );
     });
 

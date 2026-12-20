@@ -211,3 +211,18 @@ it('says whether both reports read an area in full', () => {
     expect(areaComparable(cut, ok, repo, {}, 'secrets')).toBe(false);
     expect(areaComparable(ok, ok, repo, {}, 'cloud:none')).toBe(false);
 });
+
+it('counts a row folded across doc languages as every place', () => {
+    const count = (r: CountedReport) =>
+        reportCounts(r, repo, ['supply']).find((c) => c.id === 'secrets')
+            ?.count;
+    const folded = report({
+        source: {
+            secretRisks: [{ severity: 'high', alsoIn: ['a', 'b', 'c', 'd'] }],
+        },
+    });
+    expect(count(folded)).toBe(5);
+    expect(count(folded)).toBe(
+        count(report({ source: { secretRisks: high(5) } })),
+    );
+});

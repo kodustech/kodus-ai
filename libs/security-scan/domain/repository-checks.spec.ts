@@ -357,3 +357,83 @@ describe('workflow supply-chain copy', () => {
         expect(STANDARDS['workflow-default-permissions']).toEqual(['CWE-250']);
     });
 });
+
+describe('secret rows from the sweep', () => {
+    it('keeps the sample copy free of revoke and provider', () => {
+        expect(SECRET_RULES['repository-secret-sample'].fix).not.toMatch(
+            /revoke|provider/i,
+        );
+        expect(SECRET_RULES['repository-secret'].fix).toMatch(
+            /Revoke or rotate it at the provider/,
+        );
+    });
+
+    it('does not tag a stored sample row twice and leaves it low', () => {
+        const out = issues([
+            risk('docker-compose.runtime.yml', {
+                rule: 'repository-secret-sample',
+                severity: 'low',
+                facts: [
+                    'database URL with a password',
+                    'development or sample',
+                ],
+            }),
+        ]);
+        expect(out[0]).toMatchObject({
+            key: 'secret:repository-secret-sample',
+            severity: 'low',
+        });
+        expect(out[0].resources[0].note).toBe(
+            'database URL with a password · development or sample',
+        );
+    });
+
+    it('tags an old stored medium row once', () => {
+        const out = issues([risk('src/a.ts', { severity: 'medium' })]);
+        expect(out[0].resources[0].note).toBe(
+            'GitHub token · development or sample',
+        );
+    });
+
+    it('escalates an active key even from a stored sample row', () => {
+        const out = issues([
+            risk('test/a.json', {
+                rule: 'repository-secret-sample',
+                severity: 'low',
+                facts: ['AWS access key', 'development or sample'],
+                key: {
+                    connectionId: 'c',
+                    environment: 'Prod',
+                    state: 'active',
+                },
+            }),
+        ]);
+        expect(out[0]).toMatchObject({
+            key: 'secret:repository-secret-live',
+            severity: 'critical',
+        });
+    });
+
+    it('expands a folded row into one place per path, accepted one by one', () => {
+        const found = issues([
+            risk('docs/en/a.mdx', {
+                line: 131,
+                alsoIn: ['docs/es/a.mdx', 'docs/ja/a.mdx'],
+            }),
+        ]);
+        const places = found[0].resources;
+        expect(places.map((r) => r.id)).toEqual([
+            'docs/en/a.mdx:131',
+            'docs/es/a.mdx:131',
+            'docs/ja/a.mdx:131',
+        ]);
+        expect(places[0].note).toContain('also in 2 other languages');
+        expect(new Set(places.map((r) => r.key)).size).toBe(3);
+        const hidden = visiblePlaces(found, new Set([places[1].key!]));
+        expect(hidden.hidden).toBe(1);
+        expect(hidden.issues[0].resources.map((r) => r.id)).toEqual([
+            'docs/en/a.mdx:131',
+            'docs/ja/a.mdx:131',
+        ]);
+    });
+});

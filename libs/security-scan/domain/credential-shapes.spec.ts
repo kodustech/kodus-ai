@@ -5,6 +5,7 @@ import {
     KNOWN_KEY_FORMAT,
     bareServiceHost,
     commentExample,
+    credentialMatches,
 } from './credential-shapes';
 
 const key = (...parts: string[]) => parts.join('');
@@ -103,4 +104,37 @@ it('reads a comment line by its first mark', () => {
     for (const l of [' * x', '// x', '  /* x', '# x'])
         expect(commentExample(l)).toBe(true);
     expect(commentExample('const a = 1; // x')).toBe(false);
+});
+
+describe('placeholders and key bodies', () => {
+    const REAL_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC';
+    it('does not read a masked URL password as a credential', () => {
+        const line =
+            ' * e.g. "mongodb://user:secret@host/db" → "mongodb://user:[REDACTED]@host/db"';
+        expect(credentialMatches(line)).toEqual([]);
+        expect(firstCredential(line)).toBeUndefined();
+        for (const t of [
+            'postgres://u:<password>@h/db',
+            'postgres://u:*****@h/db',
+            'postgres://u:${PASSWORD}@h/db',
+        ])
+            expect(credentialMatches(t)).toEqual([]);
+    });
+    it('needs a key body after a private key header', () => {
+        expect(
+            credentialMatches(
+                'API_GITHUB_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY----- ..."',
+            ),
+        ).toEqual([]);
+        expect(
+            credentialMatches(`-----BEGIN PRIVATE KEY----- ${REAL_BODY}`).map(
+                (m) => m.kind,
+            ),
+        ).toEqual(['private key']);
+        expect(
+            credentialMatches('-----BEGIN RSA PRIVATE KEY-----').map(
+                (m) => m.kind,
+            ),
+        ).toEqual(['private key']);
+    });
 });

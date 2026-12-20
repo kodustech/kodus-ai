@@ -29,7 +29,7 @@ export type CountedReport = {
     sources?: {
         repository?: { id?: string; host?: string };
         partial?: boolean;
-        secretRisks?: { severity?: string }[];
+        secretRisks?: { severity?: string; alsoIn?: string[] }[];
         secretsMore?: boolean;
         secretsUnread?: boolean;
         advisoriesChecked?: boolean;
@@ -83,7 +83,11 @@ export function reportCounts(
             count:
                 source.secretsMore || source.secretsUnread
                     ? undefined
-                    : (source.secretRisks ?? []).length,
+                    : // A row folded across doc languages counts every place.
+                      (source.secretRisks ?? []).reduce(
+                          (n, r) => n + 1 + (r.alsoIn?.length ?? 0),
+                          0,
+                      ),
         });
         // Agent files are read by class and capped: a cut list is a floor.
         counts.push({

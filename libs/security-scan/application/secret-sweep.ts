@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { shSingleQuote } from '@libs/code-review/infrastructure/adapters/services/shell-quote';
 import {
@@ -5,7 +6,9 @@ import {
     COMMENTED_DATABASE_URL,
     commentExample,
     credentialMatches,
+    generatedPassword,
     KNOWN_KEY_FORMAT,
+    privateKeyBody,
     weakPassword,
 } from '../domain/credential-shapes';
 import { SAMPLE_PATH } from '../domain/repository-checks';
@@ -18,12 +21,17 @@ const READ_ROWS = 2000;
 const CONTROLS = /[\x00-\x1f\x7f]/g;
 
 export type SecretRisk = {
-    rule: 'repository-secret';
-    severity: 'high' | 'medium';
+    rule: 'repository-secret' | 'repository-secret-sample';
+    /** Low for what looks like a development or sample value; old scans stored medium. */
+    severity: 'high' | 'medium' | 'low';
     path: string;
     line: number;
-    /** The kind only: the value is the secret and is never kept. */
-    facts: [string];
+    /** The kind only (then "development or sample"): the value is the secret and is never kept. */
+    facts: string[];
+    /** The same row in other languages of the docs: up to 20 paths, same line. */
+    alsoIn?: string[];
+    /** More copies than the 20 listed. */
+    alsoInMore?: true;
     /**
      * An AWS access key's ID (AKIA…), never its secret: what the account's
      * Keys check asks about. Held in memory for that check, never stored:
@@ -40,6 +48,80 @@ export type Sweep = SecretRisk[] & {
     /** The search did not finish: it timed out, or ripgrep reported an error. */
     incomplete?: 'timeout' | 'error';
 };
+
+const FOLLOW_UP_MAX = 20;
+const LOCALE_DIR = /^[a-z]{2}(-[A-Z]{2})?$/;
+
+/** The path with its docs locale directory replaced, and that locale. */
+function localeOf(path: string): { norm: string; locale?: string } {
+    const segs = path.split('/');
+    const i = segs.findIndex(
+        (seg, n) => n > 0 && segs[n - 1] === 'docs' && LOCALE_DIR.test(seg),
+    );
+    if (i < 0) return { norm: path };
+    const locale = segs[i];
+    segs[i] = '*';
+    return { norm: segs.join('/'), locale };
+}
+
+const hashOf = (text: string) =>
+    createHash('sha256').update(text).digest('hex');
+
+/** An awk string literal. */
+const awkString = (text: string) =>
+    '"' + text.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+
+/**
+ * A private key header with nothing after it on its line: the key body is on
+ * the next line. One bounded read of the first non-blank line after each
+ * header, in the sandbox; only lines are printed, nothing is run. A line that
+ * does not look like a key body drops the hit. When the read fails, every
+ * hit stays: never hide on error.
+ */
+async function dropEmptyHeaders(
+    sandbox: Pick<SandboxInstance, 'run'>,
+    hits: { file: string; line: number }[],
+    signal?: AbortSignal,
+): Promise<Set<number>> {
+    const dropped = new Set<number>();
+    if (!hits.length) return dropped;
+    const want = hits
+        .map((h, i) => `want[${awkString(h.file + ':' + h.line)}]=${i};`)
+        .join('');
+    const program =
+        `BEGIN{${want}} ` +
+        'FNR==1{armed=0} ' +
+        'armed && $0 !~ /^[ \t\r]*$/ {print armed-1 "\t" substr($0,1,200); armed=0} ' +
+        '(FILENAME ":" FNR) in want {armed=want[FILENAME ":" FNR]+1}';
+    const files = [...new Set(hits.map((h) => h.file))];
+    const result = await sandbox
+        .run(
+            'awk ' +
+                shSingleQuote(program) +
+                ' ' +
+                files.map(shSingleQuote).join(' '),
+            {
+                timeoutMs: 10_000,
+                signal,
+            },
+        )
+        .catch(() => undefined);
+    if (!result || result.exitCode !== 0) return dropped;
+    const next = new Map<number, string>();
+    for (const row of result.stdout.split('\n')) {
+        const t = /^(\d{1,3})\t(.*)$/.exec(row);
+        if (t) next.set(Number(t[1]), t[2].trim());
+    }
+    hits.forEach((_, i) => {
+        const body = next.get(i);
+        const looksLikeKey =
+            !!body &&
+            (/^[A-Za-z0-9+/=]{40,}/.test(body) ||
+                /^(Proc-Type|DEK-Info):/.test(body));
+        if (!looksLikeKey) dropped.add(i);
+    });
+    return dropped;
+}
 
 const tier = (r: SecretRisk) => (r.severity === 'high' ? 0 : 1);
 const awsFirst = (r: SecretRisk) => (r.facts[0] === 'AWS access key' ? 0 : 1);
@@ -62,10 +144,13 @@ const byPlace = (a: SecretRisk, b: SecretRisk) =>
 function isSample(path: string, kind: string, match: string, line: string) {
     if (SAMPLE_PATH.test(path)) return true;
     if (kind !== 'database URL with a password') return false;
-    return (
-        weakPassword(match) && (bareServiceHost(match) || commentExample(line))
-    );
+    // A host that only resolves inside a Compose network or a cluster is a
+    // development stack, unless the password looks generated.
+    if (bareServiceHost(match)) return !generatedPassword(match);
+    return weakPassword(match) && commentExample(line);
 }
+
+const SAMPLE_FACT = 'development or sample';
 
 /** ripgrep's own exit code, echoed as the last line; never a match row. */
 const EXIT_MARKER = /^kodus-rg-exit:(\d{1,3})$/;
@@ -113,6 +198,10 @@ export async function sweepSecrets(
     else if (last) incomplete = last[1] === '2' ? 'error' : undefined;
     else if (rows.length < READ_ROWS) incomplete = 'timeout';
     const found: SecretRisk[] = [];
+    // In memory only: the matched text's hash and, for a private key header
+    // alone on its line, the file the sandbox reads next.
+    const matchHash = new Map<SecretRisk, string>();
+    const headerOnly = new Map<SecretRisk, string>();
     for (const row of rows) {
         const m = /^(.{1,400}?):(\d{1,7}):(.+)$/.exec(row);
         if (!m) continue;
@@ -124,16 +213,21 @@ export async function sweepSecrets(
                 kind === 'AWS access key'
                     ? /\bAKIA[0-9A-Z]{16}\b/.exec(match)?.[0]
                     : undefined;
-            found.push({
-                rule: 'repository-secret',
-                severity: isSample(path, kind, match, m[3]) ? 'medium' : 'high',
+            const sample = isSample(path, kind, match, m[3]);
+            const risk: SecretRisk = {
+                rule: sample ? 'repository-secret-sample' : 'repository-secret',
+                severity: sample ? 'low' : 'high',
                 path,
                 line: Number(m[2]),
-                facts: [kind],
+                facts: sample ? [kind, SAMPLE_FACT] : [kind],
                 ...(keyId
                     ? { keyId, hint: keyId.slice(0, 4) + '…' + keyId.slice(-4) }
                     : {}),
-            });
+            };
+            matchHash.set(risk, hashOf(kind + '\0' + match));
+            if (kind === 'private key' && privateKeyBody(match) === 'empty')
+                headerOnly.set(risk, m[1]);
+            found.push(risk);
         }
     }
     // Ripgrep reads in parallel: put the rows in a fixed order before the
@@ -148,6 +242,42 @@ export async function sweepSecrets(
         seen.add(key);
         risks.push(r);
     }
+    // A header alone on its line: read the line after it, or keep the hit.
+    const pending = risks
+        .filter((r) => headerOnly.has(r))
+        .slice(0, FOLLOW_UP_MAX);
+    const drop = await dropEmptyHeaders(
+        sandbox,
+        pending.map((r) => ({ file: headerOnly.get(r)!, line: r.line })),
+        signal,
+    );
+    const gone = new Set(pending.filter((_, i) => drop.has(i)));
+    const kept = risks.filter((r) => !gone.has(r));
+    risks.length = 0;
+    // The same row in the language copies of the docs is one place.
+    const groups = new Map<string, { r: SecretRisk; locale?: string }[]>();
+    for (const r of kept) {
+        const { norm, locale } = localeOf(r.path);
+        const key = [r.facts[0], r.severity, matchHash.get(r), norm].join('\0');
+        const list = groups.get(key) ?? [];
+        list.push({ r, locale });
+        groups.set(key, list);
+    }
+    for (const list of groups.values()) {
+        list.sort(
+            (a, b) =>
+                Number(b.locale === 'en') - Number(a.locale === 'en') ||
+                (a.r.path < b.r.path ? -1 : a.r.path > b.r.path ? 1 : 0),
+        );
+        const [first, ...rest] = list;
+        if (rest.length)
+            Object.assign(first.r, {
+                alsoIn: rest.slice(0, 20).map((x) => x.r.path),
+                ...(rest.length > 20 ? { alsoInMore: true as const } : {}),
+            });
+        risks.push(first.r);
+    }
+    risks.sort(byPlace);
     // Real places first, so test and example files cannot push a real key
     // out; then AWS keys, then by path and line: nothing depends on the
     // order ripgrep read the files in.

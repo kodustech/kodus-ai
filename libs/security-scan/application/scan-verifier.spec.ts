@@ -63,7 +63,11 @@ describe('readScanVerdict', () => {
                 artifacts: [
                     {
                         type: SCAN_VERIFY_TOOL,
-                        payload: { keep: true, severity: 'urgent', rationale: 'x' },
+                        payload: {
+                            keep: true,
+                            severity: 'urgent',
+                            rationale: 'x',
+                        },
                     },
                 ],
             }),

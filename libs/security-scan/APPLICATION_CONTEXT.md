@@ -76,12 +76,12 @@ A connection reads its listed names, or the declared names when it lists none (u
 
 Local synthetic evaluation against 4c66e69cb used DeepSeek V4.1 Flash through Kodus LiteLLM. Each round repeated eight cases twice. The inventory inputs were npm with a shared dependency, pnpm with a broken sibling lockfile, mixed declarations, and all three inventory sections with simulated cloud observations. The topics were storage status, absent retention evidence, a requested file location and a relevant observation at position nine.
 
-| Metric                                        | Baseline | First iteration |
-| --------------------------------------------- | -------: | --------------: |
-| Exact collector scenarios                     |    19/21 |           21/21 |
-| Position nine cited                           |      0/2 |             2/2 |
-| Unrelated location cited                      |      2/2 |             0/2 |
-| Median latency                                |   4.27 s |          4.83 s |
+| Metric                    | Baseline | First iteration |
+| ------------------------- | -------: | --------------: |
+| Exact collector scenarios |    19/21 |           21/21 |
+| Position nine cited       |      0/2 |             2/2 |
+| Unrelated location cited  |      2/2 |             0/2 |
+| Median latency            |   4.27 s |          4.83 s |
 
 These are report calls only. The final language prompt and ranking of inventory examples have local input tests only. Cloud comparisons use simulated data. No result measures production detection rates.
 

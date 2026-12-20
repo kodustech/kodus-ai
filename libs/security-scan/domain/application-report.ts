@@ -83,10 +83,13 @@ export type Source = {
     /** Credentials written anywhere in the checkout, by kind; see secret-sweep.ts. */
     secretRisks?: {
         rule: string;
-        severity: 'high' | 'medium';
+        severity: 'high' | 'medium' | 'low';
         path: string;
         line: number;
         facts: string[];
+        /** The same row in other languages of the docs (up to 20 paths). */
+        alsoIn?: string[];
+        alsoInMore?: true;
         /** An AWS key ID's first and last four characters; never the whole ID. */
         hint?: string;
         /** What a connected account said about that key; see leaked-keys.ts. */

@@ -23,7 +23,12 @@ export const CREDENTIAL_SHAPES: ReadonlyArray<readonly [string, RegExp]> = [
     ['Google service account key', /"private_key_id"\s*:\s*"[a-f0-9]{40}"/],
     ['Azure storage key', /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
     ['database URL with a password', DATABASE_URL],
-    ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+    // The header and the rest of its line: a header followed by "..." or a
+    // name is documentation, not a key. See privateKeyBody.
+    [
+        'private key',
+        /-----BEGIN [A-Z ]*PRIVATE KEY-----[ \t\\n"']*[^\n]{0,120}/,
+    ],
 ];
 
 /** For the pattern scan: every shape in one ripgrep alternation. */
@@ -36,9 +41,29 @@ export const KNOWN_KEY_FORMAT = CREDENTIAL_SHAPES.map(
  * of "password") are not credentials.
  */
 export function isPlaceholder(value: string): boolean {
-    return /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@/i.test(
-        value,
+    return (
+        /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@|redacted|\*{3,}|\.{3}|\u2026|<[^>]*>|\bpassw?o?r?d\b|[$%]\{|\{\{/i.test(
+            value,
+        ) ||
+        // A masked password: [REDACTED], [password]…
+        /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:[^\s@]*[\[\]]/i.test(value)
     );
+}
+
+const PRIVATE_KEY_HEADER = /^-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+/**
+ * What follows a private key header on its line: a key body (`body`), nothing
+ * (`empty`: the body is on the next line) or something else such as "..." or
+ * a name (`none`: documentation, not a key). The text is read here and never
+ * kept.
+ */
+export function privateKeyBody(match: string): 'body' | 'empty' | 'none' {
+    const tail = match
+        .replace(PRIVATE_KEY_HEADER, '')
+        .replace(/^(\\n|["'\s])+/, '');
+    if (!tail) return 'empty';
+    return /^[A-Za-z0-9+/=]{24}/.test(tail) ? 'body' : 'none';
 }
 
 /**
@@ -50,7 +75,15 @@ const LOCAL_HOST =
     /:[/][/][^\s]*@(localhost|127(\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)(?![\w.-])/i;
 
 const notReported = (value: string) =>
-    isPlaceholder(value) || LOCAL_HOST.test(value);
+    PRIVATE_KEY_HEADER.test(value)
+        ? privateKeyBody(value) === 'none'
+        : isPlaceholder(value) || LOCAL_HOST.test(value);
+
+/** Masking keeps a local URL masked: only a placeholder or a non-key is left. */
+const notMasked = (value: string) =>
+    PRIVATE_KEY_HEADER.test(value)
+        ? privateKeyBody(value) === 'none'
+        : isPlaceholder(value);
 
 /** The kind of a matched value, or nothing when it is a placeholder. */
 export function credentialKind(value: string): string | undefined {
@@ -80,7 +113,7 @@ export function maskCredentials(text: string): string {
     let out = text;
     for (const [kind, re] of CREDENTIAL_SHAPES)
         out = out.replace(new RegExp(re.source, 'g'), (m) =>
-            isPlaceholder(m) ? m : `[${kind} removed]`,
+            notMasked(m) ? m : `[${kind} removed]`,
         );
     return out;
 }
@@ -120,6 +153,21 @@ export function credentialMatches(
 export function bareServiceHost(url: string): boolean {
     const host = /@([^\s:@'"/?#]+)(?::\d+)?(?:[/?#]|$)/.exec(url)?.[1];
     return !!host && /^[a-z][a-z0-9_-]*$/i.test(host);
+}
+
+/**
+ * A database URL whose password looks generated: 16 characters or more with
+ * letters and digits, and not one everybody guesses.
+ */
+export function generatedPassword(url: string): boolean {
+    const pw = /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:([^\s@]+)@/i.exec(url)?.[1];
+    return (
+        !!pw &&
+        pw.length >= 16 &&
+        /[a-z]/i.test(pw) &&
+        /\d/.test(pw) &&
+        !weakPassword(url)
+    );
 }
 
 /**

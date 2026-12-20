@@ -122,7 +122,8 @@ export const MAX_BUCKETS = 100;
 const POSTURE_CONCURRENCY = 8;
 const MAX_THREATS = 100;
 /** An answer that says the service is busy or the call was cut, not that it is off. */
-const TRANSIENT = /Throttl|TooManyRequests|Abort|Timeout|TimedOut|ServiceUnavailable|InternalFailure|InternalServer|RequestLimit/i;
+const TRANSIENT =
+    /Throttl|TooManyRequests|Abort|Timeout|TimedOut|ServiceUnavailable|InternalFailure|InternalServer|RequestLimit/i;
 /** Pages of Security Hub findings per group: 500 findings each, at most. */
 export const MAX_HUB_PAGES = 5;
 export const HUB_FILTER =

@@ -54,11 +54,11 @@ it('keeps the kind and the line of each credential, never its value', async () =
             facts: ['database URL with a password'],
         },
         {
-            rule: 'repository-secret',
-            severity: 'medium',
+            rule: 'repository-secret-sample',
+            severity: 'low',
             path: 'test/fixtures/keys.json',
             line: 1,
-            facts: ['GitHub token'],
+            facts: ['GitHub token', 'development or sample'],
         },
     ]);
     const checks = JSON.stringify(
@@ -304,8 +304,8 @@ it('ranks a key in a benchmark or a samples file below one in real code', async 
     );
     expect(risks.map((r) => [r.path, r.severity])).toEqual([
         ['src/deploy.ts', 'high'],
-        ['scripts/security-benchmark/secret-samples.mjs', 'medium'],
-        ['benchmarks/run.ts', 'medium'],
+        ['scripts/security-benchmark/secret-samples.mjs', 'low'],
+        ['benchmarks/run.ts', 'low'],
     ]);
 });
 
@@ -315,18 +315,18 @@ describe('development or sample tier', () => {
     const sweep = (rows: string[]) =>
         sweepSecrets(sandboxWith(rows.join('\n')) as any);
 
-    it('puts a database URL in an env template at medium, the same value on a dotted host in code at high', async () => {
+    it('puts a database URL in an env template at low, the same value on a dotted host in code at high', async () => {
         const risks = await sweep([
             `/repo/.env.template:1:DATABASE_URL=${url('postgres')}`,
             `/repo/src/config.ts:4:DATABASE_URL=${url('db.acme-corp.io')}`,
         ]);
         expect(risks.map((r) => [r.path, r.severity])).toEqual([
             ['src/config.ts', 'high'],
-            ['.env.template', 'medium'],
+            ['.env.template', 'low'],
         ]);
     });
 
-    it('reads a bare service host with a common password as a sample even in code, a dotted host, an IP or a real password as real', async () => {
+    it('reads a bare service host with a common password as a sample even in code, a dotted host, an IP or a generated password as real', async () => {
         const weak = (host: string) =>
             `postgres://app:postgres@${host}:5432/app`;
         const risks = await sweep([
@@ -334,12 +334,14 @@ describe('development or sample tier', () => {
             `/repo/src/b.ts:1:${url('10.0.0.5')}`,
             `/repo/src/c.ts:1:${url('db.internal')}`,
             `/repo/deploy/d.yaml:1:${url('prod-db')}`,
+            `/repo/deploy/e.yaml:1:postgres://app:${'Xk9mQ2vL7pR4tYw8Zn3B'}@prod-db:5432/app`,
         ]);
         expect(risks.map((r) => [r.path, r.severity])).toEqual([
-            ['deploy/d.yaml', 'high'],
+            ['deploy/e.yaml', 'high'],
             ['src/b.ts', 'high'],
             ['src/c.ts', 'high'],
-            ['src/a.ts', 'medium'],
+            ['deploy/d.yaml', 'low'],
+            ['src/a.ts', 'low'],
         ]);
     });
 
@@ -352,11 +354,7 @@ describe('development or sample tier', () => {
         expect(risks.map((r) => [r.path, r.facts[0], r.severity])).toEqual([
             ['libs/core/log/other.ts', 'GitHub token', 'high'],
             ['libs/core/log/real.ts', 'database URL with a password', 'high'],
-            [
-                'libs/core/log/logger.ts',
-                'database URL with a password',
-                'medium',
-            ],
+            ['libs/core/log/logger.ts', 'database URL with a password', 'low'],
         ]);
     });
 
@@ -373,7 +371,7 @@ describe('development or sample tier', () => {
             ['docker-compose.yml', 'high'],
             ['docs/setup.md', 'high'],
             ['src/x.ts', 'high'],
-            ['.env.example', 'medium'],
+            ['.env.example', 'low'],
         ]);
     });
 
@@ -410,5 +408,111 @@ describe('development or sample tier', () => {
         expect(one).toHaveLength(SWEEP_PLACES);
         expect(two).toEqual(one);
         expect(one[0].path).toBe('src/f00.ts');
+    });
+});
+
+describe('secret precision', () => {
+    const HEADER = '-----BEGIN RSA PRIVATE KEY-----';
+    const BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+    const LOCALES = ['en', 'es', 'ja', 'pt-BR', 'zh'];
+    const docRows = (tail: string) =>
+        LOCALES.map(
+            (l) =>
+                `/repo/docs/${l}/how_to_use/github_app.mdx:131:API_GITHUB_PRIVATE_KEY="${HEADER} ${tail}"`,
+        );
+    const sweep = (rows: string[], run?: jest.Mock) =>
+        sweepSecrets(
+            run
+                ? ({ repoDir: '/repo', run } as any)
+                : (sandboxWith(rows.join('\n')) as any),
+        );
+
+    it('drops a private key header followed by "..." in every language copy', async () => {
+        expect(await sweep(docRows('...'))).toEqual([]);
+    });
+
+    it('folds the same real-shaped row of the language copies into one place', async () => {
+        const risks = await sweep(docRows(BODY));
+        expect(risks).toHaveLength(1);
+        expect(risks[0]).toMatchObject({
+            rule: 'repository-secret',
+            severity: 'high',
+            path: 'docs/en/how_to_use/github_app.mdx',
+            line: 131,
+            alsoIn: [
+                'docs/es/how_to_use/github_app.mdx',
+                'docs/ja/how_to_use/github_app.mdx',
+                'docs/pt-BR/how_to_use/github_app.mdx',
+                'docs/zh/how_to_use/github_app.mdx',
+            ],
+        });
+        expect(JSON.stringify(risks)).not.toContain(BODY);
+    });
+
+    describe('a header alone on its line', () => {
+        const rows = `/repo/keys/id.pem:1:${HEADER}`;
+        const withFollowUp = (out: string | Error) =>
+            jest.fn(async (command: string) => {
+                if (command.startsWith('awk')) {
+                    if (out instanceof Error) throw out;
+                    return { exitCode: 0, stdout: out, stderr: '' };
+                }
+                return {
+                    exitCode: 0,
+                    stdout: rows + '\nkodus-rg-exit:0',
+                    stderr: '',
+                };
+            });
+
+        it('drops it when the next line is not a key body', async () => {
+            expect(await sweep([], withFollowUp('0\t...'))).toEqual([]);
+        });
+
+        it('keeps it when the next line is a key body', async () => {
+            const risks = await sweep([], withFollowUp('0\t' + 'A'.repeat(64)));
+            expect(risks.map((r) => r.path)).toEqual(['keys/id.pem']);
+        });
+
+        it('keeps it when the follow-up fails, without marking the sweep incomplete', async () => {
+            const risks = await sweep([], withFollowUp(new Error('boom')));
+            expect(risks.map((r) => r.path)).toEqual(['keys/id.pem']);
+            expect(risks.incomplete).toBeUndefined();
+        });
+    });
+
+    it('stores a Compose service-host URL at low as a sample, and a generated password at high', async () => {
+        const risks = await sweep([
+            '/repo/docker-compose.runtime.yml:24:postgres://runtime:runtime@runtime-postgres',
+            `/repo/deploy/k8s.yml:3:postgres://app:${'Xk9mQ2vL7pR4tYw8Zn3B'}@runtime-postgres`,
+        ]);
+        expect(risks).toMatchObject([
+            {
+                path: 'deploy/k8s.yml',
+                severity: 'high',
+                rule: 'repository-secret',
+            },
+            {
+                path: 'docker-compose.runtime.yml',
+                severity: 'low',
+                rule: 'repository-secret-sample',
+                facts: [
+                    'database URL with a password',
+                    'development or sample',
+                ],
+            },
+        ]);
+    });
+
+    it('drops the masked example in a comment', async () => {
+        expect(
+            await sweep([
+                '/repo/libs/core/log/logger.ts:644:mongodb://user:[REDACTED]@host',
+            ]),
+        ).toEqual([]);
+    });
+
+    it('still emits an AWS key in a sample path with its key ID', async () => {
+        const risks = await sweep([`/repo/test/fixtures/a.json:1:${AWS}`]);
+        expect(risks[0]).toMatchObject({ severity: 'low', keyId: AWS });
     });
 });

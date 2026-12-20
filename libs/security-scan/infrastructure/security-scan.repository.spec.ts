@@ -73,28 +73,44 @@ describe('SecurityScanRepository: one active scan per repository', () => {
     const exec = (value: unknown) => ({ exec: jest.fn(async () => value) });
 
     it('keys a queued scan by its repository, so the unique index refuses a second', async () => {
-        const create = jest.fn(async (doc) => ({ _doc: { ...doc, _id: 'id-1' } }));
+        const create = jest.fn(async (doc) => ({
+            _doc: { ...doc, _id: 'id-1' },
+        }));
         const repository = new SecurityScanRepository({ create } as any);
 
         await repository.create({
             organizationId: 'org-1',
-            repository: { platform: 'GITHUB', host: 'github.com', id: 'repo-1' },
+            repository: {
+                platform: 'GITHUB',
+                host: 'github.com',
+                id: 'repo-1',
+            },
             status: 'queued',
         } as any);
         // A GitLab project with the same id is another repository, and so is
         // a project 1 on another GitLab server.
         await repository.create({
             organizationId: 'org-1',
-            repository: { platform: 'GITLAB', host: 'gitlab.a.io', id: 'repo-1' },
+            repository: {
+                platform: 'GITLAB',
+                host: 'gitlab.a.io',
+                id: 'repo-1',
+            },
             status: 'queued',
         } as any);
         await repository.create({
             organizationId: 'org-1',
-            repository: { platform: 'GITLAB', host: 'gitlab.b.io', id: 'repo-1' },
+            repository: {
+                platform: 'GITLAB',
+                host: 'gitlab.b.io',
+                id: 'repo-1',
+            },
             status: 'queued',
         } as any);
 
-        const keys = (create.mock.calls as unknown as [any][]).map(([doc]) => doc.activeKey);
+        const keys = (create.mock.calls as unknown as [any][]).map(
+            ([doc]) => doc.activeKey,
+        );
         expect(keys).toEqual([
             'org-1:GITHUB:github.com:repo-1',
             'org-1:GITLAB:gitlab.a.io:repo-1',
@@ -103,12 +119,20 @@ describe('SecurityScanRepository: one active scan per repository', () => {
     });
 
     it("finds a repository's active and latest scans by its platform and id", async () => {
-        const query = { select: jest.fn(), sort: jest.fn(), exec: jest.fn(async () => null) };
+        const query = {
+            select: jest.fn(),
+            sort: jest.fn(),
+            exec: jest.fn(async () => null),
+        };
         query.select.mockReturnValue(query);
         query.sort.mockReturnValue(query);
         const findOne = jest.fn(() => query);
         const repository = new SecurityScanRepository({ findOne } as any);
-        const gitlab = { platform: 'GITLAB', host: 'gitlab.a.io', id: 'repo-1' };
+        const gitlab = {
+            platform: 'GITLAB',
+            host: 'gitlab.a.io',
+            id: 'repo-1',
+        };
 
         await repository.findActive('org-1', gitlab);
         await repository.findLatest('org-1', gitlab);
@@ -128,7 +152,9 @@ describe('SecurityScanRepository: one active scan per repository', () => {
 
     it('keeps what an application report could not read beside it, for the list that leaves the report out', async () => {
         const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
         const applicationReport = {
             partial: false,
             catalog: false,
@@ -139,7 +165,10 @@ describe('SecurityScanRepository: one active scan per repository', () => {
 
         await repository.update('id-1', { applicationReport } as any);
 
-        const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        const [, write] = findOneAndUpdate.mock.calls[0] as unknown as [
+            string,
+            any,
+        ];
         expect(write.$set).toEqual({
             applicationReport,
             readGaps: ['cloud', 'alerts-off'],
@@ -148,31 +177,55 @@ describe('SecurityScanRepository: one active scan per repository', () => {
 
     it('frees the key when the scan ends and appends what it reported in the same write', async () => {
         const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
         const reported = [{ filePath: 'src/a.ts' }] as any;
 
-        await repository.update('id-1', { status: 'completed' } as any, reported);
+        await repository.update(
+            'id-1',
+            { status: 'completed' } as any,
+            reported,
+        );
         await repository.update('id-1', { status: 'running' } as any);
 
-        const [, ended] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        const [, ended] = findOneAndUpdate.mock.calls[0] as unknown as [
+            string,
+            any,
+        ];
         // Ended: the key is freed and no job holds it any more.
         expect(ended).toEqual({
             $set: { status: 'completed' },
-            $unset: { activeKey: '', runningJobId: '', leaseExpiresAt: '', committedSpend: '' },
+            $unset: {
+                activeKey: '',
+                runningJobId: '',
+                leaseExpiresAt: '',
+                committedSpend: '',
+            },
             $push: { reported: { $each: reported } },
         });
-        const [, running] = findOneAndUpdate.mock.calls[1] as unknown as [string, any];
+        const [, running] = findOneAndUpdate.mock.calls[1] as unknown as [
+            string,
+            any,
+        ];
         expect(running).toEqual({ $set: { status: 'running' } });
     });
 
     it('lets a job claim an active scan only when no other job holds a live claim', async () => {
         const findOneAndUpdate = jest.fn(() => exec(null));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
         const before = Date.now();
 
-        await expect(repository.claim('id-1', 'job-2', 60_000)).resolves.toBeNull();
+        await expect(
+            repository.claim('id-1', 'job-2', 60_000),
+        ).resolves.toBeNull();
 
-        const [filter, update] = findOneAndUpdate.mock.calls[0] as unknown as [any, any];
+        const [filter, update] = findOneAndUpdate.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
         expect(filter.status).toEqual({ $in: ['queued', 'running'] });
         expect(filter.$or).toEqual(
             expect.arrayContaining([
@@ -181,37 +234,66 @@ describe('SecurityScanRepository: one active scan per repository', () => {
             ]),
         );
         expect(update.$set).toEqual(
-            expect.objectContaining({ status: 'running', runningJobId: 'job-2' }),
+            expect.objectContaining({
+                status: 'running',
+                runningJobId: 'job-2',
+            }),
         );
-        expect(update.$set.leaseExpiresAt.getTime()).toBeGreaterThanOrEqual(before + 60_000);
+        expect(update.$set.leaseExpiresAt.getTime()).toBeGreaterThanOrEqual(
+            before + 60_000,
+        );
     });
 
     it('frees the claim when the scan is queued for its next job', async () => {
         const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
 
         await repository.update('id-1', { status: 'queued' } as any);
 
-        const [, update] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        const [, update] = findOneAndUpdate.mock.calls[0] as unknown as [
+            string,
+            any,
+        ];
         // Handed on with nothing said of requests in flight: none were.
-        expect(update.$unset).toEqual({ runningJobId: '', leaseExpiresAt: '', committedSpend: '' });
+        expect(update.$unset).toEqual({
+            runningJobId: '',
+            leaseExpiresAt: '',
+            committedSpend: '',
+        });
     });
 
     it('keeps the committed spend a hand-off writes for the next slice', async () => {
         const findOneAndUpdate = jest.fn(() => exec({ _doc: { _id: 'id-1' } }));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
-        const committedSpend = { usd: 0.01, inputTokens: 1_000, outputTokens: 1_000, requests: 1 };
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
+        const committedSpend = {
+            usd: 0.01,
+            inputTokens: 1_000,
+            outputTokens: 1_000,
+            requests: 1,
+        };
 
-        await repository.update('id-1', { status: 'queued', committedSpend } as any);
+        await repository.update('id-1', {
+            status: 'queued',
+            committedSpend,
+        } as any);
 
-        const [, update] = findOneAndUpdate.mock.calls[0] as unknown as [string, any];
+        const [, update] = findOneAndUpdate.mock.calls[0] as unknown as [
+            string,
+            any,
+        ];
         expect(update.$set.committedSpend).toEqual(committedSpend);
         expect(update.$unset).toEqual({ runningJobId: '', leaseExpiresAt: '' });
     });
 
     it('changes a status only from the states it is given', async () => {
         const findOneAndUpdate = jest.fn(() => exec(null));
-        const repository = new SecurityScanRepository({ findOneAndUpdate } as any);
+        const repository = new SecurityScanRepository({
+            findOneAndUpdate,
+        } as any);
 
         await expect(
             repository.update('id-1', { status: 'running' } as any, undefined, {
@@ -264,30 +346,60 @@ describe('SecurityScanRepository.recordUnit', () => {
             exec: jest.fn(async () => ({ matchedCount: matched.shift() ?? 1 })),
         }));
 
-    it('appends a new area with the scan\'s other changes, guarded in the same write', async () => {
+    it("appends a new area with the scan's other changes, guarded in the same write", async () => {
         const updateOne = updateOneReturning(1);
         const repository = new SecurityScanRepository({ updateOne } as any);
 
-        await repository.recordUnit('scan-1', progress, { outcome: { created: 1 } } as any, reported);
+        await repository.recordUnit(
+            'scan-1',
+            progress,
+            { outcome: { created: 1 } } as any,
+            reported,
+        );
 
         // One write: the check that the area has no entry is its filter.
         expect(updateOne).toHaveBeenCalledTimes(1);
-        const [filter, update] = updateOne.mock.calls[0] as unknown as [any, any];
-        expect(filter).toEqual({ '_id': 'scan-1', 'progress.unitId': { $ne: 'u1' }, status: 'running' });
+        const [filter, update] = updateOne.mock.calls[0] as unknown as [
+            any,
+            any,
+        ];
+        expect(filter).toEqual({
+            '_id': 'scan-1',
+            'progress.unitId': { $ne: 'u1' },
+            'status': 'running',
+        });
         expect(update.$set).toEqual({ outcome: { created: 1 } });
-        expect(update.$push).toEqual({ progress, reported: { $each: reported } });
+        expect(update.$push).toEqual({
+            progress,
+            reported: { $each: reported },
+        });
     });
 
     it("replaces the area's earlier entry in place when it has one", async () => {
         const updateOne = updateOneReturning(0, 1);
         const repository = new SecurityScanRepository({ updateOne } as any);
 
-        await repository.recordUnit('scan-1', progress, { outcome: { created: 1 } } as any, reported);
+        await repository.recordUnit(
+            'scan-1',
+            progress,
+            { outcome: { created: 1 } } as any,
+            reported,
+        );
 
         expect(updateOne).toHaveBeenCalledTimes(2);
-        const [filter, update] = updateOne.mock.calls[1] as unknown as [any, any];
-        expect(filter).toEqual({ '_id': 'scan-1', 'progress.unitId': 'u1', status: 'running' });
-        expect(update.$set).toEqual({ 'outcome': { created: 1 }, 'progress.$': progress });
+        const [filter, update] = updateOne.mock.calls[1] as unknown as [
+            any,
+            any,
+        ];
+        expect(filter).toEqual({
+            '_id': 'scan-1',
+            'progress.unitId': 'u1',
+            'status': 'running',
+        });
+        expect(update.$set).toEqual({
+            'outcome': { created: 1 },
+            'progress.$': progress,
+        });
         expect(update.$push).toEqual({ reported: { $each: reported } });
     });
 
@@ -295,7 +407,11 @@ describe('SecurityScanRepository.recordUnit', () => {
         const updateOne = updateOneReturning(1);
         const repository = new SecurityScanRepository({ updateOne } as any);
 
-        await repository.recordUnit('scan-1', { ...progress, state: 'pending' }, {});
+        await repository.recordUnit(
+            'scan-1',
+            { ...progress, state: 'pending' },
+            {},
+        );
 
         const [, update] = updateOne.mock.calls[0] as unknown as [any, any];
         expect(update.$pull).toEqual({ progress: { unitId: 'u1' } });
@@ -303,14 +419,26 @@ describe('SecurityScanRepository.recordUnit', () => {
     });
 
     it('says when nothing matched: the scan is no longer running', async () => {
-        const repository = new SecurityScanRepository({ updateOne: updateOneReturning(0, 0) } as any);
-        await expect(repository.recordUnit('scan-1', progress, {}, reported, 'job-1')).resolves.toBe(false);
+        const repository = new SecurityScanRepository({
+            updateOne: updateOneReturning(0, 0),
+        } as any);
+        await expect(
+            repository.recordUnit('scan-1', progress, {}, reported, 'job-1'),
+        ).resolves.toBe(false);
 
-        const pending = new SecurityScanRepository({ updateOne: updateOneReturning(0) } as any);
-        await expect(pending.recordUnit('scan-1', { ...progress, state: 'pending' }, {})).resolves.toBe(false);
+        const pending = new SecurityScanRepository({
+            updateOne: updateOneReturning(0),
+        } as any);
+        await expect(
+            pending.recordUnit('scan-1', { ...progress, state: 'pending' }, {}),
+        ).resolves.toBe(false);
 
-        const appended = new SecurityScanRepository({ updateOne: updateOneReturning(1) } as any);
-        await expect(appended.recordUnit('scan-1', progress, {})).resolves.toBe(true);
+        const appended = new SecurityScanRepository({
+            updateOne: updateOneReturning(1),
+        } as any);
+        await expect(appended.recordUnit('scan-1', progress, {})).resolves.toBe(
+            true,
+        );
     });
 
     it('raises the committed spend field by field, only while the job runs the scan', async () => {
@@ -319,15 +447,22 @@ describe('SecurityScanRepository.recordUnit', () => {
             .mockReturnValueOnce({ exec: async () => ({ matchedCount: 1 }) })
             .mockReturnValueOnce({ exec: async () => ({ matchedCount: 0 }) });
         const repository = new SecurityScanRepository({ updateOne } as any);
-        const committed = { usd: 1.5, inputTokens: 10_000, outputTokens: 2_000, requests: 3 };
+        const committed = {
+            usd: 1.5,
+            inputTokens: 10_000,
+            outputTokens: 2_000,
+            requests: 3,
+        };
 
         await repository.raiseCommittedSpend('scan-1', committed, 'job-1');
-        await expect(repository.raiseCommittedSpend('scan-1', committed, 'job-1')).rejects.toThrow(
-            'no longer run by job job-1',
-        );
+        await expect(
+            repository.raiseCommittedSpend('scan-1', committed, 'job-1'),
+        ).rejects.toThrow('no longer run by job job-1');
 
         const [filter, update] = updateOne.mock.calls[0];
-        expect(filter).toEqual(expect.objectContaining({ _id: 'scan-1', runningJobId: 'job-1' }));
+        expect(filter).toEqual(
+            expect.objectContaining({ _id: 'scan-1', runningJobId: 'job-1' }),
+        );
         // Out-of-order records never lower it.
         expect(update).toEqual({
             $max: {
