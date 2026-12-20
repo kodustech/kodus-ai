@@ -201,10 +201,17 @@ func refine(body any) error {
 		if (b.BindingToken != nil) != (len(b.EnvironmentBindings) > 0) || (len(b.EnvironmentBindings) > 0 && b.Consumer == ConsumerSetup) {
 			return fmt.Errorf("environmentBindings: invalid claim authority")
 		}
+		logins := 0
 		for _, eb := range b.EnvironmentBindings {
 			if err := refineLoginBinding(eb); err != nil {
 				return err
 			}
+			if eb.Consumer == ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin {
+				logins++
+			}
+		}
+		if logins > MaxLoginBindings {
+			return fmt.Errorf("environmentBindings: a claim carries at most %d login bindings", MaxLoginBindings)
 		}
 		if b.DiagnosticHold != nil && *b.DiagnosticHold && b.Consumer != ConsumerSetup {
 			return fmt.Errorf("diagnosticHold: only a setup claim may ask for a diagnostic hold")

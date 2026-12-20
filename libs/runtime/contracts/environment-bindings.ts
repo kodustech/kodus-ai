@@ -23,6 +23,13 @@ export const ConfiguredRolesSchema = z.record(
 );
 export type ConfiguredRoles = z.infer<typeof ConfiguredRolesSchema>;
 
+/**
+ * The most accounts an environment holds (variables and accounts of every method), and so the most login bindings of a
+ * claim. The cell hides each login account's email and local part in recorded pages and its browser runner takes 32
+ * values at most: 8 accounts x 2, plus the recipe login's email, stay under it.
+ */
+export const MAX_ENVIRONMENT_ACCOUNTS = 8;
+
 /** Test accounts that sign in with email and password (docs/runtime/environment-login.md "Learned login"). */
 export const ConfiguredLoginsSchema = z.record(
     z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),

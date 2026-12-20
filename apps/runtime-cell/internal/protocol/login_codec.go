@@ -116,3 +116,7 @@ func refineLoginBinding(b ClaimAcquireBodyEnvironmentBindingsItem) error {
 	}
 	return nil
 }
+
+// MaxLoginBindings is the most login bindings a claim carries (MAX_ENVIRONMENT_ACCOUNTS in
+// libs/runtime/contracts/environment-bindings.ts): the browser runner masks 32 values at most, two per account.
+const MaxLoginBindings = 8

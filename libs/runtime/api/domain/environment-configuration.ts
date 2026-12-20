@@ -1,5 +1,5 @@
 import type { OutboxMessage } from '@libs/core/workflow/domain/interfaces/outbox-message.interface';
-import type { BakeBindings } from '@libs/runtime/contracts/environment-bindings';
+import { type BakeBindings, MAX_ENVIRONMENT_ACCOUNTS } from '@libs/runtime/contracts/environment-bindings';
 import type {
     AccountFields,
     BindingMetadata,
@@ -149,8 +149,8 @@ export function validateDestinations(bindings: EnvironmentBindings, sharedNames:
         if (names.has(name)) throw new ConfigurationConflict('Variable name or mapping already in use');
         names.add(name);
     }
-    if (bindings.variables.length > 64 || bindings.accounts.length > 8)
-        return invalid('An environment supports up to 64 variables and 8 accounts');
+    if (bindings.variables.length > 64 || bindings.accounts.length > MAX_ENVIRONMENT_ACCOUNTS)
+        return invalid(`An environment supports up to 64 variables and ${MAX_ENVIRONMENT_ACCOUNTS} accounts`);
     for (const row of bindings.variables) reserve(row.name);
     const roles = new Set<string>();
     for (const row of bindings.accounts) {
