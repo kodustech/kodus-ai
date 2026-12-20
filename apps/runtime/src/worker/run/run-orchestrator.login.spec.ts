@@ -13,7 +13,7 @@ const script = {
 // The real shape: parsed by the contract's own schema (sealed pointers, no email).
 const logins: ConfiguredLogins = ConfiguredLoginsSchema.parse({ admin: { reference: 'sealed:v1:ref-xxxxxxxx', emailReference: 'sealed:v1:email-xxxxxxxx', loginPath: '/login' } });
 
-async function planWithRole() {
+async function planWithRole(roleOn: 'probe' | 'given' = 'probe') {
     const first = inMemoryRunDeps();
     const asked: any[] = [];
     first.deps.pastPlans = { find: async (q: any) => void asked.push(q) } as never;
@@ -22,12 +22,16 @@ async function planWithRole() {
     await first.projection.upsert(a.runId, { runId: a.runId } as never).catch(() => undefined);
     await runRuntimeRun(a, first.deps);
     const plan = (await made.mock.results[0].value) as any;
-    plan.probes = plan.probes.map((p: any) => (p.probe.spec.kind === 'http' ? { ...p, probe: { ...p.probe, spec: { ...p.probe.spec, role: 'admin' } } } : p));
+    plan.probes = plan.probes.map((p: any) => {
+        if (p.probe.spec.kind !== 'http') return p;
+        if (roleOn === 'given') return { ...p, given: [{ method: 'GET', path: '/seed', role: 'admin' }] };
+        return { ...p, probe: { ...p.probe, spec: { ...p.probe.spec, role: 'admin' } } };
+    });
     return { plan, key: asked[0]?.key as string };
 }
 
-async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false) {
-    const { plan, key } = await planWithRole();
+async function run(loop: LoginModelLoop, openResults: Array<'open' | 'fail'>, snapshotOf: (canary: string) => string = () => 'login form', pullRequest: Record<string, unknown> = {}, seeded = false, roleOn: 'probe' | 'given' = 'probe') {
+    const { plan, key } = await planWithRole(roleOn);
     const h = inMemoryRunDeps();
     h.deps.pastPlans = { find: async () => ({ runId: 'x', plan: { ...plan, reuseKey: key } }) } as never;
     const store = new Map<string, unknown>();
@@ -55,6 +59,11 @@ describe('learned login in a Run', () => {
         const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open']);
         expect(out.store.get('admin')).toEqual(script);
         expect(out.sides.length).toBeGreaterThanOrEqual(3);
+        expect(new Set(out.sides).size).toBe(2);
+    });
+    it('a role only a given request names is learned and opened on both sides too', async () => {
+        const out = await run(async (_p, handle) => void (await handle('save_login', script)), ['open', 'open', 'open'], undefined, {}, false, 'given');
+        expect(out.store.get('admin')).toEqual(script);
         expect(new Set(out.sides).size).toBe(2);
     });
     it('the PR side never learns: exploration and the learning open run on the base claim only', async () => {

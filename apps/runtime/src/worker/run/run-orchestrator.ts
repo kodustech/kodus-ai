@@ -2035,7 +2035,11 @@ async function testSides(run: RunScope, ready: ReadySides, providedPlan: AgentPl
         // The kept checks play after the plan's probes (none on an external finding's closed plan): the replay phase counts them.
         if (run.roles && deps.loginScripts) {
             // A role that cannot sign in on either side is withheld on both: its probes are not sent (probe_not_sent, with the closed code).
-            const used = t.plan.probes.flatMap((p) => ((p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []));
+            // A role only a given request names needs its script too: the request is played (signed in) before the probe.
+            const used = t.plan.probes.flatMap((p) => [
+                ...[(p as { probe?: { spec?: { role?: string } } }).probe?.spec?.role ?? (p as { spec?: { role?: string } }).spec?.role ?? []].flat(),
+                ...((p as { given?: ReadonlyArray<{ role?: string }> }).given ?? []).flatMap((g) => g.role ?? []),
+            ]);
             // Learn first, on the BASE claim only, a role whose stored script is missing or stale; a fork's or a bot's Run has no roles at all.
             if (used.length && (deps.loginModel || deps.loginLoop))
                 await learnUsedLogins(run, ready, used, loginDigest);

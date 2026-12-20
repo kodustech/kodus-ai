@@ -23,7 +23,8 @@ export interface AccountFields {
 }
 /** An email_password account's learned login (docs/runtime/environment-login.md): the web renders exactly this. */
 export interface AccountLoginState {
-    state: 'learned' | 'not_learned' | 'failed';
+    /** 'unavailable': the state could not be read, which says nothing about whether the sign-in was learned. */
+    state: 'learned' | 'not_learned' | 'failed' | 'unavailable';
     at?: string;
     code?: SessionFailureCode;
     step?: number;

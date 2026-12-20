@@ -48,8 +48,9 @@ export class EnvironmentBindingInputs {
                 runId,
             );
         };
+        const variableById = new Map(variables.map((v) => [v.id, v]));
         const source = (account: AccountRecord) =>
-            account.variableId ? variables.find((v) => v.id === account.variableId) : account;
+            account.variableId ? variableById.get(account.variableId) : account;
         for (const row of variables) {
             if (row.kind === 'plain') {
                 // Both is baked with the app. The suite reads it from the serving recipe.

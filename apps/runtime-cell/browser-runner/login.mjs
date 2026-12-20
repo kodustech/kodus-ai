@@ -54,6 +54,33 @@ export function maskerOf(login, extra = [], tokens = []) {
 const SECRET_HEADERS = new Set(['cookie', 'set-cookie', 'authorization', 'proxy-authorization']);
 
 /**
+ * The cookie values the HAR's responses set, read before scrubHar blanks them: a cookie the app replaces or deletes before the
+ * context ends is in no storage state, so the cell is told of it here, for its redactor only (never kept in the evidence).
+ */
+export function setCookieValuesOf(data) {
+    let har;
+    try {
+        har = JSON.parse(Buffer.from(data).toString('utf8'));
+    } catch {
+        return [];
+    }
+    const out = new Set();
+    for (const e of Array.isArray(har?.log?.entries) ? har.log.entries : []) {
+        for (const c of Array.isArray(e?.response?.cookies) ? e.response.cookies : []) if (typeof c?.value === 'string' && c.value) out.add(c.value);
+        for (const h of Array.isArray(e?.response?.headers) ? e.response.headers : []) {
+            if (String(h?.name).toLowerCase() !== 'set-cookie' || typeof h.value !== 'string') continue;
+            for (const line of h.value.split('\n')) {
+                const [pair] = line.split(';');
+                const at = pair.indexOf('=');
+                const v = at < 0 ? '' : pair.slice(at + 1).trim().replace(/^"|"$/g, '');
+                if (v) out.add(v);
+            }
+        }
+    }
+    return [...out].slice(0, 64);
+}
+
+/**
  * The HAR as it may be kept after a login: the session's cookies and authorization headers blanked, the login's values
  * masked wherever they appear (a form body, a URL). null when it is not a HAR this can read: the caller drops it.
  */

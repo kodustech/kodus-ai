@@ -27,6 +27,8 @@ const (
 	rotatedHeader = "rotated-header-token-1111"
 	rotatedBody   = "rotated-body-token-2222"
 	rotatedCookie = "rotated-cookie-value-3333"
+	// replacedCookie was set by a response and replaced before the context ended: only the runner's report names it.
+	replacedCookie = "replaced-cookie-value-4444"
 )
 
 func (r *rotatingRunner) Run(_ context.Context, _ browser.RunSpec, job []byte, out io.Writer) error {
@@ -34,9 +36,10 @@ func (r *rotatingRunner) Run(_ context.Context, _ browser.RunSpec, job []byte, o
 	result, _ := json.Marshal(map[string]any{
 		"t0Epoch": r.t0.UnixMilli(), "videoStartMs": 5,
 		"steps":   []map[string]any{{"index": 0, "kind": "goto", "ok": true, "startMs": 10, "endMs": 20}, {"index": 1, "kind": "screenshot", "ok": true, "startMs": 20, "endMs": 30, "screenshot": 0}},
-		"console": []map[string]any{{"level": "log", "text": "session is now " + rotatedCookie + " via " + rotatedHeader, "at": 15}, {"level": "log", "text": "plain-console-line", "at": 16}},
+		"console": []map[string]any{{"level": "log", "text": "session is now " + rotatedCookie + " via " + rotatedHeader + " was " + replacedCookie, "at": 15}, {"level": "log", "text": "plain-console-line", "at": 16}},
 		"network": []map[string]any{{"method": "GET", "url": "http://app.kody.internal:3000/orders?next=" + rotatedBody, "at": 12, "complete": true, "status": 200, "ms": 3}}, "networkComplete": true, "networkTruncated": false,
-		"sessionEnd": map[string]any{"cookies": []map[string]any{{"name": "sid", "value": rotatedCookie, "domain": "app.kody.internal"}}, "origins": []any{}},
+		"rotatedCookies": []string{replacedCookie},
+		"sessionEnd":     map[string]any{"cookies": []map[string]any{{"name": "sid", "value": rotatedCookie, "domain": "app.kody.internal"}}, "origins": []any{}},
 	})
 	har, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{{
 		"startedDateTime": r.t0.Add(12 * time.Millisecond).Format(time.RFC3339Nano), "time": 3,
@@ -112,7 +115,7 @@ func TestBrowserRoundOfASessionRoleMasksWhatTheAppRotated(t *testing.T) {
 		t.Fatal("no HAR uploaded")
 	}
 	frame, _ := json.Marshal(r)
-	for _, v := range []string{rotatedHeader, rotatedBody, rotatedCookie} {
+	for _, v := range []string{rotatedHeader, rotatedBody, rotatedCookie, replacedCookie} {
 		if strings.Contains(har.body, v) || strings.Contains(string(frame), v) {
 			t.Fatalf("%q left the cell (HAR %s, result %s)", v, har.body, frame)
 		}

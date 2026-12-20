@@ -151,4 +151,9 @@ describe('login sessions in a Run', () => {
             expect(opened).toEqual(['base', 'pr']);
         }
     });
+    it('role names that exist only on Object.prototype are never reported as overrides', () => {
+        const inherited = { constructor: { reference: 'sealed', emailReference: 'sealed-email' }, toString: { reference: 'sealed', emailReference: 'sealed-email' }, admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never;
+        const roles = new RunRoles({ admin: { service: 'web', header: 'Authorization', env: 'ADMIN_TOKEN' } } as never, {}, undefined, inherited);
+        expect(roles.loginOverrides).toEqual(['admin']);
+    });
 });

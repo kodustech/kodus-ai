@@ -129,8 +129,9 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
         return req.claimId as string;
     };
     /** A Run claim that carries one environment credential (a probe binding): the hub mints its token before sending. */
+    let lastSocket: FakeSocket | undefined;
     const runWithBinding = async (binding: Record<string, unknown> = { consumer: 'probe', name: 'api', ref: randomUUID(), version: 1 }) => {
-        await connect();
+        lastSocket = (await connect()).sock;
         return hub.acquire('cell-a', {
             organizationId: 'org-a',
             environmentId: 'shop',
@@ -144,7 +145,7 @@ function setup(refs: OrgSecretRefs | undefined, features: string[], secretTokens
             environmentBindings: [binding as never],
         });
     };
-    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store };
+    return { run, preview, sandbox, logs, runAndRelease, runWithBinding, store, dispatched: (type: string) => lastSocket?.last(type) };
 }
 
 const refs = (secrets: ClaimSecret[] = SECRETS): OrgSecretRefs & { asked: string[] } => {
@@ -296,6 +297,10 @@ describe("the token a claim's secrets are read with", () => {
         await Promise.race([ctx.runWithBinding(binding), new Promise((r) => setTimeout(r, 300))]);
         expect(t.minted[0].environment?.refs).toEqual([`${binding.ref}-v1`, `${binding.emailRef}-v1`]);
         expect(JSON.stringify(t.minted)).not.toContain('@');
+        // What the cell is sent: the pointers and nothing else of the account (the email is read by the cell, from the vault).
+        const frame = ctx.dispatched('claim.acquire');
+        expect(frame.body.environmentBindings).toEqual([binding]);
+        expect(JSON.stringify(frame)).not.toContain('@');
     });
 
     it('an environment credential whose token cannot be minted fails the claim as the store, not as an unanswered cell, and logs the code', async () => {
