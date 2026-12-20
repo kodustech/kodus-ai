@@ -1,5 +1,6 @@
 import {
     isBroadKey,
+    normalizeMarkKey,
     visiblePlaces,
 } from "@libs/security-scan/domain/repository-checks";
 
@@ -35,7 +36,8 @@ export function acceptedView<I extends Viewed>(all: I[], marks: Mark[]) {
     );
     const describe = (key: string) => {
         for (const issue of all) {
-            if (issue.key === key) return { label: issue.title, issue };
+            if (normalizeMarkKey(issue.key) === normalizeMarkKey(key))
+                return { label: issue.title, issue };
             const r = issue.resources.find((x) => x.key === key);
             if (r)
                 return {

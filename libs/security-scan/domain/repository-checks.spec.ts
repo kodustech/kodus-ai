@@ -1,11 +1,15 @@
 import {
     SECRET_RULES,
+    containerIssues,
+    imageIssues,
+    isBuildContextIssue,
     secretIssues,
     SAMPLE_PATH,
     placeKey,
     visiblePlaces,
     isBroadKey,
 } from './repository-checks';
+import { fixQueue } from './fix-queue';
 
 const risk = (path: string, extra: object = {}) => ({
     rule: 'repository-secret',
@@ -146,5 +150,146 @@ describe('accepting a risk per place', () => {
         expect(key).not.toBe(
             placeKey('secret', 'repository-secret', long + 'x', 'K'),
         );
+    });
+});
+
+describe('development and test places of containers and images', () => {
+    const root = (path: string) => ({
+        rule: 'container-runs-as-root',
+        severity: 'medium' as const,
+        path,
+        line: 1,
+        facts: ['no USER in the final stage'],
+    });
+    const source = (extra: object) => ({
+        repository: { fullName: 'o/r' },
+        resources: [] as any[],
+        ...extra,
+    });
+
+    it('splits a rule into production places and a low development group, out of the queue', () => {
+        const found = containerIssues([
+            source({
+                containerRisks: [
+                    root('docker/Dockerfile.dev'),
+                    root(
+                        'libs/runtime/protocol/fixtures/sample-app/Dockerfile',
+                    ),
+                    root('services/api/Dockerfile'),
+                ],
+            }),
+        ]);
+        const prod = found.find(
+            (i) => i.key === 'container:container-runs-as-root',
+        );
+        const dev = found.find(
+            (i) => i.key === 'container:container-runs-as-root#dev',
+        );
+        expect(prod?.resources).toHaveLength(1);
+        expect(prod?.severity).toBe('medium');
+        expect(prod?.group).toBeUndefined();
+        expect(dev?.resources).toHaveLength(2);
+        expect(dev?.group).toBe('dev');
+        expect(dev?.severity).toBe('low');
+        expect(dev?.title).toBe(
+            'Development and test files: Container runs as root',
+        );
+        const queue = fixQueue({ checks: found });
+        expect(queue.map((q) => q.key)).toEqual([
+            'container:container-runs-as-root',
+        ]);
+    });
+
+    it.each([
+        'docker/Dockerfile.try.dev',
+        'docker/Dockerfile.web.dev',
+        'docker-compose.dev.yml',
+        'docker-compose.bench.yml',
+        'docker-compose.sso-e2e.yml',
+        'a/testdata/x/Dockerfile',
+        '.devcontainer/Dockerfile',
+    ])('treats %s as development', (path) => {
+        const [i] = containerIssues([source({ containerRisks: [root(path)] })]);
+        expect(i.group).toBe('dev');
+    });
+
+    it.each([
+        'Dockerfile',
+        'docker/Dockerfile.web',
+        'docker-compose.yml',
+        'deploy/k8s/app.yaml',
+    ])('keeps %s in production', (path) => {
+        const [i] = containerIssues([source({ containerRisks: [root(path)] })]);
+        expect(i.group).toBeUndefined();
+    });
+
+    const images = (...rows: [string, string, number?][]) => [
+        {
+            repository: { fullName: 'o/r' },
+            resources: rows.map(([name, path, line]) => ({
+                kind: 'image',
+                name,
+                path,
+                line,
+            })),
+        },
+    ];
+
+    it('joins docker.io/x and x into one issue', () => {
+        const found = imageIssues(
+            images(
+                ['docker.io/pgvector/pgvector:pg16', 'docker-compose.yml', 3],
+                ['pgvector/pgvector:pg16', 'k8s/db.yaml', 5],
+            ),
+        );
+        expect(found).toHaveLength(1);
+        expect(found[0].title).toBe('pgvector/pgvector:pg16');
+        expect(found[0].key).toBe('image:pgvector/pgvector:pg16');
+        expect(found[0].resources).toHaveLength(2);
+        expect(found[0].fix.command).toContain("'pgvector/pgvector:pg16'");
+    });
+
+    it('offers no pin command for a build-context name', () => {
+        const [i] = imageIssues(
+            images(['sandbox', 'docker/Dockerfile.runtime', 1]),
+        );
+        expect(i.fix.command).toBeUndefined();
+        expect(i.commandLabel).toBeUndefined();
+        expect(i.resources[0].command).toBeUndefined();
+        expect(i.fix.text).toContain('nothing to pin');
+        expect(i.severity).toBe('medium');
+        expect(isBuildContextIssue(i)).toBe(true);
+    });
+
+    it('ends the pin text with the keep-pins-fresh line', () => {
+        const [i] = imageIssues(images(['node:24', 'Dockerfile', 1]));
+        expect(
+            i.fix.text.endsWith(
+                'Keep pins fresh: Dependabot (docker ecosystem) or Renovate opens a pull request when the tag moves.',
+            ),
+        ).toBe(true);
+        expect(isBuildContextIssue(i)).toBe(false);
+    });
+
+    it('puts dev places of an image in their own low issue', () => {
+        const found = imageIssues(
+            images(
+                ['redis:latest', 'docker-compose.yml', 4],
+                ['redis:latest', 'docker-compose.dev.yml', 9],
+            ),
+        );
+        expect(found.map((i) => [i.key, i.group, i.severity])).toEqual([
+            ['image:redis:latest', undefined, 'medium'],
+            ['image:redis:latest#dev', 'dev', 'low'],
+        ]);
+    });
+
+    it('matches a legacy mark that carries the docker.io prefix', () => {
+        const found = imageIssues(images(['x:1', 'Dockerfile', 1]));
+        const out = visiblePlaces(found, new Set(['image:docker.io/x:1']));
+        expect(out.issues).toEqual([]);
+        expect(out.hidden).toBe(1);
+        const dev = imageIssues(images(['x:1', 'docker/Dockerfile.dev', 1]));
+        expect(visiblePlaces(dev, new Set(['image:x:1'])).hidden).toBe(1);
     });
 });

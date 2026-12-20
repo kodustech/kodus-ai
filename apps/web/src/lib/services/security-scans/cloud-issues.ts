@@ -53,6 +53,8 @@ export type Issue = {
     standards?: string[];
     package?: string;
     fixedIn?: string;
+    /** 'dev': development and test files, listed apart and never in Fix first. */
+    group?: "dev";
     /** Each affected resource, with its own fix command when there is one. */
     resources: {
         id: string;

@@ -191,3 +191,26 @@ it('tells new, fixed and still open, and skips what is not comparable', () => {
     expect(out.new.map((i) => i.key)).toEqual(['secret:e']);
     expect(out.fixed.map((i) => i.key)).toEqual(['secret:c']);
 });
+
+it('never queues checks of the development group', () => {
+    const queue = fixQueue({
+        checks: [
+            {
+                key: 'container:container-runs-as-root#dev',
+                title: 'Development and test files: Container runs as root',
+                severity: 'low',
+                group: 'dev',
+                resources: [{ id: 'docker/Dockerfile.dev:1' }],
+            },
+            {
+                key: 'container:container-runs-as-root',
+                title: 'Container runs as root',
+                severity: 'medium',
+                resources: [{ id: 'Dockerfile:1' }],
+            },
+        ],
+    });
+    expect(queue.map((q) => q.key)).toEqual([
+        'container:container-runs-as-root',
+    ]);
+});

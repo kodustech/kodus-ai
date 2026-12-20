@@ -257,3 +257,78 @@ describe('inventory with containers', () => {
         ]);
     });
 });
+
+describe('compose lines are found by structure', () => {
+    const imageLines = (body: string) =>
+        containerRisks('docker-compose.yml', body).images.map((i) => [
+            i.name,
+            i.line,
+        ]);
+
+    it('gives each service its own image line when depends_on names later services', () => {
+        const body = [
+            'services:',
+            '  api:',
+            '    build: .',
+            '    depends_on:',
+            '      mongodb:',
+            '        condition: service_started',
+            '      pg:',
+            '        condition: service_started',
+            '  mongodb:',
+            '    image: mongo:8',
+            '  pg:',
+            '    image: pgvector:pg16',
+            '',
+        ].join('\n');
+        expect(imageLines(body)).toEqual([
+            ['mongo:8', 10],
+            ['pgvector:pg16', 12],
+        ]);
+    });
+
+    it('points a risk at the service that has it', () => {
+        const body = [
+            'services:',
+            '  api:',
+            '    depends_on: [pg]',
+            '    image: node:24',
+            '  pg:',
+            '    image: pgvector:pg16',
+            '    privileged: true',
+            '',
+        ].join('\n');
+        const { risks } = containerRisks('docker-compose.yml', body);
+        expect(risks.map((r) => [r.rule, r.name, r.line])).toEqual([
+            ['container-privileged', 'pg', 7],
+        ]);
+    });
+
+    it('finds quoted service ids and ignores the id as a volume name or key', () => {
+        const body = [
+            'services:',
+            '  web:',
+            '    image: nginx:1',
+            '    volumes:',
+            '      - db:/data',
+            '    environment:',
+            '      db: x',
+            '  "db":',
+            '    image: redis:7',
+            'volumes:',
+            '  db: {}',
+            '',
+        ].join('\n');
+        expect(imageLines(body)).toEqual([
+            ['nginx:1', 3],
+            ['redis:7', 9],
+        ]);
+    });
+
+    it('gives no line, not another service line, when the service cannot be located', () => {
+        const body = 'services: {a: {image: "x:1", privileged: true}}\n';
+        const { risks, images } = containerRisks('docker-compose.yml', body);
+        expect(images).toEqual([{ name: 'x:1', line: undefined }]);
+        expect(risks.map((r) => r.line)).toEqual([undefined]);
+    });
+});

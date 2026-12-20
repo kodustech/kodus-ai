@@ -3,7 +3,7 @@ import { InjectConnection } from '@nestjs/mongoose';
 import type { Connection } from 'mongoose';
 import { z } from 'zod';
 import { expired, reviewBy } from '../domain/accepted-risk';
-import { isBroadKey } from '../domain/repository-checks';
+import { isBroadKey, normalizeMarkKey } from '../domain/repository-checks';
 import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 
 type Entry = {
@@ -78,7 +78,8 @@ export class AcceptedRisks {
         return new Set(
             (await this.list(organizationId, repository))
                 .filter((r) => !r.expired && !isBroadKey(r.key))
-                .map((r) => r.key),
+                // An image mark on docker.io/x is one on x.
+                .map((r) => normalizeMarkKey(r.key)),
         );
     }
 

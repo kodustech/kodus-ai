@@ -16,7 +16,10 @@ import {
     secretIssues,
     terraformIssues,
 } from "@services/security-scans/container-issues";
-import { imageIssues } from "@services/security-scans/image-issues";
+import {
+    imageIssues,
+    isBuildContextIssue,
+} from "@services/security-scans/image-issues";
 import type { SecurityScan } from "@services/security-scans/types";
 import { ChevronRight, Copy } from "lucide-react";
 import {
@@ -79,6 +82,50 @@ function ChecksSection({
     const [picked, setPicked] = useState<string[]>([]);
     const [copied, setCopied] = useState(false);
     const chosen = issues.filter((i) => picked.includes(i.key));
+    // Development and test files, and names the build passes in, are listed
+    // apart and never in Fix first.
+    const dev = issues.filter((i) => i.group === "dev");
+    const context = issues.filter(
+        (i) => i.group !== "dev" && isBuildContextIssue(i),
+    );
+    const main = issues.filter(
+        (i) => i.group !== "dev" && !isBuildContextIssue(i),
+    );
+    const devPlaces = dev.reduce((n, i) => n + i.resources.length, 0);
+    const row = (issue: Issue) => (
+        <IssueRow
+            key={issue.key}
+            issue={issue}
+            open={open.includes(issue.key)}
+            selected={picked.includes(issue.key)}
+            onSelect={(on) => {
+                setCopied(false);
+                setPicked((all) =>
+                    on
+                        ? [...all, issue.key]
+                        : all.filter((k) => k !== issue.key),
+                );
+            }}
+            onToggle={(o) =>
+                setOpen((all) =>
+                    o
+                        ? [...all, issue.key]
+                        : all.filter((k) => k !== issue.key),
+                )
+            }
+            onIgnore={decide}
+            onIgnoreMany={decideMany}
+        />
+    );
+    const quiet = (label: ReactNode, list: Issue[]) => (
+        <details className="group/quiet rounded-lg border">
+            <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
+                <ChevronRight className="size-3.5 transition-transform group-open/quiet:rotate-90" />
+                {label}
+            </summary>
+            <ul className="divide-y border-t">{list.map(row)}</ul>
+        </details>
+    );
     const show = (key: string) => {
         setOpen((o) => (o.includes(key) ? o : [...o, key]));
         requestAnimationFrame(() =>
@@ -104,7 +151,7 @@ function ChecksSection({
                 ))}
             </header>
             <FixFirst
-                issues={issues.filter(
+                issues={main.filter(
                     (i) => i.severity === "critical" || i.severity === "high",
                 )}
                 onShow={show}
@@ -116,12 +163,12 @@ function ChecksSection({
                         variant="cancel"
                         onClick={() =>
                             setPicked(
-                                chosen.length === issues.length
+                                chosen.length === main.length
                                     ? []
-                                    : issues.map((i) => i.key),
+                                    : main.map((i) => i.key),
                             )
                         }>
-                        {chosen.length === issues.length
+                        {chosen.length === main.length
                             ? "Clear selection"
                             : "Select all"}
                     </Button>
@@ -144,35 +191,26 @@ function ChecksSection({
                     </Button>
                 </div>
             )}
-            {issues.length > 0 && (
-                <ul className="divide-y rounded-lg border">
-                    {issues.map((issue) => (
-                        <IssueRow
-                            key={issue.key}
-                            issue={issue}
-                            open={open.includes(issue.key)}
-                            selected={picked.includes(issue.key)}
-                            onSelect={(on) => {
-                                setCopied(false);
-                                setPicked((all) =>
-                                    on
-                                        ? [...all, issue.key]
-                                        : all.filter((k) => k !== issue.key),
-                                );
-                            }}
-                            onToggle={(o) =>
-                                setOpen((all) =>
-                                    o
-                                        ? [...all, issue.key]
-                                        : all.filter((k) => k !== issue.key),
-                                )
-                            }
-                            onIgnore={decide}
-                            onIgnoreMany={decideMany}
-                        />
-                    ))}
-                </ul>
+            {main.length > 0 && (
+                <ul className="divide-y rounded-lg border">{main.map(row)}</ul>
             )}
+            {context.length > 0 &&
+                quiet(
+                    context.length === 1
+                        ? "1 name passed in by the build, nothing to pin"
+                        : `${context.length} names passed in by the build, nothing to pin`,
+                    context,
+                )}
+            {dev.length > 0 &&
+                quiet(
+                    <span>
+                        <span className="text-text-primary font-medium">
+                            Development and test files
+                        </span>
+                        {`: ${devPlaces} ${devPlaces === 1 ? "place" : "places"} in development or test files, not in Fix first`}
+                    </span>,
+                    dev,
+                )}
             {due.length > 0 && (
                 <p className="text-text-secondary text-xs">
                     {due.length === 1
@@ -250,11 +288,14 @@ export function ImageChecks({ sources }: { sources: Sources }) {
     );
     if (!images) return null;
     const issues = imageIssues(sources);
+    const real = issues.filter(
+        (i) => i.group !== "dev" && !isBuildContextIssue(i),
+    ).length;
     return (
         <ChecksSection
             title="Images"
             why="An image not pinned to a digest can change without a commit: the same Dockerfile, Compose file or manifest runs something else, and a compromised tag reaches production."
-            count={issues.length + " not pinned to a digest"}
+            count={real + " not pinned to a digest"}
             clean="All pinned to a digest"
             issues={issues}
         />
@@ -344,11 +385,12 @@ export function SecretChecks({ sources }: { sources: Sources }) {
 export function ContainerChecks({ sources }: { sources: Sources }) {
     const issues = containerIssues(sources);
     if (!issues.length) return null;
+    const real = issues.filter((i) => i.group !== "dev").length;
     return (
         <ChecksSection
             title="Containers"
             why="How your Dockerfiles, Compose files and Kubernetes manifests run containers. A container with too much access turns one bug in the app into control of the host. Kodus reads these files and never builds or applies them."
-            count={issues.length + (issues.length === 1 ? " issue" : " issues")}
+            count={real + (real === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}
         />

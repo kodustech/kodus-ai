@@ -41,13 +41,86 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const lineAt = (body: string, index: number) =>
     body.slice(0, index).split('\n').length;
 
-/** The first match at or after `from`, as a 1-based line of `body`. */
-function lineOf(body: string, needle: RegExp, from = 0): number | undefined {
+/**
+ * The first match at or after `from` and before `to`, as a 1-based line of
+ * `body`.
+ */
+function lineOf(
+    body: string,
+    needle: RegExp,
+    from = 0,
+    to = body.length,
+): number | undefined {
     const re = new RegExp(needle.source, needle.flags.replace('g', '') + 'g');
     re.lastIndex = from;
     const m = re.exec(body);
-    return m ? lineAt(body, m.index) : undefined;
+    return m && m.index < to ? lineAt(body, m.index) : undefined;
 }
+
+const indentOf = (line: string) => /^ */.exec(line)![0].length;
+const blank = (line: string) => /^\s*(#.*)?$/.test(line);
+
+/**
+ * Where a Compose service sits in its document, by structure: the key `id`
+ * at the indent of the first service under the top-level `services:`, and
+ * its block up to the next line at that indent or less. A free-text search
+ * for the id also finds it in another service's depends_on, a volume name or
+ * an environment key, which put its lines on the wrong service. Undefined
+ * when it cannot be told apart (flow style, tabs), never another service.
+ */
+export function serviceBlock(
+    text: string,
+    id: string,
+): { from: number; to: number; childIndent?: number } | undefined {
+    const lines = text.split('\n');
+    const offsets: number[] = [];
+    let at = 0;
+    for (const l of lines) {
+        offsets.push(at);
+        at += l.length + 1;
+    }
+    const top = lines.findIndex((l) => /^services\s*:\s*(#.*)?$/.test(l));
+    if (top < 0) return undefined;
+    let serviceIndent: number | undefined;
+    const key = new RegExp(
+        '^(?:' +
+            escape(id) +
+            "|'" +
+            escape(id) +
+            '\'|"' +
+            escape(id) +
+            '")\\s*:',
+    );
+    for (let i = top + 1; i < lines.length; i++) {
+        const l = lines[i].replace(/\r$/, '');
+        if (blank(l)) continue;
+        const indent = indentOf(l);
+        if (indent === 0) return undefined;
+        serviceIndent ??= indent;
+        if (indent !== serviceIndent || !key.test(l.slice(indent))) continue;
+        let end = i + 1;
+        let childIndent: number | undefined;
+        for (; end < lines.length; end++) {
+            const n = lines[end].replace(/\r$/, '');
+            if (blank(n)) continue;
+            if (indentOf(n) <= serviceIndent) break;
+            childIndent ??= indentOf(n);
+        }
+        return {
+            from: offsets[i],
+            to: end < lines.length ? offsets[end] : text.length,
+            childIndent,
+        };
+    }
+    return undefined;
+}
+
+const searchFrom = (text: string, re: RegExp, from: number) => {
+    const g = new RegExp(re.source, re.flags.replace('g', '') + 'g');
+    g.lastIndex = from;
+    const m = g.exec(text);
+    return m ? m.index : -1;
+};
 
 // Capabilities that give a container control over the host or its network.
 const CAPABILITIES = new Set([
@@ -96,8 +169,8 @@ export function containerRisks(
                 } catch {
                     continue;
                 }
-                const at = (needle: RegExp, from = 0) => {
-                    const line = lineOf(text, needle, from);
+                const at = (needle: RegExp, from = 0, to = text.length) => {
+                    const line = lineOf(text, needle, from, to);
                     return line && line + lineAt(body, offset) - 1;
                 };
                 if (COMPOSE.test(path) && doc?.services)
@@ -202,7 +275,7 @@ function dockerfile(path: string, body: string, risks: ContainerRisk[]) {
         });
 }
 
-type At = (needle: RegExp, from?: number) => number | undefined;
+type At = (needle: RegExp, from?: number, to?: number) => number | undefined;
 type Out = { risks: ContainerRisk[]; images: ImageUse[] };
 
 function compose(path: string, doc: any, text: string, at: At, out: Out) {
@@ -210,13 +283,20 @@ function compose(path: string, doc: any, text: string, at: At, out: Out) {
     for (const [id, svc] of Object.entries<any>(doc.services).slice(0, 100)) {
         if (!svc || typeof svc !== 'object') continue;
         const name = named(id);
-        const from = Math.max(
-            0,
-            text.search(new RegExp('^\\s+' + escape(id) + '\\s*:', 'm')),
-        );
+        // The service's own lines only: never another service's.
+        const block = serviceBlock(text, id);
         const line = (key: string) =>
-            at(new RegExp('^\\s*-?\\s*' + key + '\\s*:', 'm'), from) ??
-            at(new RegExp('^\\s+' + escape(id) + '\\s*:', 'm'));
+            block &&
+            (at(
+                new RegExp(
+                    '^ {' + (block.childIndent ?? 1) + '}' + key + '\\s*:',
+                    'm',
+                ),
+                block.from,
+                block.to,
+            ) ??
+                // Not set in the block (an anchor, a default): the service line.
+                at(/^[^\n]*$/m, block.from, block.to));
         const push = (
             rule: ContainerRule,
             severity: ContainerRisk['severity'],
@@ -359,19 +439,21 @@ function manifest(
         if (!c || typeof c !== 'object') continue;
         const container = named(c.name);
         const facts = container ? ['container ' + container] : [];
-        const from = container
-            ? Math.max(
-                  start,
-                  text.search(
-                      new RegExp(
-                          '^\\s*-?\\s*name\\s*:\\s*["\']?' +
-                              escape(container) +
-                              '["\']?\\s*$',
-                          'm',
-                      ),
+        // From this workload's own lines on, so a container of the same name
+        // in an earlier workload is not taken for this one.
+        const found = container
+            ? searchFrom(
+                  text,
+                  new RegExp(
+                      '^\\s*-?\\s*name\\s*:\\s*["\']?' +
+                          escape(container) +
+                          '["\']?\\s*$',
+                      'm',
                   ),
+                  start,
               )
-            : start;
+            : -1;
+        const from = found < 0 ? start : found;
         if (typeof c.image === 'string' && named(c.image))
             out.images.push({ name: c.image, line: key('image', from) });
         const sc = c.securityContext ?? {};

@@ -23,6 +23,11 @@ export type CheckIssue = {
     commandLabel?: string;
     /** Public IDs of the weakness (CWE, OWASP LLM Top 10): see STANDARDS. */
     standards?: string[];
+    /**
+     * 'dev': the places are development or test files. Listed, never above
+     * low, and out of Fix first.
+     */
+    group?: 'dev';
     resources: {
         id: string;
         title: string;
@@ -81,6 +86,34 @@ export const SAMPLE_PATH = new RegExp(
     ].join('|'),
     'i',
 );
+
+/**
+ * Development and test places of containers and images: dev Dockerfiles and
+ * Compose files, fixtures, test data, benchmarks, end-to-end setups. Narrow
+ * on purpose: only explicit suffixes and well-known directories, never a
+ * generic docker/ or deploy/ folder.
+ */
+export const DEV_PATH = new RegExp(
+    [
+        String.raw`(^|/)(fixtures?|testdata|tests?|__tests__|e2e|[\w-]*e2e|benchmarks?|bench|examples?|samples?|\.devcontainer|dev)/`,
+        String.raw`(^|/)Dockerfile(\.[\w-]+)*\.(dev|test|e2e|bench|local)$`,
+        String.raw`(^|/)(docker-)?compose\.(dev|test|e2e|bench|local)\.ya?ml$`,
+        String.raw`[.-](dev|test|e2e|bench)\.ya?ml$`,
+    ].join('|'),
+    'i',
+);
+
+const COMPOSE_FILE = /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/;
+
+/**
+ * A place that is for development or tests. A plain Compose file is not:
+ * SAMPLE_PATH lists them for credentials, but a production Compose file
+ * runs real containers.
+ */
+export const isDevPlace = (path: string) =>
+    DEV_PATH.test(path) || (SAMPLE_PATH.test(path) && !COMPOSE_FILE.test(path));
+
+const DEV_TITLE = 'Development and test files: ';
 
 const rank: Record<Severity, number> = {
     critical: 0,
@@ -365,6 +398,13 @@ export const isBroadKey = (key: string) =>
     !key.startsWith('place:') && !key.startsWith('image:');
 
 /**
+ * A mark key as it compares: an image mark made on a Docker Hub reference
+ * with its registry prefix names the same image as one without.
+ */
+export const normalizeMarkKey = (key: string) =>
+    key.startsWith('image:') ? 'image:' + normalizeImageRef(key.slice(6)) : key;
+
+/**
  * The issues with the places a team accepted left out. A place is hidden
  * only by an active mark of its own key; an issue whose resources carry no
  * place key (an image) is one place, marked by the issue key. An issue with
@@ -372,13 +412,20 @@ export const isBroadKey = (key: string) =>
  */
 export function visiblePlaces<
     I extends { key: string; resources: { key?: string }[] },
->(issues: I[], activeKeys: ReadonlySet<string> | undefined) {
-    if (!activeKeys?.size) return { issues, hidden: 0 };
+>(issues: I[], active: ReadonlySet<string> | undefined) {
+    if (!active?.size) return { issues, hidden: 0 };
+    const activeKeys = new Set([...active].map(normalizeMarkKey));
+    // An image mark made before development places were told apart names
+    // the whole image: it still covers its development places.
+    const marked = (key: string) =>
+        activeKeys.has(normalizeMarkKey(key)) ||
+        (key.endsWith('#dev') &&
+            activeKeys.has(normalizeMarkKey(key.slice(0, -4))));
     const out: I[] = [];
     let hidden = 0;
     for (const issue of issues) {
         if (issue.resources.every((r) => !r.key)) {
-            if (activeKeys.has(issue.key)) hidden += 1;
+            if (marked(issue.key)) hidden += 1;
             else out.push(issue);
             continue;
         }
@@ -403,6 +450,8 @@ export function ruleIssues(
     risks: (source: CheckSource) => Risk[] | undefined,
     copyByRule: RuleCopy,
     prefix: string,
+    /** Places in development and test files become their own issue per rule. */
+    splitDev = false,
 ): CheckIssue[] {
     const byRule = new Map<string, CheckIssue>();
     for (const source of sources)
@@ -411,13 +460,17 @@ export function ruleIssues(
                 ? copyByRule[risk.rule]
                 : undefined;
             if (!copy || !(risk.severity in rank)) continue;
-            let issue = byRule.get(risk.rule);
+            const dev = splitDev && isDevPlace(risk.path);
+            const key = prefix + ':' + risk.rule + (dev ? '#dev' : '');
+            const severity: Severity = dev ? 'low' : risk.severity;
+            let issue = byRule.get(key);
             if (!issue) {
                 issue = {
-                    key: prefix + ':' + risk.rule,
+                    key,
                     kind: 'hygiene',
-                    title: copy.title,
-                    severity: risk.severity,
+                    title: dev ? DEV_TITLE + copy.title : copy.title,
+                    severity,
+                    ...(dev ? { group: 'dev' as const } : {}),
                     source: copy.source,
                     fix: { text: copy.fix },
                     ...(STANDARDS[risk.rule]
@@ -425,10 +478,10 @@ export function ruleIssues(
                         : {}),
                     resources: [],
                 };
-                byRule.set(risk.rule, issue);
+                byRule.set(key, issue);
             }
-            if (rank[risk.severity] < rank[issue.severity])
-                issue.severity = risk.severity;
+            if (rank[severity] < rank[issue.severity])
+                issue.severity = severity;
             const path = place(sources, source, risk.path);
             issue.resources.push({
                 id: path + (risk.line ? ':' + risk.line : ''),
@@ -551,7 +604,13 @@ export const secretIssues = (sources: CheckSource[]) =>
     );
 
 export const containerIssues = (sources: CheckSource[]) =>
-    ruleIssues(sources, (s) => s.containerRisks, CONTAINER_RULES, 'container');
+    ruleIssues(
+        sources,
+        (s) => s.containerRisks,
+        CONTAINER_RULES,
+        'container',
+        true,
+    );
 
 /** Our words for what the Terraform declares; never text from the file. */
 export const TERRAFORM_RULES: RuleCopy = {
@@ -663,49 +722,87 @@ const imageSeverity = (risk: 'moving' | 'tag', path: string): Severity =>
           ? 'high'
           : 'medium';
 
+const BUILD_CONTEXT_FIX =
+    'This name is passed in by the build (a named build context), not pulled from a registry, so there is nothing to pin. If it is a registry image, name it in full (registry/name:tag) and pin it.';
+const KEEP_FRESH =
+    'Keep pins fresh: Dependabot (docker ecosystem) or Renovate opens a pull request when the tag moves.';
+
+/**
+ * An image as Docker Hub names it once: docker.io/x, index.docker.io/x and
+ * library/x are x.
+ */
+export function normalizeImageRef(ref: string): string {
+    return ref
+        .replace(/^(?:(?:index\.|registry-1\.)?docker\.io\/)/, '')
+        .replace(/^library\//, '');
+}
+
+/**
+ * A reference to a name the build passes in (see bareStage): there is
+ * nothing to pin, so the issue carries no command.
+ */
+export const isBuildContextIssue = (issue: {
+    key: string;
+    fix?: { command?: string };
+}) => issue.key.startsWith('image:') && !issue.fix?.command;
+
 /**
  * One issue per image reference that is not pinned to a digest, with each
  * line that uses it (Dockerfile, Compose, Kubernetes). Moving references
- * (no tag, `latest`) first.
+ * (no tag, `latest`) first. References are told apart after Docker Hub's
+ * own naming (docker.io/x is x). Places in development and test files go to
+ * their own issue (`image:<ref>#dev`), never above low.
  */
 export function imageIssues(
     sources: Pick<CheckSource, 'repository' | 'resources'>[],
 ): CheckIssue[] {
-    const byRef = new Map<string, CheckIssue>();
+    const byKey = new Map<string, CheckIssue>();
     for (const source of sources)
         for (const r of source.resources) {
             if (r.kind !== 'image') continue;
             const risk = imageRisk(r.name);
             if (!risk) continue;
+            const ref = normalizeImageRef(r.name);
+            // A name with a registry in front is an image, not a context.
             const unresolved = bareStage(r.name, r.path);
-            let issue = byRef.get(r.name);
+            const dev = isDevPlace(r.path);
+            const key = 'image:' + ref + (dev ? '#dev' : '');
+            const here: Severity = dev
+                ? 'low'
+                : unresolved
+                  ? 'medium'
+                  : imageSeverity(risk, r.path);
+            let issue = byKey.get(key);
             if (!issue) {
                 issue = {
-                    key: 'image:' + r.name,
+                    key,
                     kind: 'hygiene',
-                    title: r.name,
-                    severity: unresolved
-                        ? 'medium'
-                        : imageSeverity(risk, r.path),
+                    title: ref,
+                    severity: here,
+                    ...(dev ? { group: 'dev' as const } : {}),
                     source: unresolved
                         ? 'Not a stage of this Dockerfile: a build context passed in by the build, or an image from Docker Hub. Pin it only if it comes from a registry'
                         : risk === 'moving'
                           ? 'No version: a different image on most pushes'
                           : 'Version tag: the publisher can push it again',
-                    fix: {
-                        text:
-                            'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
-                            r.name +
-                            '@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change.',
-                        command: digestCommand(r.name),
-                    },
-                    commandLabel: 'Copy digest command',
+                    fix: unresolved
+                        ? { text: BUILD_CONTEXT_FIX }
+                        : {
+                              text:
+                                  'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
+                                  ref +
+                                  '@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change. ' +
+                                  KEEP_FRESH,
+                              command: digestCommand(ref),
+                          },
+                    ...(unresolved
+                        ? {}
+                        : { commandLabel: 'Copy digest command' }),
                     standards: STANDARDS.image,
                     resources: [],
                 };
-                byRef.set(r.name, issue);
+                byKey.set(key, issue);
             }
-            const here = unresolved ? 'medium' : imageSeverity(risk, r.path);
             if (rank[here] < rank[issue.severity]) issue.severity = here;
             const id =
                 place(sources as CheckSource[], source as CheckSource, r.path) +
@@ -713,11 +810,13 @@ export function imageIssues(
             if (!issue.resources.some((x) => x.id === id))
                 issue.resources.push({
                     id,
-                    title: r.name,
-                    command: digestCommand(r.name),
+                    title: ref,
+                    ...(issue.fix.command
+                        ? { command: digestCommand(ref) }
+                        : {}),
                 });
         }
-    return [...byRef.values()].sort(
+    return [...byKey.values()].sort(
         (a, b) =>
             rank[a.severity] - rank[b.severity] ||
             b.resources.length - a.resources.length ||

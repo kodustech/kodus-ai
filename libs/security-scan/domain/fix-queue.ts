@@ -83,6 +83,8 @@ export function fixQueue(input: {
         title: string;
         severity: string;
         source?: string;
+        /** 'dev': development and test files, never queued. */
+        group?: string;
         resources: { id: string }[];
     }[];
     packages?: {
@@ -109,22 +111,24 @@ export function fixQueue(input: {
                 ...(f.owner ? { owner: f.owner } : {}),
                 sure: 'confirmed',
             })),
-        ...(input.checks ?? []).map((c): QueueItem => ({
-            key: c.key,
-            area: 'repository',
-            severity: severityOf(c.severity),
-            title: checkTitle(c),
-            ...(c.resources[0]
-                ? {
-                      where:
-                          c.resources[0].id +
-                          (c.resources.length > 1
-                              ? ' +' + (c.resources.length - 1)
-                              : ''),
-                  }
-                : {}),
-            sure: 'checked',
-        })),
+        ...(input.checks ?? [])
+            .filter((c) => c.group !== 'dev')
+            .map((c): QueueItem => ({
+                key: c.key,
+                area: 'repository',
+                severity: severityOf(c.severity),
+                title: checkTitle(c),
+                ...(c.resources[0]
+                    ? {
+                          where:
+                              c.resources[0].id +
+                              (c.resources.length > 1
+                                  ? ' +' + (c.resources.length - 1)
+                                  : ''),
+                      }
+                    : {}),
+                sure: 'checked',
+            })),
         ...(input.packages ?? [])
             .filter((p) => p.urgency !== 'later')
             .map((p): QueueItem => ({

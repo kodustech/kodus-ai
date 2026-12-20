@@ -401,3 +401,39 @@ describe("AgentChecks", () => {
         );
     });
 });
+
+it("lists development and test files apart, out of Fix first, and build-context names with nothing to pin", () => {
+    const root = (path: string) => ({
+        rule: "container-runs-as-root",
+        severity: "medium",
+        path,
+        line: 1,
+    });
+    const found = {
+        ...(source([
+            { kind: "image", name: "sandbox", path: "Dockerfile", line: 1 },
+        ]) as object),
+        containerRisks: [
+            root("docker/Dockerfile.dev"),
+            root("fixtures/app/Dockerfile"),
+            root("services/api/Dockerfile"),
+        ],
+    } as never;
+    render(
+        <>
+            <ContainerChecks sources={[found]} />
+            <ImageChecks sources={[found]} />
+        </>,
+    );
+    expect(screen.getByText("1 issue")).toBeTruthy();
+    expect(
+        screen.getByText(
+            ": 2 places in development or test files, not in Fix first",
+        ),
+    ).toBeTruthy();
+    expect(screen.getByText("Development and test files")).toBeTruthy();
+    expect(
+        screen.getByText("1 name passed in by the build, nothing to pin"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Fix first" })).toBeNull();
+});
