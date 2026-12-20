@@ -44,7 +44,9 @@ func TestRunBuildMountsThePersistedState(t *testing.T) {
 		t.Fatalf("args: %s", j)
 	}
 	conf, err := os.ReadFile(filepath.Join(out, BuildkitdConfig))
-	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  gckeepstorage = \"20GB\"") {
+	// maxUsedSpace, the cap: gckeepstorage is BuildKit's reservedSpace, a floor
+	// that leaves the state without a cap.
+	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"") || strings.Contains(string(conf), "gckeepstorage") {
 		t.Fatalf("config %q %v", conf, err)
 	}
 	b.GCKeepStorage = "20GB\"\n[x]"
@@ -154,7 +156,7 @@ func TestRunBuildGivesTheBuilderTheCellTrustBundle(t *testing.T) {
 		t.Fatalf("args: %s", j)
 	}
 	conf, err := os.ReadFile(filepath.Join(out, BuildkitdConfig))
-	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  gckeepstorage = \"20GB\"\n  execCABundle = \""+BuilderCABundle+"\"\n") || strings.Count(string(conf), "[worker.oci]") != 1 {
+	if err != nil || !strings.Contains(string(conf), "[worker.oci]\n  gc = true\n  maxUsedSpace = \"20GB\"\n  execCABundle = \""+BuilderCABundle+"\"\n") || strings.Count(string(conf), "[worker.oci]") != 1 {
 		t.Fatalf("config %q %v", conf, err)
 	}
 	b.CABundle, b.StateDir = "", ""
