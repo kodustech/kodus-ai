@@ -23,6 +23,8 @@ const MAX_QUOTE = 200;
 
 export type FixCheckCode =
     | 'also-at'
+    | 'path-unchecked'
+    | 'timeout'
     | 'sink-untouched'
     | 'too-large'
     | 'quote-not-in-change'
@@ -424,8 +426,34 @@ export async function checkFixPlaces(
     const evidence = list
         .filter((o) => o.verdict === 'confirmed' && o.quote)
         .map((o) => ({ file: o.file, line: o.line, quote: o.quote! }));
-    if (!failing.length)
+    // A path that crosses files is not settled by a change beside its end
+    // alone: a step in another file must be changed and confirmed too, and
+    // every path step the PR touched must be confirmed.
+    const pathSteps = places.filter(
+        (p) => p.roles.includes('path') && !required(p),
+    );
+    const crossFile = pathSteps.some((p) => p.file !== primary?.file);
+    const pathUnchecked =
+        (crossFile &&
+            !pathSteps.some(
+                (p) =>
+                    p.file !== primary?.file &&
+                    outcomes.get(keyOf(p))!.verdict === 'confirmed',
+            )) ||
+        pathSteps.some((p) => {
+            const v = outcomes.get(keyOf(p))!.verdict;
+            return v !== 'confirmed' && v !== 'untouched';
+        });
+    if (!failing.length && !pathUnchecked)
         return { verdict: 'confirmed', places: list, evidence };
+    if (!failing.length)
+        return {
+            verdict: 'not_confirmed',
+            code: 'path-unchecked',
+            reason: 'path steps unchecked',
+            places: list,
+            evidence,
+        };
 
     const reasonOf = (): { code: FixCheckCode; reason: string } => {
         const others = failing.filter((p) => p !== primary);

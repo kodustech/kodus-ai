@@ -163,6 +163,24 @@ describe('checkFixPlaces', () => {
         });
     });
 
+    it('leaves a cross-file path open when no other step is confirmed', async () => {
+        const issue = {
+            filePath: 'a.ts',
+            startLine: 11,
+            evidence: {
+                attackPath: [
+                    { file: 'b.ts', line: 3, located: 'exact' as const },
+                    { file: 'a.ts', line: 11, located: 'exact' as const },
+                ],
+            },
+        };
+        const result = await checkFixPlaces(base({ issue }));
+        expect(result).toMatchObject({
+            verdict: 'not_confirmed',
+            code: 'path-unchecked',
+        });
+    });
+
     it('returns nothing when the PR touches none of the places', async () => {
         expect(
             await checkFixPlaces(base({ patches: new Map() })),
