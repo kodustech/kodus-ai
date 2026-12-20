@@ -249,6 +249,32 @@ export const TYPESCRIPT_SURFACE: LanguageSurface = {
             'CWE-862',
             String.raw`\bnew\s+McpServer\(|\.registerTool\(|\.setRequestHandler\(\s*CallToolRequestSchema\b|(?:^|[^.\w])tool\(\s*\{|\bnew\s+DynamicStructuredTool\(`,
         ),
+        // Work an outside caller can make the process do without bound: a hit
+        // says where to read for the missing limit, nothing more.
+        sink(
+            'ts.resource.unbounded-body',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\bawait\s+(?:req|request)\.(?:text|arrayBuffer|blob)\(\)|\bBuffer\.concat\(\s*chunks\b|\b(?:express|bodyParser)\.(?:json|urlencoded|raw|text)\(\s*\)`,
+        ),
+        sink(
+            'ts.resource.alloc-from-input',
+            'resource_exhaustion',
+            'CWE-789',
+            String.raw`\b(?:Buffer\.alloc(?:Unsafe)?|new\s+Array|new\s+Uint8Array|new\s+ArrayBuffer)\(\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}|\bArray\.from\(\s*\{\s*length\s*:\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}`,
+        ),
+        sink(
+            'ts.resource.request-keyed-map',
+            'resource_exhaustion',
+            'CWE-770',
+            String.raw`\b\w+(?:\.\w+)*\[\s*(?:req|request)\.(?:params|query|body|headers|ip)\b[^\]]*\]\s*=[^=]|\.set\(\s*(?:req|request)\.(?:params|query|body|headers|ip)\b`,
+        ),
+        sink(
+            'ts.resource.caller-sized-query',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\.(?:take|limit|skip)\(\s*(?:Number\(|parseInt\(|\+)?\s*${REQ}|\.(?:query|execute|raw)\(\s*(?:req|request)\.(?:body|query)\.\w+`,
+        ),
         ...commonSinks('ts', { nosql: true }),
     ],
 };

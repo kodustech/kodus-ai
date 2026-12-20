@@ -164,6 +164,40 @@ export const GO_SURFACE: LanguageSurface = {
             'CWE-295',
             String.raw`\bInsecureSkipVerify\s*:\s*true`,
         ),
+        // Work an outside caller can make the process do without bound. The
+        // lens that reads these looks for the missing limit; a hit here only
+        // says where to read, so a wrapped read (a size-limited reader) is
+        // left out by what the pattern names, not judged.
+        sink(
+            'go.resource.unbounded-read',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\b(?:io|ioutil)\.ReadAll\(\s*[\w.]*(?:Body|body|req|resp|conn|reader|stream)\s*\)`,
+        ),
+        sink(
+            'go.resource.decode-without-limit',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\bjson\.NewDecoder\(\s*[\w.]*(?:Body|body|conn|stream)\s*\)\.Decode\(|\b(?:xml|gob)\.NewDecoder\(\s*[\w.]*(?:Body|body|conn)\s*\)\.Decode\(`,
+        ),
+        sink(
+            'go.resource.alloc-from-input',
+            'resource_exhaustion',
+            'CWE-789',
+            String.raw`\bmake\(\s*(?:\[\][\w.*\[\]]+|chan\s+[\w.*]+)\s*,\s*(?:\w+\.)?(?:\w*(?:[Ss]ize|[Cc]ount|[Ll]imit|[Ll]ength|[Nn]umber)\w*|ContentLength|${REQ})\b`,
+        ),
+        sink(
+            'go.resource.request-keyed-map',
+            'resource_exhaustion',
+            'CWE-770',
+            String.raw`\b\w+(?:\.\w+)*\[\s*(?:${REQ}|\w+\.(?:RemoteAddr|Host|Header\.Get\([^)]*\)))[^\]]*\]\s*=[^=]`,
+        ),
+        sink(
+            'go.resource.query-text-from-caller',
+            'resource_exhaustion',
+            'CWE-400',
+            String.raw`\.(?:Query|QueryContext|QueryRow|QueryRowContext|Exec|ExecContext)\(\s*(?:ctx\s*,\s*)?\w+\.(?:Query|SQL|Statement|Stmt|Text)\s*[,)]`,
+        ),
         ...commonSinks('go', { nosql: true }),
     ],
 };
