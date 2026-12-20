@@ -5827,8 +5827,11 @@ export class GithubService
 
     /**
      * The PR's patch per file as of `sha`, a commit already reviewed: the
-     * diff from the base branch's merge base to it. Empty when it cannot be
-     * read, so a deletion the current PR diff does not make is dropped.
+     * diff from the base branch's merge base to it. A rate limit or a
+     * GitHub outage is rethrown so the review is retried; any other failure
+     * gives an empty map, so a deletion the current PR diff does not make is
+     * dropped. Past the compare file cap, files beyond it have no patch and
+     * the same fallback applies to them.
      */
     private async prPatchesAtCommit(
         octokit: any,
@@ -5853,14 +5856,36 @@ export class GithubService
                     repo,
                     basehead: `${pr.base.ref}...${sha}`,
                 });
+            const reviewedFiles = comparison.files ?? [];
+            if (reviewedFiles.length >= GITHUB_COMPARE_MAX_FILES) {
+                this.logger.warn({
+                    message: `PR#${prNumber} patch at reviewed commit ${sha} hit the ${GITHUB_COMPARE_MAX_FILES}-file cap`,
+                    context: GithubService.name,
+                    metadata: {
+                        organizationId: organizationAndTeamData?.organizationId,
+                        teamId: organizationAndTeamData?.teamId,
+                        repository: repo,
+                        prNumber,
+                        sha,
+                        reason: 'compare_file_cap',
+                    },
+                });
+            }
             const patches = new Map<string, string>();
-            for (const file of comparison.files ?? []) {
+            for (const file of reviewedFiles) {
                 if (file.patch) {
                     patches.set(file.filename, file.patch);
                 }
             }
             return patches;
         } catch (error) {
+            const status = (error as { status?: unknown })?.status;
+            if (
+                this.isRateLimitError(error) ||
+                (typeof status === 'number' && status >= 500)
+            ) {
+                throw error;
+            }
             this.logger.warn({
                 message: `Could not read PR#${prNumber} patch at reviewed commit ${sha}`,
                 context: GithubService.name,

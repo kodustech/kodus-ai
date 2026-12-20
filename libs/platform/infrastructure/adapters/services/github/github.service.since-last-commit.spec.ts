@@ -260,6 +260,29 @@ describe('GithubService.getChangedFilesSinceLastCommit', () => {
             expect(files[0].patch).toBe(compare);
         });
 
+        it('rethrows a rate limit while reading the PR patch at the reviewed commit', async () => {
+            const { service, get } = makeService(
+                [
+                    {
+                        ...file('zz/own.ts'),
+                        patch: '@@ -1,3 +1,3 @@\n a\n-X\n+Y\n b',
+                    },
+                ],
+                [
+                    {
+                        filename: 'zz/own.ts',
+                        patch: '@@ -1,3 +1,3 @@\n a\n-line\n+Y\n b',
+                    },
+                ],
+            );
+            const rateLimited = Object.assign(new Error('rate limited'), {
+                status: 429,
+            });
+            get.mockRejectedValue(rateLimited);
+
+            await expect(read(service)).rejects.toBe(rateLimited);
+        });
+
         it('drops the reworked line when the PR patch at the reviewed commit cannot be read', async () => {
             const { service, get, logger } = makeService(
                 [
