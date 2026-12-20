@@ -59,7 +59,7 @@ export type Issue = {
     package?: string;
     fixedIn?: string;
     /** 'dev': development and test files, listed apart and never in Fix first. */
-    group?: "dev";
+    group?: "dev" | "context";
     /** Unpinned actions: one row per action (repository-checks.ts). */
     actionTable?: UnpinnedActionTable;
     /** Table lines and a closing sentence for the copied prompt. */
