@@ -17,8 +17,8 @@ import type {
 import { usePermission } from "@services/permissions/hooks";
 import { Action, ResourceType } from "@services/permissions/types";
 import { useQueryClient } from "@tanstack/react-query";
-import { cn } from "src/core/utils/components";
 import { apiProxyPath } from "src/core/utils/api-proxy";
+import { cn } from "src/core/utils/components";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 
 import { issueStatusClassnames } from "./status-badge";
@@ -29,6 +29,44 @@ const STATUS_OPTIONS = [
     "resolved",
 ] satisfies Array<IssueStatus>;
 
+/** One status change and the cached copies it makes stale. */
+export const useIssueStatusChange = (issueId: string) => {
+    const queryClient = useQueryClient();
+
+    return useAsyncAction(async (status: IssueStatus) => {
+        try {
+            await changeIssueParameter({
+                id: issueId,
+                field: "status",
+                value: status,
+            });
+
+            queryClient.setQueryData<IssueItem>(
+                generateQueryKey(apiProxyPath(`/issues/${issueId}`)),
+                (old) => (!old ? old : { ...old, status }),
+            );
+
+            queryClient.setQueriesData<IssueListItem[]>(
+                {
+                    exact: false,
+                    queryKey: generateQueryKey(apiProxyPath("/issues")),
+                },
+                (old = []) =>
+                    old.map((d) => (d.uuid === issueId ? { ...d, status } : d)),
+            );
+
+            queryClient.invalidateQueries({
+                queryKey: generateQueryKey(apiProxyPath("/issues/count")),
+            });
+        } catch {
+            toast({
+                variant: "warning",
+                title: "Failed to change status",
+            });
+        }
+    });
+};
+
 export const StatusSelect = ({
     issueId,
     status,
@@ -38,47 +76,9 @@ export const StatusSelect = ({
     status: IssueStatus;
     repoId: string;
 }) => {
-    const queryClient = useQueryClient();
     const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
-
-    const [changeIssueParameterAction, { loading }] = useAsyncAction(
-        async (status: IssueStatus) => {
-            try {
-                await changeIssueParameter({
-                    id: issueId,
-                    field: "status",
-                    value: status,
-                });
-
-                queryClient.setQueryData<IssueItem>(
-                    generateQueryKey(apiProxyPath(`/issues/${issueId}`)),
-                    (old) => (!old ? old : { ...old, status }),
-                );
-
-                queryClient.setQueriesData<IssueListItem[]>(
-                    {
-                        exact: false,
-                        queryKey: generateQueryKey(apiProxyPath("/issues")),
-                    },
-                    (old = []) =>
-                        old.map((d) =>
-                            d.uuid === issueId ? { ...d, status } : d,
-                        ),
-                );
-
-                queryClient.invalidateQueries({
-                    queryKey: generateQueryKey(
-                        apiProxyPath("/issues/count"),
-                    ),
-                });
-            } catch {
-                toast({
-                    variant: "warning",
-                    title: "Failed to change status",
-                });
-            }
-        },
-    );
+    const [changeIssueParameterAction, { loading }] =
+        useIssueStatusChange(issueId);
 
     return (
         <Select

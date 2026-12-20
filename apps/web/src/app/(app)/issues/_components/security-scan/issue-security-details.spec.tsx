@@ -9,6 +9,13 @@ import {
 jest.mock("@components/ui/syntax-highlight", () => ({
     SyntaxHighlight: () => null,
 }));
+const reopenAction = jest.fn();
+jest.mock("../status-select", () => ({
+    useIssueStatusChange: () => [reopenAction, { loading: false }],
+}));
+jest.mock("@services/permissions/hooks", () => ({
+    usePermission: () => true,
+}));
 it("distinguishes possible fixes from verified merge history", () => {
     const pr = { number: 7, url: "https://github.com/acme/repo/pull/7" };
     const { rerender } = render(
@@ -144,9 +151,24 @@ describe("attack path steps", () => {
                     security: {
                         evidence: {
                             attackPath: [
-                                { file: "a.go", line: 1, note: "exact", located: "exact" },
-                                { file: "b.go", line: 2, note: "near", located: "near" },
-                                { file: "c.go", line: 3, note: "gone", located: "unlocated" },
+                                {
+                                    file: "a.go",
+                                    line: 1,
+                                    note: "exact",
+                                    located: "exact",
+                                },
+                                {
+                                    file: "b.go",
+                                    line: 2,
+                                    note: "near",
+                                    located: "near",
+                                },
+                                {
+                                    file: "c.go",
+                                    line: 3,
+                                    note: "gone",
+                                    located: "unlocated",
+                                },
                                 { file: "d.go", line: 4, note: "old scan" },
                             ],
                         },
@@ -162,5 +184,175 @@ describe("attack path steps", () => {
             /same function/,
         );
         expect(screen.getByText("a.go:1").getAttribute("title")).toBeNull();
+    });
+});
+
+describe("fix check", () => {
+    const pr = { number: 7, url: "https://github.com/acme/repo/pull/7" };
+    const check = {
+        ...pr,
+        sha: "abcdef123456",
+        at: "2026-12-01T10:00:00.000Z",
+        model: "model-x",
+    };
+    const place = (over: object) => ({
+        file: "a.ts",
+        line: 3,
+        verdict: "confirmed" as const,
+        role: "primary" as const,
+        ...over,
+    });
+    const show = (
+        fixChecks: object[],
+        extra: Partial<
+            Parameters<typeof IssueSecurityEvidence>[0]["issue"]
+        > = {},
+    ) =>
+        render(
+            <IssueSecurityEvidence
+                issueId="u1"
+                issue={{
+                    language: "typescript",
+                    status: "resolved",
+                    repository: { id: "r", name: "r" },
+                    security: { fixChecks: fixChecks as never },
+                    ...extra,
+                }}
+            />,
+        );
+
+    it("shows the confirmed check with its quoted line and Reopen calling the status change", () => {
+        show([
+            {
+                ...check,
+                verdict: "confirmed",
+                places: [place({ quote: "return safe();" })],
+            },
+        ]);
+        expect(screen.getByText("Fix check")).toBeTruthy();
+        expect(
+            screen.getByText("Confirmed: PR #7 changes a.ts:3."),
+        ).toBeTruthy();
+        expect(screen.getByText("Quoted line: return safe();")).toBeTruthy();
+        expect(
+            screen.getByText("Checked by model-x on 2026-12-01."),
+        ).toBeTruthy();
+        expect(screen.getByText(/A fix is confirmed per place/)).toBeTruthy();
+        expect(
+            screen.getByText(/Reopen this issue if this closure is wrong/),
+        ).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+        expect(reopenAction).toHaveBeenCalledWith("open");
+    });
+
+    it("says each reason in the specified words", () => {
+        const other = place({
+            file: "b.ts",
+            line: 9,
+            verdict: "untouched",
+            role: "occurrence",
+        });
+        const { unmount } = show(
+            [
+                {
+                    ...check,
+                    verdict: "not_confirmed",
+                    code: "also-at",
+                    reason: "also at 1 place",
+                    places: [place({}), other],
+                    readers: {
+                        untouched: 2,
+                        sample: [{ file: "r.ts", line: 4 }],
+                    },
+                },
+            ],
+            { status: "open" },
+        );
+        expect(screen.getByText("Not confirmed: also at 1 place")).toBeTruthy();
+        expect(
+            screen.getByText(
+                "1 other places of this issue were not changed by PR #7: b.ts:9.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(
+                "2 places read what this fix changes and were not in the PR: r.ts:4. Found by literal search, not by a test.",
+            ),
+        ).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+        unmount();
+
+        const copy: Array<[object, string]> = [
+            [
+                {
+                    code: "sink-untouched",
+                    places: [place({ verdict: "untouched" })],
+                },
+                "PR #7 does not change the code at a.ts:3, where the finding ends.",
+            ],
+            [
+                {
+                    code: "too-large",
+                    places: [
+                        place({ verdict: "not_confirmed", code: "too-large" }),
+                    ],
+                },
+                "a.ts is larger than 400 KB. Check this place by hand, then reopen or close the issue.",
+            ],
+            [
+                {
+                    code: "quote-not-in-change",
+                    places: [place({ verdict: "not_confirmed" })],
+                },
+                "Not confirmed: the quoted line is not in the change",
+            ],
+            [
+                {
+                    verdict: "not_checked",
+                    code: "credential-file",
+                    places: [
+                        place({
+                            verdict: "not_checked",
+                            code: "credential-file",
+                        }),
+                    ],
+                },
+                "Not checked: a.ts is a credential file. It is not sent to the model.",
+            ],
+            [
+                {
+                    code: "read-failed",
+                    places: [
+                        place({
+                            verdict: "not_confirmed",
+                            code: "read-failed",
+                        }),
+                    ],
+                },
+                "Could not read a.ts at abcdef1.",
+            ],
+        ];
+        for (const [over, text] of copy) {
+            const view = show(
+                [{ ...check, verdict: "not_confirmed", ...over }],
+                {
+                    status: "open",
+                },
+            );
+            expect(screen.getByText(text)).toBeTruthy();
+            view.unmount();
+        }
+    });
+
+    it("says an old closure had no evidence stored", () => {
+        show([], {
+            security: {
+                verifiedFixes: [{ ...pr, sha: "abc123456", at: "2026-01-01" }],
+            },
+        });
+        expect(
+            screen.getByText("Closed before the evidence was stored."),
+        ).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
     });
 });

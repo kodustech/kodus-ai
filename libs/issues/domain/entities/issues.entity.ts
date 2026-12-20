@@ -46,6 +46,7 @@ export class IssuesEntity implements Entity<IIssue> {
     public lastSeenCommitSha?: string;
     public candidateFixes?: IIssue['candidateFixes'];
     public verifiedFixes?: IIssue['verifiedFixes'];
+    public fixChecks?: IIssue['fixChecks'];
     public lastSeenAt?: string;
     public resolvedAt?: string;
     public occurrences?: IIssueOccurrence[];
@@ -81,6 +82,7 @@ export class IssuesEntity implements Entity<IIssue> {
         this.lastSeenAt = issue.lastSeenAt;
         this.candidateFixes = issue.candidateFixes;
         this.verifiedFixes = issue.verifiedFixes;
+        this.fixChecks = issue.fixChecks;
         this.resolvedAt = issue.resolvedAt;
         this.occurrences = issue.occurrences;
         this.fingerprintAliases = issue.fingerprintAliases;
@@ -121,6 +123,7 @@ export class IssuesEntity implements Entity<IIssue> {
             lastSeenAt: this.lastSeenAt,
             candidateFixes: this.candidateFixes,
             verifiedFixes: this.verifiedFixes,
+            fixChecks: this.fixChecks,
             resolvedAt: this.resolvedAt,
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,
@@ -158,6 +161,7 @@ export class IssuesEntity implements Entity<IIssue> {
             lastSeenAt: this.lastSeenAt,
             candidateFixes: this.candidateFixes,
             verifiedFixes: this.verifiedFixes,
+            fixChecks: this.fixChecks,
             resolvedAt: this.resolvedAt,
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,

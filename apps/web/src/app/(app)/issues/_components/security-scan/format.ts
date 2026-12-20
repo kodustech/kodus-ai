@@ -1,4 +1,5 @@
 import type {
+    IssueFixCheck,
     IssueOwner,
     IssueReaderCheck,
     IssueSecurityDetails,
@@ -340,4 +341,112 @@ export const readerCheckSummary = (
                   }
                 : undefined,
     };
+};
+
+export const FIX_CHECK_RULE =
+    "A fix is confirmed per place: every place of the issue must be changed in the PR, and the changed line must be quoted from the PR.";
+
+export const OLD_CLOSURE_NOTE = "Closed before the evidence was stored.";
+
+const MAX_READ_KB = 400;
+const place = (p: { file: string; line: number }) => `${p.file}:${p.line}`;
+
+/**
+ * The words of one fix check: a heading, the lines under it, and the date.
+ * Confirmed, Not confirmed and Not checked are the only verdicts.
+ */
+export const fixCheckSummary = (
+    check: IssueFixCheck,
+): { heading: string; lines: string[]; footer?: string } => {
+    const pr = `#${check.number}`;
+    const footer = check.model
+        ? `Checked by ${check.model} on ${check.at.slice(0, 10)}.`
+        : `Checked on ${check.at.slice(0, 10)}.`;
+    const notes = check.readers
+        ? [
+              `${check.readers.untouched} places read what this fix changes and were not in the PR: ${check.readers.sample.map(place).join(", ")}. Found by literal search, not by a test.`,
+          ]
+        : [];
+    const failing = check.places.filter(
+        (p) => p.verdict !== "confirmed" && p.role !== "path",
+    );
+    const primary =
+        check.places.find((p) => p.role === "primary") ?? check.places[0];
+
+    if (check.verdict === "confirmed") {
+        const done = check.places.filter((p) => p.verdict === "confirmed");
+        return {
+            heading: `Confirmed: PR ${pr} changes ${done[0] ? place(done[0]) : "the file"}.`,
+            lines: [
+                ...done
+                    .filter((p) => p.quote)
+                    .map((p) => `Quoted line: ${p.quote}`),
+                ...notes,
+            ],
+            footer,
+        };
+    }
+
+    const bad = failing.find((p) => p.code === check.code) ?? failing[0];
+    switch (check.code) {
+        case "also-at": {
+            const others = failing.filter((p) => p !== primary);
+            return {
+                heading: `Not confirmed: ${check.reason ?? "also at other places"}`,
+                lines: [
+                    `${others.length} other places of this issue were not changed by PR ${pr}: ${others
+                        .slice(0, 3)
+                        .map(place)
+                        .join(", ")}.`,
+                    ...notes,
+                ],
+                footer,
+            };
+        }
+        case "sink-untouched":
+            return {
+                heading: "Not confirmed: change does not touch the sink",
+                lines: [
+                    `PR ${pr} does not change the code at ${primary ? place(primary) : "the finding"}, where the finding ends.`,
+                    ...notes,
+                ],
+                footer,
+            };
+        case "too-large":
+            return {
+                heading: `Not confirmed: file too large to read around line ${bad?.line ?? primary?.line}`,
+                lines: [
+                    `${bad?.file ?? primary?.file} is larger than ${MAX_READ_KB} KB. Check this place by hand, then reopen or close the issue.`,
+                ],
+                footer,
+            };
+        case "quote-not-in-change":
+            return {
+                heading: "Not confirmed: the quoted line is not in the change",
+                lines: notes,
+                footer,
+            };
+        case "credential-file":
+            return {
+                heading: "Not checked",
+                lines: [
+                    `Not checked: ${(bad ?? primary)?.file} is a credential file. It is not sent to the model.`,
+                ],
+                footer,
+            };
+        case "read-failed":
+            return {
+                heading: "Not confirmed",
+                lines: [
+                    `Could not read ${bad?.file ?? primary?.file} at ${check.sha.slice(0, 7)}.`,
+                ],
+                footer,
+            };
+        default:
+            return {
+                heading: `${check.verdict === "not_checked" ? "Not checked" : "Not confirmed"}${check.reason ? `: ${check.reason}` : ""}`,
+                lines: notes,
+                footer,
+            };
+    }
 };

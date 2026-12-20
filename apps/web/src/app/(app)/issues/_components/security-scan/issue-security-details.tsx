@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@components/ui/button";
 import {
     Collapsible,
     CollapsibleContent,
@@ -9,7 +10,13 @@ import {
 import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
 import { SyntaxHighlight } from "@components/ui/syntax-highlight";
-import type { IssueItem, IssueReaderCheck } from "@services/issues/types";
+import type {
+    IssueFixCheck,
+    IssueItem,
+    IssueReaderCheck,
+} from "@services/issues/types";
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
 import {
     BracesIcon,
     FlaskConicalIcon,
@@ -19,11 +26,15 @@ import {
 } from "lucide-react";
 import { cn } from "src/core/utils/components";
 
+import { useIssueStatusChange } from "../status-select";
 import {
     cweUrl,
     findingProof,
+    FIX_CHECK_RULE,
+    fixCheckSummary,
     formatOwner,
     formatSymbolLines,
+    OLD_CLOSURE_NOTE,
     OWNER_ORIGIN_NOTE,
     READER_CHECK_LABEL,
     readerCheckSummary,
@@ -130,9 +141,12 @@ export const IssueSecurityFacts = ({
 /** Attack path and reproduction, above the description. */
 export const IssueSecurityEvidence = ({
     issue,
+    issueId,
 }: {
     issue: Pick<IssueItem, "security" | "language"> &
-        Partial<Pick<IssueItem, "fileLink">>;
+        Partial<Pick<IssueItem, "fileLink" | "status" | "repository">>;
+    /** Set where the issue can be reopened. */
+    issueId?: string;
 }) => {
     const evidence = issue.security?.evidence;
     const readerCheck = evidence?.readerCheck;
@@ -142,8 +156,15 @@ export const IssueSecurityEvidence = ({
     const occurrences = issue.security?.occurrences ?? [];
     const duplicateOf = issue.security?.duplicateOf;
     const proof = findingProof(evidence);
+    const fixChecks = issue.security?.fixChecks ?? [];
+    const closedWithoutEvidence =
+        issue.status === "resolved" &&
+        issue.security?.verifiedFixes?.at(-1) !== undefined &&
+        !issue.security.verifiedFixes.at(-1)?.evidence;
 
     if (
+        fixChecks.length === 0 &&
+        !closedWithoutEvidence &&
         !proof &&
         attackPath.length === 0 &&
         !reproduction &&
@@ -167,6 +188,20 @@ export const IssueSecurityEvidence = ({
                     <ShieldCheckIcon className="size-4 shrink-0" />
                     {proof.label}
                 </p>
+            )}
+
+            {(fixChecks.length > 0 || closedWithoutEvidence) && (
+                <FixCheckBlock
+                    checks={fixChecks}
+                    oldClosure={closedWithoutEvidence}
+                    reopen={
+                        issue.status === "resolved" &&
+                        issueId &&
+                        issue.repository
+                            ? { issueId, repoId: issue.repository.id }
+                            : undefined
+                    }
+                />
             )}
 
             {duplicateOf && (
@@ -278,6 +313,77 @@ export const IssueSecurityEvidence = ({
                     )}
                 </div>
             )}
+        </div>
+    );
+};
+
+const FixCheckBlock = ({
+    checks,
+    oldClosure,
+    reopen,
+}: {
+    checks: IssueFixCheck[];
+    oldClosure: boolean;
+    reopen?: { issueId: string; repoId: string };
+}) => (
+    <div className="flex flex-col gap-3 text-sm">
+        <Heading variant="h3">Fix check</Heading>
+
+        {[...checks].reverse().map((check) => {
+            const summary = fixCheckSummary(check);
+            return (
+                <div
+                    key={`${check.number}:${check.sha}`}
+                    className="flex flex-col gap-1">
+                    <p className="text-text-primary font-medium">
+                        {summary.heading}
+                    </p>
+                    {summary.lines.map((line) => (
+                        <p key={line} className="text-text-secondary">
+                            {line}
+                        </p>
+                    ))}
+                    {summary.footer && (
+                        <p className="text-text-tertiary">{summary.footer}</p>
+                    )}
+                </div>
+            );
+        })}
+
+        {oldClosure && (
+            <p className="text-text-secondary">{OLD_CLOSURE_NOTE}</p>
+        )}
+
+        <p className="text-text-tertiary">{FIX_CHECK_RULE}</p>
+
+        {reopen && <ReopenButton {...reopen} />}
+    </div>
+);
+
+const ReopenButton = ({
+    issueId,
+    repoId,
+}: {
+    issueId: string;
+    repoId: string;
+}) => {
+    const canEdit = usePermission(Action.Update, ResourceType.Issues, repoId);
+    const [reopen, { loading }] = useIssueStatusChange(issueId);
+    if (!canEdit) return null;
+
+    return (
+        <div className="flex flex-col items-start gap-2">
+            <p className="text-text-tertiary">
+                Reopen this issue if this closure is wrong. The check stays in
+                the history.
+            </p>
+            <Button
+                size="xs"
+                variant="helper"
+                loading={loading}
+                onClick={() => reopen("open")}>
+                Reopen
+            </Button>
         </div>
     );
 };

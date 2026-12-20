@@ -41,6 +41,31 @@ export interface IIssueReproduction {
     output?: string;
 }
 
+export interface IIssueFixCheck {
+    number: number;
+    url: string;
+    sha: string;
+    at: string;
+    model: string;
+    verdict: 'confirmed' | 'not_confirmed' | 'not_checked';
+    /** A closed code; see FixCheckCode in the security scan. */
+    code?: string;
+    reason?: string;
+    places: {
+        file: string;
+        line: number;
+        verdict: 'confirmed' | 'not_confirmed' | 'untouched' | 'not_checked';
+        role?: 'primary' | 'occurrence' | 'path';
+        code?: string;
+        reason?: string;
+        quote?: string;
+    }[];
+    readers?: {
+        untouched: number;
+        sample: { file: string; line: number }[];
+    };
+}
+
 export interface IIssueEvidence {
     attackPath: {
         file: string;
@@ -105,7 +130,17 @@ export interface IIssue {
      */
     lastSeenCommitSha?: string;
     candidateFixes?: { number: number; url: string }[];
-    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
+    verifiedFixes?: {
+        number: number;
+        url: string;
+        sha: string;
+        at: string;
+        /** What closed it: the quoted added lines. Older entries lack them. */
+        evidence?: { file: string; line: number; quote: string }[];
+        model?: string;
+    }[];
+    /** The last five fix checks of merged PRs, whatever their verdict. */
+    fixChecks?: IIssueFixCheck[];
     lastSeenAt?: string;
     resolvedAt?: string;
     consecutiveScanMisses?: number;

@@ -52,6 +52,27 @@ export type IssueReaderCheck = {
     commitSha: string;
 };
 
+export type IssueFixCheck = {
+    number: number;
+    url: string;
+    sha: string;
+    at: string;
+    model: string;
+    verdict: "confirmed" | "not_confirmed" | "not_checked";
+    code?: string;
+    reason?: string;
+    places: {
+        file: string;
+        line: number;
+        verdict: "confirmed" | "not_confirmed" | "untouched" | "not_checked";
+        role?: "primary" | "occurrence" | "path";
+        code?: string;
+        reason?: string;
+        quote?: string;
+    }[];
+    readers?: { untouched: number; sample: { file: string; line: number }[] };
+};
+
 export type IssueSecurityDetails = {
     cwe?: string;
     vulnerabilityClass?: SecurityVulnerabilityClass;
@@ -59,7 +80,17 @@ export type IssueSecurityDetails = {
     startLine?: number;
     endLine?: number;
     candidateFixes?: { number: number; url: string }[];
-    verifiedFixes?: { number: number; url: string; sha: string; at: string }[];
+    verifiedFixes?: {
+        number: number;
+        url: string;
+        sha: string;
+        at: string;
+        /** What closed it. Entries from before it was stored lack both. */
+        evidence?: { file: string; line: number; quote: string }[];
+        model?: string;
+    }[];
+    /** The last five fix checks, whatever their verdict. */
+    fixChecks?: IssueFixCheck[];
     lastSeenAt?: string;
     evidence?: {
         attackPath: {

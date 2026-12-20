@@ -67,6 +67,8 @@ export class IssuesModel extends CoreDocument {
     public candidateFixes?: IIssue['candidateFixes'];
     @Prop({ type: [Object], default: undefined })
     public verifiedFixes?: IIssue['verifiedFixes'];
+    @Prop({ type: [Object], default: undefined })
+    public fixChecks?: IIssue['fixChecks'];
 
     @Prop({ type: String, required: false })
     public fingerprint?: string;

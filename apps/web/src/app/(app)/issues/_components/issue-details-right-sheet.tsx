@@ -290,7 +290,9 @@ export const IssueDetailsRightSheet = ({
                         {isSecurityScan && <IssueSecurityFacts issue={issue} />}
                     </div>
 
-                    {isSecurityScan && <IssueSecurityEvidence issue={issue} />}
+                    {isSecurityScan && (
+                        <IssueSecurityEvidence issue={issue} issueId={peek} />
+                    )}
 
                     <div className="mt-10 px-6">
                         <Heading variant="h3" className="mb-2">
