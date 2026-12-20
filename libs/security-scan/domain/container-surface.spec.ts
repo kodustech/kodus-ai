@@ -336,3 +336,72 @@ describe('compose lines are found by structure', () => {
         expect(risks.map((r) => r.line)).toEqual([undefined]);
     });
 });
+
+describe('dev places and inherited keys', () => {
+    const root = (path: string, body = 'FROM node:24\nCMD x\n') =>
+        containerRisks(path, body).risks.filter(
+            (r) => r.rule === 'container-runs-as-root',
+        );
+
+    it('stores low for a dev or fixture image with no USER, medium for production', () => {
+        for (const p of [
+            'Dockerfile.dev',
+            'docker/Dockerfile.try.dev',
+            'samples/app/Dockerfile',
+        ])
+            expect(root(p).map((r) => r.severity)).toEqual(['low']);
+        expect(root('docker/Dockerfile').map((r) => r.severity)).toEqual([
+            'medium',
+        ]);
+    });
+
+    it('keeps the real severity of a privileged dev container', () => {
+        const { risks } = containerRisks(
+            'docker-compose.dev.yml',
+            'services:\n  a:\n    image: x\n    privileged: true\n    user: root\n',
+        );
+        expect(risks.map((r) => [r.rule, r.severity])).toEqual([
+            ['container-privileged', 'high'],
+            ['container-runs-as-root', 'low'],
+        ]);
+    });
+
+    const anchored = [
+        'x-defaults: &d',
+        '  build:',
+        '    context: .',
+        '  image: kodus-dev:latest',
+        '  privileged: true',
+        'services:',
+        '  mcp-manager:',
+        '    <<: *d',
+        '    image: kodus-ai-mcp-manager:latest',
+        '  plain:',
+        '    image: redis:7',
+    ].join('\n');
+
+    it('reads build and privileged through a merge key', () => {
+        const out = containerRisks('docker-compose.yml', anchored);
+        expect(out.images.map((i) => i.name)).toEqual(['redis:7']);
+        expect(out.risks.map((r) => [r.rule, r.name])).toEqual([
+            ['container-privileged', 'mcp-manager'],
+        ]);
+    });
+
+    it('lets the service own keys win over the merged ones', () => {
+        const out = containerRisks(
+            'docker-compose.yml',
+            [
+                'x: &d',
+                '  privileged: true',
+                'services:',
+                '  a:',
+                '    <<: [*d]',
+                '    privileged: false',
+                '    image: redis:7',
+            ].join('\n'),
+        );
+        expect(out.risks).toEqual([]);
+        expect(out.images.map((i) => i.name)).toEqual(['redis:7']);
+    });
+});
