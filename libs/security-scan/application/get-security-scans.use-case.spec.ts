@@ -797,3 +797,37 @@ describe('repository checks paging', () => {
         expect(capped.repositories).toHaveLength(25);
     });
 });
+
+it('marks a stored source that never recorded the advisory lookup as not checked, unless a catalog answers', async () => {
+    const { scans, useCase } = setup();
+    const record = (catalog: boolean, checked?: boolean) => ({
+        organizationId: 'org',
+        repository,
+        contextProfile: 'repository',
+        applicationReport: {
+            catalog,
+            sources: [
+                {
+                    repository,
+                    packages: [],
+                    ...(checked ? { advisoriesChecked: true } : {}),
+                },
+            ],
+        },
+    });
+    scans.findById.mockResolvedValue(record(false));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBe(false);
+    scans.findById.mockResolvedValue(record(false, true));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBe(true);
+    scans.findById.mockResolvedValue(record(true));
+    expect(
+        (await useCase.get('org', id, undefined, null)).applicationReport
+            ?.sources[0].advisoriesChecked,
+    ).toBeUndefined();
+});

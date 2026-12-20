@@ -11,9 +11,11 @@ import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     isDirect,
+    negativeAnswerText,
     packageAnswer,
     packageId,
     packageMatches,
+    packagesCutText,
     reachText,
     unreadLockfilesText,
 } from "@services/security-scans/package-answer";
@@ -26,6 +28,7 @@ import {
 import {
     analysisLabel,
     analysisNames,
+    type AdvisoryMonitoring,
     type Analysis,
     type SecurityScan,
 } from "@services/security-scans/types";
@@ -46,6 +49,7 @@ import {
 } from "lucide-react";
 
 import { AgentChanges } from "./agent-changes";
+import { AlertsRecheck } from "./alerts-recheck";
 import { AttackChains } from "./attack-chains";
 import { DataManifest } from "./data-manifest";
 import { DependencyAdvisories } from "./dependency-advisories";
@@ -274,7 +278,19 @@ function EnvironmentPicker({
         </div>
     );
 }
-export function cyclone(source: Report["sources"][number]) {
+/** Lockfiles not opened, plus those the read budget stopped inside. */
+const unreadLockfiles = (source: Report["sources"][number]) => [
+    ...new Set([
+        ...(source.lockfilesNotRead ?? []),
+        ...(source.packagesCut?.lockfilesCut ?? []),
+    ]),
+];
+
+export function cyclone(
+    source: Report["sources"][number],
+    /** A catalog answers for the lookup: the scan did not need OSV. */
+    catalog = false,
+) {
     const components = new Map<
         string,
         { "type": string; "name": string; "version": string; "bom-ref": string }
@@ -316,6 +332,29 @@ export function cyclone(source: Report["sources"][number]) {
                 "version": source.repository.revision,
                 "bom-ref": "root",
             },
+            // What the list did not cover, so a reader of the file sees it.
+            properties: [
+                {
+                    name: "kodus:advisoriesChecked",
+                    value: String(catalog || !!source.advisoriesChecked),
+                },
+                ...(source.packagesCut?.notListed
+                    ? [
+                          {
+                              name: "kodus:packagesNotListed",
+                              value: String(source.packagesCut.notListed),
+                          },
+                      ]
+                    : []),
+                ...(unreadLockfiles(source).length
+                    ? [
+                          {
+                              name: "kodus:lockfilesNotRead",
+                              value: unreadLockfiles(source).join(";"),
+                          },
+                      ]
+                    : []),
+            ],
         },
         components: [...components.values()],
         dependencies: [...dependencies]
@@ -390,6 +429,8 @@ export function ScanReport({
         manifest?: SecurityScan["dataManifest"];
     }>();
     const [message, status] = useState("");
+    // Set once Dependency alerts are turned on from the notice below.
+    const [enabledNow, setEnabledNow] = useState<AdvisoryMonitoring>();
     const supply =
         (view === "overview" || view === "supply") &&
         (!scan.analyses || scan.analyses.includes("supply"));
@@ -565,12 +606,20 @@ export function ScanReport({
                             not be verified.
                         </p>
                     )}
+                    {supply && scan.status === "completed" && (
+                        <AlertsRecheck
+                            scan={scan}
+                            report={report}
+                            onEnabled={setEnabledNow}
+                        />
+                    )}
                     {supply &&
                     report.monitoring &&
                     scan.status === "completed" ? (
                         <DependencyAdvisories
+                            key={enabledNow ? "on" : "initial"}
                             scan={scan}
-                            initial={report.monitoring}
+                            initial={enabledNow ?? report.monitoring}
                         />
                     ) : (
                         supply && (
@@ -706,7 +755,10 @@ export function ScanReport({
                                                     new Blob(
                                                         [
                                                             JSON.stringify(
-                                                                cyclone(s),
+                                                                cyclone(
+                                                                    s,
+                                                                    report.catalog,
+                                                                ),
                                                                 null,
                                                                 2,
                                                             ),
@@ -781,11 +833,19 @@ export function ScanReport({
                                         />
                                     </>
                                 )}
-                                {supply && !!s.lockfilesNotRead?.length && (
+                                {supply && !!unreadLockfiles(s).length && (
                                     <p className="text-warning text-xs">
                                         {unreadLockfilesText(
-                                            s.lockfilesNotRead,
+                                            unreadLockfiles(s),
                                         )}
+                                    </p>
+                                )}
+                                {supply && !!s.packagesCut?.notListed && (
+                                    <p className="text-warning text-xs">
+                                        {packagesCutText({
+                                            listed: s.packages.length,
+                                            notListed: s.packagesCut.notListed,
+                                        })}
                                     </p>
                                 )}
                                 {supply && (
@@ -969,11 +1029,35 @@ function PackageSearch({
                 <div role="status" className="space-y-1 text-xs">
                     {found.length === 0 ? (
                         <p>
-                            Not in the{" "}
-                            {report.sources.length === 1
-                                ? "lockfile"
-                                : "lockfiles"}{" "}
-                            the scan read.
+                            {negativeAnswerText({
+                                listed: report.sources.reduce(
+                                    (n, s) => n + s.packages.length,
+                                    0,
+                                ),
+                                // Unknown on a scan from before the count.
+                                notListed: report.sources.some(
+                                    (s) => s.packagesCut,
+                                )
+                                    ? report.sources.reduce(
+                                          (n, s) =>
+                                              n +
+                                              (s.packagesCut?.notListed ?? 0),
+                                          0,
+                                      )
+                                    : undefined,
+                                directNotListed: report.sources.reduce(
+                                    (n, s) =>
+                                        n +
+                                        (s.packagesCut?.directNotListed ?? 0),
+                                    0,
+                                ),
+                                lockfilesNotRead: [
+                                    ...new Set(
+                                        report.sources.flatMap(unreadLockfiles),
+                                    ),
+                                ],
+                                catalogOnly: report.catalog,
+                            })}
                         </p>
                     ) : (
                         found.slice(0, 20).map(({ s, p }) => (
@@ -1036,8 +1120,7 @@ function EvidenceTable({
                             Not checked for vulnerabilities
                         </span>
                         <span className="text-text-secondary font-normal">
-                            Turn on Dependency alerts to check them on OSV.dev
-                            from the next scan.
+                            Turn on Dependency alerts to check them.
                         </span>
                     </>
                 ) : (

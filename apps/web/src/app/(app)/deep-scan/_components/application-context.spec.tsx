@@ -56,7 +56,9 @@ jest.mock("@services/security-scans/accepted-risks", () => ({
 }));
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
+    configureAdvisories: jest.fn(),
 }));
+jest.mock("@services/permissions/hooks", () => ({ usePermission: () => true }));
 it("exports a dependency graph and links identical versions across repositories", () => {
     const source = {
         repository: { fullName: "org/app", revision: "abc" },
@@ -573,5 +575,101 @@ it("shows a scan stopped at the spending limit as partly read, not as clean", ()
     expect(screen.getByText(/Stopped at the spending limit/)).toBeTruthy();
     expect(screen.getByText(/Partly read:/).textContent).toContain(
         "some of the code was not read",
+    );
+});
+
+it("puts what the export did not check into its metadata", () => {
+    const source = {
+        repository: { fullName: "org/app", revision: "abc" },
+        partial: true,
+        resources: [],
+        packages: [],
+        lockfilesNotRead: ["a/bun.lockb"],
+        packagesCut: {
+            listed: 1500,
+            notListed: 214,
+            directNotListed: 0,
+            invalid: 0,
+            lockfilesCut: ["b/package-lock.json"],
+        },
+    };
+    const props = (bom: ReturnType<typeof cyclone>) =>
+        Object.fromEntries(
+            bom.metadata.properties.map((p) => [p.name, p.value]),
+        );
+    expect(props(cyclone(source))).toEqual({
+        "kodus:advisoriesChecked": "false",
+        "kodus:packagesNotListed": "214",
+        "kodus:lockfilesNotRead": "a/bun.lockb;b/package-lock.json",
+    });
+    expect(
+        props(cyclone({ ...source, advisoriesChecked: true }))[
+            "kodus:advisoriesChecked"
+        ],
+    ).toBe("true");
+    expect(
+        props(
+            cyclone({
+                ...source,
+                packagesCut: undefined,
+                lockfilesNotRead: [],
+            }),
+        ),
+    ).toEqual({ "kodus:advisoriesChecked": "false" });
+});
+
+it("does not rule a package out when it sits past the cap", async () => {
+    const scan = {
+        uuid: "cap",
+        createdAt: "2026-12-01",
+        repository: { id: "1", fullName: "example/repo" },
+        status: "completed",
+        analyses: ["supply"],
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: true,
+            buckets: [],
+            sources: [
+                {
+                    repository: { fullName: "example/repo", revision: "abc" },
+                    partial: true,
+                    resources: [],
+                    advisoriesChecked: true,
+                    packages: [
+                        {
+                            name: "a",
+                            version: "1.0.0",
+                            path: "package-lock.json",
+                            parent: "root",
+                            advisories: [],
+                        },
+                    ],
+                    packagesCut: {
+                        listed: 1500,
+                        notListed: 214,
+                        directNotListed: 0,
+                        invalid: 0,
+                        lockfilesCut: [],
+                    },
+                },
+            ],
+        },
+    });
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    fireEvent.click(
+        screen
+            .getByText(/example\/repo/)
+            .closest("details")!
+            .querySelector("summary")!,
+    );
+    fireEvent.change(await screen.findByLabelText(/Search packages/), {
+        target: { value: "zzz" },
+    });
+    expect((await screen.findByRole("status")).textContent).toContain(
+        "214 not listed, so this does not rule it out.",
     );
 });

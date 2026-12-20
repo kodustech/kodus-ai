@@ -332,7 +332,9 @@ export class GetSecurityScansUseCase {
         cloudAccounts = false,
     ): SecurityScanRecord {
         const hasReport = !!scan.applicationReport || !!scan.hasReport;
-        const shown = this.stripReport(scan, scope, issues, cloudAccounts);
+        const shown = markAdvisories(
+            this.stripReport(scan, scope, issues, cloudAccounts),
+        );
         return hasReport && !shown.hasReport
             ? { ...shown, hasReport: true }
             : shown;
@@ -507,4 +509,32 @@ export class GetSecurityScansUseCase {
             candidate.host === repository.host
         );
     }
+}
+
+/**
+ * A stored source that never recorded the advisory lookup says so in the API:
+ * `advisoriesChecked: false`, unless a catalog answers for it. Readers that
+ * test truthiness see no change.
+ */
+export function markAdvisories(scan: SecurityScanRecord): SecurityScanRecord {
+    const report = scan.applicationReport;
+    if (
+        !report?.sources?.length ||
+        report.catalog ||
+        report.sources.every(
+            (s) => !s.packages || s.advisoriesChecked !== undefined,
+        )
+    )
+        return scan;
+    return {
+        ...scan,
+        applicationReport: {
+            ...report,
+            sources: report.sources.map((s) =>
+                s.packages && s.advisoriesChecked === undefined
+                    ? { ...s, advisoriesChecked: false }
+                    : s,
+            ),
+        },
+    };
 }

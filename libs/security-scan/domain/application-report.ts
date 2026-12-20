@@ -50,7 +50,26 @@ export type Source = {
     repository: ContractRepository;
     packages: Component[];
     resources: Declaration[];
+    /** Any cause below, kept for readers from before the split. */
     partial: boolean;
+    /** What set `partial`; absent on scans from before the split. */
+    partialCauses?: {
+        packages?: true;
+        containers?: true;
+        terraform?: true;
+        other?: true;
+    };
+    /** Dockerfiles, compose files and manifests that did not parse (up to 20 paths). */
+    containerUnread?: string[];
+    /** What the 1,500-package list and the read budget left out; absent on older scans. */
+    packagesCut?: {
+        listed: number;
+        notListed: number;
+        directNotListed: number;
+        invalid: number;
+        /** Lockfiles the read budget stopped inside (up to 20 paths). */
+        lockfilesCut: string[];
+    };
     terraformIncomplete?: boolean;
     /** Lockfiles the read did not open (up to 20); absent on scans before it. */
     lockfilesNotRead?: string[];
@@ -110,7 +129,7 @@ export type Source = {
     /** Dependencies left out of advisory checks: private sources, own modules, unpinned. */
     uncheckedDeps?: number;
     /** Its packages were looked up on OSV during the scan (Dependency alerts on). */
-    advisoriesChecked?: true;
+    advisoriesChecked?: boolean;
     /** Dependency alerts were on, but OSV did not answer during the scan. */
     advisoriesFailed?: true;
     /** Node and Go versions the repository pins exactly; see lockfiles.ts. */
@@ -272,6 +291,9 @@ export type ApplicationReport = {
     }[];
 };
 export type Catalog = Map<string, string[]>;
+/** The read budget ran out inside a lockfile. */
+class BudgetCut extends Error {}
+
 const valid = (s: unknown): s is string =>
     typeof s === 'string' && /^[\w@./:+-]{1,160}$/.test(s);
 
@@ -287,6 +309,19 @@ export function inventory(
         packages: [],
         resources: [],
         partial: false,
+        advisoriesChecked: false,
+    };
+    const cut = {
+        listed: 0,
+        notListed: 0,
+        directNotListed: 0,
+        invalid: 0,
+        lockfilesCut: [] as string[],
+    };
+    const causes: NonNullable<Source['partialCauses']> = {};
+    const cause = (c: keyof typeof causes) => {
+        causes[c] = true;
+        source.partial = true;
     };
     // Reserve space for direct dependencies from later workspace lockfiles.
     const indirect: Component[] = [];
@@ -298,13 +333,15 @@ export function inventory(
         dev?: boolean,
         ecosystem?: Ecosystem,
     ) {
-        if (
-            !valid(name) ||
-            !valid(version) ||
-            !valid(parent) ||
-            (parent === 'root' ? source.packages : indirect).length >= 1500
-        ) {
-            source.partial = true;
+        if (!valid(name) || !valid(version) || !valid(parent)) {
+            cut.invalid++;
+            cause('packages');
+            return;
+        }
+        if ((parent === 'root' ? source.packages : indirect).length >= 1500) {
+            cut.notListed++;
+            if (parent === 'root') cut.directNotListed++;
+            cause('packages');
             return;
         }
         (parent === 'root' ? source.packages : indirect).push({
@@ -316,6 +353,11 @@ export function inventory(
             ...(dev ? { dev: true as const } : {}),
             ...(ecosystem && ecosystem !== 'npm' ? { ecosystem } : {}),
         });
+    }
+    function containerUnread(path: string) {
+        cause('containers');
+        const list = (source.containerUnread ??= []);
+        if (list.length < 20 && !list.includes(path)) list.push(path);
     }
     function pinRuntime(runtime: Runtime | undefined) {
         if (!runtime) return;
@@ -343,8 +385,10 @@ export function inventory(
         line?: number,
     ) {
         if (!valid(kind) || !valid(name) || source.resources.length >= 300) {
-            if (path.endsWith('.tf')) source.terraformIncomplete = true;
-            source.partial = true;
+            if (path.endsWith('.tf')) {
+                source.terraformIncomplete = true;
+                cause('terraform');
+            } else cause('other');
             return;
         }
         source.resources.push({
@@ -387,7 +431,8 @@ export function inventory(
             DOCKERFILE.test(path) ||
             (/\.ya?ml$/.test(path) && !/(^|\/)pnpm-lock\.yaml$/.test(path))
         ) {
-            const { risks, images } = containerRisks(path, body);
+            const { risks, images, unparsed } = containerRisks(path, body);
+            if (unparsed) containerUnread(path);
             if (DOCKERFILE.test(path) || COMPOSE_FILE.test(path))
                 source.containerFiles = (source.containerFiles ?? 0) + 1;
             if (risks.length) {
@@ -403,7 +448,8 @@ export function inventory(
             }
         }
         if (remaining <= 0 && /lock\.(json|yaml)$/.test(path)) {
-            source.partial = true;
+            cause('packages');
+            if (cut.lockfilesCut.length < 20) cut.lockfilesCut.push(path);
             continue;
         }
         if (RUNTIME_FILE.test(path)) {
@@ -422,7 +468,7 @@ export function inventory(
                     source.uncheckedDeps =
                         (source.uncheckedDeps ?? 0) + lock.skipped;
                 for (const p of lock.packages) {
-                    if (--remaining <= 0) throw Error();
+                    if (--remaining <= 0) throw new BudgetCut();
                     add(
                         path,
                         p.direct ? 'root' : 'lockfile',
@@ -445,8 +491,8 @@ export function inventory(
                         ...(importer && pkg.devDependencies),
                     };
                     for (const name of Object.keys(deps)) {
-                        if (--remaining <= 0 || location.length > 512)
-                            throw Error();
+                        if (--remaining <= 0) throw new BudgetCut();
+                        if (location.length > 512) throw Error();
                         let dir = location;
                         let entry;
                         while (true) {
@@ -463,7 +509,7 @@ export function inventory(
                                 .join('/node_modules/');
                         }
                         if (!entry) {
-                            source.partial = true;
+                            cause('packages');
                             continue;
                         }
                         const parent = !importer
@@ -488,7 +534,7 @@ export function inventory(
                     ...Object.entries<any>(lock.importers),
                     ...Object.entries<any>(lock.snapshots),
                 ]) {
-                    if (--remaining <= 0) throw Error();
+                    if (--remaining <= 0) throw new BudgetCut();
                     const parent = Object.hasOwn(lock.importers, key)
                         ? 'root'
                         : key.split('(')[0];
@@ -497,12 +543,12 @@ export function inventory(
                         ...pkg.devDependencies,
                         ...pkg.optionalDependencies,
                     })) {
-                        if (--remaining <= 0) throw Error();
+                        if (--remaining <= 0) throw new BudgetCut();
                         const version = String(ref?.version ?? ref).split(
                             '(',
                         )[0];
                         if (!/^\d+\.\d+\.\d+/.test(version)) {
-                            source.partial = true;
+                            cause('packages');
                             continue;
                         }
                         // A direct devDependency; pnpm does not mark
@@ -566,7 +612,7 @@ export function inventory(
                                     !['Enabled', 'Suspended'].includes(status)
                                 ) {
                                     source.terraformIncomplete = true;
-                                    source.partial = true;
+                                    cause('terraform');
                                     continue;
                                 }
                                 declare(path, kind, bucket, status);
@@ -597,25 +643,50 @@ export function inventory(
                     if (--yamlEntries < 0 || depth > 16) throw Error();
                     if (doc?.apiVersion === 'v1' && doc.kind === 'List') {
                         if (!Array.isArray(doc.items)) {
-                            source.partial = true;
+                            containerUnread(path);
                             return;
                         }
                         for (const item of doc.items) visit(item, depth + 1);
                     } else if (doc?.apiVersion && doc.kind)
                         declare(path, doc.kind, doc.metadata?.name);
-                    else if (depth) source.partial = true;
+                    else if (depth) containerUnread(path);
                     else if (path.endsWith('Chart.yaml'))
                         declare(path, 'Helm', doc?.name);
                 };
                 for (const doc of yaml.loadAll(body)) visit(doc, 0);
             }
-        } catch {
-            if (path.endsWith('.tf')) source.terraformIncomplete = true;
-            source.partial = true;
+        } catch (error) {
+            if (path.endsWith('.tf')) {
+                source.terraformIncomplete = true;
+                cause('terraform');
+            } else if (
+                lockfileEcosystem(path) ||
+                /(^|\/)(package-lock\.json|pnpm-lock\.yaml)$/.test(path)
+            ) {
+                cause('packages');
+                if (
+                    error instanceof BudgetCut &&
+                    cut.lockfilesCut.length < 20 &&
+                    !cut.lockfilesCut.includes(path)
+                )
+                    cut.lockfilesCut.push(path);
+            } else if (/\.ya?ml$/.test(path) || DOCKERFILE.test(path))
+                containerUnread(path);
+            else cause('other');
         }
     }
-    if (source.packages.length + indirect.length > 1500) source.partial = true;
-    source.packages.push(...indirect.slice(0, 1500 - source.packages.length));
+    // Direct packages never give way to transitive ones: the transitive list
+    // fills what the direct list left.
+    const room = Math.max(0, 1500 - source.packages.length);
+    if (indirect.length > room) {
+        cut.notListed += indirect.length - room;
+        cause('packages');
+    }
+    source.packages.push(...indirect.slice(0, room));
+    cut.listed = source.packages.length;
+    if (cut.notListed || cut.invalid || cut.lockfilesCut.length)
+        source.packagesCut = cut;
+    if (Object.keys(causes).length) source.partialCauses = causes;
     return source;
 }
 

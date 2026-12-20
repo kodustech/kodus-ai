@@ -262,6 +262,52 @@ describe("what an area read and found clean", () => {
         screen.getByText("Read 312 Terraform files: no issues");
     });
 
+    it("says the container files were read and no Terraform was found when only the package list was cut", () => {
+        mockReport = {
+            sources: [
+                source({
+                    terraformFiles: undefined,
+                    containerFiles: 34,
+                    partial: true,
+                    partialCauses: { packages: true },
+                }),
+            ],
+        };
+        render(
+            <SecurityOverview
+                scans={[{ ...infra, readGaps: ["packages"] } as SecurityScan]}
+                navigate={jest.fn()}
+            />,
+        );
+        screen.getByText("Read 34 Dockerfiles and compose files: no issues");
+        screen.getByText("No Terraform files found.");
+    });
+
+    it("counts a compose file that did not parse and names it", () => {
+        mockReport = {
+            sources: [
+                source({
+                    terraformFiles: undefined,
+                    containerFiles: 34,
+                    containerRisks: [{}, {}],
+                    containerUnread: ["deploy/docker-compose.yml"],
+                    partial: true,
+                    partialCauses: { containers: true },
+                }),
+            ],
+        };
+        render(
+            <SecurityOverview
+                scans={[{ ...infra, readGaps: ["containers"] } as SecurityScan]}
+                navigate={jest.fn()}
+            />,
+        );
+        screen.getByText(
+            "Read 33 of 34 Dockerfiles and compose files: 2 issues. 1 not read: deploy/docker-compose.yml.",
+        );
+        expect(screen.queryByText("No Terraform files found.")).toBeNull();
+    });
+
     it("says what was not read when the area has a gap, and nothing clean", () => {
         mockReport = {
             sources: [

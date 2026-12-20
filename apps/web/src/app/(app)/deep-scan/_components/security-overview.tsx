@@ -119,6 +119,10 @@ function CloudRows({ scan }: { scan: SecurityScan }) {
     );
 }
 
+/** The files counted in `containerFiles`: Dockerfiles and compose files. */
+const CONTAINER_FILE =
+    /(^|\/)(Dockerfile(\.|$)|(docker-)?compose[^/]*\.ya?ml$)/i;
+
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
 /**
@@ -157,19 +161,34 @@ export function readLines(
         );
     }
     if (area === "infrastructure") {
+        // A Dockerfile or compose file that did not parse was found, not read.
+        const unreadContainers = sources.flatMap((s) =>
+            (s.containerUnread ?? []).filter((p) => CONTAINER_FILE.test(p)),
+        );
+        const containerFiles = sum((s) => s.containerFiles ?? 0);
+        const terraformFiles = sum((s) => s.terraformFiles ?? 0);
         lines.push(
             areaReadLine({
                 unit: "Terraform files",
-                read: sum((s) => s.terraformFiles ?? 0),
+                read: terraformFiles,
                 issues: sum((s) => s.terraformRisks?.length ?? 0),
                 gap: gap || sources.some((s) => s.terraformIncomplete),
             }),
             areaReadLine({
                 unit: "Dockerfiles and compose files",
-                read: sum((s) => s.containerFiles ?? 0),
+                read: Math.max(containerFiles - unreadContainers.length, 0),
+                total: containerFiles,
                 issues: sum((s) => s.containerRisks?.length ?? 0),
                 gap,
+                unreadPaths: unreadContainers,
             }),
+            // Silent at 0 today: say the search ran and found none.
+            !gap &&
+                !terraformFiles &&
+                sources.some((s) => s.containerFiles !== undefined) &&
+                !sources.some((s) => s.terraformIncomplete)
+                ? "No Terraform files found."
+                : undefined,
         );
         const agents = (key: "found" | "read") =>
             sum((s) =>

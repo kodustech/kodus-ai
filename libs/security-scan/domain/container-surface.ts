@@ -148,8 +148,12 @@ const MAX = 100;
 export function containerRisks(
     path: string,
     body: string,
-): { risks: ContainerRisk[]; images: ImageUse[] } {
-    const out = { risks: [] as ContainerRisk[], images: [] as ImageUse[] };
+): { risks: ContainerRisk[]; images: ImageUse[]; unparsed?: true } {
+    const out = {
+        risks: [] as ContainerRisk[],
+        images: [] as ImageUse[],
+        unparsed: undefined as true | undefined,
+    };
     try {
         if (DOCKERFILE.test(path)) dockerfile(path, body, out.risks);
         else if (/\.ya?ml$/.test(path)) {
@@ -167,6 +171,7 @@ export function containerRisks(
                 try {
                     doc = yaml.load(text, { json: true });
                 } catch {
+                    out.unparsed = true;
                     continue;
                 }
                 const at = (needle: RegExp, from = 0, to = text.length) => {
@@ -179,7 +184,8 @@ export function containerRisks(
             }
         }
     } catch {
-        // A file that does not parse tells nothing; the inventory marks it.
+        // A file that does not parse tells nothing; the inventory names it.
+        out.unparsed = true;
     }
     out.risks = out.risks.slice(0, MAX);
     out.images = out.images.slice(0, MAX);

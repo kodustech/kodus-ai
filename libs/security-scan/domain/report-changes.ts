@@ -3,8 +3,9 @@
  * things to act on, compared only where both scans read the same thing in
  * full. A count from a scan that left its area unread is never compared, so
  * a first complete read is not taken for "N new", nor an unread area for
- * "all fixed". Pure, type imports only: the web bundles it.
+ * "all fixed". Pure, no I/O: the web bundles it.
  */
+import { partialAreas } from './read-gaps';
 
 export type ChangeArea =
     'secrets' | 'agents' | 'vulnerable-packages' | 'container-risks' | 'cloud';
@@ -29,6 +30,12 @@ export type CountedReport = {
     sources?: {
         repository?: { id?: string; host?: string };
         partial?: boolean;
+        partialCauses?: {
+            packages?: boolean;
+            containers?: boolean;
+            terraform?: boolean;
+            other?: boolean;
+        };
         secretRisks?: { severity?: string; alsoIn?: string[] }[];
         secretsMore?: boolean;
         secretsUnread?: boolean;
@@ -106,7 +113,8 @@ export function reportCounts(
             id: 'vulnerable-packages',
             area: 'vulnerable-packages',
             count:
-                !source.partial && (report.catalog || source.advisoriesChecked)
+                !partialAreas(source).packages &&
+                (report.catalog || source.advisoriesChecked)
                     ? (source.packages ?? []).filter(
                           (p) => p.advisories?.length,
                       ).length
@@ -116,7 +124,10 @@ export function reportCounts(
         counts.push({
             id: 'container-risks',
             area: 'container-risks',
-            count: source.partial
+            count: (() => {
+                const a = partialAreas(source);
+                return a.containers || a.terraform;
+            })()
                 ? undefined
                 : (source.containerRisks ?? []).length,
         });

@@ -5,7 +5,14 @@
  * type imports only: the web bundles it.
  */
 export type ReadGap =
-    'cloud' | 'advisories' | 'alerts-off' | 'files' | 'agents' | 'secrets';
+    | 'cloud'
+    | 'advisories'
+    | 'alerts-off'
+    | 'packages'
+    | 'containers'
+    | 'files'
+    | 'agents'
+    | 'secrets';
 
 /** A gap shown on the overview: the stored ones plus `code`, computed at read time. */
 export type ViewGap = ReadGap | 'code';
@@ -160,18 +167,64 @@ export function areaReadLine(input: {
     gap: boolean;
     /** What was found, singular and plural: 'issue' and 'issues' unless said. */
     noun?: [string, string];
+    /** Files not read, named after the count (up to 5). */
+    unreadPaths?: string[];
 }): string | undefined {
     const n = (v: number) => v.toLocaleString('en-US');
     const total = Math.max(input.total ?? input.read, input.read);
     const [one, many] = input.noun ?? ['issue', 'issues'];
     const issues =
         input.issues === 1 ? `1 ${one}` : `${n(input.issues)} ${many}`;
-    if (total > input.read)
-        return `Read ${n(input.read)} of ${n(total)} ${input.unit}: ${issues}. ${n(total - input.read)} not read.`;
+    if (total > input.read) {
+        const paths = input.unreadPaths?.length
+            ? `: ${input.unreadPaths.slice(0, 5).join(', ')}`
+            : '';
+        return `Read ${n(input.read)} of ${n(total)} ${input.unit}: ${issues}. ${n(total - input.read)} not read${paths}.`;
+    }
     if (input.gap) return undefined;
     if (input.read <= 0) return undefined;
     if (input.issues > 0) return undefined;
     return `Read ${n(input.read)} ${input.unit}: no ${many}`;
+}
+
+/** What made a source partial; the fields a scan before the split lacks. */
+type CauseSource = {
+    partial?: boolean;
+    partialCauses?: {
+        packages?: boolean;
+        containers?: boolean;
+        terraform?: boolean;
+        other?: boolean;
+    };
+};
+
+/**
+ * Which areas a source's partial read touched. A scan from before the causes
+ * were recorded cannot say, so its one flag counts against both lists.
+ */
+export function partialAreas(source: CauseSource): {
+    packages: boolean;
+    containers: boolean;
+    terraform: boolean;
+    other: boolean;
+    unknown: boolean;
+} {
+    const c = source.partialCauses;
+    if (!c)
+        return {
+            packages: !!source.partial,
+            containers: !!source.partial,
+            terraform: !!source.partial,
+            other: false,
+            unknown: !!source.partial,
+        };
+    return {
+        packages: !!c.packages,
+        containers: !!c.containers,
+        terraform: !!c.terraform,
+        other: !!c.other,
+        unknown: false,
+    };
 }
 
 export function readGaps(report: {
@@ -180,6 +233,7 @@ export function readGaps(report: {
     sources: {
         packages: unknown[];
         partial: boolean;
+        partialCauses?: CauseSource['partialCauses'];
         advisoriesChecked?: boolean;
         advisoriesFailed?: boolean;
         secretsMore?: boolean;
@@ -200,7 +254,16 @@ export function readGaps(report: {
     // Dependency alerts on and OSV down, or alerts off: what to do differs.
     if (unchecked.some((s) => s.advisoriesFailed)) gaps.push('advisories');
     else if (unchecked.length) gaps.push('alerts-off');
-    if (report.partial || report.sources.some((s) => s.partial))
+    const areas = report.sources.map(partialAreas);
+    if (areas.some((a) => a.packages && !a.unknown)) gaps.push('packages');
+    if (areas.some((a) => (a.containers || a.terraform) && !a.unknown))
+        gaps.push('containers');
+    // The cause is unknown (an older scan), unlisted, or only the report is
+    // partial (a cloud account): both lists may be short.
+    if (
+        areas.some((a) => a.unknown || a.other) ||
+        (report.partial && !report.sources.some((s) => s.partial))
+    )
         gaps.push('files');
     if (
         report.sources.some(
@@ -225,6 +288,10 @@ export const READ_GAP_TEXT: Record<ViewGap, string> = {
         'packages were not checked for vulnerabilities: the advisory lookup did not answer, run the scan again',
     'alerts-off':
         'packages were not checked for vulnerabilities: turn on Dependency alerts for this repository to check them',
+    'packages':
+        'the package list is incomplete: some packages or lockfiles were not listed or read',
+    'containers':
+        'some Dockerfiles, Compose, Kubernetes or Terraform files were not read',
     'files': 'some files were not read',
     'agents':
         'some AI agent files were not read, so the agent checks may be incomplete',
@@ -245,6 +312,8 @@ export const READ_GAP_AREAS: Record<
     'cloud': ['cloud'],
     'advisories': ['supply'],
     'alerts-off': ['supply'],
+    'packages': ['supply'],
+    'containers': ['infrastructure'],
     'files': ['supply', 'infrastructure'],
     'agents': ['infrastructure'],
     'secrets': ['infrastructure'],

@@ -36,6 +36,8 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'cloud',
         'advisories',
         'alerts-off',
+        'packages',
+        'containers',
         'files',
         'agents',
         'secrets',
@@ -292,4 +294,48 @@ describe('areaReadLine', () => {
             }),
         ).toBe('Read 280 of 312 Terraform files: 2 issues. 32 not read.');
     });
+});
+
+describe('the cause of a partial read', () => {
+    const base = { partial: false, catalog: true };
+    const caused = (partialCauses: object) =>
+        ({ packages: [], partial: true, partialCauses }) as any;
+    it('puts a cut package list on the supply area only', () => {
+        expect(
+            readGaps({ ...base, sources: [caused({ packages: true })] }),
+        ).toEqual(['packages']);
+        expect(READ_GAP_AREAS.packages).toEqual(['supply']);
+    });
+    it('puts an unread container or Terraform file on infrastructure only', () => {
+        expect(
+            readGaps({ ...base, sources: [caused({ containers: true })] }),
+        ).toEqual(['containers']);
+        expect(
+            readGaps({ ...base, sources: [caused({ terraform: true })] }),
+        ).toEqual(['containers']);
+        expect(READ_GAP_AREAS.containers).toEqual(['infrastructure']);
+    });
+    it('keeps the old gap for a scan that cannot say why, and for an unlisted cause', () => {
+        expect(readGaps({ ...base, sources: [source(0, true)] })).toEqual([
+            'files',
+        ]);
+        expect(
+            readGaps({ ...base, sources: [caused({ other: true })] }),
+        ).toEqual(['files']);
+    });
+});
+
+it('names the files not read after the count', () => {
+    expect(
+        areaReadLine({
+            unit: 'Dockerfiles and compose files',
+            read: 33,
+            total: 34,
+            issues: 2,
+            gap: true,
+            unreadPaths: ['deploy/broken.yml'],
+        }),
+    ).toBe(
+        'Read 33 of 34 Dockerfiles and compose files: 2 issues. 1 not read: deploy/broken.yml.',
+    );
 });

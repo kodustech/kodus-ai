@@ -81,3 +81,60 @@ export function packageMatches(
 /** The gap line for lockfiles the read did not open. */
 export const unreadLockfilesText = (paths: string[]) =>
     "These lockfiles were not read: " + paths.join(", ") + ".";
+
+const count = (n: number) => n.toLocaleString("en-US");
+const packages = (n: number) => count(n) + (n === 1 ? " package" : " packages");
+
+/** What a source listed and what its cap or budget left out; see Source.packagesCut. */
+export type PackageList = {
+    /** Packages in the list the search runs over. */
+    listed: number;
+    /** Packages the cap left out; undefined on a scan that did not count them. */
+    notListed?: number;
+    directNotListed?: number;
+    /** Lockfiles not opened, or cut by the read budget. */
+    lockfilesNotRead?: string[];
+    /** Advisories come from a catalog only: does not change what was listed. */
+    catalogOnly?: boolean;
+};
+
+/**
+ * The answer when a search finds nothing. Every negative carries its
+ * denominator: a list that was cut never says "not present".
+ */
+export function negativeAnswerText(list: PackageList): string {
+    const unread = list.lockfilesNotRead?.length
+        ? " Lockfiles not read: " + list.lockfilesNotRead.join(", ") + "."
+        : "";
+    if (list.notListed && list.notListed > 0) {
+        const direct = list.directNotListed
+            ? ` ${count(list.directNotListed)} of them ${list.directNotListed === 1 ? "is a direct dependency" : "are direct dependencies"}.`
+            : "";
+        return (
+            `Not in the ${packages(list.listed)} listed. ` +
+            `${count(list.notListed)} not listed, so this does not rule it out.` +
+            direct +
+            unread
+        );
+    }
+    // A scan from before the count: a list at the cap was probably cut.
+    if (list.notListed === undefined && list.listed >= 1500)
+        return (
+            `Not in the ${packages(list.listed)} listed. ` +
+            "The list may have been cut at 1,500." +
+            unread
+        );
+    return (
+        `Not in the ${packages(list.listed)} listed from the lockfiles the scan read.` +
+        unread
+    );
+}
+
+/** The line above a package table whose list was cut; empty when nothing was. */
+export function packagesCutText(list: PackageList): string {
+    if (!list.notListed) return "";
+    return (
+        `${packages(list.listed)} listed. ${count(list.notListed)} not listed: ` +
+        "the list stops at 1,500 packages, direct dependencies first."
+    );
+}

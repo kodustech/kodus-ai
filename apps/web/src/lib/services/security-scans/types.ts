@@ -275,6 +275,23 @@ export type SecurityScan = {
                 platform?: string;
             };
             partial: boolean;
+            /** What set `partial`; absent on scans from before the split. */
+            partialCauses?: {
+                packages?: true;
+                containers?: true;
+                terraform?: true;
+                other?: true;
+            };
+            /** Dockerfiles, compose files and manifests that did not parse. */
+            containerUnread?: string[];
+            /** What the package cap and the read budget left out; absent on older scans. */
+            packagesCut?: {
+                listed: number;
+                notListed: number;
+                directNotListed: number;
+                invalid: number;
+                lockfilesCut: string[];
+            };
             /** Dependencies left out of advisory checks: private, own or unpinned. */
             uncheckedDeps?: number;
             /** A Terraform file did not parse or the list was cut. */
@@ -284,7 +301,7 @@ export type SecurityScan = {
             /** Dockerfiles and compose files read; absent on older scans. */
             containerFiles?: number;
             /** Looked up on OSV during the scan: Dependency alerts were on. */
-            advisoriesChecked?: true;
+            advisoriesChecked?: boolean;
             /** Lockfiles the read did not open; absent on older scans. */
             lockfilesNotRead?: string[];
             /** .github/dependabot.yml lists github-actions. */

@@ -226,7 +226,11 @@ describe('containerRisks', () => {
         expect(containerRisks('k8s/x.yaml', 'a: [b\n')).toEqual({
             risks: [],
             images: [],
+            unparsed: true,
         });
+        expect(containerRisks('Dockerfile', 'FROM node:24\n').unparsed).toBe(
+            undefined,
+        );
     });
 });
 

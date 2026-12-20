@@ -91,6 +91,26 @@ export async function readContext(
     // Lockfiles the read did not open (cap, size, unsupported, failed), so
     // the gap names them instead of saying only "partial".
     const lockfilesNotRead: string[] = [];
+    // What each unread file belongs to, so the packages list and the
+    // container read are not blamed for each other's gaps.
+    const causes: NonNullable<Source['partialCauses']> = {};
+    const containersNotRead: string[] = [];
+    const mark = (path: string | 'all') => {
+        partial = true;
+        if (path === 'all') {
+            causes.packages = causes.containers = causes.terraform = true;
+        } else if (path.endsWith('.tf')) causes.terraform = true;
+        else if (LOCKFILE.test(path) || SUPPLY_FILE.test(path))
+            causes.packages = true;
+        else if (/(^|\/)Dockerfile(\.|$)|\.ya?ml$/.test(path)) {
+            causes.containers = true;
+            if (
+                containersNotRead.length < 20 &&
+                !containersNotRead.includes(path)
+            )
+                containersNotRead.push(path);
+        } else causes.other = true;
+    };
     const unread = (path: string) => {
         if (
             LOCKFILE.test(path) &&
@@ -117,6 +137,7 @@ export async function readContext(
         if (tree.exitCode !== 0) throw Error();
         const entries = tree.stdout.split('\0');
         partial = entries.pop() !== '';
+        if (partial) mark('all');
         terraformIncomplete = partial;
         agentsUnread = partial;
         let remaining = 4000000;
@@ -135,7 +156,8 @@ export async function readContext(
                 /^100\d{3} blob ([a-f0-9]{40,64})\s+(\d+)\t(.+)$/.exec(line);
             if (!match) {
                 if (line.endsWith('.tf')) terraformIncomplete = true;
-                partial = true;
+                // The line is not a readable path: name it by its tail.
+                mark(line.split('\t').pop() ?? '');
                 continue;
             }
             const [, hash, size, path] = match;
@@ -165,14 +187,16 @@ export async function readContext(
                     path,
                 )
             ) {
-                partial = true;
+                mark(path);
                 unread(path);
             }
             if (
                 (!analyses || analyses.includes('infrastructure')) &&
                 /(^|\/)templates\/.*\.(tpl|ya?ml)$/.test(path)
-            )
+            ) {
                 partial = true;
+                causes.containers = true;
+            }
             if (
                 !SUPPLY_FILE.test(path) &&
                 !/(^|\/)(Dockerfile(\..*)?|[^/]+\.(tf|ya?ml))$/.test(path)
@@ -187,7 +211,7 @@ export async function readContext(
                 continue;
             if (isDeepScanDeniedPath(path)) {
                 recorder?.refuse(path, repoTag);
-                partial = true;
+                mark(path);
                 continue;
             }
             candidates.push({
@@ -207,7 +231,7 @@ export async function readContext(
                 size > remaining
             ) {
                 if (path.endsWith('.tf')) terraformIncomplete = true;
-                partial = true;
+                mark(path);
                 unread(path);
                 continue;
             }
@@ -288,7 +312,7 @@ export async function readContext(
                         readSignal.throwIfAborted();
                         if (isAgentFile(file.path)) agentsUnread = true;
                         else {
-                            partial = true;
+                            mark(file.path);
                             unread(file.path);
                         }
                         if (file.path.endsWith('.tf'))
@@ -300,7 +324,7 @@ export async function readContext(
     } catch {
         signal?.throwIfAborted();
         terraformIncomplete = true;
-        partial = true;
+        mark('all');
         agentsUnread = true;
     }
     const source = inventory({ ...repo, revision }, files, catalog());
@@ -326,6 +350,15 @@ export async function readContext(
     if (terraformIncomplete) source.terraformIncomplete = true;
     if (lockfilesNotRead.length) source.lockfilesNotRead = lockfilesNotRead;
     source.partial ||= partial;
+    if (Object.keys(causes).length)
+        source.partialCauses = { ...source.partialCauses, ...causes };
+    if (containersNotRead.length)
+        source.containerUnread = [
+            ...new Set([
+                ...(source.containerUnread ?? []),
+                ...containersNotRead,
+            ]),
+        ].slice(0, 20);
     return source;
 }
 

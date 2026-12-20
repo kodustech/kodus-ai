@@ -226,3 +226,52 @@ it('counts a row folded across doc languages as every place', () => {
         count(report({ source: { secretRisks: high(5) } })),
     );
 });
+
+it('counts container risks when only the package list was cut', () => {
+    const cut = report({
+        source: {
+            partial: true,
+            partialCauses: { packages: true },
+            containerRisks: [1, 2, 3],
+            packages: [{ advisories: [] }],
+        },
+    });
+    const counts = reportCounts(cut, repo);
+    expect(counts.find((c) => c.id === 'container-risks')?.count).toBe(3);
+    expect(
+        counts.find((c) => c.id === 'vulnerable-packages')?.count,
+    ).toBeUndefined();
+});
+
+it('keeps an older scan as it was: one partial flag blanks both counts', () => {
+    const old = report({
+        source: {
+            partial: true,
+            containerRisks: [1],
+            packages: [{ advisories: [] }],
+        },
+    });
+    const counts = reportCounts(old, repo);
+    expect(
+        counts.find((c) => c.id === 'container-risks')?.count,
+    ).toBeUndefined();
+    expect(
+        counts.find((c) => c.id === 'vulnerable-packages')?.count,
+    ).toBeUndefined();
+});
+
+it('does not count container risks when a container file was not read', () => {
+    const counts = reportCounts(
+        report({
+            source: {
+                partial: true,
+                partialCauses: { containers: true },
+                containerRisks: [1],
+            },
+        }),
+        repo,
+    );
+    expect(
+        counts.find((c) => c.id === 'container-risks')?.count,
+    ).toBeUndefined();
+});
