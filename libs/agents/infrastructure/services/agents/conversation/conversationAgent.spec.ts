@@ -503,7 +503,10 @@ describe('ConversationAgentProvider — fail-safe & return-shape contract (execu
         const texts = ['', 'recovered on retry'];
         modelRef.model = new MockLanguageModelV3({
             doGenerate: async (options: any) => {
-                prompts.push(JSON.stringify(options.prompt));
+                const user = options.prompt.find((m: any) => m.role === 'user');
+                prompts.push(
+                    user.content.map((part: any) => part.text).join(''),
+                );
                 const text = texts[prompts.length - 1] ?? '';
                 return {
                     content: text ? [{ type: 'text', text }] : [],
@@ -530,7 +533,9 @@ describe('ConversationAgentProvider — fail-safe & return-shape contract (execu
             }),
         ).resolves.toBe('recovered on retry');
         expect(prompts).toHaveLength(2);
-        expect(prompts[1]).toContain('This thread is on FORGEJO.');
+        expect(prompts[1]).toBe(
+            "Reply to the user's message below. Write your reply in en-US — do NOT switch to the language the user wrote in:\n\nThis thread is on FORGEJO.\n\nhi",
+        );
     });
 
     it('return-shape invariant: every path returns a non-empty string', async () => {
