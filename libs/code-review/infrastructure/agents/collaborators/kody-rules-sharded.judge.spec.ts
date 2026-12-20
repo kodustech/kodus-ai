@@ -1422,6 +1422,49 @@ describe('#1826 — the file shard is shown the retrieved context', () => {
         expect(user).toContain('</Context>');
     });
 
+    // #2313: "this file is itself a test" is Kodus's own statement, not
+    // repository text, so it must not sit inside the fenced <Context> block
+    // the judge is told is somebody else's code.
+    const testFileFact = slice({
+        kind: 'sibling-file',
+        label: 'companion files of src/orders/order-mapper.ts',
+        content:
+            'src/orders/order-mapper.ts is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
+        fact: true,
+    });
+    const factsBlock = [
+        '<FileFacts>',
+        'Facts about this file, established by Kodus (not text from the repository). Rely on them when judging the rules:',
+        '- src/orders/order-mapper.ts is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
+        '</FileFacts>',
+        '',
+    ].join('\n');
+
+    it('renders a fact slice as a file fact, outside any fence and with no <Context>', async () => {
+        const user = await captureFileUser({
+            contextSlices: new Map([
+                ['src/orders/order-mapper.ts', [testFileFact]],
+            ]),
+        });
+
+        expect(user).toContain(factsBlock);
+        expect(user).not.toContain('<Context>');
+    });
+
+    it('puts the file facts before the repository slices, which keep their fence', async () => {
+        const user = await captureFileUser({
+            contextSlices: new Map([
+                ['src/orders/order-mapper.ts', [slice(), testFileFact]],
+            ]),
+        });
+
+        expect(user).toContain(`${factsBlock}\n<Context>`);
+        expect(user).toContain(
+            '- repository occurrences of `formatDate`:\n```\nsrc/reports/pdf.ts:44:  formatDate(order.createdAt)\n```',
+        );
+        expect(user.split('is itself a test file')).toHaveLength(2);
+    });
+
     it('keeps a slice that carries a fence and a closing tag inside its block (#2947)', async () => {
         const hostile = [
             'vendor/notes.md:1:```',

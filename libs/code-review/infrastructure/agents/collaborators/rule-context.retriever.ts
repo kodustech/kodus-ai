@@ -34,6 +34,11 @@ export interface RetrievedSlice {
     content: string;
     /** True when the per-shard budget cut this slice short (KRC-29). */
     truncated: boolean;
+    /**
+     * Written by Kodus, not read from the repository: the judge gets it as a
+     * fact about the file, outside the repository-text fence.
+     */
+    fact?: boolean;
 }
 
 export interface ShardContext {
@@ -443,8 +448,9 @@ function testFileSlice(file: FileChange): RetrievedSlice {
     return {
         kind: 'sibling-file',
         label: `companion files of ${file.filename}`,
-        content: `- ${file.filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        content: `${file.filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
         truncated: false,
+        fact: true,
     };
 }
 

@@ -53,8 +53,9 @@ function testFileSlice(filename: string) {
     return {
         kind: 'sibling-file',
         label: `companion files of ${filename}`,
-        content: `- ${filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        content: `${filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
         truncated: false,
+        fact: true,
     };
 }
 
