@@ -1241,12 +1241,19 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
     });
 }
 
-/** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
-function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): string | undefined {
-    // The words, not the cause: planner_declined entries share a line only when the planner gave them the same closed cause.
-    const words = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
-    const [only] = words;
-    return words.size === 1 ? only : undefined;
+/**
+ * The entry points of a group without a probe, split by the words of their cause (target_not_exposed has its own
+ * sentence): planner_declined entries share a line only when the planner gave them the same closed cause, and an entry
+ * point with no cause, or with more than one, is under `undefined`.
+ */
+function byNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): [string | undefined, string[]][] {
+    const by = new Map<string | undefined, string[]>();
+    for (const entryPoint of entryPoints) {
+        const words = new Set(report.uncovered.filter((u) => u.entryPoint === entryPoint && u.reason === 'no_probe').map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
+        const key = words.size === 1 ? [...words][0] : undefined;
+        by.set(key, [...(by.get(key) ?? []), entryPoint]);
+    }
+    return [...by];
 }
 
 /**
@@ -1268,14 +1275,14 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         if (g === 'probe_not_sent') return probeNotSentReasons(report);
         if (g === 'not_authenticated') return notAuthenticatedReasons(report);
         const entryPoints = groups.get(g)!;
-        const cause = g === 'no_probe' || g === 'unmapped_file' ? sharedNoProbeCause(report, entryPoints) : undefined;
-        // The planner's own cause (a closed set) when every entry point of the group has the same one.
-        if (cause) {
-            const many = entryPoints.length > 1;
-            const unknown = `${listOf(entryPoints)}: ${cause}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
-            return [g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown];
-        }
-        return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
+        if (g !== 'no_probe' && g !== 'unmapped_file') return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];
+        // One sentence per cause (the planner's own, a closed set), so a mix of causes hides none of them.
+        return byNoProbeCause(report, entryPoints).map(([cause, eps]) => {
+            const many = eps.length > 1;
+            if (!cause) return GROUP_REASON[g](listOf(eps), many, links);
+            const unknown = `${listOf(eps)}: ${cause}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
+            return g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown;
+        });
     });
     const shortfall = exercisedShortfallOf(report);
     if (shortfall) {

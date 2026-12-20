@@ -41,6 +41,6 @@ it('run.finished carries the planner\'s declined cause counts, and nothing when 
     expect(declinedCountsOf([{}])).toBeUndefined();
     const ids = { runId: 'r', attempt: 1, organizationId: 'o', correlationId: 'c' };
     const withCounts = finishedLine(ids, { state: 'partly_tested' }, { ...newTally(), declined: { needs_login: 3 } });
-    expect(withCounts).toMatchObject({ declined: { needs_login: 3 } });
+    expect(withCounts.declined).toEqual({ needs_login: 3 });
     expect(finishedLine(ids, { state: 'partly_tested' }, newTally())).not.toHaveProperty('declined');
 });

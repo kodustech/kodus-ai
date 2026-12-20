@@ -10,7 +10,14 @@ describe('the planner\'s declined cause in the report', () => {
     });
 
     it('has words for every closed cause, and keeps today\'s for no_request_reaches', () => {
-        for (const c of CANNOT_PROVE_CAUSES) expect(DECLINED_CAUSE_WORDS[c]).toBeTruthy();
+        expect(DECLINED_CAUSE_WORDS).toEqual({
+            no_request_reaches: 'Kody judged that no request can reach it',
+            could_not_trace: 'Kody could not find the request that reaches it',
+            needs_login: 'the request that reaches it needs a login and Kody had no test account it could use for it (add or check one under Test Accounts & Auth on the environment page)',
+            port_not_target: 'it is served on a port no target covers',
+            other: 'Kody could not test it',
+        });
+        expect(Object.keys(DECLINED_CAUSE_WORDS).sort()).toEqual([...CANNOT_PROVE_CAUSES].sort());
         expect(noProbeWordsOf({ noProbeCause: 'planner_declined', declinedCause: 'no_request_reaches' })).toBe('Kody judged that no request can reach it');
         expect(noProbeWordsOf({ noProbeCause: 'planner_declined' })).toBe('Kody could not test it');
         // The cause only speaks for planner_declined.
@@ -42,6 +49,11 @@ describe('diagnosis of a Run where nothing was tested because the planner declin
         expect(d.verdict).toBe('Nothing tested');
         expect(d.cause).toBe('not_authenticated');
         expect(d.fix).toContain('Test Accounts & Auth');
+    });
+
+    it('a login-declined file beside one untested for another reason keeps the generic diagnosis', () => {
+        const other = { entryPoint: 'unmapped:b.ts', reason: 'no_probe', noProbeCause: 'explored_no_probe' };
+        expect(diagnoseRun(input([declined('needs_login'), other])).cause).toBe('partly_tested');
     });
 
     it('two declined for a login and one for another cause keep the generic diagnosis: there is more than one fix', () => {

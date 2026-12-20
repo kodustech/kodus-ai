@@ -2162,7 +2162,9 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         },
         (entryPoint) => declinedCauseOf(plan.declinedCauses, entryPoint),
     );
-    tally.declined = declinedCountsOf(uncovered);
+    // Counted from what the report keeps: a file of a service that did not boot carries that cause, not the planner's.
+    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
+    tally.declined = declinedCountsOf(reportedUncovered);
     // Only changes no request reaches are left: a neutral check that says to review them as code. The detail must be whole (uncoveredOf keeps 100),
     // and each file must be one the PR edits or adds in place: a renamed or deleted file, or one whose patch cannot be read, never qualifies.
     const inPlace = new Map<string, boolean>();
@@ -2189,7 +2191,6 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
         recipe: req.environment.recipe,
     });
     // A changed file of a service this environment does not boot says so (after the verdict: it never changes what the gate decided).
-    const reportedUncovered = attributeToNotBootedServices(uncovered, req.environment.services, base.manifest.services.map((x) => x.name));
     await deps.step('verdict', async () => {
         await deps.projection.upsert(req.runId, {
             probes,
