@@ -4608,3 +4608,107 @@ describe('SecurityScanEngine lens admission, forecast and trace', () => {
         ]);
     });
 });
+
+describe('SecurityScanEngine: the reader check', () => {
+    const PLAN = {
+        units: [
+            {
+                file: 'src/orders/orders.controller.ts',
+                relatedFiles: [],
+                classes: ['authz'],
+                priority: 90,
+                reason: 'loads orders by id',
+            },
+        ],
+    };
+    const CONTROLLER = [
+        '// controller',
+        '',
+        '',
+        '',
+        '',
+        '',
+        "res.cookie('order_handoff', token, { httpOnly: false });",
+        '',
+    ].join('\n');
+
+    async function runWith(grep: jest.Mock) {
+        const sandbox = fakeSandbox();
+        sandbox.remoteCommands.read.mockImplementation(async (path: string) =>
+            path === 'src/orders/orders.controller.ts'
+                ? CONTROLLER
+                : (FILES[path] ??
+                  (() => {
+                      throw new Error('No such file');
+                  })()),
+        );
+        sandbox.remoteCommands.grep = grep;
+        const base = fakeLlm(PLAN);
+        const llm = jest.fn(async (req: any) => {
+            const out = await base(req);
+            return req.runName.endsWith('-finalize')
+                ? { ...out, fix: 'Set httpOnly: true on the cookie.' }
+                : out;
+        });
+        const engine = new SecurityScanEngine({
+            runLens: fakeLens((file, cls) =>
+                file.endsWith('orders.controller.ts') && cls === 'authz'
+                    ? [IDOR]
+                    : [],
+            ),
+            llm: llm as any,
+            collectSurface: jest.fn(async () => SURFACE),
+        });
+        const meter = new ScanBudgetMeter({ maxUsd: 100 }, RATES);
+        const result = await engine.run({
+            ...baseParams(),
+            maxUnits: 1,
+            sandbox,
+            meter,
+        } as any);
+        return { result, meter, llm };
+    }
+
+    it('stores who reads the cookie the fix would hide, with no model call of its own', async () => {
+        const grep = jest.fn(async (pattern: string) =>
+            pattern.includes('order_handoff')
+                ? "src/web/order-page.tsx:12:const v = document.cookie.includes('order_handoff');"
+                : 'No matches found.',
+        );
+        const { result, llm } = await runWith(grep);
+        const finding = result.findings[0];
+        expect(finding.readerCheck).toMatchObject({
+            status: 'breaks-reader',
+            commitSha: 'abc123',
+            checked: 'source-only',
+            searchedLiterals: ['order_handoff'],
+            readers: [
+                {
+                    file: 'src/web/order-page.tsx',
+                    line: 12,
+                    kind: 'production',
+                    clientRead: true,
+                },
+            ],
+        });
+        // The map and the finalize: the check made no request of its own.
+        expect(
+            llm.mock.calls.map(([req]: any[]) =>
+                String(req.runName).replace(/^.*-(map|finalize)$/, '$1'),
+            ),
+        ).toEqual(['map', 'finalize']);
+    });
+
+    it('keeps the finding and its prose fix when the search fails', async () => {
+        const { result } = await runWith(
+            jest.fn(async () => {
+                throw new Error('sandbox gone');
+            }),
+        );
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings[0].readerCheck).toBeUndefined();
+        expect(result.findings[0].suggestedFix).toBe(
+            'Set httpOnly: true on the cookie.',
+        );
+    });
+});

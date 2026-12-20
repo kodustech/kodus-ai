@@ -9,7 +9,7 @@ import {
 import { Heading } from "@components/ui/heading";
 import { Link } from "@components/ui/link";
 import { SyntaxHighlight } from "@components/ui/syntax-highlight";
-import type { IssueItem } from "@services/issues/types";
+import type { IssueItem, IssueReaderCheck } from "@services/issues/types";
 import {
     BracesIcon,
     FlaskConicalIcon,
@@ -25,6 +25,10 @@ import {
     formatOwner,
     formatSymbolLines,
     OWNER_ORIGIN_NOTE,
+    READER_CHECK_LABEL,
+    readerCheckSummary,
+    readerKindLabel,
+    readerLink,
     reproductionStatus,
     VULNERABILITY_CLASS_LABEL,
 } from "./format";
@@ -127,9 +131,11 @@ export const IssueSecurityFacts = ({
 export const IssueSecurityEvidence = ({
     issue,
 }: {
-    issue: Pick<IssueItem, "security" | "language">;
+    issue: Pick<IssueItem, "security" | "language"> &
+        Partial<Pick<IssueItem, "fileLink">>;
 }) => {
     const evidence = issue.security?.evidence;
+    const readerCheck = evidence?.readerCheck;
     const attackPath = evidence?.attackPath ?? [];
     const reproduction = evidence?.reproduction;
     const assumption = evidence?.assumption?.trim();
@@ -142,6 +148,7 @@ export const IssueSecurityEvidence = ({
         attackPath.length === 0 &&
         !reproduction &&
         !assumption &&
+        !readerCheck &&
         occurrences.length === 0 &&
         !duplicateOf
     )
@@ -195,6 +202,13 @@ export const IssueSecurityEvidence = ({
                     <Heading variant="h3">Depends on</Heading>
                     <p className="text-text-secondary">{assumption}</p>
                 </div>
+            )}
+
+            {readerCheck && (
+                <ReaderCheckBlock
+                    check={readerCheck}
+                    fileLink={issue.fileLink}
+                />
             )}
 
             {attackPath.length > 0 && (
@@ -253,6 +267,112 @@ export const IssueSecurityEvidence = ({
                     )}
                 </div>
             )}
+        </div>
+    );
+};
+
+const ReaderCheckBlock = ({
+    check,
+    fileLink,
+}: {
+    check: IssueReaderCheck;
+    fileLink?: { label: string; url: string };
+}) => {
+    const summary = readerCheckSummary(check, fileLink?.label ?? "");
+    if (summary.stale) {
+        return (
+            <p className="text-text-secondary text-sm">
+                {summary.heading}: a file it read has changed since, so its
+                result is hidden.
+            </p>
+        );
+    }
+
+    return (
+        <div className="flex flex-col gap-3 text-sm">
+            {summary.breaks && (
+                <div className="text-warning flex flex-col gap-1">
+                    <p>
+                        Touches:{" "}
+                        {summary.breaks.touches.map((t, i) => (
+                            <span key={`${t.file}:${t.line}`}>
+                                {i > 0 && ", "}
+                                <code className="break-all">
+                                    {t.file}:{t.line}
+                                </code>
+                            </span>
+                        ))}
+                    </p>
+                    <p>
+                        The smallest fix in the text below would break this
+                        reader: a page script reads the cookie. Use the larger
+                        option the fix text describes, and change{" "}
+                        {summary.breaks.files.join(", ")}.
+                    </p>
+                </div>
+            )}
+
+            <Collapsible>
+                <CollapsibleTrigger asChild>
+                    <button
+                        type="button"
+                        className="text-text-secondary hover:text-text-primary flex w-full items-center gap-2 text-left text-sm">
+                        <span className="text-text-primary font-medium">
+                            {summary.heading}
+                        </span>
+                        <CollapsibleIndicator className="ml-auto" />
+                    </button>
+                </CollapsibleTrigger>
+
+                <CollapsibleContent className="flex flex-col gap-2 pt-3 pb-0">
+                    <p className="text-text-tertiary">{READER_CHECK_LABEL}</p>
+
+                    {summary.empty ? (
+                        <p className="text-text-secondary">
+                            No readers found by literal search.
+                        </p>
+                    ) : (
+                        <ul className="text-text-secondary list-outside list-disc space-y-1 pl-5">
+                            {check.readers.map((reader) => {
+                                const href = readerLink(fileLink, reader);
+                                const place = `${reader.file}:${reader.line}`;
+                                return (
+                                    <li key={place}>
+                                        {href ? (
+                                            <a
+                                                className={linkClassName}
+                                                href={href}
+                                                target="_blank"
+                                                rel="noreferrer">
+                                                <code className="break-all">
+                                                    {place}
+                                                </code>
+                                            </a>
+                                        ) : (
+                                            <code className="text-text-primary break-all">
+                                                {place}
+                                            </code>
+                                        )}{" "}
+                                        <span className="text-text-tertiary">
+                                            {readerKindLabel(reader.kind)}
+                                        </span>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+
+                    {summary.more && (
+                        <p className="text-text-tertiary">{summary.more}</p>
+                    )}
+
+                    <p className="text-text-tertiary">
+                        Searched for: {check.searchedLiterals.join(", ")}. It
+                        finds names spelled out in the code, not ones built at
+                        run time.
+                    </p>
+                </CollapsibleContent>
+            </Collapsible>
         </div>
     );
 };

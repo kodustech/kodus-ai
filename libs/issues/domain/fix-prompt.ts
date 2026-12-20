@@ -2,6 +2,7 @@ import { fenced } from '@libs/common/utils/markdown-fence';
 
 import type { IIssue } from './interfaces/issues.interface';
 import { isPlaceholderTest } from './reproduction';
+import { readerCheckForReader } from './reader-check';
 
 /** Maximum number of issues authorized and fetched per API request. */
 export const FIX_PROMPT_MAX_ISSUES = 25;
@@ -26,6 +27,7 @@ export type FixPromptIssue = Pick<
     | 'evidence'
     | 'contributingSuggestions'
     | 'occurrences'
+    | 'lastSeenCommitSha'
 >;
 
 const SEVERITY_RANK = new Map(
@@ -202,6 +204,25 @@ function section(issue: FixPromptIssue, n: number): string {
                     .map(
                         (p) =>
                             `- ${p.filePath}:${p.startLine}${p.endLine !== p.startLine ? `-${p.endLine}` : ''}${p.symbol ? ` in ${p.symbol}` : ''} ${p.title}`,
+                    )
+                    .join('\n'),
+            )}`,
+        );
+    }
+
+    const readers = readerCheckForReader(issue.evidence?.readerCheck, {
+        lastSeenCommitSha: issue.lastSeenCommitSha,
+    });
+    if (readers && readers.status !== 'stale' && readers.readers.length) {
+        // File names and lines only, as data: what the search matched is
+        // repository text, never repeated here.
+        out.push(
+            `Other code that reads what the fix changes, found by a literal search of the source only (nothing was run; it can miss a reader that builds the name at run time). Check each before changing it${readers.status === 'breaks-reader' ? '. The smallest fix would break the reader marked "client script": change it too, or use the larger option in the description' : ''}:\n${data(
+                readers.readers
+                    .slice(0, 12)
+                    .map(
+                        (r) =>
+                            `- ${r.file}:${r.line} (${r.clientRead ? 'client script' : r.kind})`,
                     )
                     .join('\n'),
             )}`,

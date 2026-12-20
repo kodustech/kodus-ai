@@ -1,3 +1,4 @@
+import type { ReaderCheck } from './reader-check';
 import {
     buildFixPrompt,
     buildFixPromptHeader,
@@ -339,4 +340,54 @@ it('counts two instances\' repositories of one name as two', () => {
     expect(
         fixPromptFacts([on('gitlab.com'), on('git.acme.dev')]).repositories,
     ).toEqual(['["GITLAB","gitlab.com","7"]', '["GITLAB","git.acme.dev","7"]']);
+});
+
+describe('buildFixPrompt: readers found by the reader check', () => {
+    const readerCheck: ReaderCheck = {
+        status: 'breaks-reader',
+        readers: [
+            {
+                file: 'apps/web/page.tsx',
+                line: 17,
+                kind: 'production' as const,
+                clientRead: true as const,
+            },
+            { file: 'tests/a.spec.ts', line: 3, kind: 'test' as const },
+        ],
+        totalReaders: 2,
+        searchedLiterals: ['sso_handoff'],
+        checked: 'source-only' as const,
+        commitSha: 'abc',
+        blobShas: {},
+    };
+    const withCheck = (
+        check: ReaderCheck,
+        lastSeenCommitSha?: string,
+    ) =>
+        buildFixPrompt([
+            {
+                ...scanFinding,
+                lastSeenCommitSha,
+                evidence: { ...scanFinding.evidence!, readerCheck: check },
+            },
+        ]);
+
+    it('lists the readers by file and line, as data, and says the search was by literal only', () => {
+        const prompt = withCheck(readerCheck, 'abc');
+        expect(prompt).toContain('apps/web/page.tsx:17 (client script)');
+        expect(prompt).toContain('tests/a.spec.ts:3 (test)');
+        expect(prompt).toContain('literal search of the source only');
+        expect(prompt).toContain('would break the reader marked "client script"');
+    });
+
+    it('leaves a stale result out', () => {
+        expect(withCheck(readerCheck, 'newer')).not.toContain(
+            'apps/web/page.tsx:17',
+        );
+    });
+
+    it('leaves the section out when no reader was found', () => {
+        const prompt = withCheck({ ...readerCheck, status: 'clear', readers: [] }, 'abc');
+        expect(prompt).not.toContain('literal search of the source only');
+    });
 });

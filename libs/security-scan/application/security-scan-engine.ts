@@ -68,6 +68,7 @@ import {
 } from './scan-verifier';
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import { runReadingExit } from './sandbox-run';
+import { checkReaders } from '../domain/fix-readers';
 import {
     buildForecast,
     LensCostLedger,
@@ -2038,6 +2039,7 @@ export class SecurityScanEngine {
                         !repeats.length ||
                         this.refreshes(finding, repeats, sighted)
                     ) {
+                        await this.attachReaderCheck(params, finding);
                         findings.push(finding);
                         recordReportedStep(this.trace, {
                             vulnerabilityClass: vulnClass,
@@ -2209,6 +2211,60 @@ export class SecurityScanEngine {
             openrouterAllowFallbacks: m.openrouterAllowFallbacks,
             parentSignal: signal,
         };
+    }
+
+    private readonly checkoutFacts = new WeakMap<
+        SandboxInstance,
+        Promise<{ commitSha?: string; blobs: Map<string, string> }>
+    >();
+
+    /**
+     * Who else reads what a medium or higher finding's fix would change,
+     * found by a literal search of the checkout: no model call, nothing run.
+     * Fail-open: on any error the finding keeps its prose fix as it is.
+     */
+    private async attachReaderCheck(
+        params: SecurityScanEngineParams,
+        finding: ScanFinding,
+    ): Promise<void> {
+        if (finding.severity === 'low') return;
+        try {
+            const sandbox = params.sandbox;
+            let facts = this.checkoutFacts.get(sandbox);
+            if (!facts) {
+                facts = Promise.all([
+                    this.headOf(sandbox),
+                    this.blobsOf(sandbox),
+                ]).then(([commitSha, blobs]) => ({ commitSha, blobs }));
+                this.checkoutFacts.set(sandbox, facts);
+            }
+            const { commitSha, blobs } = await facts;
+            if (!commitSha) return;
+            const check = await checkReaders(
+                {
+                    filePath: finding.filePath,
+                    startLine: finding.startLine,
+                    endLine: finding.endLine,
+                    fix: finding.suggestedFix,
+                },
+                commitSha,
+                {
+                    grep: (pattern, path, glob, options) =>
+                        sandbox.remoteCommands.grep(
+                            pattern,
+                            path,
+                            glob,
+                            options,
+                        ),
+                    read: (path, start, end) =>
+                        sandbox.remoteCommands.read(path, start, end),
+                    blobs,
+                },
+            );
+            if (check) finding.readerCheck = check;
+        } catch {
+            // The prose fix stands without it.
+        }
     }
 
     private async readAround(

@@ -36,6 +36,22 @@ export type SecurityVulnerabilityClass =
     | "resource_exhaustion"
     | "llm";
 
+export type IssueReaderCheck = {
+    /** `clear` is "none found by literal search", never "safe". */
+    status: "clear" | "breaks-reader" | "stale";
+    readers: {
+        file: string;
+        line: number;
+        kind: "production" | "test" | "docs";
+        /** A page script reads the cookie here. */
+        clientRead?: true;
+    }[];
+    totalReaders: number;
+    searchedLiterals: string[];
+    checked: "source-only";
+    commitSha: string;
+};
+
 export type IssueSecurityDetails = {
     cwe?: string;
     vulnerabilityClass?: SecurityVulnerabilityClass;
@@ -62,6 +78,8 @@ export type IssueSecurityDetails = {
         assumption?: string;
         /** False when the independent check could not judge it. */
         verified?: boolean;
+        /** Who else reads what the fix would change, found by literal search. */
+        readerCheck?: IssueReaderCheck;
     };
     /** Other places of the same root cause, folded into this issue. */
     occurrences?: {

@@ -1,5 +1,6 @@
 import type {
     IssueOwner,
+    IssueReaderCheck,
     IssueSecurityDetails,
     SecurityVulnerabilityClass,
 } from "@services/issues/types";
@@ -273,4 +274,70 @@ export const parseScanLimit = (
     return /^\d+$/.test(text) && Number.isSafeInteger(value) && value >= 1
         ? { value }
         : { error: "Enter a whole number of tokens, or leave it empty." };
+};
+
+export const READER_CHECK_LABEL =
+    "Checked by reading the source only. Nothing was run or tested.";
+
+const READER_KIND_LABEL = {
+    production: "production",
+    test: "test",
+    docs: "docs",
+} as const;
+
+export const readerKindLabel = (kind: keyof typeof READER_KIND_LABEL) =>
+    READER_KIND_LABEL[kind];
+
+/**
+ * A link to a reader's file at the commit the finding's own file links to:
+ * the finding's link with its path swapped, plus a line anchor on the hosts
+ * that take one. Nothing when the link does not end with the finding's path.
+ */
+export const readerLink = (
+    fileLink: { label: string; url: string } | undefined,
+    reader: { file: string; line: number },
+): string | undefined => {
+    const url = fileLink?.url;
+    const path = fileLink?.label;
+    if (!url || !path || !url.endsWith(path)) return undefined;
+    const base = `${url.slice(0, -path.length)}${reader.file}`;
+    return /bitbucket\.org/.test(url) ? base : `${base}#L${reader.line}`;
+};
+
+/**
+ * What a reader check says, short. A stale check shows nothing of what it
+ * found; an empty one says "none found by literal search", never "safe".
+ */
+export const readerCheckSummary = (
+    check: IssueReaderCheck,
+    findingPath: string,
+) => {
+    if (check.status === "stale") {
+        return {
+            stale: true as const,
+            heading: "Readers checked earlier",
+        };
+    }
+    const touches = check.readers.filter((r) => r.clientRead).slice(0, 3);
+    return {
+        stale: false as const,
+        heading: `Readers and callers checked (${check.totalReaders})`,
+        empty: check.totalReaders === 0,
+        more:
+            check.totalReaders > check.readers.length
+                ? `Showing the first ${check.readers.length} of ${check.totalReaders}`
+                : undefined,
+        breaks:
+            check.status === "breaks-reader" && touches.length > 0
+                ? {
+                      touches,
+                      files: [
+                          ...new Set([
+                              findingPath,
+                              ...touches.map((t) => t.file),
+                          ]),
+                      ],
+                  }
+                : undefined,
+    };
 };

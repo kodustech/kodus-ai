@@ -276,6 +276,12 @@ export interface ScanFinding {
      * it. Unset on findings from before it was recorded.
      */
     verified?: boolean;
+    /**
+     * Who else reads what the fix would change, found by a literal search of
+     * the source at the scanned commit. Unset on findings from before it, on
+     * low severity, and when the search could not run.
+     */
+    readerCheck?: import('@libs/issues/domain/reader-check').ReaderCheck;
     reproduction?: {
         path: string;
         content: string;

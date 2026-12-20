@@ -1,7 +1,10 @@
 /** @jest-environment jsdom */
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
-import { IssueSecurityFacts } from "./issue-security-details";
+import {
+    IssueSecurityEvidence,
+    IssueSecurityFacts,
+} from "./issue-security-details";
 
 jest.mock("@components/ui/syntax-highlight", () => ({
     SyntaxHighlight: () => null,
@@ -33,4 +36,100 @@ it("distinguishes possible fixes from verified merge history", () => {
             .getByRole("link", { name: /Fix verified in PR #7 · abc1234/ })
             .getAttribute("href"),
     ).toBe(pr.url);
+});
+
+describe("reader check", () => {
+    const fileLink = {
+        label: "apps/api/auth.controller.ts",
+        url: "https://github.com/acme/repo/blob/abc/apps/api/auth.controller.ts",
+    };
+    const check = {
+        status: "breaks-reader" as const,
+        readers: [
+            {
+                file: "apps/web/page.tsx",
+                line: 17,
+                kind: "production" as const,
+                clientRead: true as const,
+            },
+            { file: "tests/a.spec.ts", line: 3, kind: "test" as const },
+        ],
+        totalReaders: 2,
+        searchedLiterals: ["sso_handoff"],
+        checked: "source-only" as const,
+        commitSha: "abc",
+    };
+    const renderCheck = (readerCheck: typeof check | object) =>
+        render(
+            <IssueSecurityEvidence
+                issue={{
+                    language: "typescript",
+                    fileLink,
+                    security: {
+                        evidence: {
+                            attackPath: [],
+                            readerCheck: readerCheck as never,
+                        },
+                    },
+                }}
+            />,
+        );
+
+    it("shows the touched reader and the larger option, and the source-only label once opened", () => {
+        renderCheck(check);
+        expect(screen.getByText(/Touches:/).textContent).toContain(
+            "apps/web/page.tsx:17",
+        );
+        expect(
+            screen.getByText(/The smallest fix in the text below would break/)
+                .textContent,
+        ).toContain("apps/api/auth.controller.ts, apps/web/page.tsx");
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: /Readers and callers checked \(2\)/,
+            }),
+        );
+        expect(
+            screen.getByText(
+                "Checked by reading the source only. Nothing was run or tested.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen
+                .getByRole("link", { name: "apps/web/page.tsx:17" })
+                .getAttribute("href"),
+        ).toBe("https://github.com/acme/repo/blob/abc/apps/web/page.tsx#L17");
+        expect(screen.queryByText(/pull request|Create PR|patch/i)).toBeNull();
+    });
+
+    it("says none were found by literal search, never safe", () => {
+        renderCheck({
+            ...check,
+            status: "clear",
+            readers: [],
+            totalReaders: 0,
+        });
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: /Readers and callers checked \(0\)/,
+            }),
+        );
+        expect(
+            screen.getByText("No readers found by literal search."),
+        ).toBeTruthy();
+        expect(screen.queryByText(/safe/i)).toBeNull();
+        expect(screen.queryByText(/Touches:/)).toBeNull();
+    });
+
+    it("hides what a stale check found", () => {
+        renderCheck({
+            ...check,
+            status: "stale",
+            readers: [],
+            totalReaders: 0,
+        });
+        expect(screen.getByText(/result is hidden/)).toBeTruthy();
+        expect(screen.queryByText(/Touches:/)).toBeNull();
+        expect(screen.queryByText("apps/web/page.tsx:17")).toBeNull();
+    });
 });

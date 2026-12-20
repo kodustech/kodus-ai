@@ -54,6 +54,8 @@ export interface IIssueEvidence {
      * could not, and the finding was kept as first reported.
      */
     verified?: boolean;
+    /** Who else reads what the fix would change; see `ReaderCheck`. */
+    readerCheck?: import('../reader-check').ReaderCheck;
 }
 
 export interface IIssue {
