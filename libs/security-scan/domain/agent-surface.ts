@@ -356,6 +356,7 @@ function workflowSupplyRisks(
     const jobs = Object.entries<any>(doc.jobs).slice(0, 50);
     const unpinned: string[] = [];
     const lines: number[] = [];
+    const refs = new Set<string>();
     for (const [, job] of jobs) {
         const uses: unknown[] = [job?.uses];
         if (Array.isArray(job?.steps))
@@ -375,8 +376,19 @@ function workflowSupplyRisks(
             )
                 continue;
             unpinned.push(target);
-            const line = lineOf(body, new RegExp(escape(ref)));
-            if (line) lines.push(line);
+            refs.add(ref);
+        }
+    }
+    // One pass over the lines, whatever the number of uses: only the first
+    // line is kept, and a hostile file must not cost a scan per use.
+    if (refs.size) {
+        const rows = body.split('\n');
+        for (let i = 0; i < rows.length; i++) {
+            const used = /\buses\s*:\s*['"]?([^\s'"#]+)/.exec(rows[i])?.[1];
+            if (used && refs.has(used)) {
+                lines.push(i + 1);
+                break;
+            }
         }
     }
     if (unpinned.length) {

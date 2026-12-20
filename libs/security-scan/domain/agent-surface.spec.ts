@@ -766,6 +766,18 @@ describe('workflow supply chain', () => {
         ]);
     });
 
+    it('names the first unpinned line past pinned ones, and scans a file with thousands of uses in one pass', () => {
+        const first = pin(wf(['some-org/ok@' + sha, 'other/thing@main']));
+        expect(first[0].line).toBe(8);
+        const uses = Array.from({ length: 5000 }, (_, i) => `org${i}/a@v1`);
+        const body = wf(uses);
+        const started = Date.now();
+        const risks = pin(body);
+        expect(Date.now() - started).toBeLessThan(1500);
+        expect(risks).toHaveLength(1);
+        expect(risks[0].line).toBe(7);
+    });
+
     it('leaves pinned, local, docker and GitHub-owned tagged uses alone', () => {
         for (const u of [
             'some-org/deploy@' + sha,
