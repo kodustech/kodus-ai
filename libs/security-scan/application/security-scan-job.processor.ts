@@ -90,7 +90,13 @@ import {
 } from './security-scan-engine';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import { LinkedRepositories, sameContractRepo } from './linked-repositories';
-import { boundedEnvInt, SCAN_MAX_UNITS } from '../domain/env-limits';
+import {
+    boundedEnvInt,
+    LENS_PASSES,
+    SCAN_MAX_UNITS,
+} from '../domain/env-limits';
+import { lastScanCostPerLens, lensRunsOf } from '../domain/plan-forecast';
+import { mergeTrace } from '../domain/lens-trace';
 import {
     consolidateOpenIssues,
     occurrenceOf,
@@ -408,6 +414,37 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             if (chainKept) kept.push(chainKept);
         }
         return kept;
+    }
+
+    /**
+     * What this repository's last scans spent per lens run, all in, for the
+     * forecast of a plan made now. Advice: a read that fails gives none.
+     */
+    private async lastLensCost(
+        scan: SecurityScanRecord,
+        repositoryKey: { platform: string; host: string; id: string },
+        model: { modelName: string },
+    ): Promise<{ usdPerLensRun: number } | undefined> {
+        if (scan.units?.length) return undefined;
+        try {
+            const recent = await this.scans.findRecent(
+                scan.organizationId,
+                [repositoryKey],
+                6,
+            );
+            const usdPerLensRun = lastScanCostPerLens(
+                recent
+                    .filter((r) => r.uuid !== scan.uuid)
+                    .map((r) => ({
+                        modelName: r.modelName,
+                        forecast: r.coverage?.forecast,
+                    })),
+                model.modelName,
+            );
+            return usdPerLensRun ? { usdPerLensRun } : undefined;
+        } catch {
+            return undefined;
+        }
     }
 
     private async ownedUpdate(
@@ -961,7 +998,17 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     complete,
                 ),
             reproduce: true,
-            onPlanned: async (units, languages) => {
+            // The cost of a lens run from what the repository's last scans
+            // spent per lens run, when they say; advice, never a failure.
+            lensCostBasis: await this.lastLensCost(scan, repositoryKey, model),
+            forecast: scan.coverage?.forecast,
+            onForecast: async (forecast) => {
+                if (liveCoverage) liveCoverage = { ...liveCoverage, forecast };
+                await this.ownedUpdate(scan, jobId, {
+                    ...(liveCoverage && { coverage: liveCoverage }),
+                });
+            },
+            onPlanned: async (units, languages, forecast) => {
                 planned = true;
                 // A carried-on plan keeps the areas it already finished, and
                 // what they read.
@@ -974,6 +1021,10 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     unitsFailed: countIn('failed'),
                     unitsSkippedByBudget: countIn('skipped_budget'),
                     languages,
+                    ...(forecast ? { forecast } : {}),
+                    ...(scan.coverage?.lensTrace
+                        ? { lensTrace: scan.coverage.lensTrace }
+                        : {}),
                 };
                 await this.ownedUpdate(scan, jobId, {
                     units,
@@ -1170,6 +1221,32 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                           scan.coverage?.unchangedFiles,
                   }
                 : {}),
+            // Made with the plan; its continuations keep it. What the scan
+            // did so far is set against it, for the next scan's basis and
+            // for the banner.
+            ...(() => {
+                const forecast = result.forecast ?? scan.coverage?.forecast;
+                const lensTrace = mergeTrace(
+                    scan.coverage?.lensTrace,
+                    result.lensTrace,
+                );
+                return {
+                    ...(forecast && {
+                        forecast: {
+                            ...forecast,
+                            actual: {
+                                lensRuns: lensRunsOf(
+                                    result.units,
+                                    result.progress,
+                                    LENS_PASSES,
+                                ),
+                                usd: meter.snapshot().usd,
+                            },
+                        },
+                    }),
+                    ...(lensTrace && { lensTrace }),
+                };
+            })(),
         };
 
         // What the independent check set aside, and why: shown to the team,

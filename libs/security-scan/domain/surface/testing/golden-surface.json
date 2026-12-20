@@ -1,6 +1,7 @@
 {
 "commit": "e980fa5d",
 "source": "the Kodus repository at that commit, mapped with the production patterns and the real ripgrep",
+"newlyMappedBySinks": ["apps/runtime-cell/browser-runner/runner.mjs","apps/runtime-cell/internal/agent/egress_policy.go","apps/runtime-cell/internal/drivers/dockergvisor/buildstate/clone_linux.go","apps/runtime-cell/internal/exercised/measure.go","apps/runtime-cell/internal/guest/fs.go","apps/runtime-cell/internal/guest/stream.go","apps/runtime-cell/internal/guestinit/clone_linux.go","apps/runtime-cell/internal/isolation/firecracker/vmlog.go","apps/runtime-cell/internal/policy/inspect.go","apps/runtime/src/edge/preview-edge.ts","apps/runtime/src/fleet/hub-fleet-client.ts","apps/runtime/src/worker/agent/http-model-turn.ts","apps/runtime/src/worker/env-session/env-session-server.ts","apps/runtime/src/worker/env/hub-environment-runtime.ts","apps/runtime/src/worker/evidence/evidence-server.ts","apps/worker/src/testing/health-probe-client.ts"],
 "tailFiles": 5069,
 "files": {
 "apps/analytics-cli/src/main.ts": [1,0,0,"",0],

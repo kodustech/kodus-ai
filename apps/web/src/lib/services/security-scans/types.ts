@@ -1,6 +1,7 @@
 import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
 import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
+import type { PlanForecast } from "@libs/security-scan/domain/plan-forecast";
 import type { ReportSince } from "@libs/security-scan/domain/report-changes";
 import type { SecurityVulnerabilityClass } from "@services/issues/types";
 
@@ -88,6 +89,8 @@ export type SecurityScan = {
             read: number;
             total: number;
         }[];
+        /** What the plan and the limit buy, made with the plan. */
+        forecast?: PlanForecast;
     };
     outcome?: {
         created: number;

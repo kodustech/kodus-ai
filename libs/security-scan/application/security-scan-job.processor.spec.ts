@@ -2449,3 +2449,138 @@ it('promotes a late finding across batches, ignoring raw descriptions and preser
     ]);
     expect(sample).toEqual([late, ...previous.slice(0, 7)]);
 });
+
+describe('SecurityScanJobProcessor forecast and lens trace', () => {
+    const forecast = {
+        plan: 2,
+        hitBearing: 2,
+        lensRuns: 12,
+        hitBearingLensRuns: 12,
+        lensCounts: '66',
+        usdPerLensRun: { low: 0.04, high: 0.06 },
+        basis: 'default',
+    };
+    const trace = (authz: number) => ({
+        maxSteps: 30,
+        stepsByClass: {
+            authz: Object.assign(new Array(32).fill(0), { 8: authz }),
+        },
+        reported: [],
+    });
+    const units = [
+        { id: 'u1', classes: ['authz', 'injection', 'ssrf'] },
+        { id: 'u2', classes: ['authz', 'injection', 'ssrf'] },
+    ];
+
+    it('stores the forecast with what the scan did, and the lens trace', async () => {
+        const { processor, scans } = setup({
+            result: finishedResult({
+                units,
+                progress: [
+                    { unitId: 'u1', state: 'done', findings: 0 },
+                    {
+                        unitId: 'u2',
+                        state: 'skipped_budget',
+                        findings: 0,
+                        lensesRun: ['authz'],
+                    },
+                ],
+                stoppedByBudget: true,
+                finished: false,
+                forecast,
+                lensTrace: trace(2),
+            }),
+        });
+
+        await processor.process('job-1');
+
+        const coverage = lastUpdate(scans).coverage;
+        expect(coverage.forecast).toEqual({
+            ...forecast,
+            // Three lenses of the done unit and the one the other ran.
+            actual: { lensRuns: 4, usd: expect.any(Number) },
+        });
+        expect(coverage.lensTrace.stepsByClass.authz[8]).toBe(2);
+    });
+
+    it('keeps the plan forecast on a continuation and adds its lens trace to the earlier one', async () => {
+        const { processor, scans } = setup(
+            {
+                result: finishedResult({
+                    units,
+                    progress: units.map((u) => ({
+                        unitId: u.id,
+                        state: 'done',
+                        findings: 0,
+                    })),
+                    lensTrace: trace(1),
+                }),
+            },
+            scanRecord({
+                commitSha: 'abc123',
+                units: units as any,
+                coverage: {
+                    examinedFiles: [],
+                    unitsTotal: 2,
+                    unitsDone: 0,
+                    unitsFailed: 0,
+                    unitsSkippedByBudget: 0,
+                    languages: ['typescript'],
+                    forecast: forecast as any,
+                    lensTrace: trace(3) as any,
+                },
+            }),
+        );
+
+        await processor.process('job-1');
+
+        const coverage = lastUpdate(scans).coverage;
+        expect(coverage.forecast.plan).toBe(2);
+        expect(coverage.forecast.actual.lensRuns).toBe(6);
+        expect(coverage.lensTrace.stepsByClass.authz[8]).toBe(4);
+    });
+
+    it('gives the engine the median cost per lens run of the repository last scans, on the same model', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        const earlier = (lensRuns: number, usd: number) => ({
+            uuid: `old-${lensRuns}`,
+            modelName: 'openai_compatible:deepseek-v4-flash',
+            coverage: { forecast: { actual: { lensRuns, usd } } },
+        });
+        (scans as any).findRecent = jest.fn(async () => [
+            { uuid: 'scan-1', modelName: 'x', coverage: undefined },
+            earlier(50, 2.5),
+            earlier(40, 2),
+            earlier(20, 2),
+        ]);
+        const run = jest.fn(async () => finishedResult());
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run,
+        }));
+
+        await processor.process('job-1');
+
+        const params = (run.mock.calls[0] as any[])[0];
+        expect(params.lensCostBasis.usdPerLensRun).toBeCloseTo(0.05, 6);
+        expect((scans as any).findRecent).toHaveBeenCalledWith(
+            'org-1',
+            [{ platform: 'GITHUB', host: 'github.com', id: 'repo-1' }],
+            6,
+        );
+    });
+
+    it('scans without a basis when reading the last scans fails', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        (scans as any).findRecent = jest.fn(async () => {
+            throw new Error('mongo down');
+        });
+        const run = jest.fn(async () => finishedResult());
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run,
+        }));
+
+        await processor.process('job-1');
+
+        expect((run.mock.calls[0] as any[])[0].lensCostBasis).toBeUndefined();
+    });
+});

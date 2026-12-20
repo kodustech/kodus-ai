@@ -67,6 +67,9 @@ RUN --mount=type=cache,target=/pnpm-store,sharing=private \
 #     checks, partly-read notice, since-last-scan changes and cloud sign-in causes use the same rules
 #     as the scan. Their imports are type-only, so
 #     only the files are copied.
+#   - libs/security-scan/domain/plan-forecast.ts — the deep-scan dialog and
+#     banner say what a spending limit reaches with the rules the scan made the
+#     forecast with. It imports nothing.
 #   - libs/runtime/run/run-diagnosis.ts and browser-refusal-words.ts — a Run's
 #     page explains why it stopped with the same diagnosis the hub records. Their
 #     other imports are type-only or copied files, so only those files are copied.
@@ -100,6 +103,7 @@ COPY libs/security-scan/domain/repository-checks.ts ./libs/security-scan/domain/
 COPY libs/security-scan/domain/read-gaps.ts ./libs/security-scan/domain/read-gaps.ts
 COPY libs/security-scan/domain/cloud-sign-in.ts ./libs/security-scan/domain/cloud-sign-in.ts
 COPY libs/security-scan/domain/report-changes.ts ./libs/security-scan/domain/report-changes.ts
+COPY libs/security-scan/domain/plan-forecast.ts ./libs/security-scan/domain/plan-forecast.ts
 COPY libs/runtime/contracts/suite-ci-events.ts ./libs/runtime/contracts/suite-ci-events.ts
 COPY libs/runtime/contracts/blocker-signatures.ts ./libs/runtime/contracts/blocker-signatures.ts
 COPY libs/runtime/run/run-diagnosis.ts ./libs/runtime/run/run-diagnosis.ts

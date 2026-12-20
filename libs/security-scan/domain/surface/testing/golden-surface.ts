@@ -14,6 +14,8 @@ import type { SurfaceHit, SurfaceMap, VulnClass } from '../surface.types';
  */
 interface GoldenFile {
     commit: string;
+    /** Files only the resource_exhaustion sinks put on the map. */
+    newlyMappedBySinks: string[];
     tailFiles: number;
     files: Record<string, [number, number, number, string, number]>;
 }
@@ -35,6 +37,8 @@ export function loadGoldenSurface(): {
     /** Every source file, the mapped ones and the tail. */
     sourceFiles: string[];
     tailFiles: number;
+    /** Files that held no hit before the resource_exhaustion sinks existed. */
+    newlyMappedBySinks: ReadonlySet<string>;
 } {
     const golden = JSON.parse(
         readFileSync(join(__dirname, 'golden-surface.json'), 'utf8'),
@@ -71,5 +75,6 @@ export function loadGoldenSurface(): {
         surface: { languages: [], hits, files, errors: [] },
         sourceFiles: [...Object.keys(files), ...tail],
         tailFiles: golden.tailFiles,
+        newlyMappedBySinks: new Set(golden.newlyMappedBySinks),
     };
 }

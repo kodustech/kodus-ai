@@ -4309,3 +4309,302 @@ describe('SecurityScanEngine: a unit stopped at the limit', () => {
         }
     });
 });
+
+/**
+ * A lens of three requests, 0.10 USD in all, that reports its usage as the
+ * real harness does and ends after `steps` steps. A lens the cap cuts after
+ * its first request throws, as the wrapper does: that is a lens "cut mid-run".
+ */
+function costedLens(
+    onFinding?: (file: string, cls: string) => any[],
+    steps = 6,
+) {
+    const cut: Array<{ file: string; cls: string }> = [];
+    const done: Array<{ file: string; cls: string }> = [];
+    const fn = jest.fn(async (input: any) => {
+        const file = /Start from this file:\n`{3,}\n(.+)\n/.exec(
+            input.userPrompt,
+        )[1];
+        const cls = input.agentName.replace('security-scan-', '');
+        try {
+            for (let i = 0; i < 3; i++) {
+                await bill(30_000, 3_333, input.usageRunName);
+            }
+        } catch (error) {
+            cut.push({ file, cls });
+            throw error;
+        }
+        done.push({ file, cls });
+        return {
+            findings: {
+                reasoning: '',
+                suggestions: onFinding?.(file, cls) ?? [],
+            },
+            finishReason: 'completed',
+            submittedResult: true,
+            steps,
+            toolCalls: [
+                { tool: 'grep', args: { pattern: 'x' } },
+                { tool: 'read', args: { path: file } },
+            ],
+            usage: {
+                inputTokens: 90_000,
+                outputTokens: 10_000,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                reasoningTokens: 0,
+                totalTokens: 100_000,
+            },
+        } as any;
+    });
+    return Object.assign(fn, { cut, done });
+}
+
+function unitsOf(count: number, classes: string[]) {
+    return Array.from({ length: count }, (_, i) => ({
+        id: `u${i}`,
+        file: `src/area${i}/handler.ts`,
+        relatedFiles: [],
+        language: 'typescript',
+        classes,
+        priority: 100 - i,
+        reasons: [],
+    }));
+}
+
+describe('SecurityScanEngine lens admission, forecast and trace', () => {
+    const run = (
+        runLens: any,
+        meter: ScanBudgetMeter,
+        extra: Record<string, unknown> = {},
+    ) =>
+        new SecurityScanEngine({
+            runLens,
+            llm: fakeLlm(),
+            collectSurface: jest.fn(async () => SURFACE),
+            verify: jest.fn(async () => ({
+                keep: true,
+                judged: true,
+                rationale: '',
+            })),
+        }).run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter,
+            ...extra,
+        } as any);
+
+    it('does not start a lens the limit cannot see through: none is cut midway', async () => {
+        const runLens = costedLens();
+        // 10 lenses fit in 1.05 USD at 0.10 each; the 11th and 12th would be
+        // cut by the cap after their first request without the admission.
+        const meter = new ScanBudgetMeter({ maxUsd: 1.05 }, RATES);
+
+        const result = await run(runLens, meter, {
+            units: unitsOf(12, ['authz']),
+            progress: [],
+        });
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(runLens.cut).toEqual([]);
+        expect(runLens.done.length).toBeLessThanOrEqual(10);
+        expect(runLens.done.length).toBeGreaterThanOrEqual(8);
+        expect(meter.snapshot().usd).toBeLessThanOrEqual(1.05);
+        // What was not started waits for the carried-on scan.
+        const states = result.progress.map((p) => p.state);
+        expect(states.filter((x) => x === 'done')).toHaveLength(
+            runLens.done.length,
+        );
+        expect(states.filter((x) => x === 'skipped_budget').length).toBe(
+            12 - runLens.done.length,
+        );
+    });
+
+    it('refuses nothing before 8 lenses have shown what they cost', async () => {
+        const runLens = costedLens();
+        // Room for 4 lenses only: with fewer than 8 recorded, the meter's own
+        // cap is the only one, as before.
+        const meter = new ScanBudgetMeter({ maxUsd: 0.45 }, RATES);
+
+        const result = await run(runLens, meter, {
+            units: unitsOf(6, ['authz']),
+            progress: [],
+        });
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(runLens.done.length).toBeGreaterThan(0);
+    });
+
+    it('a carried-on scan runs exactly the lenses not yet run: none twice, none lost', async () => {
+        const classes = [
+            'authz',
+            'injection',
+            'ssrf',
+            'data_exposure',
+            'secret_identity',
+            'misconfiguration',
+            'resource_exhaustion',
+            'llm',
+        ];
+        const units = unitsOf(2, classes);
+        const first = costedLens();
+        const firstMeter = new ScanBudgetMeter({ maxUsd: 1.55 }, RATES);
+        const one = await run(first, firstMeter, { units, progress: [] });
+
+        expect(one.stoppedByBudget).toBe(true);
+        expect(first.cut).toEqual([]);
+        expect(first.done.length).toBeLessThan(16);
+        const halfway = one.progress.find((p) => p.state !== 'done');
+        expect(halfway?.state).toBe('skipped_budget');
+        expect(halfway?.lensesRun?.length).toBeGreaterThan(0);
+
+        const second = costedLens();
+        const two = await run(
+            second,
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { units, progress: one.progress },
+        );
+
+        expect(two.finished).toBe(true);
+        const key = (l: { file: string; cls: string }) => `${l.file}:${l.cls}`;
+        const all = [...first.done, ...second.done].map(key);
+        expect(new Set(all).size).toBe(all.length);
+        expect(all.sort()).toEqual(
+            units.flatMap((u) => classes.map((c) => `${u.file}:${c}`)).sort(),
+        );
+    });
+
+    it('makes the forecast of the plan it made, priced at the model rates by default', async () => {
+        const onPlanned = jest.fn(async () => undefined);
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { onPlanned },
+        );
+
+        const made = (onPlanned.mock.calls[0] as any[])[2];
+        expect(made.plan).toBe(result.units.length);
+        // The orders controller holds a route, exec.ts a risky call.
+        expect(made.hitBearing).toBe(2);
+        expect(made.basis).toBe('default');
+        expect(made.usdPerLensRun.low).toBeLessThan(made.usdPerLensRun.high);
+        expect((onPlanned.mock.calls[0] as any[])[0]).toBe(result.units);
+        // The run's result holds the forecast, refined once the lenses ran.
+        expect(result.forecast!.plan).toBe(made.plan);
+    });
+
+    it('takes the last scan of the repository as the basis when it has one', async () => {
+        const onPlanned = jest.fn(async () => undefined);
+        await run(costedLens(), new ScanBudgetMeter({ maxUsd: 100 }, RATES), {
+            lensCostBasis: { usdPerLensRun: 0.05 },
+            onPlanned,
+        });
+        const made = (onPlanned.mock.calls[0] as any[])[2];
+        expect(made.basis).toBe('last_scan');
+        expect(made.usdPerLensRun.low).toBeCloseTo(0.045, 6);
+    });
+
+    it('gives counts only for a model with no price', async () => {
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxTokens: 100_000_000 }, null),
+        );
+        expect(result.forecast!.basis).toBe('none');
+        expect(result.forecast!.usdPerLensRun).toBeUndefined();
+        expect(result.forecast!.lensRuns).toBeGreaterThan(0);
+    });
+
+    it('refines the forecast once, after the first 8 lenses, from the scan own cost', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { onForecast },
+        );
+
+        // The plan holds 19 lens runs: the 8th refines it, and only once.
+        expect(onForecast).toHaveBeenCalledTimes(1);
+        const after = (onForecast.mock.calls[0] as any[])[0];
+        expect(after.basis).toBe('running_mean');
+        expect(after.refinedAfter).toBe(8);
+        // Mean lens cost 0.10; all in, that is 0.10 / 0.93, spread 0.9-1.25.
+        expect(after.usdPerLensRun.low).toBeCloseTo((0.1 / 0.93) * 0.9, 2);
+        expect(after.plan).toBe(result.units.length);
+        expect(result.forecast).toEqual(after);
+    });
+
+    it('does not refine a plan too small to show a mean, and never invents a forecast for a carried plan', async () => {
+        const onForecast = jest.fn(async () => undefined);
+        const carried = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { units: unitsOf(5, ['authz']), progress: [], onForecast },
+        );
+        expect(onForecast).not.toHaveBeenCalled();
+        expect(carried.forecast).toBeUndefined();
+
+        const bigger = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            {
+                units: unitsOf(10, ['authz']),
+                progress: [],
+                forecast: {
+                    plan: 10,
+                    hitBearing: 10,
+                    lensRuns: 10,
+                    hitBearingLensRuns: 10,
+                    lensCounts: '1111111111',
+                    basis: 'default',
+                    usdPerLensRun: { low: 0.01, high: 0.02 },
+                },
+                onForecast,
+            },
+        );
+        expect(onForecast).toHaveBeenCalledTimes(1);
+        expect(bigger.forecast!.basis).toBe('running_mean');
+        expect(bigger.forecast!.plan).toBe(10);
+    });
+
+    it('still gives a file with no hit its 7 default lenses', async () => {
+        const result = await run(
+            costedLens(),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { maxUnits: 10 },
+        );
+        const bare = result.units.find((u) => u.file === 'src/util/date.ts');
+        expect(bare?.classes).toHaveLength(7);
+        expect(bare?.classes).not.toContain('llm');
+    });
+
+    it('records the step each lens ended at and each finding appeared at', async () => {
+        const result = await run(
+            costedLens(
+                (file, cls) =>
+                    file.endsWith('orders.controller.ts') && cls === 'authz'
+                        ? [IDOR]
+                        : [],
+                9,
+            ),
+            new ScanBudgetMeter({ maxUsd: 100 }, RATES),
+            { maxUnits: 2 },
+        );
+
+        const trace = result.lensTrace;
+        expect(trace.maxSteps).toBe(30);
+        expect(trace.stepsByClass.authz![9]).toBeGreaterThan(0);
+        const total = Object.values(trace.stepsByClass)
+            .flat()
+            .reduce((sum, n) => sum + (n ?? 0), 0);
+        expect(total).toBeGreaterThan(0);
+        expect(trace.reported).toEqual([
+            {
+                vulnerabilityClass: 'authz',
+                step: 9,
+                // The second tool call of the lens read the finding's file.
+                touchedAtCall: 2,
+                verified: true,
+            },
+        ]);
+    });
+});

@@ -126,9 +126,103 @@ it("says how much the code read when the scan stopped at the spending limit, wit
     };
     render(<ScanStatusBanner scans={[stopped]} />);
 
-    expect(screen.getByText(/Code: 6 of 2,028 files read/)).toBeTruthy();
     expect(
-        screen.getByText(/3,896 files past the plan were never planned/),
+        screen.getByText(
+            "6 of 2,028 files read, 2,022 not examined; the next incremental run starts at file 7.",
+        ),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            "3,896 more files fall past the plan limit and are not planned.",
+        ),
     ).toBeTruthy();
     expect(screen.queryByText(/run it again to continue/)).toBeNull();
+});
+
+const FORECAST = {
+    plan: 2028,
+    hitBearing: 537,
+    lensRuns: 12_000,
+    hitBearingLensRuns: 1349,
+    lensCounts: "6".repeat(2028),
+    usdPerLensRun: { low: 0.0465, high: 0.064 },
+    basis: "last_scan",
+};
+
+describe("ScanStatusBanner forecast and stopped scans", () => {
+    it("says on a stopped scan how many files were read, how many were not examined and where the next run starts", () => {
+        const stopped = scan("s", "acme/api", "stopped_by_budget");
+        stopped.budget = { maxUsd: 3 };
+        stopped.coverage = {
+            unitsTotal: 2028,
+            unitsDone: 6,
+            unitsFailed: 0,
+            unitsSkippedByBudget: 3,
+            filesBeyondPlan: 3896,
+            forecast: FORECAST,
+        };
+        render(<ScanStatusBanner scans={[stopped]} />);
+
+        expect(
+            screen.getByText(
+                "6 of 2,028 files read, 2,022 not examined; the next incremental run starts at file 7.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(
+                "3,896 more files fall past the plan limit and are not planned.",
+            ),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(
+                "Forecast at this limit: about 7-10 files. Read: 6.",
+            ),
+        ).toBeTruthy();
+        expect(document.body.textContent).not.toMatch(
+            /run it again to continue/i,
+        );
+    });
+
+    it("puts the files read before the rest of the detail", () => {
+        const stopped = scan("s", "acme/api", "stopped_by_budget");
+        stopped.coverage = {
+            unitsTotal: 10,
+            unitsDone: 4,
+            unitsFailed: 0,
+            unitsSkippedByBudget: 6,
+        };
+        const { container } = render(<ScanStatusBanner scans={[stopped]} />);
+
+        const paragraphs = [...container.querySelectorAll("p")].map(
+            (p) => p.textContent,
+        );
+        expect(paragraphs[1]).toMatch(/^4 of 10 files read, 6 not examined/);
+    });
+
+    it("shows the forecast under the progress bar once the plan is made, as a range with its basis", () => {
+        const running = scan("a", "acme/api", "running");
+        running.budget = { maxUsd: 3 };
+        running.coverage = {
+            unitsTotal: 2028,
+            unitsDone: 1,
+            unitsFailed: 0,
+            unitsSkippedByBudget: 0,
+            forecast: FORECAST,
+        };
+        render(<ScanStatusBanner scans={[running]} />);
+
+        expect(
+            screen.getByText(
+                "USD 3 reads about 7-10 of 2,028 files. Based on the last scan of this repository.",
+            ),
+        ).toBeTruthy();
+    });
+
+    it("shows no forecast while the repository is still being mapped", () => {
+        const running = scan("a", "acme/api", "running");
+        running.coverage = { ...running.coverage, unitsTotal: 0 };
+        render(<ScanStatusBanner scans={[running]} />);
+
+        expect(screen.queryByText(/files with a route/)).toBeNull();
+    });
 });

@@ -1,6 +1,10 @@
 "use client";
 
 import type { PropsWithChildren, ReactNode } from "react";
+import {
+    coverageSummaryLines,
+    forecastOneLine,
+} from "@services/security-scans/plan-forecast";
 import { codeCoverageText } from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
@@ -109,6 +113,12 @@ export const ScanStatusBanner = ({
                       : "",
               ].filter(Boolean)
             : [];
+    // A scan the limit stopped: how far it read comes first, in files, and
+    // the files the plan never held are shown beside it.
+    const coverageLines =
+        last.status === "stopped_by_budget" && last.coverage
+            ? coverageSummaryLines(last.coverage, last.budget?.maxUsd)
+            : [];
     const partial = failedAreas > 0 || planGaps.length > 0;
     const tone =
         last.status === "failed"
@@ -147,6 +157,7 @@ export const ScanStatusBanner = ({
                     analysisLabel(last),
                     formatScanSpend(last),
                     last.status !== "completed" &&
+                        !coverageLines.length &&
                         codeCoverageText(last.status, last.coverage),
                     failedAreas > 0
                         ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
@@ -159,6 +170,16 @@ export const ScanStatusBanner = ({
     return (
         <Banner tone={tone} icon={icon}>
             <p className="text-text-primary text-sm font-medium">{headline}</p>
+            {coverageLines.map((line, i) => (
+                <p
+                    key={line}
+                    className={cn(
+                        "text-sm",
+                        i === 0 ? "text-text-primary" : "text-text-secondary",
+                    )}>
+                    {line}
+                </p>
+            ))}
             {detail && (
                 <p className="text-text-secondary line-clamp-1 text-sm">
                     {detail}
@@ -207,6 +228,14 @@ const RunningScan = ({ scan }: { scan: SecurityScan }) => {
                             : undefined
                     }
                 />
+                {scan.coverage?.forecast && total > 0 && (
+                    <p className="text-text-tertiary mt-1.5 text-xs">
+                        {forecastOneLine(
+                            scan.coverage.forecast,
+                            scan.budget?.maxUsd,
+                        )}
+                    </p>
+                )}
             </div>
             <CancelScanButton scan={scan} />
         </li>

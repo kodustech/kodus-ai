@@ -132,6 +132,14 @@ export interface SecurityScanCoverage {
     notExaminedTotal?: number;
     /** How far the scan read each class it planned; see classCoverage. */
     byClass?: import('./coverage-gaps').ClassCoverage[];
+    /**
+     * What the plan's size and the spending limit buy, made when the plan
+     * was: shown before and during the scan, and set against what it did.
+     * Absent on scans before it existed.
+     */
+    forecast?: import('./plan-forecast').PlanForecast;
+    /** At which step each lens ended and each finding appeared; see lens-trace. */
+    lensTrace?: import('./lens-trace').ScanLensTrace;
 }
 
 export interface SecurityScanRecord {

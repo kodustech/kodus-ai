@@ -1,3 +1,4 @@
+import { coverageSummaryLines } from "@services/security-scans/plan-forecast";
 import type { SecurityScan } from "@services/security-scans/types";
 
 import { VULNERABILITY_CLASS_LABEL } from "../../issues/_components/security-scan/format";
@@ -24,41 +25,69 @@ const STATE_CLASS: Record<Row["state"], string> = {
  */
 export function ClassCoverage({ scan }: { scan: SecurityScan }) {
     const rows = scan.coverage?.byClass ?? [];
-    if (!rows.length) return null;
+    // How far the scan read comes first, in files, outside the details: it is
+    // what a clean list of findings must be read against.
+    // Only once it ended: a running scan has not "not examined" anything yet.
+    const ended = ["completed", "stopped_by_budget", "failed"].includes(
+        scan.status,
+    );
+    const summary =
+        ended && scan.coverage
+            ? coverageSummaryLines(scan.coverage, scan.budget?.maxUsd)
+            : [];
+    if (!rows.length && !summary.length) return null;
     const gaps = rows.filter((r) => r.state !== "read").length;
     return (
-        <details className="border-card-lv3 col-span-full min-w-0 rounded-xl border p-3 text-sm">
-            <summary className="cursor-pointer font-medium">
-                Coverage by vulnerability type ·{" "}
-                {gaps
-                    ? `${gaps} not read in full`
-                    : "every type read in full"}
-            </summary>
-            <div className="text-text-secondary mt-3 space-y-3">
-                <p className="text-text-tertiary text-xs">
-                    Read means the scan read every area that called for this
-                    type to the end, not that the code is safe. Types the code
-                    gave no reason to check are not listed.
-                </p>
-                <ul className="divide-y text-xs">
-                    {rows.map((r) => (
-                        <li
-                            key={r.vulnerabilityClass}
-                            className="flex flex-wrap items-center justify-between gap-2 py-1.5">
-                            <span className="text-text-primary">
-                                {VULNERABILITY_CLASS_LABEL[
-                                    r.vulnerabilityClass
-                                ] ?? r.vulnerabilityClass}
-                            </span>
-                            <span
-                                className={`${STATE_CLASS[r.state]} tabular-nums`}>
-                                {STATE_TEXT[r.state]} · {r.read} of {r.total}{" "}
-                                {r.total === 1 ? "area" : "areas"}
-                            </span>
-                        </li>
+        <>
+            {summary.length > 0 && (
+                <div className="col-span-full text-sm">
+                    <p className="text-text-primary font-medium">
+                        {summary[0]}
+                    </p>
+                    {summary.slice(1).map((line) => (
+                        <p key={line} className="text-text-secondary">
+                            {line}
+                        </p>
                     ))}
-                </ul>
-            </div>
-        </details>
+                </div>
+            )}
+            {rows.length > 0 && (
+                <details className="border-card-lv3 col-span-full min-w-0 rounded-xl border p-3 text-sm">
+                    <summary className="cursor-pointer font-medium">
+                        Coverage by vulnerability type ·{" "}
+                        {gaps
+                            ? `${gaps} not read in full`
+                            : "every type read in full"}
+                    </summary>
+                    <div className="text-text-secondary mt-3 space-y-3">
+                        <p className="text-text-tertiary text-xs">
+                            Read means the scan read every area that called for
+                            this type to the end, not that the code is safe.
+                            Types the code gave no reason to check are not
+                            listed.
+                        </p>
+                        <ul className="divide-y text-xs">
+                            {rows.map((r) => (
+                                <li
+                                    key={r.vulnerabilityClass}
+                                    className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                                    <span className="text-text-primary">
+                                        {VULNERABILITY_CLASS_LABEL[
+                                            r.vulnerabilityClass
+                                        ] ?? r.vulnerabilityClass}
+                                    </span>
+                                    <span
+                                        className={`${STATE_CLASS[r.state]} tabular-nums`}>
+                                        {STATE_TEXT[r.state]} · {r.read} of{" "}
+                                        {r.total}{" "}
+                                        {r.total === 1 ? "area" : "areas"}
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </details>
+            )}
+        </>
     );
 }

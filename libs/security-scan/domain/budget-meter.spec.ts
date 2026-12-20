@@ -28,6 +28,39 @@ const request = (input: number, output: number, cacheRead = 0) => ({
 });
 
 describe('ScanBudgetMeter', () => {
+    it('prices a usage at its rates without recording it', () => {
+        const meter = new ScanBudgetMeter({ maxUsd: 10 }, RATES);
+
+        expect(
+            meter.priceOf({ inputTokens: 1_000_000, outputTokens: 0 }),
+        ).toEqual({
+            usd: 1,
+            tokens: 1_000_000,
+        });
+        expect(meter.snapshot().requests).toBe(0);
+    });
+
+    it('says what the cap leaves, in USD when priced and in tokens when not', () => {
+        const priced = new ScanBudgetMeter({ maxUsd: 3 }, RATES);
+        priced.record(request(1_000_000, 0));
+        expect(priced.headroom()).toEqual({ unit: 'usd', left: 2 });
+
+        const unpriced = new ScanBudgetMeter({ maxTokens: 1000 }, null);
+        unpriced.record(request(300, 100));
+        expect(unpriced.headroom()).toEqual({ unit: 'tokens', left: 600 });
+
+        expect(new ScanBudgetMeter({}, RATES).headroom()).toBeUndefined();
+        expect(
+            new ScanBudgetMeter({ maxUsd: 3 }, null).headroom(),
+        ).toBeUndefined();
+    });
+
+    it('never says the cap leaves less than nothing', () => {
+        const meter = new ScanBudgetMeter({ maxUsd: 1 }, RATES);
+        meter.record(request(5_000_000, 0));
+        expect(meter.headroom()).toEqual({ unit: 'usd', left: 0 });
+    });
+
     it('adds up what each request costs', () => {
         const meter = new ScanBudgetMeter({ maxUsd: 10 }, RATES);
 

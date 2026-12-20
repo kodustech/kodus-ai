@@ -69,7 +69,23 @@ import {
 import { sameRootCause, type RootCauseCall } from './scan-consolidation';
 import { runReadingExit } from './sandbox-run';
 import {
+    buildForecast,
+    LensCostLedger,
+    MIN_LENSES_FOR_MEAN,
+    refineForecast,
+    TYPICAL_LENS_RUN_USAGE,
+    type PlanForecast,
+} from '../domain/plan-forecast';
+import {
+    emptyTrace,
+    firstCallTouching,
+    recordLensSteps,
+    recordReportedStep,
+    type ScanLensTrace,
+} from '../domain/lens-trace';
+import {
     heuristicUnits,
+    isNonProductionPath,
     isSourceFile,
     mergeMapPlan,
     rankCandidates,
@@ -301,7 +317,21 @@ export interface SecurityScanEngineParams {
     coverage?: CoverageEntry[];
     /** Write and run a reproduction test for each finding (needs E2B). */
     reproduce: boolean;
-    onPlanned?: (units: ScanUnit[], languages: string[]) => Promise<void>;
+    /**
+     * What the repository's last scan spent per lens run, all in (its spend
+     * over the lens runs it made): the basis of the forecast. Without it the
+     * forecast prices a typical scan at the model's rates.
+     */
+    lensCostBasis?: { usdPerLensRun: number };
+    /** The forecast of a plan carried on from an earlier run of this scan. */
+    forecast?: PlanForecast;
+    /** The forecast was refined from this scan's own first lenses. */
+    onForecast?: (forecast: PlanForecast) => Promise<void>;
+    onPlanned?: (
+        units: ScanUnit[],
+        languages: string[],
+        forecast?: PlanForecast,
+    ) => Promise<void>;
     onUnitDone?: (
         progress: ScanUnitProgress,
         findings: ScanFinding[],
@@ -355,6 +385,10 @@ export interface SecurityScanEngineResult {
      */
     unchangedFiles?: number;
     surfaceErrors?: SurfaceMap['errors'];
+    /** What the plan and the limit buy; refined after the first lenses. */
+    forecast?: PlanForecast;
+    /** At which step this run's lenses ended and its findings appeared. */
+    lensTrace: ScanLensTrace;
 }
 
 const MAP_SCHEMA = z.object({
@@ -511,6 +545,9 @@ export class SecurityScanEngine {
             params.sandbox,
         );
         const existingFiles = new Set(listing);
+        this.gate = { ledger: new LensCostLedger(), inFlight: 0 };
+        this.trace = emptyTrace(LENS_MAX_STEPS);
+        let forecast: PlanForecast | undefined = params.forecast;
         // Our own checklists for the frameworks this repository uses.
         params.stacks = detectStacks(listing);
         // Each tracked file's blob: what a conclusion is tied to.
@@ -679,7 +716,8 @@ export class SecurityScanEngine {
                     unchanged.has(c.file),
                 ).length;
             }
-            await params.onPlanned?.(units, languages);
+            forecast = this.forecastOf(params, units, surface);
+            await params.onPlanned?.(units, languages, forecast);
         }
 
         const progress = new Map<string, ScanUnitProgress>(
@@ -752,6 +790,37 @@ export class SecurityScanEngine {
             }
             return !stopped;
         };
+        // The lenses' own cost replaces the forecast's basis after the first
+        // few: once, and never to fail the scan.
+        this.onLensCost = async () => {
+            if (
+                !forecast ||
+                this.gate.ledger.count !== MIN_LENSES_FOR_MEAN ||
+                params.meter.headroom()?.unit === 'tokens'
+            ) {
+                return;
+            }
+            const refined = refineForecast(
+                forecast,
+                this.gate.ledger.mean,
+                this.gate.ledger.count,
+            );
+            if (refined === forecast) return;
+            forecast = refined;
+            try {
+                await params.onForecast?.(refined);
+            } catch (error) {
+                logger.warn({
+                    message: 'Security scan could not record its forecast',
+                    context: SecurityScanEngine.name,
+                    error,
+                    metadata: {
+                        organizationId: params.organizationId,
+                        repositoryId: params.repositoryId,
+                    },
+                });
+            }
+        };
         const reproduceOneAtATime = serially();
         // Units are audited at once but folded in one at a time, in the order
         // they started (the plan's priority): the dedup compares a unit with
@@ -785,10 +854,20 @@ export class SecurityScanEngine {
                 // unjudged, which a finished unit never does.
                 // A slice that ended on its deadline runs the unit again and
                 // keeps what it has; only a stop at the limit is final.
+                // A unit that did not start its next lens for want of budget
+                // judged every finding it holds: it stopped between lenses.
                 const stoppedAtLimit =
-                    budgetSignal.aborted || params.meter.isExhausted();
+                    budgetSignal.aborted ||
+                    params.meter.isExhausted() ||
+                    !!result.deferredByBudget;
                 result.findings = result.findings.filter((f) => {
-                    if (!stoppedAtLimit || f.verified === true) return true;
+                    if (
+                        !stoppedAtLimit ||
+                        result.deferredByBudget ||
+                        f.verified === true
+                    ) {
+                        return true;
+                    }
                     logger.log({
                         message:
                             'Security finding dropped: its unit stopped before the independent check judged it',
@@ -1091,6 +1170,8 @@ export class SecurityScanEngine {
             stoppedByBudget,
             ...(stoppedByProvider ? { stoppedByProvider } : {}),
             ...planGaps,
+            ...(forecast ? { forecast } : {}),
+            lensTrace: this.trace,
             examinedFiles: [...examined],
             examinedByClass: [...examinedByClass].map(
                 ([vulnerabilityClass, files]) => ({
@@ -1101,6 +1182,55 @@ export class SecurityScanEngine {
             ...(complete ? { trackedFiles: listing } : {}),
         };
     }
+
+    /** Called after each lens cost is recorded (refines the forecast). */
+    private onLensCost?: () => Promise<void>;
+
+    /**
+     * What the plan and the limit buy. The cost of a lens run is the last
+     * scan's when the caller has it, else a typical scan at the model's own
+     * rates, else none (a model with no price): then only counts.
+     */
+    private forecastOf(
+        params: SecurityScanEngineParams,
+        units: ScanUnit[],
+        surface: SurfaceMap,
+    ): PlanForecast {
+        const hitBearingFiles = new Set(
+            Object.entries(surface.files)
+                .filter(
+                    ([file, f]) =>
+                        f.entryPoints + f.authChecks + f.sinks > 0 &&
+                        !isNonProductionPath(file),
+                )
+                .map(([file]) => file),
+        );
+        const basis = params.lensCostBasis
+            ? ('last_scan' as const)
+            : params.meter.priced
+              ? ('default' as const)
+              : ('none' as const);
+        return buildForecast({
+            units,
+            hitBearingFiles,
+            passes: LENS_PASSES,
+            usdPerLensRun:
+                params.lensCostBasis?.usdPerLensRun ??
+                (params.meter.priced
+                    ? params.meter.priceOf(TYPICAL_LENS_RUN_USAGE).usd
+                    : undefined),
+            basis,
+        });
+    }
+
+    /** The lenses of this run: what they cost, and how many are running. */
+    private gate = {
+        ledger: new LensCostLedger(),
+        inFlight: 0,
+    };
+
+    /** At which step this run's lenses ended and its findings appeared. */
+    private trace: ScanLensTrace = emptyTrace(LENS_MAX_STEPS);
 
     /** This run's open issues of earlier scans (SecurityScanEngineParams.known). */
     private known: ReadonlySet<ScanReportedFinding> = new Set();
@@ -1569,6 +1699,30 @@ export class SecurityScanEngine {
         }
     }
 
+    /** Whether what the limit leaves covers one more lens, at the dear end of the lenses so far. */
+    private mayStartLens(params: SecurityScanEngineParams): boolean {
+        const headroom = params.meter.headroom();
+        return this.gate.ledger.admits(headroom?.left, this.gate.inFlight);
+    }
+
+    /** One lens answered: what it cost joins the running costs. */
+    private noteLensCost(
+        params: SecurityScanEngineParams,
+        output: AgentLoopOutput,
+    ): void {
+        const unit = params.meter.headroom()?.unit;
+        const usage = output.usage;
+        if (!unit || !usage) return;
+        const price = params.meter.priceOf({
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cacheReadTokens: usage.cacheReadTokens,
+            cacheWriteTokens: usage.cacheWriteTokens,
+        });
+        this.gate.ledger.record(unit === 'usd' ? price.usd : price.tokens);
+        void this.onLensCost?.();
+    }
+
     private async auditUnit(
         params: SecurityScanEngineParams,
         unit: ScanUnit,
@@ -1636,6 +1790,17 @@ export class SecurityScanEngine {
             ) {
                 return { findings, aborted: true, ...progressSoFar() };
             }
+            // A lens the limit cannot see through would be cut midway, paid
+            // for and read in part: it is not started. The unit's lenses that
+            // ran stay ran, and the carried-on scan runs the rest.
+            if (!this.mayStartLens(params)) {
+                return {
+                    findings,
+                    aborted: true,
+                    deferredByBudget: true,
+                    ...progressSoFar(),
+                };
+            }
             try {
                 const input = this.lensInput(
                     params,
@@ -1652,11 +1817,19 @@ export class SecurityScanEngine {
                         .map((f) => `- ${f.filePath}:${f.startLine} ${f.title}`)
                         .join('\n')}`;
                 }
-                const run = () =>
-                    scanAwait(
-                        this.runLens(input, this.secretsOf(params)),
-                        signal,
-                    );
+                const run = async () => {
+                    this.gate.inFlight++;
+                    try {
+                        const out = await scanAwait(
+                            this.runLens(input, this.secretsOf(params)),
+                            signal,
+                        );
+                        this.noteLensCost(params, out);
+                        return out;
+                    } finally {
+                        this.gate.inFlight--;
+                    }
+                };
                 let output = await run();
                 // A completed empty turn can still omit its formal result.
                 // Investigate once more through the same native harness;
@@ -1688,6 +1861,7 @@ export class SecurityScanEngine {
                     });
                     output = await run();
                 }
+                recordLensSteps(this.trace, vulnClass, output.steps ?? 0);
                 readByClass[vulnClass] = [
                     ...new Set([
                         ...(readByClass[vulnClass] ?? []),
@@ -1865,6 +2039,15 @@ export class SecurityScanEngine {
                         this.refreshes(finding, repeats, sighted)
                     ) {
                         findings.push(finding);
+                        recordReportedStep(this.trace, {
+                            vulnerabilityClass: vulnClass,
+                            step: output.steps ?? 0,
+                            touchedAtCall: firstCallTouching(
+                                output.toolCalls,
+                                finding.filePath,
+                            ),
+                            verified: verdict.judged,
+                        });
                     } else {
                         sighted.push(...repeats);
                     }
@@ -2860,6 +3043,11 @@ interface AuditResult {
     providerError?: ScanProviderStop;
     /** The unit stopped halfway: the cap, or the job ended. */
     aborted?: boolean;
+    /**
+     * It stopped between lenses because what the limit left could not cover
+     * the next one: the unit is left for the carried-on scan.
+     */
+    deferredByBudget?: boolean;
 }
 
 type Serial = <T>(task: () => Promise<T>) => Promise<T>;

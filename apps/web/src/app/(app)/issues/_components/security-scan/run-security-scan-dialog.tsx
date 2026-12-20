@@ -50,6 +50,7 @@ import {
 } from "../../../deep-scan/_components/custom-instructions";
 import { IncludeLinkedRepositories } from "../../../deep-scan/_components/include-linked-repositories";
 import { RepositoryCombobox } from "../../../deep-scan/_components/repository-combobox";
+import { ScanForecast } from "../../../deep-scan/_components/scan-forecast";
 import { useScanModels } from "../../../deep-scan/_components/use-scan-models";
 import { isNoKnownPriceMessage, parseScanLimit } from "./format";
 
@@ -405,6 +406,12 @@ const RunSecurityScanDialog = ({ onClose }: { onClose: () => void }) => {
                             )}
                         </FormControl.Root>
                     </div>
+                    {repositoryId && choice.code && (
+                        <ScanForecast
+                            repositoryId={repositoryId}
+                            maxUsd={limitBy === "usd" ? limitValue : undefined}
+                        />
+                    )}
                     <BusinessPolicies
                         value={policies}
                         onChange={setPolicies}
