@@ -135,7 +135,7 @@ test('a closed shadow root is masked as well', async (t) => {
 test('every attribute, document.title and URL-encoded forms are masked', async (t) => {
     const enc = encodeURIComponent(EMAIL);
     const h = await open(t, `<style>#c::before{content:attr(data-who)}</style><div id=c data-who="${EMAIL}" data-x="${EMAIL}" aria-description="${EMAIL}"></div>
-<a id=a href="/u?email=${enc}&e2=${EMAIL.replace('@', '%40').toLowerCase()}">l</a><img id=m src="/p?e=${EMAIL.replace('@', '%40')}"><svg><use id=u href="#x${EMAIL}"/></svg>
+<a id=a href="/u?email=${enc}&e2=${EMAIL.replaceAll('@', '%40').toLowerCase()}">l</a><img id=m src="/p?e=${EMAIL.replaceAll('@', '%40')}"><svg><use id=u href="#x${EMAIL}"/></svg>
 <button id=b onclick="/* ${EMAIL} */">b</button>`);
     if (!h) return;
     try {
