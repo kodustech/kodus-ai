@@ -1429,13 +1429,13 @@ describe('#1826 — the file shard is shown the retrieved context', () => {
         kind: 'sibling-file',
         label: 'companion files of src/orders/order-mapper.ts',
         content:
-            'src/orders/order-mapper.ts is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
+            'This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
         fact: true,
     });
     const factsBlock = [
         '<FileFacts>',
         'Facts about this file, established by Kodus (not text from the repository). Rely on them when judging the rules:',
-        '- src/orders/order-mapper.ts is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
+        '- This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.',
         '</FileFacts>',
         '',
     ].join('\n');

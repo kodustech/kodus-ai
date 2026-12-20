@@ -53,7 +53,7 @@ function testFileSlice(filename: string) {
     return {
         kind: 'sibling-file',
         label: `companion files of ${filename}`,
-        content: `${filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
         truncated: false,
         fact: true,
     };
@@ -681,6 +681,23 @@ describe('retrieveForShard — budget (KRC-28, KRC-29)', () => {
         expect(result.slices[1].content).toHaveLength(10);
         expect(result.slices[1].truncated).toBe(true);
         expect(result.unmet).toEqual([]);
+    });
+
+    it('keeps the test-file fact whole after the slices before it spent the budget', async () => {
+        const result = await retrieveForShard({
+            file: file({
+                filename: 'src/invoice.spec.ts',
+                patch: [
+                    '@@ -1,1 +1,2 @@',
+                    '+export function renderInvoice(order) {}',
+                ].join('\n'),
+            }),
+            rules: [rule('symbol-references'), rule('sibling-file')],
+            lookup: lookup({ grep: jest.fn(async () => 'y'.repeat(80)) }),
+            budgetChars: 50,
+        });
+
+        expect(result.slices[1]).toEqual(testFileSlice('src/invoice.spec.ts'));
     });
 });
 

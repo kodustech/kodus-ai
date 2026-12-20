@@ -448,7 +448,7 @@ function testFileSlice(file: FileChange): RetrievedSlice {
     return {
         kind: 'sibling-file',
         label: `companion files of ${file.filename}`,
-        content: `${file.filename} is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
+        content: `This file is itself a test file (a test module or a pytest conftest.py); it needs no companion test of its own.`,
         truncated: false,
         fact: true,
     };
@@ -501,6 +501,9 @@ function applyBudget(
 ): RetrievedSlice[] {
     let used = 0;
     return slices.map((slice) => {
+        // A fact is a fixed sentence, not repository text: it must survive
+        // a budget the slices before it used up.
+        if (slice.fact) return slice;
         const remaining = Math.max(0, budgetChars - used);
         if (slice.content.length <= remaining) {
             used += slice.content.length;
