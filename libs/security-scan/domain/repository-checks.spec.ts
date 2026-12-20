@@ -8,6 +8,7 @@ import {
     placeKey,
     visiblePlaces,
     isBroadKey,
+    fixPrompt,
 } from './repository-checks';
 import { fixQueue } from './fix-queue';
 
@@ -291,5 +292,22 @@ describe('development and test places of containers and images', () => {
         expect(out.hidden).toBe(1);
         const dev = imageIssues(images(['x:1', 'docker/Dockerfile.dev', 1]));
         expect(visiblePlaces(dev, new Set(['image:x:1'])).hidden).toBe(1);
+    });
+});
+
+describe('fixPrompt for account settings', () => {
+    const issue = (id: string) => ({
+        title: 'Root user has no MFA',
+        severity: 'critical',
+        source: 'IAM',
+        resources: [{ id }],
+    });
+    it('says an account setting is not code when every resource is root or account', () => {
+        expect(fixPrompt([issue('root')])).toContain(
+            'This is an account setting, not code.',
+        );
+        expect(fixPrompt([issue('bucket-1')])).not.toContain(
+            'This is an account setting, not code.',
+        );
     });
 });

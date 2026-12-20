@@ -19,7 +19,7 @@ export const kindCopy: Record<Kind, { title: string; why: string }> = {
     },
     exposure: {
         title: "Exposed to anyone",
-        why: "Anyone on the internet can reach these. Fix them first.",
+        why: "Kodus confirmed anyone on the internet can read these. Fix them first.",
     },
     account: {
         title: "Account security controls",
@@ -45,6 +45,8 @@ export type Issue = {
     title: string;
     severity: Severity;
     source: string;
+    /** Who wrote the finding: our own text (IAM, S3) or a provider's. */
+    origin?: AccountFinding["source"];
     detail?: string;
     fix?: AccountFinding["fix"];
     /** What the copy button says when the command is a step, not the fix. */
@@ -59,6 +61,8 @@ export type Issue = {
     resources: {
         id: string;
         command?: string;
+        /** A second command to run after `command`. */
+        then?: string;
         title: string;
         /** What was found there, in our words (agent checks). */
         note?: string;
@@ -78,6 +82,9 @@ function retired(f: AccountFinding) {
 
 /** A finding from a check before kinds were recorded. */
 function kindOf(f: AccountFinding): Kind {
+    // Older checks set exposure from a Security Hub title match: that is a
+    // control the account fails, not proof anyone can reach it.
+    if (f.kind === "exposure" && f.source === "Security Hub") return "account";
     if (f.kind) return f.kind;
     if (f.source === "GuardDuty") return "threat";
     if (f.title === "Bucket is public") return "exposure";
@@ -109,6 +116,7 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 title: pkg ?? f.title,
                 severity: f.severity,
                 source: f.detail || f.source,
+                origin: f.source,
                 detail: kind === "vulnerability" ? undefined : f.detail,
                 fix: f.fix,
                 package: pkg,
@@ -133,6 +141,7 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 // list per account).
                 key: placeKey("cloud", key, f.resource),
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
+                ...(f.fix?.then ? { then: f.fix.then } : {}),
                 ...(f.code ? { code: f.code } : {}),
             });
     }

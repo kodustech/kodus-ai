@@ -77,7 +77,7 @@ export type AccountFinding = {
     observedAt?: string;
     kind?: "threat" | "exposure" | "account" | "vulnerability" | "hygiene";
     /** Provider text and links: render as plain text, open links in a new tab. */
-    fix?: { text?: string; url?: string; command?: string };
+    fix?: { text?: string; url?: string; command?: string; then?: string };
     package?: string;
     fixedIn?: string;
     /** Where the resource is declared in the connection's Terraform. */

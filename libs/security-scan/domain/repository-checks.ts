@@ -949,6 +949,14 @@ export function fixPrompt(issues: PromptIssue[]): string {
     });
     const many = picked.length > 1;
     const left = issues.length - picked.length;
+    // An account setting (root MFA, password policy) is not declared in code.
+    const accountOnly =
+        picked.length > 0 &&
+        picked.every(
+            (i) =>
+                i.resources.length > 0 &&
+                i.resources.every((r) => r.id === 'root' || r.id === 'account'),
+        );
     return [
         many
             ? `Fix these ${picked.length} security issues a Kodus scan found in this repository, most severe first, one at a time.`
@@ -964,6 +972,11 @@ export function fixPrompt(issues: PromptIssue[]): string {
               ]
             : []),
         'Change only what the fix needs. Where a resource is declared in Terraform, change the Terraform, not the console.',
+        ...(accountOnly
+            ? [
+                  'This is an account setting, not code. Change it in the AWS console or CLI, and edit Terraform only if the account settings are declared there.',
+              ]
+            : []),
         'When you are done, list the files you changed and what is left for a person to do.',
     ].join('\n');
 }

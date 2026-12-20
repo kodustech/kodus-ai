@@ -497,3 +497,13 @@ it("shows only the latest matching report per repository and loads it on demand"
     expect(screen.getByText("org/ui")).toBeTruthy();
     expect(getSecurityScan).not.toHaveBeenCalled();
 });
+
+it("says what the Cloud environments read covers", () => {
+    function Form() {
+        const choice = useAnalysisSelection();
+        return <ContextOptions choice={choice} disabled={false} />;
+    }
+    render(<Form />);
+    const blurb = screen.getByText(/Security Hub and GuardDuty findings/);
+    expect(blurb.textContent).toContain("IAM");
+});

@@ -52,7 +52,7 @@ export type AccountFinding = {
     /** What acting on it means, worst first: see `FindingKind`. */
     kind?: FindingKind;
     /** How to fix it: the provider's recommendation, a console link, a command. */
-    fix?: { text?: string; url?: string; command?: string };
+    fix?: { text?: string; url?: string; command?: string; then?: string };
     /** A vulnerable package and the version that fixes it. */
     package?: string;
     fixedIn?: string;
@@ -390,9 +390,10 @@ async function checkBucket(
             'A deleted or overwritten object cannot be recovered.',
             'hygiene',
             {
-                text: 'Turn on versioning, with a lifecycle rule that expires old versions so storage does not grow without limit. Skip buckets that only hold rebuildable data (caches, build artifacts).',
+                text: 'Turn on versioning, then add a rule that expires old versions so storage does not grow without limit. Run aws s3api get-bucket-lifecycle-configuration first: the second command replaces the whole lifecycle configuration, so merge any rules you already have. Skip buckets that only hold rebuildable data (caches, build artifacts).',
                 url: consoleUrl('properties'),
                 command: `aws s3api put-bucket-versioning --bucket ${Bucket} --versioning-configuration Status=Enabled`,
+                then: `aws s3api put-bucket-lifecycle-configuration --bucket ${Bucket} --lifecycle-configuration '{"Rules":[{"ID":"expire-noncurrent","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":90},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'`,
             },
         );
     if (logging.ok && !logging.value.LoggingEnabled)
@@ -567,8 +568,6 @@ async function threats(
     }
 }
 
-const EXPOSURE =
-    /\b(public|publicly|unrestricted|anonymous|internet|0\.0\.0\.0\/0|::\/0)\b/i;
 /** Only links to AWS or NVD are kept: the text comes from the provider. */
 export function safeUrl(value?: string) {
     try {
@@ -595,9 +594,9 @@ function hubFinding(f: AwsSecurityFinding): AccountFinding {
             ? 'threat'
             : vulnerability
               ? 'vulnerability'
-              : EXPOSURE.test(title)
-                ? 'exposure'
-                : 'account';
+              : // A Hub control is a setting the account fails, not proof anyone
+                // can reach it: exposure comes only from our own bucket read.
+                'account';
     const recommendation = f.Remediation?.Recommendation;
     const fixedIn = untrusted(pkg?.FixedInVersion);
     const name = untrusted(pkg?.Name);

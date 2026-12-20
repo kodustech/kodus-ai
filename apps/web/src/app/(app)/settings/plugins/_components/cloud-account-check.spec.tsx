@@ -561,3 +561,41 @@ describe("emptyText and coverageNotes", () => {
         ]);
     });
 });
+
+it("shows the detail and the agent prompt of an IAM account setting, not a product name", async () => {
+    const data = report.report as Record<string, any>;
+    data.modules = { posture: "read", threats: "read", governance: "read" };
+    data.findings = [
+        {
+            module: "governance",
+            severity: "critical",
+            title: "Root user has no MFA",
+            resource: "root",
+            source: "IAM",
+            detail: "The root user can do anything. CIS AWS 1.5.",
+            kind: "account",
+            fix: { text: "Add an MFA device." },
+        },
+        {
+            module: "threats",
+            severity: "medium",
+            title: "Hardware MFA for root",
+            resource: "acct",
+            source: "Security Hub",
+            detail: "ProductNoiseName",
+            kind: "account",
+            fix: { text: "Add one." },
+        },
+    ];
+    renderPanel(["posture", "threats", "governance"]);
+    const controls = await screen.findByRole("region", {
+        name: "Account security controls",
+    });
+    expect(within(controls).getByText(/CIS AWS 1\.5/)).toBeTruthy();
+    expect(within(controls).queryByText("ProductNoiseName")).toBeNull();
+    expect(
+        within(controls).getAllByRole("button", {
+            name: "Copy prompt for your agent",
+        }),
+    ).toHaveLength(2);
+});

@@ -68,3 +68,39 @@ it("groups findings of a check made before kinds were kept", () => {
         "Hardware MFA should be enabled for the root user",
     ]);
 });
+
+it("shows a stored Security Hub exposure as an account control, and keeps a public bucket exposed", () => {
+    const issues = groupIssues([
+        {
+            module: "threats",
+            severity: "medium",
+            title: "S3 buckets should block public access",
+            resource: "arn:aws:s3:::b",
+            source: "Security Hub",
+            detail: "Security Hub",
+            kind: "exposure",
+        },
+        {
+            module: "posture",
+            severity: "critical",
+            title: "Bucket is public",
+            resource: "a",
+            source: "S3",
+            kind: "exposure",
+        },
+    ]);
+    const control = issues.find((i) => i.title.startsWith("S3 buckets"));
+    expect(control?.kind).toBe("account");
+    expect(fixFirst(issues).map((i) => i.title)).toEqual(["Bucket is public"]);
+    expect(
+        groupIssues([
+            {
+                module: "posture",
+                severity: "critical",
+                title: "Bucket is public",
+                resource: "a",
+                source: "S3",
+            },
+        ])[0].kind,
+    ).toBe("exposure");
+});

@@ -152,6 +152,12 @@ it('takes threats from Security Hub, account controls apart, and from GuardDuty 
                 ? {
                       Findings: [
                           {
+                              Title: 'S3 buckets should block public access',
+                              Severity: { Label: 'HIGH' },
+                              Resources: [{ Id: 'arn:aws:s3:::b' }],
+                              ProductName: 'Security Hub',
+                          },
+                          {
                               Title: 'Security groups should not allow unrestricted access to ports with high risk',
                               Severity: { Label: 'CRITICAL' },
                               Resources: [{ Id: 'sg-1' }],
@@ -229,12 +235,16 @@ it('takes threats from Security Hub, account controls apart, and from GuardDuty 
             'Security groups should not allow unrestricted access to ports with high risk'
         ],
     ).toMatchObject({
-        kind: 'exposure',
+        // A control the account fails is not proof anyone can reach it.
+        kind: 'account',
         fix: {
             text: 'Remove the 0.0.0.0/0 rule.',
             url: 'https://docs.aws.amazon.com/console/securityhub/EC2.19/remediation',
         },
     });
+    expect(byTitle['S3 buckets should block public access'].kind).toBe(
+        'account',
+    );
     // A link outside AWS or NVD is dropped; the text stays.
     expect(
         byTitle['Hardware MFA should be enabled for the root user'],
@@ -497,4 +507,26 @@ it('keeps the sign-in cause on both fields, and lists the modules refused in a p
             failure: { cause: 'timeout' },
         }),
     ).toMatchObject({ status: 'failed', cause: 'timeout' });
+});
+
+it('pairs the versioning command with a lifecycle rule and keeps a public bucket as exposure', async () => {
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [{ Name: 'b1' }] }),
+        'S3Client.GetBucketPolicyStatus': () => ({
+            PolicyStatus: { IsPublic: true },
+        }),
+        'S3Client.GetBucketEncryption': () => ({}),
+        'S3Client.GetBucketVersioning': () => ({ Status: undefined }),
+        'S3Client.GetBucketLogging': () => ({ LoggingEnabled: {} }),
+    });
+    const report = await readAccount(aws({}, ['b1']));
+    const byTitle = Object.fromEntries(
+        report.findings.map((f) => [f.title, f]),
+    );
+    expect(byTitle['Bucket is public'].kind).toBe('exposure');
+    const fix = byTitle['Versioning is off'].fix;
+    expect(fix?.command).toContain('put-bucket-versioning');
+    expect(fix?.then).toContain('put-bucket-lifecycle-configuration');
+    expect(fix?.then).toContain('NoncurrentVersionExpiration');
+    expect(fix?.text).toContain('get-bucket-lifecycle-configuration');
 });

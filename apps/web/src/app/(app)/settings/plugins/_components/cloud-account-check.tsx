@@ -765,9 +765,14 @@ export function IssueRow({
                             })}
                         </p>
                     )}
-                    {issue.detail && issue.kind !== "account" && (
-                        <p className="text-text-secondary">{issue.detail}</p>
-                    )}
+                    {issue.detail &&
+                        (issue.kind !== "account" ||
+                            issue.origin === "IAM" ||
+                            issue.origin === "Google Cloud") && (
+                            <p className="text-text-secondary">
+                                {issue.detail}
+                            </p>
+                        )}
                     {cves.length > 0 && (
                         <p className="text-text-secondary">
                             {cves.slice(0, 8).join(", ")}
@@ -805,22 +810,20 @@ export function IssueRow({
                             </a>
                         )}
                     </div>
-                    {issue.kind !== "account" && (
-                        <Button
-                            size="xs"
-                            variant="cancel"
-                            leftIcon={<Copy />}
-                            onClick={() => {
-                                ClipboardHelpers.copyTextToClipboard(
-                                    agentPrompt(issue),
-                                );
-                                setCopied("prompt");
-                            }}>
-                            {copied === "prompt"
-                                ? "Copied"
-                                : "Copy prompt for your agent"}
-                        </Button>
-                    )}
+                    <Button
+                        size="xs"
+                        variant="cancel"
+                        leftIcon={<Copy />}
+                        onClick={() => {
+                            ClipboardHelpers.copyTextToClipboard(
+                                agentPrompt(issue),
+                            );
+                            setCopied("prompt");
+                        }}>
+                        {copied === "prompt"
+                            ? "Copied"
+                            : "Copy prompt for your agent"}
+                    </Button>
                     <div className="space-y-1">
                         <p className="font-medium">
                             Affected{" "}
@@ -856,6 +859,22 @@ export function IssueRow({
                                             variant="cancel"
                                             onClick={() => open_([r.key!])}>
                                             Accept this place
+                                        </Button>
+                                    )}
+                                    {r.then && (
+                                        <Button
+                                            size="xs"
+                                            variant="cancel"
+                                            leftIcon={<Copy />}
+                                            onClick={() => {
+                                                ClipboardHelpers.copyTextToClipboard(
+                                                    r.then!,
+                                                );
+                                                setCopied(r.id + "#then");
+                                            }}>
+                                            {copied === r.id + "#then"
+                                                ? "Copied"
+                                                : "Copy lifecycle command"}
                                         </Button>
                                     )}
                                     {r.command && (

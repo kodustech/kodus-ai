@@ -56,7 +56,7 @@ const descriptions: Record<Analysis, string> = {
     code: "Vulnerabilities in source code",
     supply: "Dependencies and advisories",
     infrastructure: "Terraform, Docker, K8s, Helm",
-    cloud: "Storage versioning",
+    cloud: "S3 bucket settings, Security Hub and GuardDuty findings, IAM account checks",
 };
 const pluginSelection = /^c_[a-f0-9]{32}(,c_[a-f0-9]{32}){0,2}$/;
 
