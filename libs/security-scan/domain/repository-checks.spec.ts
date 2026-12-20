@@ -1,4 +1,11 @@
-import { SECRET_RULES, secretIssues, SAMPLE_PATH } from './repository-checks';
+import {
+    SECRET_RULES,
+    secretIssues,
+    SAMPLE_PATH,
+    placeKey,
+    visiblePlaces,
+    isBroadKey,
+} from './repository-checks';
 
 const risk = (path: string, extra: object = {}) => ({
     rule: 'repository-secret',
@@ -72,4 +79,72 @@ it('matches the sample paths the spec names and not look-alikes', () => {
         expect(SAMPLE_PATH.test(p)).toBe(true);
     for (const p of ['src/composer.ts', 'src/schema.ts', 'src/config.ts'])
         expect(SAMPLE_PATH.test(p)).toBe(false);
+});
+
+describe('accepting a risk per place', () => {
+    const three = () =>
+        issues([
+            risk('a.env', { facts: ['AWS access key'] }),
+            risk('b.ts', { facts: ['AWS access key'] }),
+        ]);
+    const aKey = 'place:secret:repository-secret:a.env#AWS access key';
+
+    it('hides only the accepted place, and a place found later stays visible', () => {
+        const found = three();
+        expect(found[0].resources.map((r) => r.key)).toContain(aKey);
+        const { issues: kept, hidden } = visiblePlaces(found, new Set([aKey]));
+        expect(hidden).toBe(1);
+        expect(kept[0].resources.map((r) => r.id)).toEqual(['b.ts:1']);
+        const later = issues([
+            risk('a.env', { facts: ['AWS access key'] }),
+            risk('b.ts', { facts: ['AWS access key'] }),
+            risk('c.ts', { facts: ['AWS access key'] }),
+        ]);
+        expect(
+            visiblePlaces(later, new Set([aKey])).issues[0].resources.map(
+                (r) => r.id,
+            ),
+        ).toEqual(['b.ts:1', 'c.ts:1']);
+    });
+
+    it('drops an issue only when every place is hidden', () => {
+        const keys = three()[0].resources.map((r) => r.key!);
+        expect(visiblePlaces(three(), new Set(keys))).toEqual({
+            issues: [],
+            hidden: 2,
+        });
+    });
+
+    it('a broad key hides nothing and an image key hides its issue', () => {
+        const broad = new Set(['secret:repository-secret']);
+        // A broad key never reaches the muting set on the server; here it
+        // must not match any place key either.
+        expect(visiblePlaces(three(), broad).hidden).toBe(0);
+        expect(isBroadKey('secret:repository-secret')).toBe(true);
+        const image = { key: 'image:node', resources: [{}, {}] };
+        expect(visiblePlaces([image], new Set(['image:node']))).toEqual({
+            issues: [],
+            hidden: 1,
+        });
+    });
+
+    it('keeps the key through line drift, splits by kind, and bounds a long path', () => {
+        const at = (line: number, kind = 'AWS access key') =>
+            secretIssues([
+                {
+                    repository: { fullName: 'o/r' },
+                    resources: [],
+                    secretRisks: [risk('x.ts', { line, facts: [kind] }) as any],
+                },
+            ])[0].resources[0].key;
+        expect(at(3)).toBe(at(90));
+        expect(at(3)).not.toBe(at(3, 'GitHub token'));
+        const long = 'd/'.repeat(250) + 'f.ts';
+        const key = placeKey('secret', 'repository-secret', long, 'K');
+        expect(key.length).toBeLessThanOrEqual(400);
+        expect(key).toBe(placeKey('secret', 'repository-secret', long, 'K'));
+        expect(key).not.toBe(
+            placeKey('secret', 'repository-secret', long + 'x', 'K'),
+        );
+    });
 });

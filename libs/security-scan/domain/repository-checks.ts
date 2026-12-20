@@ -29,6 +29,8 @@ export type CheckIssue = {
         /** What was found there, in our words. */
         note?: string;
         command?: string;
+        /** The place's own mark key (see placeKey); the issue key is the group. */
+        key?: string;
     }[];
 };
 
@@ -309,6 +311,87 @@ export function standardUrl(id: string): string | undefined {
     return undefined;
 }
 
+const MAX_PLACE_KEY = 300;
+
+/** A 53-bit string hash (cyrb53), pure JS so the web can run it. */
+function hash53(text: string): string {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 2654435761);
+        h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 =
+        Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^
+        Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 =
+        Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^
+        Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+/**
+ * The mark key of one place: the rule, where it is and, when the same file
+ * can hold different things, what it is. No line number, so a mark survives
+ * edits above it. A moved file is a new place. Over 300 characters the key
+ * is the rule and a hash of the whole string.
+ */
+export function placeKey(
+    prefix: string,
+    rule: string,
+    path: string,
+    qualifier?: string,
+): string {
+    const full =
+        'place:' +
+        prefix +
+        ':' +
+        rule +
+        ':' +
+        path +
+        (qualifier ? '#' + qualifier : '');
+    return full.length <= MAX_PLACE_KEY
+        ? full
+        : 'place:' + prefix + ':' + rule + ':#' + hash53(full);
+}
+
+/**
+ * A mark made before places were tracked: it names a whole rule or title, so
+ * it cannot say which places it covered. It mutes nothing. Image marks name
+ * one image and are not broad.
+ */
+export const isBroadKey = (key: string) =>
+    !key.startsWith('place:') && !key.startsWith('image:');
+
+/**
+ * The issues with the places a team accepted left out. A place is hidden
+ * only by an active mark of its own key; an issue whose resources carry no
+ * place key (an image) is one place, marked by the issue key. An issue with
+ * every place hidden is dropped.
+ */
+export function visiblePlaces<
+    I extends { key: string; resources: { key?: string }[] },
+>(issues: I[], activeKeys: ReadonlySet<string> | undefined) {
+    if (!activeKeys?.size) return { issues, hidden: 0 };
+    const out: I[] = [];
+    let hidden = 0;
+    for (const issue of issues) {
+        if (issue.resources.every((r) => !r.key)) {
+            if (activeKeys.has(issue.key)) hidden += 1;
+            else out.push(issue);
+            continue;
+        }
+        const kept = issue.resources.filter(
+            (r) => !r.key || !activeKeys.has(r.key),
+        );
+        hidden += issue.resources.length - kept.length;
+        if (kept.length === issue.resources.length) out.push(issue);
+        else if (kept.length) out.push({ ...issue, resources: kept });
+    }
+    return { issues: out, hidden };
+}
+
 const place = (sources: CheckSource[], source: CheckSource, path: string) =>
     (sources.length > 1 && source.repository.fullName
         ? source.repository.fullName + '/'
@@ -346,10 +429,17 @@ export function ruleIssues(
             }
             if (rank[risk.severity] < rank[issue.severity])
                 issue.severity = risk.severity;
+            const path = place(sources, source, risk.path);
             issue.resources.push({
-                id:
-                    place(sources, source, risk.path) +
-                    (risk.line ? ':' + risk.line : ''),
+                id: path + (risk.line ? ':' + risk.line : ''),
+                key: placeKey(
+                    prefix,
+                    risk.rule,
+                    path,
+                    prefix === 'secret'
+                        ? risk.facts?.[0]
+                        : risk.name || undefined,
+                ),
                 title: copy.title,
                 note: [risk.name, ...(risk.facts ?? [])]
                     .filter(Boolean)

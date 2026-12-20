@@ -16,6 +16,7 @@ import { isValidObjectId } from 'mongoose';
 import {
     fixPrompt,
     repositoryChecks,
+    visiblePlaces,
     type CheckIssue,
 } from '../domain/repository-checks';
 import {
@@ -253,7 +254,9 @@ export class GetSecurityScansUseCase {
             const all = repositoryChecks(sources).filter(
                 (i) => !keys || keys.has(i.key),
             );
-            const issues = all.filter((i) => !accepted?.has(i.key));
+            // A place is left out only by a mark of its own; the prompt is
+            // written from what is left.
+            const { issues, hidden } = visiblePlaces(all, accepted);
             out.push({
                 repository: {
                     id: scan.repository.id,
@@ -264,9 +267,7 @@ export class GetSecurityScansUseCase {
                 finishedAt: scan.finishedAt,
                 partial: !!full.applicationReport?.partial,
                 issues,
-                ...(all.length > issues.length
-                    ? { accepted: all.length - issues.length }
-                    : {}),
+                ...(hidden ? { accepted: hidden } : {}),
                 prompt: issues.length ? fixPrompt(issues) : '',
             });
         }

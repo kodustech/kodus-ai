@@ -4,6 +4,11 @@ import { useState, type CSSProperties } from "react";
 import { Button } from "@components/ui/button";
 import { Checkbox } from "@components/ui/checkbox";
 import { Input } from "@components/ui/input";
+import {
+    acceptedView,
+    MAX_GROUP,
+    type Mark,
+} from "@services/security-scans/accepted-view";
 import { agentPrompt, fixPrompt } from "@services/security-scans/agent-prompt";
 import {
     cloudRequest,
@@ -226,12 +231,13 @@ export function AccountCheckPanel({
     const marks = ((check && "ignored" in check && check.ignored) || []).filter(
         (i) => !i.key.startsWith("cost:"),
     );
-    // Past its review date, an issue is back in the list until decided again.
-    const ignored = marks.filter((i) => !i.expired);
-    const due = marks.filter((i) => i.expired);
     const all = report ? groupIssues(report.findings) : [];
-    const skipped = new Set(ignored.map((i) => i.key));
-    const issues = all.filter((i) => !skipped.has(i.key));
+    // A place is hidden only by a mark of its own; past its review date it is
+    // back in the list until decided again.
+    const view = acceptedView(all, marks);
+    const issues = view.issues;
+    const ignored = view.accepted;
+    const due = view.due;
     const chosen = issues.filter((i) => picked.includes(i.key));
     const pick = (key: string, on: boolean) => {
         setCopied(false);
@@ -286,6 +292,23 @@ export function AccountCheckPanel({
             await query.refetch();
             return true;
         } catch (err) {
+            setError(apiErrorMessage(err) ?? "Could not save that.");
+            return false;
+        }
+    }
+    async function ignoreMany(keys: string[], reason: string, until?: string) {
+        setError("");
+        try {
+            for (const key of keys)
+                await cloudRequest(teamId, {
+                    operation: "ignore",
+                    id: connection.id,
+                    config: { key, reason, ...(until ? { until } : {}) },
+                });
+            await query.refetch();
+            return true;
+        } catch (err) {
+            await query.refetch();
             setError(apiErrorMessage(err) ?? "Could not save that.");
             return false;
         }
@@ -436,43 +459,50 @@ export function AccountCheckPanel({
                                     )
                                 }
                                 onIgnore={ignore}
+                                onIgnoreMany={ignoreMany}
                                 picked={picked}
                                 onPick={pick}
                             />
                         ))}
                     {due.length > 0 && (
                         <p className="text-text-secondary text-xs">
-                            {plural(due.length, "accepted risk")} passed{" "}
+                            {plural(due.length, "accepted place")} passed{" "}
                             {due.length === 1 ? "its" : "their"} review date and{" "}
                             {due.length === 1 ? "is" : "are"} back in the list:
                             decide again.
                         </p>
                     )}
+                    <NeedsReview
+                        items={view.needsReview}
+                        onAccept={ignoreMany}
+                        onUndo={ignore}
+                    />
                     {ignored.length > 0 && (
                         <details className="group/ignored rounded-lg border">
                             <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
                                 <ChevronRight className="size-3.5 transition-transform group-open/ignored:rotate-90" />
-                                Not acted on ({ignored.length})
+                                {plural(ignored.length, "place")} accepted until{" "}
+                                {ignored.length === 1 ? "its" : "their"} review
+                                date
                             </summary>
                             <ul className="divide-y border-t text-xs">
-                                {ignored.map((i) => (
+                                {ignored.map(({ mark: i, label }) => (
                                     <li
                                         key={i.key}
                                         className="flex items-start justify-between gap-3 px-3 py-2">
                                         <span>
                                             <span className="font-medium">
-                                                {all.find(
-                                                    (x) => x.key === i.key,
-                                                )?.title ??
-                                                    i.key.replace(/^\w+:/, "")}
+                                                {label}
                                             </span>
                                             <span className="text-text-secondary block">
-                                                {i.reason}
-                                                {i.by ? " · " + i.by : ""}
+                                                {i.by
+                                                    ? "accepted by " + i.by
+                                                    : "accepted"}
                                                 {i.until
-                                                    ? " · review by " +
+                                                    ? " until " +
                                                       i.until.slice(0, 10)
                                                     : ""}
+                                                {": " + i.reason}
                                             </span>
                                         </span>
                                         <Button
@@ -565,6 +595,7 @@ function KindSection({
     open,
     onToggle,
     onIgnore,
+    onIgnoreMany,
     picked,
     onPick,
     children,
@@ -579,6 +610,11 @@ function KindSection({
     onIgnore: (
         key: string,
         reason?: string,
+        until?: string,
+    ) => Promise<boolean>;
+    onIgnoreMany?: (
+        keys: string[],
+        reason: string,
         until?: string,
     ) => Promise<boolean>;
     picked?: string[];
@@ -610,6 +646,7 @@ function KindSection({
                             open={open.includes(issue.key)}
                             onToggle={(o) => onToggle(issue.key, o)}
                             onIgnore={onIgnore}
+                            onIgnoreMany={onIgnoreMany}
                             {...(onPick && {
                                 selected: !!picked?.includes(issue.key),
                                 onSelect: (on: boolean) =>
@@ -634,6 +671,7 @@ export function IssueRow({
     open,
     onToggle,
     onIgnore,
+    onIgnoreMany,
     selected,
     onSelect,
 }: {
@@ -646,12 +684,35 @@ export function IssueRow({
         reason?: string,
         until?: string,
     ) => Promise<boolean>;
+    /** One reason and date for several places; else one call per place. */
+    onIgnoreMany?: (
+        keys: string[],
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
     /** With onSelect, a checkbox to pick the issue for one shared prompt. */
     selected?: boolean;
     onSelect?: (selected: boolean) => void;
 }) {
-    const [reason, setReason] = useState<string | null>(null);
+    // The marks the open form will write: one place, or every place.
+    const [target, setTarget] = useState<string[] | null>(null);
+    const [reason, setReason] = useState("");
     const [days, setDays] = useState("90");
+    const placeKeys = issue.resources
+        .map((r) => r.key)
+        .filter((k): k is string => !!k);
+    const open_ = (keys: string[]) => {
+        setReason("");
+        setTarget(keys);
+    };
+    const save = async (keys: string[]) => {
+        const until = reviewDate(Number(days));
+        if (keys.length > 1 && onIgnoreMany)
+            return onIgnoreMany(keys, reason.trim(), until);
+        for (const key of keys)
+            if (!(await onIgnore!(key, reason.trim(), until))) return false;
+        return true;
+    };
     const [copied, setCopied] = useState("");
     const [all, setAll] = useState(false);
     const cves = issue.kind === "vulnerability" ? cvesOf(issue) : [];
@@ -789,6 +850,14 @@ export function IssueRow({
                                             </span>
                                         )}
                                     </span>
+                                    {onIgnore && r.key && (
+                                        <Button
+                                            size="xs"
+                                            variant="cancel"
+                                            onClick={() => open_([r.key!])}>
+                                            Accept this place
+                                        </Button>
+                                    )}
                                     {r.command && (
                                         <Button
                                             size="xs"
@@ -818,35 +887,178 @@ export function IssueRow({
                             </Button>
                         )}
                     </div>
-                    {!onIgnore ? null : reason === null ? (
-                        <Button
-                            size="xs"
-                            variant="cancel"
-                            onClick={() => setReason("")}>
-                            Don’t act on this
-                        </Button>
+                    {!onIgnore ? null : target === null ? (
+                        placeKeys.length === 0 ? (
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                onClick={() => open_([issue.key])}>
+                                Don’t act on this
+                            </Button>
+                        ) : placeKeys.length < 2 ? null : placeKeys.length <=
+                          MAX_GROUP ? (
+                            <Button
+                                size="xs"
+                                variant="cancel"
+                                onClick={() => open_(placeKeys)}>
+                                Accept all {placeKeys.length} places
+                            </Button>
+                        ) : (
+                            <p className="text-text-secondary">
+                                {placeKeys.length} places: accept at most{" "}
+                                {MAX_GROUP} at once. Accept them one by one, or
+                                fix the rest.
+                            </p>
+                        )
                     ) : (
                         <form
-                            className="flex items-center gap-2"
+                            className="space-y-2"
                             onSubmit={async (e) => {
                                 e.preventDefault();
-                                if (
-                                    await onIgnore(
-                                        issue.key,
-                                        reason.trim(),
-                                        reviewDate(Number(days)),
-                                    )
-                                )
-                                    setReason(null);
+                                if (await save(target)) setTarget(null);
                             }}>
-                            <Input
-                                autoFocus
-                                aria-label="Why not act on it"
-                                placeholder="Why? E.g. public on purpose: serves the website"
-                                maxLength={300}
-                                value={reason}
-                                onChange={(e) => setReason(e.target.value)}
-                            />
+                            <div>
+                                <p className="font-medium">
+                                    {target.length > 1
+                                        ? `Accept all ${target.length} places`
+                                        : placeKeys.length
+                                          ? "Accept this risk for this place only"
+                                          : "Accept this risk"}
+                                </p>
+                                <p className="text-text-secondary">
+                                    {placeKeys.length
+                                        ? "Only this place is hidden until the review date. A new place with the same problem still shows up."
+                                        : "Hidden until the review date."}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Input
+                                    autoFocus
+                                    aria-label="Why not act on it"
+                                    placeholder="Why? E.g. public on purpose: serves the website"
+                                    maxLength={300}
+                                    value={reason}
+                                    onChange={(e) => setReason(e.target.value)}
+                                />
+                                <select
+                                    aria-label="Review again in"
+                                    value={days}
+                                    onChange={(e) => setDays(e.target.value)}
+                                    className="border-card-lv3 bg-card-lv2 text-text-primary h-8 shrink-0 rounded-lg border px-2 text-xs">
+                                    {["30", "90", "180", "365"].map((d) => (
+                                        <option key={d} value={d}>
+                                            Review in {d} days
+                                        </option>
+                                    ))}
+                                </select>
+                                <Button
+                                    size="xs"
+                                    variant="primary"
+                                    type="submit"
+                                    disabled={!reason.trim()}>
+                                    Save
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    variant="cancel"
+                                    type="button"
+                                    onClick={() => setTarget(null)}>
+                                    Cancel
+                                </Button>
+                            </div>
+                        </form>
+                    )}
+                </div>
+            </details>
+        </li>
+    );
+}
+
+/**
+ * Acceptances made before places were tracked. Each covered every place of
+ * a rule, including ones nobody had seen, so it hides nothing now. One
+ * action turns it into one acceptance per place of the latest scan, with
+ * the same reason.
+ */
+export function NeedsReview({
+    items,
+    onAccept,
+    onUndo,
+}: {
+    items: { mark: Mark; issue: Issue; keys: string[] }[];
+    onAccept: (
+        keys: string[],
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
+    onUndo: (key: string) => Promise<boolean>;
+}) {
+    if (!items.length) return null;
+    return (
+        <section
+            aria-label="Needs review"
+            className="space-y-2 rounded-lg border p-3 text-xs">
+            <div>
+                <h4 className="text-sm font-medium">
+                    Needs review (accepted before places were tracked)
+                </h4>
+                <p className="text-text-secondary">
+                    This acceptance covered every place of the rule, including
+                    ones nobody had seen. It no longer hides anything.
+                </p>
+            </div>
+            <ul className="divide-y">
+                {items.map((item) => (
+                    <NeedsReviewItem
+                        key={item.mark.key}
+                        {...item}
+                        onAccept={onAccept}
+                        onUndo={onUndo}
+                    />
+                ))}
+            </ul>
+        </section>
+    );
+}
+
+function NeedsReviewItem({
+    mark,
+    issue,
+    keys,
+    onAccept,
+    onUndo,
+}: {
+    mark: Mark;
+    issue: Issue;
+    keys: string[];
+    onAccept: (
+        keys: string[],
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
+    onUndo: (key: string) => Promise<boolean>;
+}) {
+    const [days, setDays] = useState("90");
+    // Its own review date while it holds; past it, a new one is asked for.
+    const stillValid = !!mark.until && !mark.expired;
+    return (
+        <li className="flex flex-wrap items-start justify-between gap-3 py-2">
+            <span>
+                <span className="font-medium">{issue.title}</span>
+                <span className="text-text-secondary block">
+                    {mark.reason}
+                    {mark.by ? " · " + mark.by : ""} · {mark.at.slice(0, 10)}
+                </span>
+            </span>
+            <span className="flex flex-wrap items-center gap-2">
+                {keys.length > MAX_GROUP ? (
+                    <span className="text-text-secondary">
+                        {keys.length} places: accept them by group, at most{" "}
+                        {MAX_GROUP} at once.
+                    </span>
+                ) : keys.length ? (
+                    <>
+                        {!stillValid && (
                             <select
                                 aria-label="Review again in"
                                 value={days}
@@ -858,24 +1070,29 @@ export function IssueRow({
                                     </option>
                                 ))}
                             </select>
-                            <Button
-                                size="xs"
-                                variant="primary"
-                                type="submit"
-                                disabled={!reason.trim()}>
-                                Save
-                            </Button>
-                            <Button
-                                size="xs"
-                                variant="cancel"
-                                type="button"
-                                onClick={() => setReason(null)}>
-                                Cancel
-                            </Button>
-                        </form>
-                    )}
-                </div>
-            </details>
+                        )}
+                        <Button
+                            size="xs"
+                            variant="primary"
+                            onClick={async () => {
+                                const until = stillValid
+                                    ? mark.until!.slice(0, 10)
+                                    : reviewDate(Number(days));
+                                if (await onAccept(keys, mark.reason, until))
+                                    await onUndo(mark.key);
+                            }}>
+                            Accept the {plural(keys.length, "place")} in the
+                            latest scan with the same reason
+                        </Button>
+                    </>
+                ) : null}
+                <Button
+                    size="xs"
+                    variant="cancel"
+                    onClick={() => onUndo(mark.key)}>
+                    Remove
+                </Button>
+            </span>
         </li>
     );
 }

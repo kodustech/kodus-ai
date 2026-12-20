@@ -1,6 +1,12 @@
 /** @jest-environment jsdom */
 import { imageIssues } from "@services/security-scans/image-issues";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
 import { anchor } from "src/app/(app)/settings/plugins/_components/cloud-account-check";
 
 import {
@@ -13,8 +19,13 @@ import {
 
 const mockDecide = jest.fn(async () => true);
 let mockMarks: object[] = [];
+let mockDecideMany: ((...a: any[]) => Promise<boolean>) | undefined;
 jest.mock("@services/security-scans/accepted-risks", () => ({
-    useAcceptedRisks: () => ({ marks: mockMarks, decide: mockDecide }),
+    useAcceptedRisks: () => ({
+        marks: mockMarks,
+        decide: mockDecide,
+        decideMany: mockDecideMany,
+    }),
 }));
 const mockCopy = jest.fn();
 jest.mock("src/core/utils/clipboard", () => ({
@@ -209,12 +220,14 @@ it("keeps accepted checks apart until their review date, and accepts one with a 
             <ImageChecks sources={images} />
         </AcceptedChecksProvider>,
     );
-    expect(screen.getByText("Not acted on (1)")).toBeTruthy();
     expect(
-        screen.getByText(/vendor image · review by 2027-03-01/),
+        screen.getByText("1 place accepted until its review date"),
     ).toBeTruthy();
     expect(
-        screen.getByText(/1 accepted check passed its review date/),
+        screen.getByText(/accepted until 2027-03-01: vendor image/),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(/1 accepted place passed its review date/),
     ).toBeTruthy();
     expect(document.getElementById(anchor(nginx.key))).toBeNull();
     expect(document.getElementById(anchor(redis.key))).toBeTruthy();
@@ -231,6 +244,97 @@ it("keeps accepted checks apart until their review date, and accepts one with a 
         "internal only",
         new Date(Date.now() + 90 * 86_400_000).toISOString().slice(0, 10),
     );
+});
+
+describe("accepting per place", () => {
+    const secrets = (paths: string[]) => [
+        {
+            repository: { id: "1", fullName: "acme/api" },
+            packages: [],
+            resources: [],
+            partial: false,
+            secretRisks: paths.map((path) => ({
+                rule: "repository-secret",
+                severity: "high",
+                path,
+                line: 1,
+                facts: ["AWS access key"],
+            })),
+        } as never,
+    ];
+    const renderSecrets = (paths: string[]) =>
+        render(
+            <AcceptedChecksProvider teamId="t" repositoryId="1">
+                <SecretChecks sources={secrets(paths)} />
+            </AcceptedChecksProvider>,
+        );
+    const aKey = "place:secret:repository-secret:src/a.ts#AWS access key";
+
+    it("accepting one secret does not hide a new secret in another file", () => {
+        mockMarks = [
+            {
+                key: aKey,
+                reason: "local",
+                at: "",
+                until: "2099-03-01T00:00:00.000Z",
+            },
+        ];
+        const { unmount } = renderSecrets(["src/a.ts", "src/b.ts"]);
+        expect(screen.getByText("1 place")).toBeTruthy();
+        expect(screen.queryByText("src/a.ts:1")).toBeNull();
+        unmount();
+        renderSecrets(["src/a.ts", "src/b.ts", "src/c.ts"]);
+        expect(screen.getByText("2 places")).toBeTruthy();
+    });
+
+    it("a mark for the whole rule hides nothing and turns into one mark per place", async () => {
+        mockMarks = [
+            {
+                key: "secret:repository-secret",
+                reason: "local keys",
+                at: "2026-01-01T00:00:00.000Z",
+                until: "2099-03-01T00:00:00.000Z",
+            },
+        ];
+        mockDecide.mockClear();
+        const decideMany = jest.fn(async () => true);
+        mockDecideMany = decideMany;
+        renderSecrets(["src/a.ts", "src/b.ts"]);
+        expect(screen.getByText("2 places")).toBeTruthy();
+        fireEvent.click(
+            screen.getByRole("button", {
+                name: "Accept the 2 places in the latest scan with the same reason",
+            }),
+        );
+        await waitFor(() =>
+            expect(decideMany).toHaveBeenCalledWith(
+                [
+                    aKey,
+                    "place:secret:repository-secret:src/b.ts#AWS access key",
+                ],
+                "local keys",
+                "2099-03-01",
+            ),
+        );
+        await waitFor(() =>
+            expect(mockDecide).toHaveBeenCalledWith("secret:repository-secret"),
+        );
+        mockDecideMany = undefined;
+    });
+
+    it("asks for a new review date when the broad mark's own date passed", () => {
+        mockMarks = [
+            {
+                key: "secret:repository-secret",
+                reason: "old",
+                at: "2026-01-01T00:00:00.000Z",
+                until: "2026-02-01T00:00:00.000Z",
+                expired: true,
+            },
+        ];
+        renderSecrets(["src/a.ts"]);
+        expect(screen.getByLabelText("Review again in")).toBeTruthy();
+    });
 });
 
 describe("AgentChecks", () => {

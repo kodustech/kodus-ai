@@ -392,6 +392,51 @@ describe('repository checks', () => {
         expect(await useCase.checks('org', ['123'], null)).toEqual([]);
     });
 
+    it('hides one accepted place and keeps the other secrets', async () => {
+        const accepted = {
+            activeKeys: jest.fn(
+                async () =>
+                    new Set([
+                        'place:secret:repository-secret:a.env#AWS access key',
+                    ]),
+            ),
+        };
+        const scans = {
+            failStale: jest.fn(),
+            findRecent: jest.fn(async () => [scan(id, 'completed')]),
+            findById: jest.fn(async () => ({
+                ...scan(id, 'completed'),
+                applicationReport: {
+                    partial: false,
+                    sources: [
+                        {
+                            repository: { fullName: 'acme/repo' },
+                            resources: [],
+                            secretRisks: ['a.env', 'b.ts'].map((path) => ({
+                                rule: 'repository-secret',
+                                severity: 'high',
+                                path,
+                                line: 1,
+                                facts: ['AWS access key'],
+                            })),
+                        },
+                    ],
+                },
+            })),
+        };
+        const useCase = new GetSecurityScansUseCase(
+            scans as any,
+            {
+                findByOrganizationAndConfigKey: jest.fn(async () => [config()]),
+            } as any,
+            accepted as any,
+        );
+        const [only] = await useCase.checks('org', undefined, null);
+        expect(only.issues[0].resources.map((r) => r.id)).toEqual(['b.ts:1']);
+        expect(only.accepted).toBe(1);
+        expect(only.prompt).not.toContain('a.env');
+    });
+
     it('skips a newer scan that did not read the infrastructure', async () => {
         const { scans, useCase } = setup();
         const older = '507f1f77bcf86cd799439015';

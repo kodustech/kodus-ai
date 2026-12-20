@@ -56,8 +56,35 @@ export function useAcceptedRisks(teamId?: string, repositoryId?: string) {
         await client.invalidateQueries({ queryKey: key });
         return true;
     };
+    /** One mark per key, one reason and date; stops at the first that fails. */
+    const decideMany = async (
+        checkKeys: string[],
+        reason: string,
+        until?: string,
+    ) => {
+        for (const checkKey of checkKeys) {
+            try {
+                await request({
+                    teamId,
+                    repositoryId,
+                    operation: "accept",
+                    config: {
+                        key: checkKey,
+                        reason,
+                        ...(until ? { until } : {}),
+                    },
+                });
+            } catch {
+                await client.invalidateQueries({ queryKey: key });
+                return false;
+            }
+        }
+        await client.invalidateQueries({ queryKey: key });
+        return true;
+    };
     return {
         marks: query.data ?? [],
+        decideMany: teamId && repositoryId ? decideMany : undefined,
         decide: teamId && repositoryId ? decide : undefined,
     };
 }

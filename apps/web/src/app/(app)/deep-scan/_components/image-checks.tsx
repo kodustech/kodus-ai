@@ -6,6 +6,7 @@ import {
     useAcceptedRisks,
     type AcceptedRisk,
 } from "@services/security-scans/accepted-risks";
+import { acceptedView } from "@services/security-scans/accepted-view";
 import { agentCoverageText } from "@services/security-scans/agent-inventory";
 import { agentIssues } from "@services/security-scans/agent-issues";
 import { fixPrompt } from "@services/security-scans/agent-prompt";
@@ -22,6 +23,7 @@ import {
     anchor,
     FixFirst,
     IssueRow,
+    NeedsReview,
 } from "src/app/(app)/settings/plugins/_components/cloud-account-check";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
@@ -30,6 +32,11 @@ type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 const Accepted = createContext<{
     marks: AcceptedRisk[];
     decide?: (key: string, reason?: string, until?: string) => Promise<boolean>;
+    decideMany?: (
+        keys: string[],
+        reason: string,
+        until?: string,
+    ) => Promise<boolean>;
 }>({ marks: [] });
 
 /** The repository's accepted checks, for every checks section below it. */
@@ -63,13 +70,11 @@ function ChecksSection({
     /** Lines under the explanation: what was read, and what was not. */
     notes?: string[];
 }) {
-    const { marks, decide } = useContext(Accepted);
-    // Past its review date, a check is back in the list until decided again.
-    const keys = new Set(found.map((i) => i.key));
-    const accepted = marks.filter((m) => !m.expired && keys.has(m.key));
-    const due = marks.filter((m) => m.expired && keys.has(m.key));
-    const skipped = new Set(accepted.map((m) => m.key));
-    const issues = found.filter((i) => !skipped.has(i.key));
+    const { marks, decide, decideMany } = useContext(Accepted);
+    // A place is hidden only by a mark of its own. Past its review date it is
+    // back in the list until decided again.
+    const view = acceptedView(found, marks);
+    const { issues, accepted, due } = view;
     const [open, setOpen] = useState<string[]>([]);
     const [picked, setPicked] = useState<string[]>([]);
     const [copied, setCopied] = useState(false);
@@ -163,6 +168,7 @@ function ChecksSection({
                                 )
                             }
                             onIgnore={decide}
+                            onIgnoreMany={decideMany}
                         />
                     ))}
                 </ul>
@@ -170,34 +176,49 @@ function ChecksSection({
             {due.length > 0 && (
                 <p className="text-text-secondary text-xs">
                     {due.length === 1
-                        ? "1 accepted check passed its review date and is"
-                        : `${due.length} accepted checks passed their review date and are`}{" "}
+                        ? "1 accepted place passed its review date and is"
+                        : `${due.length} accepted places passed their review date and are`}{" "}
                     back in the list: decide again.
                 </p>
+            )}
+            {decide && (
+                <NeedsReview
+                    items={view.needsReview}
+                    onAccept={
+                        decideMany ??
+                        (async (keys, reason, until) => {
+                            for (const k of keys)
+                                if (!(await decide(k, reason, until)))
+                                    return false;
+                            return true;
+                        })
+                    }
+                    onUndo={(key) => decide(key)}
+                />
             )}
             {accepted.length > 0 && (
                 <details className="group/accepted rounded-lg border">
                     <summary className="text-text-secondary flex cursor-pointer items-center gap-2 px-3 py-2 text-xs">
                         <ChevronRight className="size-3.5 transition-transform group-open/accepted:rotate-90" />
-                        Not acted on ({accepted.length})
+                        {accepted.length === 1
+                            ? "1 place accepted until its review date"
+                            : `${accepted.length} places accepted until their review date`}
                     </summary>
                     <ul className="divide-y border-t text-xs">
-                        {accepted.map((m) => (
+                        {accepted.map(({ mark: m, label }) => (
                             <li
                                 key={m.key}
                                 className="flex items-start justify-between gap-3 px-3 py-2">
                                 <span>
-                                    <span className="font-medium">
-                                        {found.find((i) => i.key === m.key)
-                                            ?.title ?? m.key}
-                                    </span>
+                                    <span className="font-medium">{label}</span>
                                     <span className="text-text-secondary block">
-                                        {m.reason}
-                                        {m.by ? " · " + m.by : ""}
+                                        {m.by
+                                            ? "accepted by " + m.by
+                                            : "accepted"}
                                         {m.until
-                                            ? " · review by " +
-                                              m.until.slice(0, 10)
+                                            ? " until " + m.until.slice(0, 10)
                                             : ""}
+                                        {": " + m.reason}
                                     </span>
                                 </span>
                                 {decide && (
@@ -276,9 +297,12 @@ export function SecretChecks({ sources }: { sources: Sources }) {
     const issues = secretIssues(sources);
     const unread = sources.some((s) => s.secretsUnread);
     if (!issues.length && !unread) return null;
-    const places = issues.reduce((n, i) => n + i.resources.length, 0);
+    // Counts are of the places still shown, not the ones accepted.
+    const { marks } = useContext(Accepted);
+    const shown = acceptedView(issues, marks).issues;
+    const places = shown.reduce((n, i) => n + i.resources.length, 0);
     const samples =
-        issues.find((i) => i.key === "secret:repository-secret-sample")
+        shown.find((i) => i.key === "secret:repository-secret-sample")
             ?.resources.length ?? 0;
     const more = sources.some((s) => s.secretsMore);
     return (

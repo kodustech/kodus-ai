@@ -1,3 +1,5 @@
+import { placeKey } from "@libs/security-scan/domain/repository-checks";
+
 import type { AccountFinding } from "./cloud";
 
 /** What acting on an issue means, in the order a team should act. */
@@ -59,6 +61,8 @@ export type Issue = {
         /** What was found there, in our words (agent checks). */
         note?: string;
         code?: AccountFinding["code"];
+        /** This place's own mark key; the issue key is the group. */
+        key?: string;
     }[];
 };
 
@@ -123,6 +127,9 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
             issue.resources.push({
                 id: f.resource,
                 title: f.title,
+                // One mark per place, inside the connection's own list (one
+                // list per account).
+                key: placeKey("cloud", key, f.resource),
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
                 ...(f.code ? { code: f.code } : {}),
             });

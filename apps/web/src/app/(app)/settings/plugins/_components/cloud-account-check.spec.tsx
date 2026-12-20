@@ -1,7 +1,14 @@
 /** @jest-environment jsdom */
+import { placeKey } from "@libs/security-scan/domain/repository-checks";
 import { kinds } from "@services/security-scans/cloud-issues";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
 
 import {
     AccountCheckPanel,
@@ -32,6 +39,8 @@ const publicBucket = (bucket: string) => ({
         command: "aws s3api put-public-access-block --bucket " + bucket,
     },
 });
+const bucketKey = (bucket: string) =>
+    placeKey("cloud", "exposure:Bucket is public", bucket);
 const cve = (n: number, resource: string) => ({
     module: "threats",
     severity: "critical",
@@ -187,15 +196,20 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
     });
     fireEvent.click(within(exposed).getByText("Bucket is public"));
     fireEvent.click(
-        within(exposed).getByRole("button", { name: "Don’t act on this" }),
+        within(exposed).getAllByRole("button", {
+            name: "Accept this place",
+        })[0],
     );
+    expect(
+        within(exposed).getByText("Accept this risk for this place only"),
+    ).toBeTruthy();
     const save = within(exposed).getByRole("button", { name: "Save" });
     expect((save as HTMLButtonElement).disabled).toBe(true);
     report = {
         ...report,
         ignored: [
             {
-                key: "exposure:Bucket is public",
+                key: bucketKey("assets"),
                 reason: "serves the website",
                 at: new Date().toISOString(),
             },
@@ -205,12 +219,12 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
         target: { value: "serves the website" },
     });
     fireEvent.click(save);
-    await screen.findByText("Not acted on (1)");
+    await screen.findByText("1 place accepted until its review date");
     expect(mockRequest).toHaveBeenCalledWith("team", {
         operation: "ignore",
         id,
         config: {
-            key: "exposure:Bucket is public",
+            key: bucketKey("assets"),
             reason: "serves the website",
             // Accepted for 90 days by default: then the team decides again.
             until: new Date(Date.now() + 90 * 86_400_000)
@@ -218,20 +232,15 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
                 .slice(0, 10),
         },
     });
-    // Nothing urgent left: Fix first falls back to the critical CVEs.
-    const first = screen.getByRole("region", { name: "Fix first" });
-    expect(within(first).queryByText("Bucket is public")).toBeNull();
-    expect(within(first).getByText("zlib")).toBeTruthy();
-    expect(
-        screen.getByText(
-            /No public buckets found in what was read: 2 of 2 buckets/,
-        ),
-    ).toBeTruthy();
+    // Only the accepted bucket is hidden: the other one still shows.
+    expect(within(exposed).getByText("1 resource")).toBeTruthy();
+    expect(within(exposed).queryByText("assets")).toBeNull();
+    expect(screen.getByText(/: serves the website/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(mockRequest).toHaveBeenLastCalledWith("team", {
         operation: "ignore",
         id,
-        config: { key: "exposure:Bucket is public", undo: true },
+        config: { key: bucketKey("assets"), undo: true },
     });
 });
 
@@ -401,7 +410,7 @@ it("brings an accepted risk back once its review date passed", async () => {
         ...report,
         ignored: [
             {
-                key: "exposure:Bucket is public",
+                key: bucketKey("assets"),
                 reason: "serves the website",
                 at: new Date().toISOString(),
                 until: "2026-01-31T23:59:59.999Z",
@@ -415,9 +424,61 @@ it("brings an accepted risk back once its review date passed", async () => {
     });
     expect(within(exposed).getByText("Bucket is public")).toBeTruthy();
     expect(
-        screen.getByText(/1 accepted risk passed its review date/),
+        screen.getByText(/1 accepted place passed its review date/),
     ).toBeTruthy();
     expect(screen.queryByText(/Not acted on/)).toBeNull();
+});
+
+it("a mark that names the whole title hides nothing and is listed to review, then becomes one mark per place", async () => {
+    report = {
+        ...report,
+        ignored: [
+            {
+                key: "exposure:Bucket is public",
+                reason: "serves the website",
+                by: "ana@x.io",
+                at: new Date().toISOString(),
+                until: "2099-01-31T23:59:59.999Z",
+            },
+        ],
+    };
+    renderPanel();
+    const exposed = await screen.findByRole("region", {
+        name: "Exposed to anyone",
+    });
+    // Both buckets are still shown.
+    expect(within(exposed).getByText("2 resources")).toBeTruthy();
+    expect(
+        screen.getByText("Needs review (accepted before places were tracked)"),
+    ).toBeTruthy();
+    fireEvent.click(
+        screen.getByRole("button", {
+            name: "Accept the 2 places in the latest scan with the same reason",
+        }),
+    );
+    await waitFor(() =>
+        expect(mockRequest).toHaveBeenCalledWith("team", {
+            operation: "ignore",
+            id,
+            config: {
+                key: bucketKey("uploads"),
+                reason: "serves the website",
+                until: "2099-01-31",
+            },
+        }),
+    );
+    await waitFor(() =>
+        expect(mockRequest).toHaveBeenCalledWith("team", {
+            operation: "ignore",
+            id,
+            config: { key: "exposure:Bucket is public", undo: true },
+        }),
+    );
+    expect(mockRequest).toHaveBeenCalledWith("team", {
+        operation: "ignore",
+        id,
+        config: expect.objectContaining({ key: bucketKey("assets") }),
+    });
 });
 
 describe("emptyText and coverageNotes", () => {

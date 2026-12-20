@@ -3,6 +3,7 @@ import { InjectConnection } from '@nestjs/mongoose';
 import type { Connection } from 'mongoose';
 import { z } from 'zod';
 import { expired, reviewBy } from '../domain/accepted-risk';
+import { isBroadKey } from '../domain/repository-checks';
 import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 
 type Entry = {
@@ -23,6 +24,7 @@ export type AcceptedRisk = {
     until?: string;
     expired?: boolean;
 };
+export { isBroadKey };
 const MAX_PER_REPOSITORY = 500;
 
 /**
@@ -68,12 +70,22 @@ export class AcceptedRisks {
         }));
     }
 
-    /** The keys still accepted: their review date has not passed. */
+    /**
+     * The keys still accepted: their review date has not passed. A broad
+     * mark (a whole rule, made before places were tracked) mutes nothing.
+     */
     async activeKeys(organizationId: string, repository: ScanRepositoryKey) {
         return new Set(
             (await this.list(organizationId, repository))
-                .filter((r) => !r.expired)
+                .filter((r) => !r.expired && !isBroadKey(r.key))
                 .map((r) => r.key),
+        );
+    }
+
+    /** Broad marks: shown with their reason until the team accepts places. */
+    async needsReview(organizationId: string, repository: ScanRepositoryKey) {
+        return (await this.list(organizationId, repository)).filter((r) =>
+            isBroadKey(r.key),
         );
     }
 

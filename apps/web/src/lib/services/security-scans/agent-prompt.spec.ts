@@ -73,6 +73,7 @@ it("turns agent risks into one issue per rule, worst place first", () => {
     expect(first.resources).toEqual([
         {
             id: ".github/workflows/ai.yml:9",
+            key: "place:agent:workflow-untrusted-input:.github/workflows/ai.yml#review",
             title: "AI agent runs on text anyone can write",
             note: "review · runs on issue_comment",
         },

@@ -1,4 +1,4 @@
-import { AcceptedRisks } from './accepted-risks';
+import { AcceptedRisks, isBroadKey } from './accepted-risks';
 
 const repo = { platform: 'github', host: 'github.com', id: '42' };
 function store(existing: object[] = []) {
@@ -67,7 +67,7 @@ it('accepts a check only with a reason and a review date within the year', async
 it('leaves out a check whose review date passed', async () => {
     const { risks } = store([
         {
-            key: 'live',
+            key: 'image:live',
             reason: 'r',
             at: new Date(),
             until: new Date(Date.now() + 86_400_000),
@@ -79,5 +79,39 @@ it('leaves out a check whose review date passed', async () => {
             until: new Date(Date.now() - 86_400_000),
         },
     ]);
-    expect([...(await risks.activeKeys('org', repo))]).toEqual(['live']);
+    expect([...(await risks.activeKeys('org', repo))]).toEqual(['image:live']);
+});
+
+it('tells a broad mark, which names a rule, from a place or an image mark', () => {
+    expect(isBroadKey('secret:repository-secret')).toBe(true);
+    expect(isBroadKey('agent:mcp-unpinned')).toBe(true);
+    expect(isBroadKey('exposure:Bucket is public')).toBe(true);
+    expect(
+        isBroadKey('place:secret:repository-secret:a.env#AWS access key'),
+    ).toBe(false);
+    expect(isBroadKey('image:node:20')).toBe(false);
+});
+
+it('mutes nothing by a broad mark and lists it as needing review', async () => {
+    const future = new Date(Date.now() + 86_400_000);
+    const { risks } = store([
+        {
+            key: 'secret:repository-secret',
+            reason: 'r',
+            at: new Date(),
+            until: future,
+        },
+        {
+            key: 'place:secret:repository-secret:a.env#K',
+            reason: 'r',
+            at: new Date(),
+            until: future,
+        },
+    ]);
+    expect([...(await risks.activeKeys('org', repo))]).toEqual([
+        'place:secret:repository-secret:a.env#K',
+    ]);
+    expect((await risks.needsReview('org', repo)).map((m) => m.key)).toEqual([
+        'secret:repository-secret',
+    ]);
 });
