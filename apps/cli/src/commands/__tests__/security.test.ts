@@ -114,6 +114,41 @@ describe('kodus security gate', () => {
         expect(out).not.toMatch(/HIGH Old[^\n]*\n    /);
     });
 
+    it('prints each blocking issue precondition once, and the old lines when it is absent', async () => {
+        gate.mockResolvedValue({
+            ...base,
+            result: 'fail',
+            reason: 'verified-findings',
+            blocking: [
+                {
+                    title: 'SQL in search',
+                    severity: 'high',
+                    filePath: 'a.ts',
+                    startLine: 3,
+                    needs: 'Needs: the metrics port is reachable',
+                    precondition: 'the metrics port is reachable',
+                },
+                {
+                    title: 'Path walk',
+                    severity: 'high',
+                    needs: 'Entry: upload handler (b.ts:9)',
+                    precondition: 'a logged-in user',
+                },
+                { title: 'Old', severity: 'high', needs: 'Needs: a token' },
+            ],
+        });
+        expect(await run()).toBe(1);
+        expect(out).toContain(
+            '  HIGH SQL in search (a.ts:3)\n    needs: the metrics port is reachable\n',
+        );
+        expect(out).not.toContain('Needs: the metrics port');
+        expect(out).toContain(
+            '  HIGH Path walk\n    Entry: upload handler (b.ts:9)\n    needs: a logged-in user',
+        );
+        expect(out).toContain('  HIGH Old\n    Needs: a token\n');
+        expect(out).not.toMatch(/HIGH Old[^\n]*\n[^\n]*\n    needs:/);
+    });
+
     it('exits 2 on unknown, with the reason in words', async () => {
         gate.mockResolvedValue({
             ...base,

@@ -396,6 +396,11 @@ export type SecurityScan = {
                     { found: number; read: number }
                 >
             >;
+            /** Credential files listed by name (never read); absent on older scans. */
+            sensitiveFiles?: { path: string; kind: string }[];
+            sensitiveFilesMore?: true;
+            /** First CODEOWNERS owner of check places, by path. */
+            ownerOf?: Record<string, string>;
             /** How the repository runs its containers. */
             containerRisks?: {
                 rule: string;

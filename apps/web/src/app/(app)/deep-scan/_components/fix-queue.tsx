@@ -8,8 +8,8 @@ import {
     cloudFindingId,
     diffQueues,
     fixQueue,
-    type QueueItem,
     touchesText,
+    type QueueItem,
 } from "@libs/security-scan/domain/fix-queue";
 import {
     areaComparable,
@@ -23,12 +23,13 @@ import { signInText } from "@services/security-scans/cloud-sign-in";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import { queueItemPrompt } from "@services/security-scans/queue-prompt";
 import type { SecurityScan } from "@services/security-scans/types";
-import { Copy } from "lucide-react";
+import { Copy, Link2 } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
 import { formatOwner } from "../../issues/_components/security-scan/format";
+import { cloudOf, itemUrl } from "./item-link";
 import { reportPresent } from "./security-overview";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
@@ -44,16 +45,6 @@ const sureCopy = {
     checked: "Found by a check",
     reported: "Published advisory",
 } as const;
-
-const cloudOf = (report: Report) =>
-    report.cloudPriorities?.map((p) => ({
-        title: p.title,
-        fix: p.fix,
-        findings: p.findings.map((f) => ({
-            severity: f.severity,
-            id: cloudFindingId(f.account, f),
-        })),
-    }));
 
 /** Connected accounts whose sign-in or read failed: nothing was read from them. */
 const unreadOf = (report: Report) =>
@@ -96,9 +87,55 @@ function PeekButton({ uuid }: { uuid: string }) {
     );
 }
 
+/** Copies this page's address, opened at this row. */
+function CopyLinkButton({ item }: { item: QueueItem }) {
+    const [copied, setCopied] = useState(false);
+    if (!item.link) return null;
+    return (
+        <Button
+            type="button"
+            variant="helper"
+            size="xs"
+            leftIcon={<Link2 />}
+            onClick={() => {
+                ClipboardHelpers.copyTextToClipboard(
+                    itemUrl(window.location.href, item.link!, item.key),
+                );
+                setCopied(true);
+            }}>
+            {copied ? "Copied" : "Copy link"}
+        </Button>
+    );
+}
+
+/** A check's places: the first few, the rest one click away. */
+const PLACES_SHOWN = 5;
+function Places({ places }: { places: string[] }) {
+    const [more, setMore] = useState(false);
+    const shown = more ? places : places.slice(0, PLACES_SHOWN);
+    return (
+        <div className="text-text-secondary w-full pl-8 text-xs">
+            <ul className="space-y-0.5 break-all" aria-label="Places">
+                {shown.map((place, n) => (
+                    <li key={n + place}>{place}</li>
+                ))}
+            </ul>
+            {places.length > PLACES_SHOWN && !more && (
+                <button
+                    type="button"
+                    className="text-primary-light mt-1"
+                    onClick={() => setMore(true)}>
+                    Show {places.length - PLACES_SHOWN} more
+                </button>
+            )}
+        </div>
+    );
+}
+
 /**
- * One row of a check, a package or a cloud item: a short fix that opens in
- * full, a link to the item, and a prompt for the developer's coding agent.
+ * One row of a check, a package or a cloud item: the fix, a link to the
+ * item, and a prompt for the developer's coding agent. A check shows its
+ * fix in full and every place; the others a short fix that opens in full.
  */
 function ItemActions({
     item,
@@ -111,6 +148,7 @@ function ItemActions({
 }) {
     const [full, setFull] = useState(false);
     const [copied, setCopied] = useState(false);
+    const check = item.area === "repository";
     return (
         <>
             {item.fix && (
@@ -118,11 +156,11 @@ function ItemActions({
                     <p
                         className={
                             "text-text-secondary whitespace-pre-wrap" +
-                            (full ? "" : " line-clamp-2")
+                            (full || check ? "" : " line-clamp-2")
                         }>
-                        {full ? (item.fullFix ?? item.fix) : item.fix}
+                        {full || check ? (item.fullFix ?? item.fix) : item.fix}
                     </p>
-                    {item.fullFix && (
+                    {item.fullFix && !check && (
                         <button
                             type="button"
                             aria-expanded={full}
@@ -132,6 +170,9 @@ function ItemActions({
                         </button>
                     )}
                 </div>
+            )}
+            {check && item.places && item.places.length > 1 && (
+                <Places places={item.places} />
             )}
             <div className="flex w-full flex-wrap items-center gap-2 pl-8">
                 {item.link && navigate && (
@@ -145,6 +186,7 @@ function ItemActions({
                         Open
                     </Button>
                 )}
+                <CopyLinkButton item={item} />
                 <Button
                     type="button"
                     variant="helper"
@@ -168,6 +210,7 @@ function countArea(item: QueueItem): string | undefined {
     const prefix = item.key.split(":")[0];
     if (prefix === "secret") return "secrets";
     if (prefix === "agent") return "agents";
+    if (prefix === "sensitive") return "sensitive-files";
     if (["container", "terraform", "image"].includes(prefix))
         return "container-risks";
     if (prefix === "package") return "vulnerable-packages";
@@ -179,12 +222,14 @@ const areaName: Record<string, string> = {
     "agents": "AI agent risks",
     "vulnerable-packages": "vulnerable packages",
     "container-risks": "container setup",
+    "sensitive-files": "credential files committed",
 };
 const reasonKey: Record<string, ChangeArea> = {
     "secrets": "secrets",
     "agents": "agents",
     "vulnerable-packages": "vulnerable-packages",
     "container-risks": "container-risks",
+    "sensitive-files": "sensitive-files",
 };
 
 type Scanned = { report: Report; analyses?: string[] };
@@ -457,9 +502,9 @@ export function FixQueue({
                                     item.touches
                                         ? touchesText(item.touches)
                                         : undefined,
-                                    item.owner && item.area === "code"
+                                    item.owner
                                         ? `Owner: ${item.owner}`
-                                        : item.owner,
+                                        : undefined,
                                 ]
                                     .filter(Boolean)
                                     .join(" · ")}
@@ -481,6 +526,7 @@ export function FixQueue({
                                             Open
                                         </Button>
                                     )}
+                                    <CopyLinkButton item={item} />
                                     {item.issueId && (
                                         <CopyFixPromptButton
                                             ids={[item.issueId]}

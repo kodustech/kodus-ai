@@ -8,7 +8,12 @@
 import { partialAreas } from './read-gaps';
 
 export type ChangeArea =
-    'secrets' | 'agents' | 'vulnerable-packages' | 'container-risks' | 'cloud';
+    | 'secrets'
+    | 'agents'
+    | 'vulnerable-packages'
+    | 'container-risks'
+    | 'sensitive-files'
+    | 'cloud';
 
 /** One area of one report, or one cloud account. */
 export type ChangeKey = { area: ChangeArea; account?: string };
@@ -68,6 +73,8 @@ export type CountedReport = {
         agentRisks?: { severity?: string }[];
         agentsMore?: boolean;
         agentsIncomplete?: boolean;
+        sensitiveFiles?: unknown[];
+        sensitiveFilesMore?: boolean;
     }[];
     accounts?: {
         connectionId: string;
@@ -159,6 +166,17 @@ export function reportCounts(
                 ? undefined
                 : (source.containerRisks ?? []).length,
         });
+    // The list is written whenever the scan listed the tree, empty or not:
+    // a scan from before it has none and is never compared.
+    if (source && has('infrastructure'))
+        counts.push({
+            id: 'sensitive-files',
+            area: 'sensitive-files',
+            count:
+                source.sensitiveFiles === undefined || source.sensitiveFilesMore
+                    ? undefined
+                    : source.sensitiveFiles.length,
+        });
     if (has('cloud'))
         for (const account of report.accounts ?? []) {
             const kept = account.findings ?? [];
@@ -230,6 +248,12 @@ export function areaGap(
                 : report.catalog || source.advisoriesChecked
                   ? undefined
                   : 'did not look up known vulnerabilities';
+        case 'sensitive-files':
+            return source.sensitiveFilesMore
+                ? 'found more credential file names than it lists'
+                : source.sensitiveFiles === undefined
+                  ? 'did not list credential file names'
+                  : undefined;
         case 'container-risks': {
             const a = partialAreas(source);
             return a.containers || a.terraform
@@ -264,6 +288,7 @@ export const NOT_COMPARED_REASON: Record<ChangeArea, string> = {
     'agents': 'not every agent file was read',
     'vulnerable-packages': 'not every lockfile was read or checked',
     'container-risks': 'not every file was read',
+    'sensitive-files': 'the earlier scan did not list credential file names',
     'cloud': 'not read in full',
 };
 
@@ -332,5 +357,6 @@ export const CHANGE_AREA_TEXT: Record<ChangeArea, string> = {
     'agents': 'High and critical AI agent risks',
     'vulnerable-packages': 'Packages with known vulnerabilities',
     'container-risks': 'Container setup risks',
+    'sensitive-files': 'Credential files committed to the repository',
     'cloud': 'Critical and high cloud findings',
 };

@@ -199,7 +199,7 @@ export function fixQueue(input: {
         source?: string;
         /** 'dev': development and test files, never queued. */
         group?: string;
-        resources: { id: string }[];
+        resources: { id: string; owner?: string }[];
         /** Replace the places in the prompt (one table row per line). */
         promptLines?: string[];
         promptHint?: string;
@@ -262,6 +262,9 @@ export function fixQueue(input: {
                                   ? ' +' + (c.resources.length - 1)
                                   : ''),
                       }
+                    : {}),
+                ...(c.resources[0]?.owner
+                    ? { owner: c.resources[0].owner }
                     : {}),
                 sure: 'checked',
                 ...(c.fix?.text

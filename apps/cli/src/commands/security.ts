@@ -92,7 +92,17 @@ export function describeGate(
                         : ''
                 }`,
                 // Older servers send neither: no line, never a placeholder.
-                ...(b.needs ? [`    ${plain(b.needs, 260)}`] : []),
+                // The precondition has its own line; a "Needs:" line that only
+                // repeats it is left out.
+                ...(b.needs &&
+                (!b.precondition ||
+                    !b.needs.startsWith('Needs:') ||
+                    b.needs.slice(6).trim() !== b.precondition.trim())
+                    ? [`    ${plain(b.needs, 260)}`]
+                    : []),
+                ...(b.precondition
+                    ? [`    needs: ${plain(b.precondition, 260)}`]
+                    : []),
                 ...(second.length ? [`    ${second.join(' · ')}`] : []),
             ];
         }),

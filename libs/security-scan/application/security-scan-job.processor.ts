@@ -22,7 +22,7 @@ import { cloudFactsByFile } from '../domain/cloud-facts';
 import { maskCredentials } from '../domain/credential-shapes';
 import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
-import { buildReport, readContext } from './application-context';
+import { buildReport, readContext, withOwnerOf } from './application-context';
 import { packageReach } from './package-reach';
 import { DecisionLog } from './decision-log';
 import { ThreatModels } from './threat-models';
@@ -858,8 +858,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                           ...(!inventory
                               ? []
                               : [
-                                    withSecrets(
-                                        await readContext(
+                                    await (async () => {
+                                        const read = await readContext(
                                             sandbox,
                                             {
                                                 id: scan.repository.id,
@@ -872,9 +872,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                                             signal,
                                             scan.analyses,
                                             recorder,
-                                        ),
-                                        await sweep(),
-                                    ),
+                                        );
+                                        // Owners of the places the sweep adds too.
+                                        return withOwnerOf(
+                                            withSecrets(read, await sweep()),
+                                            read,
+                                        );
+                                    })(),
                                 ]),
                           ...(linked?.sources ?? []),
                       ],

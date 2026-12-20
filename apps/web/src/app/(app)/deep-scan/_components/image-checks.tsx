@@ -20,6 +20,7 @@ import type { Issue } from "@services/security-scans/cloud-issues";
 import {
     containerIssues,
     secretIssues,
+    sensitiveIssues,
     terraformIssues,
 } from "@services/security-scans/container-issues";
 import type { DecisionEntry } from "@services/security-scans/decisions";
@@ -421,6 +422,40 @@ export function SecretChecks({
                       ]
                     : undefined
             }
+        />
+    );
+}
+
+/**
+ * Credential files the repository commits, listed by name. Kodus never
+ * opens them. Shown only when the scan found one.
+ */
+export function SensitiveChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
+    const issues = sensitiveIssues(sources);
+    if (!issues.length) return null;
+    const real = issues
+        .filter((i) => i.group !== "dev")
+        .reduce((n, i) => n + i.resources.length, 0);
+    const more = sources.some((s) => s.sensitiveFilesMore);
+    return (
+        <ChecksSection
+            title="Credential files committed"
+            why={
+                "Files named like a credential store, such as Terraform state, a kubeconfig or a cloud key file, are in the repository and in its Git history. Kodus listed the names only. It did not read these files." +
+                (more
+                    ? " The repository has more of them than the list holds."
+                    : "")
+            }
+            count={real + (more ? "+" : "") + (real === 1 ? " file" : " files")}
+            clean=""
+            issues={issues}
+            focus={focus}
         />
     );
 }

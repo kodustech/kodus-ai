@@ -122,6 +122,33 @@ describe('releaseGate what each blocking issue needs', () => {
     });
 });
 
+describe('releaseGate precondition', () => {
+    it('carries the assumption when there is no foothold, and nothing when neither', () => {
+        const verdict = releaseGate({
+            scan,
+            issues: [
+                issue({ assumption: 'the metrics port is reachable' }),
+                issue({ uuid: 'i2' }),
+                issue({
+                    uuid: 'i3',
+                    foothold: 'a logged-in\nuser with `admin`',
+                    assumption: 'ignored',
+                }),
+                issue({ uuid: 'i4', assumption: 'x'.repeat(500) }),
+            ],
+        });
+        const by = (uuid: string) =>
+            verdict.blocking.find((b) => b.uuid === uuid)!;
+        expect(by('i1').precondition).toBe('the metrics port is reachable');
+        expect(by('i2')).not.toHaveProperty('precondition');
+        expect(by('i3').precondition).toBe('a logged-in user with admin');
+        expect(by('i4').precondition).toHaveLength(200);
+        // Display only: the result and the severity are unchanged.
+        expect(verdict.result).toBe('fail');
+        expect(by('i1').severity).toBe('high');
+    });
+});
+
 describe('scanIsPartial', () => {
     const coverage = {
         unitsFailed: 0,

@@ -960,6 +960,11 @@ export function IssueRow({
                                                 {r.note}
                                             </span>
                                         )}
+                                        {r.owner && (
+                                            <span className="text-text-secondary block truncate">
+                                                Owner: {r.owner}
+                                            </span>
+                                        )}
                                         {r.code && (
                                             <span className="text-text-secondary block truncate">
                                                 {r.code.repository} ·{" "}

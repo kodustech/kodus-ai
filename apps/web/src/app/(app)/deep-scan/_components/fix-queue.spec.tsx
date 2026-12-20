@@ -2,7 +2,7 @@
 import type { IssueListItem } from "@services/issues/types";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import { FixQueue as Queue } from "./fix-queue";
@@ -488,4 +488,54 @@ it("shows what a code finding needs, the files it touches and its owner under it
     expect(screen.getByText(/Touches 2 files/).textContent).toContain(
         "Owner: @billing",
     );
+});
+
+it("shows a credential-file row with its full fix, every place, the owner, a link and a prompt that carries them all", async () => {
+    const copy = jest.fn().mockReturnValue(true);
+    const { ClipboardHelpers } = jest.requireActual("src/core/utils/clipboard");
+    ClipboardHelpers.copyTextToClipboard = copy;
+    const files = Array.from({ length: 12 }, (_, i) => ({
+        path: `infra/env${i}/prod.tfstate`,
+        kind: "Terraform state",
+    }));
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(
+            full({
+                sources: [
+                    {
+                        ...(report(false).applicationReport
+                            .sources[0] as object),
+                        sensitiveFiles: files,
+                        ownerOf: { "infra/env0/prod.tfstate": "@platform" },
+                    },
+                ],
+            }) as never,
+        )
+        .mockResolvedValueOnce(undefined as never);
+    render(<FixQueue scans={[stopped]} findings={[]} navigate={jest.fn()} />);
+    expect(
+        await screen.findByText("Credential file committed to the repository"),
+    ).toBeTruthy();
+    // The whole fix, no second click.
+    expect(screen.getByText(/git filter-repo/)).toBeTruthy();
+    expect(screen.getByText(/Rotate first/)).toBeTruthy();
+    expect(screen.getByText(/Owner: @platform/)).toBeTruthy();
+    // Five places, then the rest on one click.
+    const places = () =>
+        within(screen.getByRole("list", { name: "Places" })).getAllByRole(
+            "listitem",
+        );
+    expect(places()).toHaveLength(5);
+    fireEvent.click(screen.getByText("Show 7 more"));
+    expect(places()).toHaveLength(12);
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    const url = new URL(copy.mock.calls.at(-1)![0] as string);
+    expect(url.searchParams.get("view")).toBe("infrastructure");
+    expect(url.searchParams.get("item")).toBe("sensitive:credential-file");
+    expect(url.search).toContain("item=sensitive%3Acredential-file");
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+    const prompt = copy.mock.calls.at(-1)![0] as string;
+    expect(prompt).toContain("- infra/env11/prod.tfstate");
+    expect(prompt.match(/^- infra\//gm)).toHaveLength(12);
 });

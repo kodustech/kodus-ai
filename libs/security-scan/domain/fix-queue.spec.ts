@@ -508,3 +508,35 @@ describe('what a code finding needs', () => {
         expect(bare).not.toHaveProperty('touches');
     });
 });
+
+it('gives a check row the owner of its first place', () => {
+    const [row] = fixQueue({
+        checks: [
+            {
+                key: 'sensitive:credential-file',
+                title: 'Credential file committed to the repository',
+                severity: 'high',
+                resources: [
+                    { id: 'infra/prod.tfstate', owner: '@platform' },
+                    { id: 'b' },
+                ],
+            },
+        ],
+    });
+    expect(row.owner).toBe('@platform');
+    expect(row.link).toEqual({
+        view: 'infrastructure',
+        item: 'sensitive:credential-file',
+    });
+    const [none] = fixQueue({
+        checks: [
+            {
+                key: 'sensitive:credential-file',
+                title: 't',
+                severity: 'high',
+                resources: [{ id: 'a' }],
+            },
+        ],
+    });
+    expect(none).not.toHaveProperty('owner');
+});

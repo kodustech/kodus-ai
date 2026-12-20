@@ -62,6 +62,51 @@ export function isDeepScanDeniedPath(path: string): boolean {
     );
 }
 
+/**
+ * What a name from the list above is, in our words, for the "credential file
+ * committed" check. A glob without an entry here is "Other credential file".
+ */
+export const SENSITIVE_KIND_OTHER = 'Other credential file';
+export const EXTRA_GLOB_KINDS: Record<string, string> = {
+    '**/.npmrc': 'Package registry token file',
+    '**/.pypirc': 'Package registry token file',
+    '**/.netrc': 'Package registry token file',
+    '**/_netrc': 'Package registry token file',
+    '**/.git-credentials': 'Git credentials',
+    '**/.pgpass': 'Password database',
+    '**/.htpasswd': 'Password database',
+    '**/.vault-token': SENSITIVE_KIND_OTHER,
+    '**/*.tfstate': 'Terraform state',
+    '**/*.tfstate.*': 'Terraform state',
+    '**/*.tfvars': 'Terraform variables',
+    '**/*.tfvars.json': 'Terraform variables',
+    '**/kubeconfig': 'Kubernetes config',
+    '**/kubeconfig.*': 'Kubernetes config',
+    '**/.kube/config': 'Kubernetes config',
+    '**/.aws/credentials': 'AWS credentials file',
+    '**/.docker/config.json': 'Docker config',
+    '**/.config/gcloud/**': 'Cloud service-account key file',
+    '**/application_default_credentials.json': 'Cloud service-account key file',
+    '**/*service-account*.json': 'Cloud service-account key file',
+    '**/*serviceaccount*.json': 'Cloud service-account key file',
+    '**/*.kdbx': 'Password database',
+};
+
+/**
+ * The kind of a committed credential file, from its name alone, or undefined
+ * when the path is not one of the extra list. The shared list (.env files,
+ * keys) is not reported here, and templates are exempt. Never reads the file.
+ */
+export function sensitiveFileKind(path: string): string | undefined {
+    const clean = normalized(path);
+    if (!clean || clean === '.' || TEMPLATE_SUFFIX.test(clean))
+        return undefined;
+    for (const glob of DEEP_SCAN_EXTRA_SECRET_GLOBS)
+        if (isFileMatchingGlobCaseInsensitive(clean, [glob]))
+            return EXTRA_GLOB_KINDS[glob] ?? SENSITIVE_KIND_OTHER;
+    return undefined;
+}
+
 export function deepScanRefusal(path: string): string {
     return `${path} is a credential file. Deep Scan does not read it.`;
 }

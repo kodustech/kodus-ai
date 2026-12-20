@@ -21,6 +21,7 @@ const report = (over: {
             secretRisks: [],
             packages: [],
             containerRisks: [],
+            sensitiveFiles: [],
             advisoriesChecked: true,
             ...over.source,
         },
@@ -170,6 +171,7 @@ it('words every area for a developer', () => {
         'agents',
         'vulnerable-packages',
         'container-risks',
+        'sensitive-files',
         'cloud',
     ]);
 });
@@ -384,5 +386,38 @@ describe('the cause of an area that was not compared', () => {
             gapOf(report({ accounts: account('failed', []) }), 'cloud:c1'),
         ).toBe('did not read the account in full');
         expect(gapOf(report({}), 'secrets')).toBeUndefined();
+    });
+});
+
+describe('sensitive-files count', () => {
+    const files = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({
+            path: `a${i}.tfstate`,
+            kind: 'Terraform state',
+        }));
+    const sens = (source: object) =>
+        compare(report({ source: { sensitiveFiles: [] } }), report({ source }));
+    it('compares across scans', () => {
+        expect(sens({ sensitiveFiles: files(2) }).changes).toEqual([
+            { area: 'sensitive-files', before: 0, now: 2 },
+        ]);
+    });
+    it('is not comparable when the list is cut or a scan did not list names', () => {
+        const cut = sens({
+            sensitiveFiles: files(2),
+            sensitiveFilesMore: true,
+        });
+        expect(cut.changes).toEqual([]);
+        expect(cut.notComparable.map((n) => n.area)).toContain(
+            'sensitive-files',
+        );
+        const old = compare(
+            report({ source: { sensitiveFiles: undefined } }),
+            report({ source: { sensitiveFiles: files(1) } }),
+        );
+        expect(old.changes).toEqual([]);
+        expect(old.notComparable.map((n) => n.area)).toContain(
+            'sensitive-files',
+        );
     });
 });

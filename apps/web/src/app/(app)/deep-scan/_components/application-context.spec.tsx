@@ -673,3 +673,63 @@ it("does not rule a package out when it sits past the cap", async () => {
         "214 not listed, so this does not rule it out.",
     );
 });
+
+it("says a linked check row is no longer in the latest scan, and opens a listed one", async () => {
+    const scan = {
+        uuid: "gone",
+        repository: { id: "1", fullName: "org/infra" },
+        analyses: ["infrastructure"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "completed",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValue({
+        ...scan,
+        applicationReport: {
+            catalog: false,
+            partial: false,
+            buckets: [],
+            sources: [
+                {
+                    repository: {
+                        id: "1",
+                        fullName: "org/infra",
+                        revision: "abc12345",
+                    },
+                    resources: [],
+                    packages: [],
+                    partial: false,
+                    advisoriesChecked: false,
+                    sensitiveFiles: [
+                        { path: "infra/prod.tfstate", kind: "Terraform state" },
+                        { path: ".npmrc", kind: "Package registry token file" },
+                    ],
+                },
+            ],
+        },
+    } as SecurityScan);
+    const gone = render(
+        <ApplicationResults
+            scans={[scan]}
+            view="infrastructure"
+            focus="sensitive:no-such-row"
+        />,
+    );
+    fireEvent.click(screen.getByText("org/infra"));
+    expect(
+        await screen.findByText("This item is no longer in the latest scan."),
+    ).toBeTruthy();
+    gone.unmount();
+    render(
+        <ApplicationResults
+            scans={[scan]}
+            view="infrastructure"
+            focus="sensitive:credential-file"
+        />,
+    );
+    fireEvent.click(screen.getByText("org/infra"));
+    expect(await screen.findByText("Credential files committed")).toBeTruthy();
+    expect(
+        screen.queryByText("This item is no longer in the latest scan."),
+    ).toBeNull();
+});

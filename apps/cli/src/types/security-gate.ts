@@ -24,6 +24,8 @@ export interface SecurityGateAnswer {
         startLine?: number;
         /** What it needs, one line ("Needs: ..."); absent from older servers. */
         needs?: string;
+        /** What must already hold for it to be reachable; absent from older servers. */
+        precondition?: string;
         touches?: number;
         owner?: string;
     }>;

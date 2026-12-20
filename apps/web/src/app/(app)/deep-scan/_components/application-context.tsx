@@ -62,8 +62,10 @@ import {
     ContainerChecks,
     ImageChecks,
     SecretChecks,
+    SensitiveChecks,
     TerraformChecks,
 } from "./image-checks";
+import { ITEM_MISSING_TEXT, itemMissing, reportItemKeys } from "./item-link";
 import { ReportChanges } from "./report-changes";
 import { repositoryKey } from "./repository-filter";
 
@@ -578,6 +580,13 @@ export function ScanReport({
             {report && (
                 <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">
                     <ReportChanges since={report.since} />
+                    {(view === "infrastructure" || view === "cloud") &&
+                        focus &&
+                        itemMissing(focus, reportItemKeys(report)) && (
+                            <p role="status" className="text-text-secondary">
+                                {ITEM_MISSING_TEXT}
+                            </p>
+                        )}
                     <AttackChains chains={report.attackChains ?? []} />
                     {report.review &&
                         (
@@ -703,6 +712,10 @@ export function ScanReport({
                             teamId={scan.teamId}
                             repositoryId={scan.repository?.id}>
                             <SecretChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <SensitiveChecks
                                 sources={report.sources}
                                 focus={focus}
                             />

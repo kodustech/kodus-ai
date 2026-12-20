@@ -44,6 +44,8 @@ export type CheckIssue = {
         command?: string;
         /** The place's own mark key (see placeKey); the issue key is the group. */
         key?: string;
+        /** First CODEOWNERS owner of the place, the name only. */
+        owner?: string;
     }[];
 };
 
@@ -69,6 +71,11 @@ export type CheckSource = {
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
     secretsMore?: true;
     secretsUnread?: true;
+    /** Credential files the tree lists by name; see SENSITIVE_RULES. */
+    sensitiveFiles?: { path: string; kind: string }[];
+    sensitiveFilesMore?: true;
+    /** The first CODEOWNERS owner of check places, by repository path. */
+    ownerOf?: Record<string, string>;
 };
 
 export type RuleCopy = Record<
@@ -360,6 +367,7 @@ export const STANDARDS: Record<string, string[]> = {
     'repository-secret': ['CWE-798'],
     'repository-secret-sample': ['CWE-798'],
     'repository-secret-live': ['CWE-798'],
+    'credential-file': ['CWE-798'],
     'image': ['CWE-829'],
     'tf-admin-port-open': ['CWE-1327', 'CIS AWS 5.2'],
     'tf-all-ports-open': ['CWE-1327'],
@@ -495,6 +503,15 @@ const place = (sources: CheckSource[], source: CheckSource, path: string) =>
         ? source.repository.fullName + '/'
         : '') + path;
 
+/** The owner CODEOWNERS names for a place of this source, if any. */
+const ownerOf = (source: Pick<CheckSource, 'ownerOf'>, path: string) => {
+    const owner =
+        source.ownerOf && Object.hasOwn(source.ownerOf, path)
+            ? source.ownerOf[path]
+            : undefined;
+    return owner ? clean(owner, 100) : undefined;
+};
+
 /** One issue per rule, with each place it was found, worst first. */
 export function ruleIssues(
     sources: CheckSource[],
@@ -542,8 +559,10 @@ export function ruleIssues(
                     facts.push(
                         `also in ${others.length}${risk.alsoInMore ? '+' : ''} other ${others.length === 1 && !risk.alsoInMore ? 'language' : 'languages'}`,
                     );
+                const owner = ownerOf(source, where);
                 issue.resources.push({
                     id: path + (risk.line ? ':' + risk.line : ''),
+                    ...(owner ? { owner } : {}),
                     key: placeKey(
                         prefix,
                         risk.rule,
@@ -916,6 +935,81 @@ export const containerIssues = (sources: CheckSource[]) =>
         true,
     );
 
+/**
+ * Credential files the tree lists by name. The scan never opens them: the
+ * kind comes from the file name alone, so a value can never reach a report.
+ */
+export const SENSITIVE_RULES: RuleCopy = {
+    'credential-file': {
+        title: 'Credential file committed to the repository',
+        source: 'Everyone who can read the repository has it, in every clone and fork, and in Git history.',
+        fix: 'Remove it from the repository and from its history (for example with git filter-repo), rotate every credential it holds at the provider, and add the file name to .gitignore. Rotate first: removing the file does not remove it from clones or history.',
+    },
+};
+
+/** Kinds that are often committed with only a registry URL or variable names. */
+const SENSITIVE_MAYBE = new Set([
+    'Terraform variables',
+    'Package registry token file',
+]);
+const SENSITIVE_MAYBE_NOTE =
+    'May hold a token: Kodus did not open it. Open it yourself and rotate anything it holds.';
+const SENSITIVE_NAME_NOTE =
+    'Kodus listed the name only. It did not read this file.';
+
+export function sensitiveIssues(
+    sources: Pick<CheckSource, 'repository' | 'sensitiveFiles' | 'ownerOf'>[],
+): CheckIssue[] {
+    const copy = SENSITIVE_RULES['credential-file'];
+    const byKey = new Map<string, CheckIssue>();
+    for (const source of sources)
+        for (const file of source.sensitiveFiles ?? []) {
+            if (typeof file?.path !== 'string' || !file.path) continue;
+            const dev = isDevPlace(file.path);
+            const maybe = SENSITIVE_MAYBE.has(file.kind);
+            const severity: Severity = dev ? 'low' : maybe ? 'medium' : 'high';
+            const key = 'sensitive:credential-file' + (dev ? '#dev' : '');
+            let issue = byKey.get(key);
+            if (!issue) {
+                issue = {
+                    key,
+                    kind: 'hygiene',
+                    title: dev ? DEV_TITLE + copy.title : copy.title,
+                    severity,
+                    ...(dev ? { group: 'dev' as const } : {}),
+                    source: copy.source,
+                    fix: { text: copy.fix },
+                    standards: STANDARDS['credential-file'],
+                    resources: [],
+                };
+                byKey.set(key, issue);
+            }
+            if (rank[severity] < rank[issue.severity])
+                issue.severity = severity;
+            const path = place(
+                sources as CheckSource[],
+                source as CheckSource,
+                file.path,
+            );
+            const owner = ownerOf(source, file.path);
+            issue.resources.push({
+                id: path,
+                ...(owner ? { owner } : {}),
+                key: placeKey('sensitive', 'credential-file', path),
+                title: copy.title,
+                note: [
+                    clean(file.kind, 60),
+                    maybe ? SENSITIVE_MAYBE_NOTE : SENSITIVE_NAME_NOTE,
+                ].join(' · '),
+            });
+        }
+    return [...byKey.values()].sort(
+        (a, b) =>
+            rank[a.severity] - rank[b.severity] ||
+            b.resources.length - a.resources.length,
+    );
+}
+
 /** Our words for what the Terraform declares; never text from the file. */
 export const TERRAFORM_RULES: RuleCopy = {
     'tf-admin-port-open': {
@@ -1133,7 +1227,7 @@ export const isBuildContextIssue = (issue: {
  * their own issue (`image:<ref>#dev`), never above low.
  */
 export function imageIssues(
-    sources: Pick<CheckSource, 'repository' | 'resources'>[],
+    sources: Pick<CheckSource, 'repository' | 'resources' | 'ownerOf'>[],
 ): CheckIssue[] {
     const byKey = new Map<string, CheckIssue>();
     for (const source of sources)
@@ -1189,6 +1283,9 @@ export function imageIssues(
             if (!issue.resources.some((x) => x.id === id))
                 issue.resources.push({
                     id,
+                    ...(ownerOf(source, r.path)
+                        ? { owner: ownerOf(source, r.path) }
+                        : {}),
                     title: ref,
                     ...(composeNote(r.path)
                         ? { note: composeNote(r.path) }
@@ -1210,6 +1307,7 @@ export function imageIssues(
 export function repositoryChecks(sources: CheckSource[]): CheckIssue[] {
     return [
         ...secretIssues(sources),
+        ...sensitiveIssues(sources),
         ...agentIssues(sources),
         ...containerIssues(sources),
         ...terraformIssues(sources),

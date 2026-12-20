@@ -122,6 +122,14 @@ export type Source = {
     agentUnread?: AgentUnread[];
     /** .github/dependabot.yml was read and lists github-actions. */
     githubActionsUpdates?: true;
+    /**
+     * Credential files the tree lists by name (up to 100). Never read: the
+     * name is all the scan has. Absent on scans from before it.
+     */
+    sensitiveFiles?: { path: string; kind: string }[];
+    sensitiveFilesMore?: true;
+    /** The first CODEOWNERS owner of the paths of check rows (up to 300). */
+    ownerOf?: Record<string, string>;
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
     /** How the repository's Terraform sets up its cloud. */

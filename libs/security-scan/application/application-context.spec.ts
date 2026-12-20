@@ -690,8 +690,11 @@ describe('the agent surface read plan', () => {
         e: JSON.stringify({ permissions: { allow: [] } }),
         f: '# Rules\nUse pnpm.\u{E0041}\u{E0042}',
     } as Record<string, string>;
-    const entry = (path: string, kind: string, size = Buffer.byteLength(bodies[kind])) =>
-        '100644 blob ' + kind.repeat(40) + '  ' + size + '\t' + path + '\0';
+    const entry = (
+        path: string,
+        kind: string,
+        size = Buffer.byteLength(bodies[kind]),
+    ) => '100644 blob ' + kind.repeat(40) + '  ' + size + '\t' + path + '\0';
     const sandboxFor = (paths: [string, string, number?][]) => {
         const tree = paths.map(([p, k, n]) => entry(p, k, n)).join('');
         const run = jest.fn(async (cmd: string) => ({
@@ -896,4 +899,109 @@ it('never reads a credential file the inventory would otherwise pick, and record
     expect(manifest.paths.map((p) => [p.path, p.via])).toEqual([
         ['Dockerfile', ['derived']],
     ]);
+});
+
+describe('credential files and owners', () => {
+    const rev = 'f'.repeat(40);
+    const owners = '/infra/ @platform\n*.npmrc @web\n';
+    const hashOf = (n: number) => String(n).padStart(40, '0');
+    const tree = [
+        ['infra/prod.tfstate', 1],
+        ['deploy/kubeconfig', 2],
+        ['.aws/credentials', 3],
+        ['.docker/config.json', 4],
+        ['keys/my-service-account.json', 5],
+        ['.npmrc', 6],
+        ['infra/prod.tfvars.example', 7],
+        ['.env', 8],
+        ['.github/CODEOWNERS', 9],
+    ] as const;
+    const sandboxFor = (read: string[]) =>
+        ({
+            repoDir: '/repo',
+            run: jest.fn(async (command: string) => {
+                if (command.includes('rev-parse'))
+                    return { exitCode: 0, stdout: rev };
+                if (command.includes('ls-tree'))
+                    return {
+                        exitCode: 0,
+                        stdout:
+                            tree
+                                .map(
+                                    ([p, n]) =>
+                                        `100644 blob ${hashOf(n)}  ${owners.length}\t${p}`,
+                                )
+                                .join('\0') + '\0',
+                    };
+                const hashes = [
+                    ...new Set(
+                        [...command.matchAll(/\b0{30,}\d+\b/g)].map(
+                            (m) => m[0],
+                        ),
+                    ),
+                ];
+                read.push(...hashes);
+                const frames = hashes
+                    .map((h) => `${h} blob ${owners.length}\n${owners}\n`)
+                    .join('');
+                return {
+                    exitCode: 0,
+                    stdout: Buffer.from(frames).toString('base64'),
+                };
+            }),
+        }) as unknown as SandboxInstance;
+
+    it('lists credential files by name, never reads them, and names the CODEOWNERS owner', async () => {
+        const read: string[] = [];
+        const recorder = new DataManifestRecorder();
+        const record = jest.spyOn(recorder, 'record');
+        const refuse = jest.spyOn(recorder, 'refuse');
+        const source = await readContext(
+            sandboxFor(read),
+            repository,
+            undefined,
+            undefined,
+            recorder,
+        );
+        expect(source.sensitiveFiles).toEqual([
+            { path: 'infra/prod.tfstate', kind: 'Terraform state' },
+            { path: 'deploy/kubeconfig', kind: 'Kubernetes config' },
+            { path: '.aws/credentials', kind: 'AWS credentials file' },
+            { path: '.docker/config.json', kind: 'Docker config' },
+            {
+                path: 'keys/my-service-account.json',
+                kind: 'Cloud service-account key file',
+            },
+            { path: '.npmrc', kind: 'Package registry token file' },
+        ]);
+        // The template and the shared-list .env are not in it.
+        expect(source.sensitiveFilesMore).toBeUndefined();
+        // Only the CODEOWNERS blob was read: no credential file, ever.
+        expect(read).toEqual([hashOf(9)]);
+        expect(
+            record.mock.calls.filter(([p]) => p !== '.github/CODEOWNERS'),
+        ).toEqual([]);
+        expect(refuse).not.toHaveBeenCalled();
+        expect(source.ownerOf).toEqual({
+            'infra/prod.tfstate': '@platform',
+            '.npmrc': '@web',
+        });
+    });
+
+    it('has no owner field without CODEOWNERS and an empty list when none is committed', async () => {
+        const run = jest.fn(async (command: string) =>
+            command.includes('rev-parse')
+                ? { exitCode: 0, stdout: rev }
+                : {
+                      exitCode: 0,
+                      stdout: `100644 blob ${hashOf(1)}  3\tsrc/a.ts\0`,
+                  },
+        );
+        const source = await readContext(
+            { repoDir: '/repo', run } as unknown as SandboxInstance,
+            repository,
+        );
+        expect(source.sensitiveFiles).toEqual([]);
+        expect(source).not.toHaveProperty('ownerOf');
+    });
 });

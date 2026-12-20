@@ -1,4 +1,4 @@
-import { findingNeeds, findingTouches } from './fix-queue';
+import { FOOTHOLD_MAX, findingNeeds, findingTouches } from './fix-queue';
 import { type CodeCoverage, codeReadGap, readGaps } from './read-gaps';
 import { clean } from './repository-checks';
 
@@ -235,6 +235,11 @@ export type GateVerdict = {
         reproduced: boolean;
         /** What it needs, one line (see findingNeeds); unset when unknown. */
         needs?: string;
+        /**
+         * What an attacker must already have, from the verifier's foothold,
+         * else the deployment fact it depends on. Display only.
+         */
+        precondition?: string;
         /** Distinct files its attack path touches. */
         touches?: number;
         /** CODEOWNERS first, then the history; the name only. */
@@ -384,6 +389,15 @@ export function gateStaleness(
     };
 }
 
+/** Foothold, else assumption, cleaned and capped; nothing when neither is set. */
+function preconditionOf(issue: GateIssue): string | undefined {
+    return (
+        clean(issue.foothold ?? '', FOOTHOLD_MAX) ||
+        clean(issue.assumption ?? '', FOOTHOLD_MAX) ||
+        undefined
+    );
+}
+
 export function releaseGate(input: {
     issues: GateIssue[];
     scan?: GateScan;
@@ -419,6 +433,9 @@ export function releaseGate(input: {
             ...(issue.startLine ? { startLine: issue.startLine } : {}),
             reproduced: issue.reproduced === true,
             ...(findingNeeds(issue) ? { needs: findingNeeds(issue) } : {}),
+            ...(preconditionOf(issue)
+                ? { precondition: preconditionOf(issue) }
+                : {}),
             ...(findingTouches(issue)
                 ? { touches: findingTouches(issue) }
                 : {}),

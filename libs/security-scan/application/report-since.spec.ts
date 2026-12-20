@@ -25,6 +25,7 @@ const current = (): ApplicationReport =>
                 resources: [],
                 packages: [],
                 secretRisks: [{ severity: 'high' }, { severity: 'high' }],
+                sensitiveFiles: [],
             },
         ],
     }) as any;
@@ -41,6 +42,7 @@ it('marks what moved since the last completed scan of the repository', async () 
                         repository: { id: '1', host: 'github.com' },
                         partial: false,
                         secretRisks: [],
+                        sensitiveFiles: [],
                     },
                 ],
             },

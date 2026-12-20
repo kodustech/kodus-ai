@@ -77,6 +77,8 @@ export type Issue = {
         code?: AccountFinding["code"];
         /** This place's own mark key; the issue key is the group. */
         key?: string;
+        /** First CODEOWNERS owner of a repository place. */
+        owner?: string;
     }[];
 };
 

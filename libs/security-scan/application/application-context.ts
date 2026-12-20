@@ -11,8 +11,15 @@ import {
 import type { ContractRepository } from '../domain/service-contracts';
 import {
     isDeepScanDeniedPath,
+    sensitiveFileKind,
     type DataManifestRecorder,
 } from '../domain/data-manifest';
+import {
+    CODEOWNERS_LOCATIONS,
+    ownersFor,
+    parseCodeowners,
+    type CodeownersRule,
+} from '../domain/codeowners';
 import {
     AGENT_SCANNER_VERSION,
     type AgentUnread,
@@ -74,6 +81,53 @@ function priority(path: string) {
         return 3;
     if (/(^|\/)(k8s|kubernetes|manifests|deploy|helm)\//i.test(path)) return 4;
     return path.startsWith('.github/') ? 6 : 5;
+}
+
+/** Credential file names kept per scan and owners kept per source. */
+const MAX_SENSITIVE_FILES = 100;
+const MAX_OWNER_PATHS = 300;
+const MAX_CODEOWNERS_BYTES = 128 * 1024;
+
+/** The CODEOWNERS rules a source was read with, for places found later. */
+const ownerRules = new WeakMap<object, CodeownersRule[]>();
+
+/**
+ * The first CODEOWNERS owner of the places the check rows name (up to 300),
+ * credential file names first. Only paths a rule matches are kept.
+ */
+function ownersOfPaths(source: Source, rules: CodeownersRule[]) {
+    const paths = new Set<string>();
+    for (const file of source.sensitiveFiles ?? []) paths.add(file.path);
+    for (const risk of [
+        ...(source.secretRisks ?? []),
+        ...(source.agentRisks ?? []),
+        ...(source.containerRisks ?? []),
+        ...(source.terraformRisks ?? []),
+    ]) {
+        paths.add(risk.path);
+        for (const other of (risk as { alsoIn?: string[] }).alsoIn ?? [])
+            paths.add(other);
+    }
+    for (const r of source.resources) if (r.kind === 'image') paths.add(r.path);
+    const ownerOf: Record<string, string> = { ...source.ownerOf };
+    for (const path of paths) {
+        if (Object.keys(ownerOf).length >= MAX_OWNER_PATHS) break;
+        if (typeof path !== 'string' || path in ownerOf) continue;
+        const owner = ownersFor(rules, path)[0];
+        if (owner) ownerOf[path] = owner;
+    }
+    return ownerOf;
+}
+
+/**
+ * The source with owners for places added after its read (the credential
+ * sweep). `read` is the object readContext returned.
+ */
+export function withOwnerOf<T extends Source>(source: T, read: Source): T {
+    const rules = ownerRules.get(read);
+    if (!rules) return source;
+    const ownerOf = ownersOfPaths(source, rules);
+    return Object.keys(ownerOf).length ? { ...source, ownerOf } : source;
 }
 
 export async function readContext(
@@ -139,6 +193,13 @@ export async function readContext(
         denied?: true;
     }[] = [];
     const agentSkipped = new Map<string, AgentUnread['reason']>();
+    // Credential files, by name from the tree listing only: never read.
+    const sensitive: NonNullable<Source['sensitiveFiles']> = [];
+    let sensitiveMore = false;
+    let treeCut = false;
+    let treeRead = false;
+    let codeowners:
+        { hash: string; size: number; path: string; rank: number } | undefined;
     try {
         const dir = shSingleQuote(sandbox.repoDir);
         const git = (args: string) =>
@@ -152,6 +213,7 @@ export async function readContext(
         if (tree.exitCode !== 0) throw Error();
         const entries = tree.stdout.split('\0');
         partial = entries.pop() !== '';
+        treeCut = partial;
         if (partial) mark('all');
         terraformIncomplete = partial;
         agentsUnread = partial;
@@ -173,6 +235,25 @@ export async function readContext(
                 continue;
             }
             const [, hash, size, path] = match;
+            if (agentsInScope) {
+                const kind = sensitiveFileKind(path);
+                if (kind) {
+                    if (
+                        sensitive.length < MAX_SENSITIVE_FILES &&
+                        path.length <= 300
+                    )
+                        sensitive.push({ path, kind });
+                    else sensitiveMore = true;
+                }
+            }
+            const at = CODEOWNERS_LOCATIONS.indexOf(path);
+            if (
+                at >= 0 &&
+                Number(size) <= MAX_CODEOWNERS_BYTES &&
+                (!codeowners ||
+                    at < CODEOWNERS_LOCATIONS.indexOf(codeowners.path))
+            )
+                codeowners = { hash, size: Number(size), path, rank: 0 };
             // Agent files have their own budgets: a repository's dozens of CI
             // workflows must not push its MCP config out of the read.
             const cls = agentsInScope ? agentClassOf(path) : undefined;
@@ -259,6 +340,8 @@ export async function readContext(
             remaining -= size;
             selected.push(candidate);
         }
+        treeRead = true;
+        if (codeowners) selected.push(codeowners);
         // Read order: config, skills, workflows, instructions. Inside a
         // class the shallowest path wins, so the result does not depend on
         // the order git lists the tree, and the root files are always read.
@@ -358,7 +441,14 @@ export async function readContext(
         mark('all');
         agentsUnread = true;
     }
+    // Read for owners only: it is not an input of the inventory.
+    const codeownersText = codeowners ? files.get(codeowners.path) : undefined;
+    if (codeowners) files.delete(codeowners.path);
     const source = inventory({ ...repo, revision }, files, catalog());
+    if (agentsInScope && treeRead) {
+        source.sensitiveFiles = sensitive;
+        if (sensitiveMore || treeCut) source.sensitiveFilesMore = true;
+    }
     if (agentsInScope) {
         source.agents ??= [];
         const coverage: NonNullable<Source['agentCoverage']> = {};
@@ -401,6 +491,12 @@ export async function readContext(
             Object.values(coverage).some((c) => c.read < c.found)
         )
             source.agentsIncomplete = true;
+    }
+    if (codeownersText !== undefined) {
+        const rules = parseCodeowners(codeownersText);
+        ownerRules.set(source, rules);
+        const ownerOf = ownersOfPaths(source, rules);
+        if (Object.keys(ownerOf).length) source.ownerOf = ownerOf;
     }
     if (terraformIncomplete) source.terraformIncomplete = true;
     if (lockfilesNotRead.length) source.lockfilesNotRead = lockfilesNotRead;

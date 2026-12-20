@@ -8,6 +8,9 @@ import { LocalSandboxService } from '@libs/sandbox/infrastructure/providers/loca
 import {
     DataManifestRecorder,
     DEEP_SCAN_EXTRA_SECRET_GLOBS,
+    EXTRA_GLOB_KINDS,
+    SENSITIVE_KIND_OTHER,
+    sensitiveFileKind,
     deepScanRefusal,
     deniedPathInCommand,
     guardRemoteCommands,
@@ -614,5 +617,51 @@ describe('through the real lens tools', () => {
             String(await tools.readFile.execute({ path: 'a.ts' })),
         ).toContain('1: one');
         expect(recorder.snapshot().paths[0].path).toBe('a.ts');
+    });
+});
+
+describe('sensitiveFileKind', () => {
+    // One real name per glob of the extra list.
+    const sample: Record<string, string> = {
+        '**/.npmrc': '.npmrc',
+        '**/.pypirc': '.pypirc',
+        '**/.netrc': '.netrc',
+        '**/_netrc': '_netrc',
+        '**/.git-credentials': '.git-credentials',
+        '**/.pgpass': '.pgpass',
+        '**/.htpasswd': '.htpasswd',
+        '**/.vault-token': '.vault-token',
+        '**/*.tfstate': 'infra/prod.tfstate',
+        '**/*.tfstate.*': 'infra/prod.tfstate.backup',
+        '**/*.tfvars': 'infra/prod.tfvars',
+        '**/*.tfvars.json': 'infra/prod.tfvars.json',
+        '**/kubeconfig': 'deploy/kubeconfig',
+        '**/kubeconfig.*': 'deploy/kubeconfig.prod',
+        '**/.kube/config': 'a/.kube/config',
+        '**/.aws/credentials': '.aws/credentials',
+        '**/.docker/config.json': '.docker/config.json',
+        '**/.config/gcloud/**': '.config/gcloud/legacy/x.db',
+        '**/application_default_credentials.json':
+            'application_default_credentials.json',
+        '**/*service-account*.json': 'keys/my-service-account.json',
+        '**/*serviceaccount*.json': 'keys/myserviceaccount.json',
+        '**/*.kdbx': 'vault/team.kdbx',
+    };
+    it('maps every glob of the extra list to a kind; a new glob without one falls back', () => {
+        for (const glob of DEEP_SCAN_EXTRA_SECRET_GLOBS) {
+            expect(sample[glob]).toBeDefined();
+            const kind = sensitiveFileKind(sample[glob]);
+            expect(kind).toBeDefined();
+            expect(kind).toBe(EXTRA_GLOB_KINDS[glob] ?? SENSITIVE_KIND_OTHER);
+        }
+        expect(SENSITIVE_KIND_OTHER).toBe('Other credential file');
+        for (const glob of Object.keys(EXTRA_GLOB_KINDS))
+            expect(DEEP_SCAN_EXTRA_SECRET_GLOBS).toContain(glob);
+    });
+    it('exempts templates and leaves the shared list (.env) alone', () => {
+        expect(sensitiveFileKind('infra/prod.tfvars.example')).toBeUndefined();
+        expect(sensitiveFileKind('.npmrc.sample')).toBeUndefined();
+        expect(sensitiveFileKind('.env')).toBeUndefined();
+        expect(sensitiveFileKind('src/app.ts')).toBeUndefined();
     });
 });

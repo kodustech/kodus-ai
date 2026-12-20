@@ -16,6 +16,8 @@ import {
     fixPrompt,
     AGENT_RULES,
     STANDARDS,
+    sensitiveIssues,
+    repositoryChecks,
 } from './repository-checks';
 import { fixQueue } from './fix-queue';
 
@@ -808,5 +810,89 @@ describe('unpinnedActionTable', () => {
             { ...b, githubActionsUpdates: true as const },
         ]);
         expect(all.fix.text).not.toContain('version: 2');
+    });
+});
+
+describe('sensitiveIssues', () => {
+    const src = (files: { path: string; kind: string }[], extra = {}) => ({
+        repository: { fullName: 'o/r' },
+        resources: [],
+        sensitiveFiles: files,
+        ...extra,
+    });
+
+    it('lists every place in one high issue, with the kind only and an owner', () => {
+        const out = sensitiveIssues([
+            src(
+                [
+                    { path: 'infra/prod.tfstate', kind: 'Terraform state' },
+                    { path: 'deploy/kubeconfig', kind: 'Kubernetes config' },
+                ],
+                { ownerOf: { 'infra/prod.tfstate': '@platform' } },
+            ),
+        ]);
+        expect(out).toHaveLength(1);
+        expect(out[0]).toMatchObject({
+            key: 'sensitive:credential-file',
+            severity: 'high',
+            title: 'Credential file committed to the repository',
+        });
+        expect(out[0].resources.map((r) => r.id)).toEqual([
+            'infra/prod.tfstate',
+            'deploy/kubeconfig',
+        ]);
+        expect(out[0].resources[0].owner).toBe('@platform');
+        expect(out[0].resources[1]).not.toHaveProperty('owner');
+        expect(out[0].resources[0].note).toBe(
+            'Terraform state · Kodus listed the name only. It did not read this file.',
+        );
+        expect(out[0].fix.text).toContain('git filter-repo');
+        expect(out[0].fix.text).toContain('Rotate first');
+    });
+
+    it('rates a registry file or variables file medium with a note, and a test place low in the dev group', () => {
+        const [npmrc] = sensitiveIssues([
+            src([{ path: '.npmrc', kind: 'Package registry token file' }]),
+        ]);
+        expect(npmrc.severity).toBe('medium');
+        expect(npmrc.resources[0].note).toContain('May hold a token');
+        const out = sensitiveIssues([
+            src([
+                { path: 'tests/fixtures/a.tfstate', kind: 'Terraform state' },
+            ]),
+        ]);
+        expect(out[0]).toMatchObject({
+            key: 'sensitive:credential-file#dev',
+            severity: 'low',
+            group: 'dev',
+        });
+        // It joins the checks and stays out of Fix first when development.
+        expect(
+            repositoryChecks([
+                src([
+                    {
+                        path: 'a/.aws/credentials',
+                        kind: 'AWS credentials file',
+                    },
+                ]),
+            ]).map((i) => i.key),
+        ).toContain('sensitive:credential-file');
+        expect(
+            fixQueue({ checks: out }).filter((i) =>
+                i.key.startsWith('sensitive:'),
+            ),
+        ).toEqual([]);
+    });
+
+    it('carries owners on other check rows too', () => {
+        const out = secretIssues([
+            {
+                repository: { fullName: 'o/r' },
+                resources: [],
+                secretRisks: [risk('src/a.ts')],
+                ownerOf: { 'src/a.ts': '@app' },
+            },
+        ]);
+        expect(out[0].resources[0].owner).toBe('@app');
     });
 });
