@@ -118,6 +118,8 @@ export type AccountCheck =
           startedAt: string;
           finishedAt?: string;
           report?: AccountReport;
+          /** Why the last read failed: a closed category. Older checks lack it. */
+          failure?: { cause: import("./cloud-sign-in").AccountCause };
           /** `until`: when the team decides again; `expired` once it passed. */
           ignored?: {
               key: string;

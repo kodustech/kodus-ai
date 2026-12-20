@@ -1,5 +1,11 @@
 import { CloudConnections, resolveCloud } from './cloud-connections';
 import { readStorage } from './cloud-read';
+import * as account from './cloud-account';
+
+jest.mock('./cloud-account', () => ({
+    ...jest.requireActual('./cloud-account'),
+    readAccount: jest.fn(),
+}));
 import { inventory, compareBuckets } from '../domain/application-report';
 import type { CloudConnection } from '../domain/cloud-connection';
 import {
@@ -177,4 +183,81 @@ resource "azurerm_storage_account" "azure" {
         compareBuckets([source], observations, 'aws_s3_bucket_versioning')[0]
             .status,
     ).toBe('unknown');
+});
+
+describe('readAccountForScan failures', () => {
+    const profile: CloudConnection = {
+        provider: 'aws',
+        id: 'c_' + 'b'.repeat(32),
+        name: 'prod',
+        roleArn: 'arn:aws:iam::123456789012:role/kodus',
+        region: 'us-east-1',
+        buckets: [],
+        issueAssertion: async () => 'jwt',
+    } as CloudConnection;
+    const setup = () => {
+        const updateOne = jest.fn().mockResolvedValue({});
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    updateOne,
+                }),
+            } as never,
+            fakeCloudSigner(),
+        );
+        return { store, updateOne };
+    };
+    const throwing = (name: string, message = 'secret-internal-detail') =>
+        (account.readAccount as jest.Mock).mockRejectedValue(
+            Object.assign(new Error(message), { name }),
+        );
+
+    it('keeps a timeout as a category, never the error message', async () => {
+        throwing('TimeoutError');
+        const { store, updateOne } = setup();
+        const read = await store.readAccountForScan(org, profile);
+        expect(read.failure).toEqual({ cause: 'timeout' });
+        const set = updateOne.mock.calls
+            .map((c) => c[1].$set)
+            .find((x) => x?.status === 'failed');
+        expect(set.failure).toEqual({ cause: 'timeout' });
+        expect(set).not.toHaveProperty('report');
+        expect(JSON.stringify([read, updateOne.mock.calls])).not.toContain(
+            'secret-internal-detail',
+        );
+    });
+
+    it('maps other errors to read-error, and database errors to internal', async () => {
+        throwing('Error');
+        expect(
+            (await setup().store.readAccountForScan(org, profile)).failure,
+        ).toEqual({ cause: 'read-error' });
+        throwing('MongoNetworkError');
+        expect(
+            (await setup().store.readAccountForScan(org, profile)).failure,
+        ).toEqual({ cause: 'internal' });
+    });
+
+    it('answers cancelled and keeps the last good report when the scan was cancelled', async () => {
+        (account.readAccount as jest.Mock).mockResolvedValue({
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+        });
+        const { store, updateOne } = setup();
+        const controller = new AbortController();
+        controller.abort();
+        const read = await store.readAccountForScan(
+            org,
+            profile,
+            controller.signal,
+        );
+        expect(read.failure).toEqual({ cause: 'cancelled' });
+        // Status only follows whether a report is kept; the report is not overwritten.
+        const sets = updateOne.mock.calls.map((c) => JSON.stringify(c[1]));
+        expect(
+            sets.some((x) => x.includes('"report"') && !x.includes('$ifNull')),
+        ).toBe(false);
+    });
 });

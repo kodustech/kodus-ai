@@ -135,6 +135,15 @@ export type AccountSummary = {
     status: 'read' | 'partial' | 'failed';
     /** Why the cloud refused the sign-in, when that is why nothing was read. */
     signIn?: import('./cloud-sign-in').SignInCause;
+    /** Why the account was not read in full. Older scans lack it. */
+    cause?: import('./cloud-sign-in').AccountCause;
+    /** Which modules were read, refused or off. Older scans lack it. */
+    modules?: Partial<
+        Record<
+            import('./cloud-connection').CloudModule,
+            'read' | 'denied' | 'off'
+        >
+    >;
     total: number;
     /** What the read covered: region, buckets and the Security Hub filter. Older scans lack it. */
     coverage?: {

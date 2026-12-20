@@ -459,3 +459,42 @@ it('keeps what Security Hub answered when it fails partway, and says GuardDuty w
     const off = await readAccount(aws({ threats: true }));
     expect(off.threats).toEqual({ source: 'none', hub: 'not-available' });
 });
+
+it('calls an account whose every module was refused not read, with its cause, never partly read', () => {
+    const summary = accountSummary(aws({}), {
+        checkedAt: new Date().toISOString(),
+        modules: { posture: 'denied', threats: 'denied' },
+        findings: [],
+    });
+    expect(summary).toMatchObject({
+        status: 'failed',
+        cause: 'all-modules-denied',
+        modules: { posture: 'denied', threats: 'denied' },
+    });
+});
+
+it('keeps the sign-in cause on both fields, and lists the modules refused in a partial read', () => {
+    expect(
+        accountSummary(aws({}), {
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            signIn: { error: 'AccessDenied', cause: 'trust-denied' },
+        }),
+    ).toMatchObject({ signIn: 'trust-denied', cause: 'trust-denied' });
+    const partly = accountSummary(aws({}), {
+        checkedAt: 'now',
+        modules: { posture: 'read', threats: 'denied' },
+        findings: [],
+    });
+    expect(partly.status).toBe('partial');
+    expect(partly.modules).toEqual({ posture: 'read', threats: 'denied' });
+    expect(
+        accountSummary(aws({}), {
+            checkedAt: 'now',
+            modules: {},
+            findings: [],
+            failure: { cause: 'timeout' },
+        }),
+    ).toMatchObject({ status: 'failed', cause: 'timeout' });
+});

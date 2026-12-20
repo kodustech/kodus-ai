@@ -4,6 +4,48 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import { SecurityOverview } from "./security-overview";
 
+const mockManage = jest.fn(() => false);
+jest.mock("@services/permissions/hooks", () => ({
+    usePermission: () => mockManage(),
+}));
+jest.mock("@services/security-scans/fetch", () => ({
+    getSecurityScan: jest.fn(async () => ({
+        applicationReport: {
+            accounts: [
+                {
+                    connectionId: "a",
+                    name: "Prod",
+                    status: "failed",
+                    cause: "trust-denied",
+                    total: 0,
+                },
+            ],
+        },
+    })),
+}));
+jest.mock("../../settings/plugins/_components/cloud-account-check", () => ({
+    moduleNames: {},
+}));
+jest.mock("@tanstack/react-query", () => ({
+    useQuery: ({ enabled }: { enabled: boolean }) => ({
+        data: enabled
+            ? {
+                  applicationReport: {
+                      accounts: [
+                          {
+                              connectionId: "a",
+                              name: "Prod",
+                              status: "failed",
+                              cause: "trust-denied",
+                              total: 0,
+                          },
+                      ],
+                  },
+              }
+            : undefined,
+    }),
+}));
+
 const scan = {
     repository: { fullName: "acme/api" },
     status: "completed",
@@ -85,4 +127,24 @@ it("keeps an area completed when nothing was left unread", () => {
         />,
     );
     screen.getByRole("button", { name: /Dependencies.*Completed/ });
+});
+
+const cloudScan = {
+    ...scan,
+    analyses: ["cloud"],
+    coverage: undefined,
+    readGaps: ["cloud"],
+} as unknown as SecurityScan;
+it("names accounts and causes only to plugin managers; others learn only that one was not read", () => {
+    mockManage.mockReturnValue(false);
+    const { unmount } = render(
+        <SecurityOverview scans={[cloudScan]} navigate={jest.fn()} />,
+    );
+    expect(screen.getByText("A cloud account was not read.")).toBeTruthy();
+    expect(screen.queryByText("Prod")).toBeNull();
+    unmount();
+    mockManage.mockReturnValue(true);
+    render(<SecurityOverview scans={[cloudScan]} navigate={jest.fn()} />);
+    expect(screen.getByText("Prod")).toBeTruthy();
+    expect(screen.getByText("Not read")).toBeTruthy();
 });

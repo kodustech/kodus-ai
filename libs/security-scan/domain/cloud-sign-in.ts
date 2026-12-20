@@ -28,8 +28,40 @@ export function signInCause(name = '', message = ''): SignInCause {
     return 'unknown';
 }
 
+/**
+ * Why a cloud account was not read, in a closed set: the sign-in causes
+ * above and the ones that happen after it. Never a provider message.
+ */
+export type AccountCause =
+    | SignInCause
+    | 'timeout'
+    | 'cancelled'
+    | 'internal'
+    | 'read-error'
+    | 'all-modules-denied';
+
+/** The category of an error thrown while reading an account, never its message. */
+export function failureCause(
+    error: unknown,
+): 'timeout' | 'internal' | 'read-error' {
+    const name = String((error as { name?: unknown })?.name ?? '');
+    if (/^(AbortError|TimeoutError)$/.test(name)) return 'timeout';
+    if (/^Mongo/.test(name)) return 'internal';
+    return 'read-error';
+}
+
+const TRANSIENT: AccountCause[] = [
+    'expired',
+    'signer-unavailable',
+    'network',
+    'timeout',
+    'internal',
+];
+/** Whether running the scan again can fix it without anyone changing anything. */
+export const isTransient = (cause: AccountCause) => TRANSIENT.includes(cause);
+
 /** One sentence per cause: what happened and the one thing to do. */
-export const SIGN_IN_TEXT: Record<SignInCause, string> = {
+export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'issuer-changed':
         "The account's stack trusts an older Kodus address. Edit the connection and deploy the stack it gives as an update: it trusts the current address, and CloudFormation replaces the identity provider.",
     'token-rejected':
@@ -42,4 +74,13 @@ export const SIGN_IN_TEXT: Record<SignInCause, string> = {
     'network': 'Kodus could not reach AWS. Run the scan again.',
     'unknown':
         'AWS refused the sign-in. Use Test connection; if the Kodus address changed after the stack was created, deploy the stack again from the connection.',
+    'timeout':
+        'The read ran out of time (90 s). Run the scan again; if it repeats, narrow the connection to fewer buckets.',
+    'internal':
+        'Kodus could not save or load the read. Run the scan again; if it repeats, contact support.',
+    'read-error':
+        'The read stopped on an unexpected error. Use Test connection to see what AWS says.',
+    'all-modules-denied':
+        'AWS signed Kodus in but refused every read. Edit the connection and deploy the stack it gives as an update: it grants the read-only access again.',
+    'cancelled': 'The scan was cancelled before this account was read.',
 };

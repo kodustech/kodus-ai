@@ -37,7 +37,7 @@ const moduleOf: Record<Kind, CloudModule[]> = {
     vulnerability: ["threats"],
     hygiene: ["posture"],
 };
-const moduleNames: Record<CloudModule, string> = {
+export const moduleNames: Record<CloudModule, string> = {
     posture: "Posture",
     threats: "Threats",
     keys: "Leaked keys",
@@ -335,7 +335,9 @@ export function AccountCheckPanel({
             {(error || check?.status === "failed") && (
                 <p role="alert" className="text-danger text-xs">
                     {error ||
-                        "The last read of this account failed. Run the deep scan again."}
+                        (check?.status === "failed" && check.failure
+                            ? SIGN_IN_TEXT[check.failure.cause]
+                            : "The last read of this account failed. Use Test connection to see why.")}
                 </p>
             )}
             {report?.signIn && (

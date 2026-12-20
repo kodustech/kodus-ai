@@ -1,5 +1,8 @@
 "use client";
 
+import { usePermission } from "@services/permissions/hooks";
+import { Action, ResourceType } from "@services/permissions/types";
+import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     READ_GAP_AREAS,
     READ_GAP_TEXT,
@@ -9,10 +12,12 @@ import {
     type Analysis,
     type SecurityScan,
 } from "@services/security-scans/types";
+import { useQuery } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import { Boxes, ChevronRight, Cloud, Layers3, ShieldCheck } from "lucide-react";
 
 import { SCAN_STATUS_LABEL } from "../../issues/_components/security-scan/format";
+import { CloudAccountRows } from "./cloud-account-rows";
 
 const areas = [
     ["code", "Code security", ShieldCheck, "findings"],
@@ -54,6 +59,30 @@ function statusFor(scan: SecurityScan, area: Analysis) {
     return partial ? "Partial" : "Completed";
 }
 
+/**
+ * One row per cloud account of the latest cloud scan. Names and causes are
+ * account data: plugin managers read them, everyone else only learns that an
+ * account was not read.
+ */
+function CloudRows({ scan }: { scan: SecurityScan }) {
+    const manage = usePermission(Action.Update, ResourceType.PluginSettings);
+    const detail = useQuery({
+        queryKey: ["security-scan", scan.uuid],
+        queryFn: () => getSecurityScan(scan.uuid),
+        enabled: manage && scan.status === "completed",
+    });
+    if (scan.status !== "completed") return null;
+    if (!manage)
+        return gapsFor(scan, "cloud").length ? (
+            <p className="text-warning text-xs">
+                A cloud account was not read.
+            </p>
+        ) : null;
+    return (
+        <CloudAccountRows accounts={detail.data?.applicationReport?.accounts} />
+    );
+}
+
 export function SecurityOverview({
     scans,
     navigate,
@@ -61,6 +90,7 @@ export function SecurityOverview({
     scans: SecurityScan[];
     navigate: (view: string) => void;
 }) {
+    const cloudScan = scans.find((s) => includesArea(s, "cloud"));
     return (
         <section className="flex flex-col gap-3">
             <h2 className="text-base font-semibold">Latest scan by area</h2>
@@ -135,6 +165,7 @@ export function SecurityOverview({
                     );
                 })}
             </div>
+            {cloudScan && <CloudRows scan={cloudScan} />}
         </section>
     );
 }

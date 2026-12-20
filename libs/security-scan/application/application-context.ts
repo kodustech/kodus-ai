@@ -546,12 +546,22 @@ export function accountSummary(
 ): AccountSummary {
     const base = { connectionId: profile.id, name: profile.name ?? profile.id };
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
+    // The read stopped on an error: nothing was read, and the category says why.
+    if (report.failure)
+        return {
+            ...base,
+            status: 'failed',
+            cause: report.failure.cause,
+            total: 0,
+            findings: [],
+        };
     // A refused sign-in read nothing: failed, never partly read.
     if (report.signIn)
         return {
             ...base,
             status: 'failed',
             signIn: report.signIn.cause ?? 'unknown',
+            cause: report.signIn.cause ?? 'unknown',
             total: 0,
             findings: [],
         };
@@ -561,7 +571,13 @@ export function accountSummary(
         (posture?.notRead ?? 0) > 0 ||
         (posture?.leftOut ?? 0) > 0 ||
         report.threats?.incomplete === 'error';
-    const refused = Object.values(report.modules).some((m) => m === 'denied');
+    const states = Object.values(report.modules);
+    const refused = states.some((m) => m === 'denied');
+    // Every module refused: nothing was read, so it is not a partial read.
+    const nothingRead = states.length > 0 && !states.some((m) => m === 'read');
+    const modules = Object.fromEntries(
+        Object.entries(report.modules).filter(([, v]) => v),
+    ) as AccountSummary['modules'];
     const coverage: AccountSummary['coverage'] = {
         ...(report.region && { region: report.region }),
         ...(posture && {
@@ -581,7 +597,9 @@ export function accountSummary(
     };
     return {
         ...base,
-        status: refused || gaps ? 'partial' : 'read',
+        status: nothingRead ? 'failed' : refused || gaps ? 'partial' : 'read',
+        ...(nothingRead && { cause: 'all-modules-denied' as const }),
+        ...(Object.keys(modules ?? {}).length && { modules }),
         ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,
         findings: report.findings

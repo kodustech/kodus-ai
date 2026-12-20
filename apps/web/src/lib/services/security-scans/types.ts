@@ -130,6 +130,18 @@ export type SecurityScan = {
             connectionId: string;
             name: string;
             status: "read" | "partial" | "failed";
+            /** Why it was not read in full. Older scans lack it. */
+            cause?: import("./cloud-sign-in").AccountCause;
+            /** Which modules were read, refused or off. Older scans lack it. */
+            modules?: Partial<
+                Record<
+                    "posture" | "threats" | "keys" | "governance",
+                    "read" | "denied" | "off"
+                >
+            >;
+            coverage?: {
+                buckets?: { total: number; read: number };
+            };
             total: number;
         }[];
         /** The review's ranking of the account findings; plugin managers only. */

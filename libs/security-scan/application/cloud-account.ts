@@ -25,7 +25,12 @@ import {
     type CloudModule,
 } from '../domain/cloud-connection';
 import { awsCredentials, type Aws } from './cloud-read';
-import { signInCause, type SignInCause } from '../domain/cloud-sign-in';
+import {
+    failureCause,
+    signInCause,
+    type AccountCause,
+    type SignInCause,
+} from '../domain/cloud-sign-in';
 import { keysGranted } from './leaked-keys';
 import { governance } from './cloud-governance';
 import { gcpGovernance } from './gcp-governance';
@@ -68,6 +73,8 @@ export type AccountReport = {
     checkedAt: string;
     modules: Partial<Record<CloudModule, ModuleRead>>;
     findings: AccountFinding[];
+    /** The read stopped before it finished: a closed category, never a message. */
+    failure?: { cause: AccountCause };
     /** The region the account was read in. Older reports lack it. */
     region?: string;
     /**
@@ -191,8 +198,11 @@ export async function readAccount(
                 }),
             );
         await Promise.all(tasks);
-    } catch {
+    } catch (error) {
         for (const m of enabled) report.modules[m] ??= 'denied';
+        // Nothing came back: say why by category, never as a refusal.
+        if (!enabled.some((m) => report.modules[m] === 'read'))
+            report.failure = { cause: failureCause(error) };
     } finally {
         sts.destroy();
     }
@@ -275,7 +285,8 @@ async function posture(
             notRead: names.length - checked,
             leftOut: total - names.length,
             truncated: total > names.length,
-            ...(signal.aborted && checked < names.length && { timedOut: true as const }),
+            ...(signal.aborted &&
+                checked < names.length && { timedOut: true as const }),
             ...(denied.size && { deniedChecks: [...denied] }),
         };
         // Some bucket answered in part is still a read: the status says how many.

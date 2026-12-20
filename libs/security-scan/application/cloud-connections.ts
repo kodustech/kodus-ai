@@ -30,6 +30,7 @@ import { guidedConfig, onboarding } from './cloud-onboarding';
 import { expired as reviewDue, reviewBy } from '../domain/accepted-risk';
 import { checkModules, type ModuleState } from './cloud-modules';
 import { readAccount, type AccountReport } from './cloud-account';
+import { failureCause, type AccountCause } from '../domain/cloud-sign-in';
 import { TerraformCode } from './terraform-code';
 import { traceToCode } from './terraform-map';
 
@@ -63,6 +64,8 @@ type ReportEntry = Binding & {
     startedAt: Date;
     finishedAt?: Date;
     report?: AccountReport;
+    /** Why the last read failed: a closed category, never a message. */
+    failure?: { cause: AccountCause };
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
 };
@@ -75,6 +78,13 @@ type Ignored = {
     until?: Date;
 };
 const MAX_IGNORED = 500;
+/** A read that returned nothing: only its cause, so the last good report stays stored. */
+const failed = (cause: AccountCause): AccountReport => ({
+    checkedAt: new Date().toISOString(),
+    modules: {},
+    findings: [],
+    failure: { cause },
+});
 /** Where a connection points, so the screen can name the account it reads. */
 function target(config: CloudConfig) {
     if (config.provider === 'aws')
@@ -149,14 +159,15 @@ export class CloudConnections {
      * the cloud has proven, traces the findings to the connection's
      * Terraform, and keeps the result as the connection's account check: the
      * Deep scan Cloud tab reads it from there, under the plugin settings
-     * permission. A failed read is kept as failed and returns undefined, so
-     * the scan goes on without it.
+     * permission. A failed read is kept as failed with its cause and returns a
+     * report that carries only that cause, so the scan goes on and the last
+     * good report stays.
      */
     async readAccountForScan(
         org: Scope,
         profile: CloudConnection,
         signal?: AbortSignal,
-    ): Promise<AccountReport | undefined> {
+    ): Promise<AccountReport> {
         const binding = bind(org);
         const filter = { ...binding, connectionId: profile.id };
         this.reportIndex ??= this.reports
@@ -185,7 +196,7 @@ export class CloudConnections {
                         },
                     },
                 ]);
-                return undefined;
+                return failed('cancelled');
             }
             // Code is a bonus: a failed read leaves the findings untraced.
             const code = await this.terraform
@@ -194,6 +205,7 @@ export class CloudConnections {
             if (code && !report.signIn) traceToCode(report, code);
             await this.reports.updateOne(filter, {
                 $set: { status: 'done', finishedAt: new Date(), report },
+                $unset: { failure: '' },
             });
             return report;
         } catch (error) {
@@ -203,12 +215,17 @@ export class CloudConnections {
                 error,
                 metadata: { connectionId: profile.id },
             });
+            const cause = signal?.aborted ? 'cancelled' : failureCause(error);
             await this.reports
                 .updateOne(filter, {
-                    $set: { status: 'failed', finishedAt: new Date() },
+                    $set: {
+                        status: 'failed',
+                        failure: { cause },
+                        finishedAt: new Date(),
+                    },
                 })
                 .catch(() => undefined);
-            return undefined;
+            return failed(cause);
         }
     }
     /** The connection's last account check, or none. */
@@ -228,6 +245,7 @@ export class CloudConnections {
                 ? { finishedAt: found.finishedAt.toISOString() }
                 : {}),
             ...(found.report ? { report: found.report } : {}),
+            ...(found.failure ? { failure: found.failure } : {}),
             ignored: (found.ignored ?? []).map(
                 ({ key, reason, by, at, until }) => ({
                     key,

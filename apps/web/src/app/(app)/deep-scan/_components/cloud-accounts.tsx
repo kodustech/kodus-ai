@@ -11,6 +11,7 @@ import { Cloud } from "lucide-react";
 import { useSelectedTeamId } from "src/core/providers/selected-team-context";
 
 import { AccountCheckPanel } from "../../settings/plugins/_components/cloud-account-check";
+import { CloudAccountRows } from "./cloud-account-rows";
 import { CloudPriorities } from "./cloud-priorities";
 
 /**
@@ -60,6 +61,9 @@ export function CloudAccounts({ scan }: { scan?: SecurityScan }) {
                     detail.data?.startedAt ??
                     undefined
                 }
+            />
+            <CloudAccountRows
+                accounts={detail.data?.applicationReport?.accounts}
             />
             <h2 className="text-base font-semibold">Team cloud accounts</h2>
             {verified.map((c) => (
