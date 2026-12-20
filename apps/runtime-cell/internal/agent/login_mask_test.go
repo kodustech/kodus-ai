@@ -122,6 +122,8 @@ func TestLoginLocalPartIsMaskedAsAWholeTokenOnly(t *testing.T) {
 	}{
 		{"admin@acme.test", []string{"GET /admin/users 200", "Administrator", "see /api/admin", "badmin", "admin_panel", "admins"}, []string{"Hello admin", "Hello ADMIN!", "ADMIN@ACME.TEST", "admin@acme.test", "Admin, welcome", "user=admin&x=1"}},
 		{"test@acme.test", []string{"the latest build", "contest", "/test/run", "tests"}, []string{"Hello test", "TEST@ACME.TEST", "(test)"}},
+		// Three characters is the shortest local part masked on its own.
+		{"bob@acme.test", []string{"bobcat", "/bob/x", "Bobby"}, []string{"Hello bob", "BOB@ACME.TEST", "bob@acme.test"}},
 	} {
 		a, c := loginClaim(t, protocol.ConsumerRuntime, true)
 		a.cfg.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
@@ -140,7 +142,8 @@ func TestLoginLocalPartIsMaskedAsAWholeTokenOnly(t *testing.T) {
 			}
 		}
 		for _, text := range tc.hidden {
-			if out, n := c.Redactor().String(text); n == 0 || !strings.Contains(out, "[redacted:login]") || strings.Contains(strings.ToLower(out), strings.ToLower(strings.Split(tc.email, "@")[0])) {
+			// The full email goes first: its domain is gone with it, not left after a masked local part.
+			if out, n := c.Redactor().String(text); n == 0 || !strings.Contains(out, "[redacted:login]") || strings.Contains(strings.ToLower(out), strings.ToLower(strings.Split(tc.email, "@")[0])) || (strings.Contains(text, "@") && strings.Contains(strings.ToLower(out), "acme")) {
 				t.Errorf("%s: %q was not masked: %q", tc.email, text, out)
 			}
 		}
