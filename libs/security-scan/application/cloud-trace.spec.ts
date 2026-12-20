@@ -294,7 +294,7 @@ describe('the review never asks for credentials', () => {
         expect(call.user).toContain('https://app.example.test/i');
         expect(call.user).toContain(ROLE);
         expect(review.cloud).toContain(
-            'whose URL is exactly https://app.example.test/i',
+            'Check that https://app.example.test/i opens from the internet over HTTPS',
         );
         expect(review.cloud).not.toMatch(/credential/i);
         expect(SIGN_IN_TEXT['token-rejected']).not.toMatch(/supply/);

@@ -158,6 +158,8 @@ export type CloudConnection = CloudConfig & {
     externalId?: string;
     /** A connection made in Plugins: a short assertion signed in OpenBao. */
     issueAssertion?: () => Promise<string>;
+    /** The issuer the stack was set up for: display only, never read to sign or discover. */
+    stackIssuer?: string;
 };
 /** Declarations whose names a connection without a list reads. */
 export const declaredKinds = {

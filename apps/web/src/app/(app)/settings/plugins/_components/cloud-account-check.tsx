@@ -26,7 +26,13 @@ import {
     type Issue,
     type Kind,
 } from "@services/security-scans/cloud-issues";
-import { signInText } from "@services/security-scans/cloud-sign-in";
+import {
+    addressNotes,
+    isRefusedSignIn,
+    signInLead,
+    signInText,
+    type AccountCause,
+} from "@services/security-scans/cloud-sign-in";
 import type { DecisionEntry } from "@services/security-scans/decisions";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
@@ -51,11 +57,13 @@ const moduleOf: Record<Kind, CloudModule[]> = {
     vulnerability: ["threats"],
     hygiene: ["posture"],
 };
-/** 'Kodus signed in as {issuer} to {roleArn}. ' from the values a sign-in was made with. */
-export function signedInLine(signed?: { issuer?: string; roleArn: string }) {
-    return signed?.roleArn
-        ? `Kodus signed in${signed.issuer ? ` as ${signed.issuer}` : ""} to ${signed.roleArn}. `
-        : "";
+/** 'Kodus tried to sign in as {issuer} to {roleArn}. ' on a refusal, 'signed in' once AWS accepted it. */
+export function signedInLine(
+    signed?: { issuer?: string; roleArn: string },
+    cause?: AccountCause,
+) {
+    const line = signInLead(cause, signed?.issuer, signed?.roleArn);
+    return line ? line + " " : "";
 }
 
 export const moduleNames: Record<CloudModule, string> = {
@@ -413,7 +421,10 @@ export function AccountCheckPanel({
                     {error ||
                         (check?.status === "failed" && check.failure
                             ? `Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: ` +
-                              signedInLine(check.failure.signedWith) +
+                              signedInLine(
+                                  check.failure.signedWith,
+                                  check.failure.cause,
+                              ) +
                               signInText(
                                   check.failure.cause,
                                   check.failure.error,
@@ -423,13 +434,24 @@ export function AccountCheckPanel({
                               ) +
                               (check.failure.error
                                   ? ` (${check.failure.error})`
+                                  : "") +
+                              (isRefusedSignIn(check.failure.cause)
+                                  ? " " +
+                                    addressNotes(
+                                        check.failure.signedWith?.issuer,
+                                        check.failure.signedWith?.stackIssuer,
+                                    )
                                   : "")
                             : "The last read of this account failed. Use Test connection to see why.")}
                 </p>
             )}
             {report?.signIn && !failedRead && (
                 <Notice>
-                    Nothing was read: {signedInLine(report.signedWith)}
+                    Nothing was read:{" "}
+                    {signedInLine(
+                        report.signedWith,
+                        report.signIn.cause ?? "unknown",
+                    )}
                     {signInText(
                         report.signIn.cause ?? "unknown",
                         report.signIn.error,
@@ -439,7 +461,11 @@ export function AccountCheckPanel({
                     )}{" "}
                     <span className="text-text-tertiary">
                         ({report.signIn.error})
-                    </span>
+                    </span>{" "}
+                    {addressNotes(
+                        report.signedWith?.issuer,
+                        report.signedWith?.stackIssuer,
+                    )}
                 </Notice>
             )}
             {denied.length > 0 && (

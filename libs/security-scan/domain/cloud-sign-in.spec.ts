@@ -5,6 +5,10 @@ import {
     signInCause,
     signInText,
     signInDetail,
+    signInLead,
+    addressNotes,
+    isDerivedDevHost,
+    isStackIssuer,
     moduleFailure,
     type AccountCause,
 } from './cloud-sign-in';
@@ -170,7 +174,7 @@ it('words the check for each detail with the issuer, and drops the stale Test co
         ),
     ).toMatch(/different audience/);
     expect(
-        signInText('token-rejected', undefined, 'aws', 'other', issuer),
+        signInText('token-rejected', undefined, 'aws', undefined, issuer),
     ).toContain(`whose URL is exactly ${issuer}`);
     for (const text of Object.values(SIGN_IN_TEXT))
         expect(text).not.toMatch(/Test connection shows|what AWS says/);
@@ -182,4 +186,188 @@ it('tells a refused read from one that failed', () => {
         moduleFailure({ name: 'X', $metadata: { httpStatusCode: 403 } }),
     ).toBe('denied');
     expect(moduleFailure({ name: 'SocketError' })).toBe('failed');
+});
+
+const ISSUER = 'https://app.example/api/proxy/api/cloud-identity/c_1';
+const refused = (message: string) =>
+    signInDetail('InvalidIdentityTokenException', message, 'aws');
+
+it('names the closed detail of each AWS wording, keeping the confirmed ones', () => {
+    // Confirmed in the AWS documentation.
+    expect(
+        refused(
+            "Couldn't retrieve verification key from your identity provider, please reference AssumeRoleWithWebIdentity documentation for requirements",
+        ),
+    ).toBe('key-fetch-failed');
+    // From known AWS wording, not confirmed in the documentation: kept loose.
+    expect(refused('Incorrect token audience')).toBe('audience-mismatch');
+    expect(
+        signInDetail(
+            'InvalidIdentityToken',
+            'No OpenIDConnect provider found in your account for https://x',
+            'aws',
+        ),
+    ).toBe('no-provider-for-issuer');
+    expect(signInDetail('ExpiredTokenException', '', 'aws')).toBeUndefined();
+    expect(
+        refused(
+            "OpenIDConnect provider's HTTPS certificate doesn't match configured thumbprint",
+        ),
+    ).toBe('thumbprint-mismatch');
+    expect(refused('Token issuer is not valid for this provider')).toBe(
+        'issuer-mismatch',
+    );
+    expect(refused('Invalid subject claim in the token')).toBe('claim-invalid');
+    expect(refused('The token is malformed')).toBe('token-malformed');
+    expect(refused('Something else entirely')).toBe('other');
+});
+
+it('only ever answers with a declared detail, and never keeps the message', () => {
+    const declared = [
+        'no-provider-for-issuer',
+        'key-fetch-failed',
+        'audience-mismatch',
+        'token-expired',
+        'thumbprint-mismatch',
+        'issuer-mismatch',
+        'claim-invalid',
+        'token-malformed',
+        'other',
+    ];
+    const words = [
+        'key',
+        'fetch',
+        'retrieve',
+        'audience',
+        'expired',
+        'thumbprint',
+        'certificate',
+        'match',
+        'issuer',
+        'iss',
+        'invalid',
+        'claim',
+        'sub',
+        'malformed',
+        'signature',
+        'token',
+        'jwt',
+        '.',
+        ' ',
+        'secret-value-42',
+    ];
+    let seed = 7;
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+    for (let i = 0; i < 500; i++) {
+        const message = Array.from(
+            { length: 1 + (next() % 8) },
+            () => words[next() % words.length],
+        ).join(next() % 2 ? ' ' : '');
+        const detail = refused(message);
+        expect(declared).toContain(detail);
+        expect(JSON.stringify({ detail })).not.toContain('secret-value-42');
+    }
+});
+
+it('words each new detail with the issuer, and falls back without one', () => {
+    const text = (detail: Parameters<typeof signInText>[3], issuer?: string) =>
+        signInText('token-rejected', undefined, 'aws', detail, issuer);
+    expect(text('thumbprint-mismatch', ISSUER)).toBe(
+        `AWS does not trust the certificate of ${ISSUER}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update.`,
+    );
+    expect(text('issuer-mismatch', ISSUER)).toBe(
+        `The token names an address that the provider in your stack does not list. Deploy the current stack as an update so the provider URL is exactly ${ISSUER}.`,
+    );
+    expect(text('claim-invalid', ISSUER)).toBe(
+        'AWS refused a claim in the sign-in token (subject or audience). Deploy the current stack as an update; its role trusts this connection by id.',
+    );
+    expect(text('token-malformed', ISSUER)).toBe(
+        'AWS could not read the sign-in token. This is on the Kodus side; run the scan again, and contact support if it repeats.',
+    );
+    expect(text('other', ISSUER)).toBe(
+        `AWS refused the sign-in and Kodus could not tell why. Check that ${ISSUER} opens from the internet over HTTPS, then use Test connection.`,
+    );
+    expect(text(undefined, ISSUER)).toMatch(
+        /opens from the internet over HTTPS/,
+    );
+    for (const d of [
+        'thumbprint-mismatch',
+        'issuer-mismatch',
+        'other',
+    ] as const)
+        expect(text(d)).toBe(SIGN_IN_TEXT['token-rejected']);
+    expect(SIGN_IN_TEXT['token-rejected']).toMatch(/over HTTPS/);
+});
+
+it('says tried to sign in on a refusal and signed in only after AWS accepted', () => {
+    const role = 'arn:aws:iam::123456789012:role/kodus-x';
+    expect(signInLead('token-rejected', ISSUER, role)).toBe(
+        `Kodus tried to sign in as ${ISSUER} to ${role}.`,
+    );
+    expect(signInLead('issuer-changed', undefined, role)).toBe(
+        `Kodus tried to sign in to ${role}.`,
+    );
+    for (const cause of [
+        'timeout',
+        'read-error',
+        'all-modules-denied',
+    ] as const)
+        expect(signInLead(cause, ISSUER, role)).toBe(
+            `Kodus signed in as ${ISSUER} to ${role}.`,
+        );
+    expect(signInLead('token-rejected', ISSUER, undefined)).toBe('');
+});
+
+it('knows an IP-derived dev host', () => {
+    for (const h of [
+        '52-67-6-207.sslip.io',
+        '10.1.2.3',
+        'localhost',
+        '1-2-3-4.nip.io',
+        '[::1]',
+        'a.traefik.me',
+    ])
+        expect(isDerivedDevHost(h)).toBe(true);
+    for (const h of ['app.kodus.io', 'sslip.io', 'ip.example.com'])
+        expect(isDerivedDevHost(h)).toBe(false);
+});
+
+it('shows both issuers, the change, and the dev host sentence, and invents nothing', () => {
+    const a =
+        'https://old.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
+    const b =
+        'https://new.example/api/proxy/api/cloud-identity/c_' + 'a'.repeat(32);
+    const changed = addressNotes(b, a);
+    expect(changed).toContain(`Stack trusts: ${a}. Kodus signs as: ${b}.`);
+    expect(changed).toContain(
+        `The stack was set up for ${a}. Kodus now signs as ${b}. The address changed`,
+    );
+    const same = addressNotes(a, a);
+    expect(same).toContain('Stack trusts:');
+    expect(same).not.toMatch(/changed/);
+    expect(addressNotes(a, undefined)).toBe('');
+    const dev =
+        'https://52-67-6-207.sslip.io/api/proxy/api/cloud-identity/c_' +
+        'a'.repeat(32);
+    expect(addressNotes(dev, undefined)).toBe(
+        'This address comes from an IP and changes when the host moves. Use a fixed HTTPS address for the dashboard, then deploy the stack as an update.',
+    );
+    expect(addressNotes(undefined, a)).toBe('');
+});
+
+it('accepts only the issuer shape Kodus puts in a template', () => {
+    expect(
+        isStackIssuer(
+            'https://app.example/api/proxy/api/cloud-identity/c_' +
+                'a'.repeat(32),
+        ),
+    ).toBe(true);
+    expect(
+        isStackIssuer(
+            'http://app.example/api/proxy/api/cloud-identity/c_' +
+                'a'.repeat(32),
+        ),
+    ).toBe(false);
+    expect(isStackIssuer('https://evil.example/x')).toBe(false);
+    expect(isStackIssuer(42)).toBe(false);
 });

@@ -68,6 +68,7 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
                 '.console.aws.amazon.com/cloudformation/home?region=' +
                 p.region +
                 '#/stacks/create/template',
+            terraform: terraformFor(id, issuer, p),
             template: {
                 AWSTemplateFormatVersion: '2010-09-09',
                 Description:
@@ -215,6 +216,85 @@ export async function onboarding(id: string, issuer: string, p: CloudConfig) {
 }
 
 type AwsConfig = Extract<CloudConfig, { provider: 'aws' }>;
+const PROVIDER_ARN = '${aws_iam_openid_connect_provider.kodus.arn}';
+const json = (value: unknown) => JSON.stringify(value, null, 2);
+
+/**
+ * The same AWS access as the CloudFormation template, as Terraform: built
+ * from the same name, audience, trust condition and policies, so the two
+ * cannot differ. Each JSON document sits between kodus:begin and kodus:end
+ * markers so a spec can parse it back. Read-only actions, no account secret.
+ */
+export function terraformFor(id: string, issuer: string, p: AwsConfig) {
+    const aud = audience(p);
+    const name = 'kodus-' + id.slice(2, 22);
+    const prefix = issuer.slice('https://'.length);
+    const trust = {
+        Version: '2012-10-17',
+        Statement: [
+            {
+                Effect: 'Allow',
+                Principal: { Federated: PROVIDER_ARN },
+                Action: 'sts:AssumeRoleWithWebIdentity',
+                Condition: {
+                    StringEquals: {
+                        [prefix + ':aud']: aud,
+                        [prefix + ':sub']: id,
+                    },
+                },
+            },
+        ],
+    };
+    const label = (policy: string) => 'kodus_' + policy.toLowerCase();
+    return [
+        '# Kodus Deep Scan read-only access: ' + modulesOf(p).join(', '),
+        '# Use this instead of the CloudFormation stack, not with it.',
+        '# Needs the Terraform AWS provider 5.81 or newer (thumbprint_list is optional there).',
+        '',
+        'locals {',
+        '  kodus_provider = (',
+        '# kodus:begin provider',
+        json({ url: issuer, client_id_list: [aud] }),
+        '# kodus:end provider',
+        '  )',
+        '  kodus_role = (',
+        '# kodus:begin role',
+        json({ name }),
+        '# kodus:end role',
+        '  )',
+        '}',
+        '',
+        'resource "aws_iam_openid_connect_provider" "kodus" {',
+        '  url            = local.kodus_provider.url',
+        '  client_id_list = local.kodus_provider.client_id_list',
+        '}',
+        '',
+        'resource "aws_iam_role" "kodus" {',
+        '  name = local.kodus_role.name',
+        '  assume_role_policy = jsonencode(',
+        '# kodus:begin trust',
+        json(trust),
+        '# kodus:end trust',
+        '  )',
+        '}',
+        ...awsPolicies(p).flatMap((policy) => [
+            '',
+            'resource "aws_iam_role_policy" "' +
+                label(policy.PolicyName) +
+                '" {',
+            '  name = ' + JSON.stringify(policy.PolicyName),
+            '  role = aws_iam_role.kodus.id',
+            '  policy = jsonencode(',
+            '# kodus:begin policy ' + policy.PolicyName,
+            json(policy.PolicyDocument),
+            '# kodus:end policy ' + policy.PolicyName,
+            '  )',
+            '}',
+        ]),
+        '',
+    ].join('\n');
+}
+
 /** Storage settings a posture read needs: configuration only, never objects. */
 export const awsPostureActions = [
     's3:GetBucketVersioning',

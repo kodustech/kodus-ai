@@ -147,7 +147,8 @@ it.each([
         "AWS could not fetch Kodus's signing keys from " + issuer,
     ],
     ["audience-mismatch", "lists a different audience than Kodus signs for"],
-    ["other", "whose URL is exactly " + issuer],
+    ["other", "Kodus could not tell why. Check that " + issuer],
+    ["thumbprint-mismatch", "AWS does not trust the certificate of " + issuer],
     [undefined, "whose URL is exactly " + issuer],
 ])(
     "shows what the sign-in used and what to check for detail %s",
@@ -162,12 +163,74 @@ it.each([
             />,
         );
         expect(container.textContent).toContain(
-            `Kodus signed in as ${issuer} to ${roleArn}.`,
+            `Kodus tried to sign in as ${issuer} to ${roleArn}.`,
         );
         expect(container.textContent).toContain(text);
         expect(container.textContent).not.toContain("Test connection shows");
+        expect(container.textContent).not.toContain("Kodus signed in");
     },
 );
+
+it("keeps 'signed in' when AWS accepted the sign-in and a later read failed", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[{ ...refused, cause: "timeout" as const }]}
+        />,
+    );
+    expect(container.textContent).toContain(
+        `Kodus signed in as ${issuer} to ${roleArn}.`,
+    );
+    expect(container.textContent).not.toContain("tried to sign in");
+});
+
+const stackA =
+    "https://old.example/api/proxy/api/cloud-identity/c_" + "a".repeat(32);
+const stackB =
+    "https://new.example/api/proxy/api/cloud-identity/c_" + "a".repeat(32);
+const withStack = (signedWith: object) => ({
+    ...refused,
+    signedWith: { roleArn, ...signedWith },
+});
+
+it("says the address changed, with both values, when the stack issuer differs", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[withStack({ issuer: stackB, stackIssuer: stackA })]}
+        />,
+    );
+    expect(container.textContent).toContain(
+        `Stack trusts: ${stackA}. Kodus signs as: ${stackB}.`,
+    );
+    expect(container.textContent).toContain(
+        `The stack was set up for ${stackA}. Kodus now signs as ${stackB}. The address changed`,
+    );
+});
+
+it("shows both values but no change when they are equal, and only the issuer without a stack issuer", () => {
+    const same = render(
+        <CloudAccountRows
+            accounts={[withStack({ issuer: stackB, stackIssuer: stackB })]}
+        />,
+    );
+    expect(same.container.textContent).toContain("Stack trusts:");
+    expect(same.container.textContent).not.toContain("address changed");
+    same.unmount();
+    const old = render(
+        <CloudAccountRows accounts={[withStack({ issuer: stackB })]} />,
+    );
+    expect(old.container.textContent).toContain(`as ${stackB}`);
+    expect(old.container.textContent).not.toContain("Stack trusts");
+});
+
+it("warns that an IP-derived address moves with its host", () => {
+    const dev = "https://52-67-6-207.sslip.io/api/proxy/api/cloud-identity/c_1";
+    const { container } = render(
+        <CloudAccountRows accounts={[withStack({ issuer: dev })]} />,
+    );
+    expect(container.textContent).toContain(
+        "This address comes from an IP and changes when the host moves.",
+    );
+});
 
 it("lists every enabled module as not read when the sign-in failed", () => {
     const { container } = render(<CloudAccountRows accounts={[refused]} />);

@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Button, buttonVariants } from "@components/ui/button";
 import { Input } from "@components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@components/ui/tabs";
 import type { Provider } from "@services/security-scans/cloud";
-import { Download, ExternalLink, Terminal } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Terminal } from "lucide-react";
 
 import { CommandLine } from "./cloud-field-help";
 
@@ -13,6 +14,8 @@ export type Setup = {
     region?: string;
     account?: string;
     template?: object;
+    /** AWS only: the same role as the template, for people who manage the account with Terraform. */
+    terraform?: string;
     zip?: string;
     project?: string;
     resourceGroup?: string;
@@ -95,6 +98,23 @@ function download(s: Setup) {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
+/** The same text as a file, copied to the clipboard on a click. */
+function CopyText({ label, text }: { label: string; text: string }) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <Button
+            size="sm"
+            variant="helper"
+            leftIcon={copied ? <Check /> : <Copy />}
+            onClick={async () => {
+                await navigator.clipboard.writeText(text);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+            }}>
+            {copied ? "Copied" : label}
+        </Button>
+    );
+}
 export function CloudAuthorization({
     setup,
     clientId,
@@ -112,7 +132,10 @@ export function CloudAuthorization({
     deployed?: boolean;
 }) {
     const [cli, setCli] = useState(false);
+    const [tool, setTool] = useState("cloudformation");
     const { provider, consoleUrl } = setup;
+    // Terraform users skip the CloudFormation steps below.
+    const stackSteps = tool === "terraform" ? "hidden" : "";
     if (!provider || !consoleUrl) return null;
     const terminal = cliCommands(setup);
     const stack = "kodus-" + setup.id.slice(2, 22);
@@ -139,15 +162,62 @@ export function CloudAuthorization({
                 <p className="text-text-secondary leading-5">
                     {deployer[provider]}
                 </p>
-                <Button
-                    size="sm"
-                    variant="helper"
-                    leftIcon={<Download />}
-                    onClick={() => download(setup)}>
-                    Download {provider === "gcp" ? "Terraform ZIP" : "template"}
-                </Button>
+                {provider === "aws" && setup.terraform ? (
+                    <Tabs value={tool} onValueChange={setTool}>
+                        <TabsList>
+                            <TabsTrigger value="cloudformation">
+                                CloudFormation
+                            </TabsTrigger>
+                            <TabsTrigger value="terraform">
+                                Terraform
+                            </TabsTrigger>
+                        </TabsList>
+                        <TabsContent
+                            value="cloudformation"
+                            className="flex flex-wrap gap-2 pt-2">
+                            <Button
+                                size="sm"
+                                variant="helper"
+                                leftIcon={<Download />}
+                                onClick={() => download(setup)}>
+                                Download template
+                            </Button>
+                            <CopyText
+                                label="Copy template"
+                                text={JSON.stringify(setup.template, null, 2)}
+                            />
+                        </TabsContent>
+                        <TabsContent
+                            value="terraform"
+                            className="space-y-2 pt-2">
+                            <p className="text-text-secondary leading-5">
+                                Use this if you manage your AWS account with
+                                Terraform, so a second stack does not own the
+                                same role.
+                            </p>
+                            <pre
+                                aria-label="Terraform"
+                                className="bg-card-lv1 max-h-64 overflow-auto rounded-lg border p-3 text-xs">
+                                {setup.terraform}
+                            </pre>
+                            <CopyText
+                                label="Copy Terraform"
+                                text={setup.terraform}
+                            />
+                        </TabsContent>
+                    </Tabs>
+                ) : (
+                    <Button
+                        size="sm"
+                        variant="helper"
+                        leftIcon={<Download />}
+                        onClick={() => download(setup)}>
+                        Download{" "}
+                        {provider === "gcp" ? "Terraform ZIP" : "template"}
+                    </Button>
+                )}
             </div>
-            <div className="space-y-3 border-t pt-4">
+            <div className={`space-y-3 border-t pt-4 ${stackSteps}`}>
                 <h3 className="font-medium">Deploy in {names[provider]}</h3>
                 <div className="text-text-secondary space-y-2 leading-5">
                     {provider === "aws" && deployed ? (
@@ -256,7 +326,7 @@ export function CloudAuthorization({
                 </a>
             </div>
             {terminal && (
-                <div className="space-y-3 border-t pt-4">
+                <div className={`space-y-3 border-t pt-4 ${stackSteps}`}>
                     <button
                         type="button"
                         aria-expanded={cli}

@@ -426,3 +426,89 @@ describe('ignored issues of an account check', () => {
         ).rejects.toThrow(/Run a deep scan/);
     });
 });
+
+describe('the issuer the stack was set up for', () => {
+    const frontend = process.env.API_FRONTEND_URL;
+    beforeEach(() => {
+        process.env.API_FRONTEND_URL = 'https://app.example.test';
+    });
+    afterEach(() => {
+        process.env.API_FRONTEND_URL = frontend;
+    });
+    const awsInput = {
+        provider: 'aws',
+        name: 'demo',
+        accountId: '123456789012',
+        region: 'us-east-1',
+        buckets: ['example'],
+    };
+    const harness = () => {
+        const signer = fakeCloudSigner();
+        const docs: Record<string, any>[] = [];
+        const updateOne = jest.fn().mockImplementation(async (_f, u) => {
+            Object.assign(docs[0], u.$set);
+            return { matchedCount: 1 };
+        });
+        const store = new CloudConnections(
+            {
+                collection: () => ({
+                    createIndex: jest.fn().mockResolvedValue('i'),
+                    find: () => ({
+                        limit: () => ({ toArray: async () => [] }),
+                    }),
+                    insertOne: async (d: Record<string, any>) => {
+                        docs.push(d);
+                    },
+                    findOne: async () => docs[0] ?? null,
+                    updateOne,
+                }),
+            } as never,
+            signer,
+        );
+        return { store, docs, updateOne, signer };
+    };
+    const issuerOf = (id: string) =>
+        `https://app.example.test/api/proxy/api/cloud-identity/${id}`;
+
+    it('stores the issuer the template names on prepare and refreshes it on update', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        expect(docs[0].stackIssuer).toBe(issuerOf(setup.id));
+        expect(JSON.stringify(setup)).toContain(issuerOf(setup.id));
+        process.env.API_FRONTEND_URL = 'https://moved.example.test';
+        await store.update(org, setup.id, { modules: { posture: true } });
+        expect(docs[0].stackIssuer).toBe(
+            `https://moved.example.test/api/proxy/api/cloud-identity/${setup.id}`,
+        );
+    });
+
+    it('never lets the stored issuer feed discovery or the signed token', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        docs[0].stackIssuer = 'https://evil.example';
+        docs[0].verified = true;
+        const identity = await store.publicIdentity(setup.id);
+        expect(identity.issuer).toBe(issuerOf(setup.id));
+        const profile = await store.resolve(org, setup.id);
+        const jwt = await profile.issueAssertion!();
+        const claims = JSON.parse(
+            Buffer.from(jwt.split('.')[1], 'base64url').toString(),
+        );
+        expect(claims.iss).toBe(issuerOf(setup.id));
+        // Only a well-formed value is ever carried to the display.
+        expect(account.signedWithOf(profile as never).stackIssuer).toBe(
+            undefined,
+        );
+    });
+
+    it('carries a well-formed stack issuer into what a sign-in was made with', async () => {
+        const { store, docs } = harness();
+        const setup = await store.prepare(org, awsInput);
+        docs[0].verified = true;
+        const profile = await store.resolve(org, setup.id);
+        expect(account.signedWithOf(profile as never)).toMatchObject({
+            issuer: issuerOf(setup.id),
+            stackIssuer: issuerOf(setup.id),
+        });
+    });
+});

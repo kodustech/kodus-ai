@@ -2,7 +2,10 @@
 
 import Link from "next/link";
 import {
+    addressNotes,
+    isRefusedSignIn,
     isTransient,
+    signInLead,
     signInText,
 } from "@services/security-scans/cloud-sign-in";
 import { accountState } from "@services/security-scans/read-gaps";
@@ -77,10 +80,9 @@ export function readText(account: Account) {
 /** One cause and one action; a scan stored before causes were kept says so. */
 export function causeText(account: Account) {
     if (account.cause) {
-        const { issuer, roleArn } = account.signedWith ?? {};
+        const { issuer, roleArn, stackIssuer } = account.signedWith ?? {};
         return [
-            roleArn &&
-                `Kodus signed in${issuer ? ` as ${issuer}` : ""} to ${roleArn}.`,
+            signInLead(account.cause, issuer, roleArn),
             signInText(
                 account.cause,
                 account.error,
@@ -88,6 +90,7 @@ export function causeText(account: Account) {
                 account.detail,
                 issuer,
             ) + (account.error ? ` (${account.error})` : ""),
+            isRefusedSignIn(account.cause) && addressNotes(issuer, stackIssuer),
         ]
             .filter(Boolean)
             .join(" ");

@@ -14,6 +14,7 @@ import {
     AccountCheckPanel,
     coverageNotes,
     emptyText,
+    signedInLine,
 } from "./cloud-account-check";
 
 const mockRequest = jest.fn();
@@ -656,4 +657,15 @@ it("shows the detail and the agent prompt of an IAM account setting, not a produ
             name: "Copy prompt for your agent",
         }),
     ).toHaveLength(2);
+});
+
+it("leads a refusal with 'tried to sign in' and a later failure with 'signed in'", () => {
+    const signed = { issuer: "https://a.example/i", roleArn: "arn:role" };
+    expect(signedInLine(signed, "token-rejected")).toBe(
+        "Kodus tried to sign in as https://a.example/i to arn:role. ",
+    );
+    expect(signedInLine(signed, "all-modules-denied")).toBe(
+        "Kodus signed in as https://a.example/i to arn:role. ",
+    );
+    expect(signedInLine(undefined, "token-rejected")).toBe("");
 });

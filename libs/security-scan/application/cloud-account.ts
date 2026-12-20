@@ -30,6 +30,7 @@ import {
     moduleFailure,
     signInCause,
     signInDetail,
+    isStackIssuer,
     type AccountCause,
     type SignedWith,
     type SignInCause,
@@ -210,6 +211,9 @@ export function signedWithOf(
         roleArn: profile.roleArn,
         region: profile.region,
         ...(detail && { detail }),
+        ...(isStackIssuer(profile.stackIssuer) && {
+            stackIssuer: profile.stackIssuer,
+        }),
     };
 }
 

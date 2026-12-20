@@ -49,6 +49,7 @@ import {
 } from './cloud-account';
 import {
     failureCause,
+    isStackIssuer,
     type AccountCause,
     type SignedWith,
 } from '../domain/cloud-sign-in';
@@ -77,6 +78,12 @@ type Entry = Binding & {
     /** Modules requested on a verified connection, waiting for the cloud to grant them. */
     pending?: CloudConfig['modules'];
     checkedAt?: Date;
+    /**
+     * The issuer put in the template when it was last handed out. Display
+     * only: issuerFor derives the issuer in use, and nothing signs or
+     * fetches with this value.
+     */
+    stackIssuer?: string;
 };
 /** The last account check of a connection: one document per connection. */
 type ReportEntry = Binding & {
@@ -621,6 +628,7 @@ export class CloudConnections {
                 id,
                 config,
                 identity: { signer: 'openbao-transit' },
+                stackIssuer: issuer,
                 verified: false,
                 createdAt: new Date(),
             });
@@ -684,15 +692,25 @@ export class CloudConnections {
               }
             : requested;
         if (!config.modules) delete config.modules;
+        const issuer = issuerFor(id);
         const result = await this.entries.updateOne(
             { ...bind(org), id },
             waits
-                ? { $set: { config, pending: requested.modules } }
-                : { $set: { config }, $unset: { pending: '' } },
+                ? {
+                      $set: {
+                          config,
+                          pending: requested.modules,
+                          stackIssuer: issuer,
+                      },
+                  }
+                : {
+                      $set: { config, stackIssuer: issuer },
+                      $unset: { pending: '' },
+                  },
         );
         if (!result.matchedCount) throw unavailable();
         return {
-            ...(await onboarding(id, issuerFor(id), requested)),
+            ...(await onboarding(id, issuer, requested)),
             change: {
                 added,
                 removed,
@@ -810,6 +828,9 @@ export class CloudConnections {
         return {
             ...config,
             id,
+            ...(isStackIssuer(entry.stackIssuer) && {
+                stackIssuer: entry.stackIssuer,
+            }),
             issueAssertion: () => assertion(id, config, this.signer),
         };
     }
@@ -825,8 +846,14 @@ export class CloudConnections {
         const { config, identity, pending } = await this.lookup(org, id);
         if (!identity) throw unavailable();
         const requested = pending ? { ...config, modules: pending } : config;
+        // The template handed out again names the current issuer: record it.
+        const issuer = issuerFor(id);
+        await this.entries.updateOne(
+            { ...bind(org), id },
+            { $set: { stackIssuer: issuer } },
+        );
         return {
-            ...(await onboarding(id, issuerFor(id), requested)),
+            ...(await onboarding(id, issuer, requested)),
             ...(pending
                 ? {
                       change: {
@@ -910,6 +937,7 @@ export class CloudConnections {
                 ...(why.detail && { detail: why.detail }),
             }),
             ...(signed?.issuer && { issuer: signed.issuer }),
+            ...(signed?.stackIssuer && { stackIssuer: signed.stackIssuer }),
             ...(signed && { roleArn: signed.roleArn }),
             ...(pending
                 ? {

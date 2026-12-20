@@ -61,6 +61,10 @@ export type SignInDetail =
     | 'key-fetch-failed'
     | 'audience-mismatch'
     | 'token-expired'
+    | 'thumbprint-mismatch'
+    | 'issuer-mismatch'
+    | 'claim-invalid'
+    | 'token-malformed'
     | 'other';
 
 /** The public values a sign-in was made with, for the failed row and Test connection. */
@@ -69,7 +73,42 @@ export type SignedWith = {
     roleArn: string;
     region?: string;
     detail?: SignInDetail;
+    /**
+     * The issuer the stack was set up for when its template was last handed
+     * out. Display only: never read for discovery or signing.
+     */
+    stackIssuer?: string;
 };
+
+const STACK_ISSUER =
+    /^https:\/\/[^/\s?#]+\/api\/proxy\/api\/cloud-identity\/c_[a-f0-9]{32}$/;
+
+/** Whether a value has the shape of an issuer Kodus puts in a template. */
+export function isStackIssuer(value: unknown): value is string {
+    return (
+        typeof value === 'string' &&
+        STACK_ISSUER.test(value) &&
+        URL.canParse(value)
+    );
+}
+
+/**
+ * True for a dashboard address made from an IP (it changes when the host
+ * moves): sslip.io and nip.io names, a bare IP, localhost, traefik.me.
+ */
+export function isDerivedDevHost(host: string): boolean {
+    const h = host.trim().toLowerCase().replace(/\.$/, '');
+    const bare = h.startsWith('[') ? h.slice(1, h.indexOf(']')) : h;
+    if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(bare)) return true;
+    if (h.startsWith('[') || /^[0-9a-f:]*:[0-9a-f:.]*$/.test(bare)) return true;
+    const name = h.replace(/:\d+$/, '');
+    return (
+        name === 'localhost' ||
+        /\.localhost$/.test(name) ||
+        /^\d{1,3}([-.]\d{1,3}){3}\.(sslip|nip)\.io$/.test(name) ||
+        /(^|\.)traefik\.me$/.test(name)
+    );
+}
 
 /**
  * The closed detail of an AWS answer to the token exchange. Only token
@@ -88,6 +127,23 @@ export function signInDetail(
         return 'key-fetch-failed';
     if (/audience/i.test(message)) return 'audience-mismatch';
     if (/expired/i.test(message)) return 'token-expired';
+    // Loose on purpose: only the key-retrieval wording is confirmed in the AWS docs.
+    if (/thumbprint|certificate[^.]{0,40}(match|trust)/i.test(message))
+        return 'thumbprint-mismatch';
+    if (/\bissuer\b|\biss\b[^.]{0,30}(match|invalid|incorrect)/i.test(message))
+        return 'issuer-mismatch';
+    if (
+        /(missing|invalid|incorrect)[^.]{0,30}(claim|subject|sub\b)/i.test(
+            message,
+        )
+    )
+        return 'claim-invalid';
+    if (
+        /(malformed|could not be parsed|cannot be parsed|invalid (token|jwt)|signature)/i.test(
+            message,
+        )
+    )
+        return 'token-malformed';
     return 'other';
 }
 
@@ -144,7 +200,7 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'issuer-changed':
         "The account's stack trusts an older Kodus address. Edit the connection and deploy the stack it gives as an update: it trusts the current address, and CloudFormation replaces the identity provider.",
     'token-rejected':
-        "AWS did not accept Kodus's sign-in token. Check that the stack's identity provider and role are still deployed, then use Test connection.",
+        "AWS did not accept Kodus's sign-in token. Check that the stack's identity provider and role are still deployed and that the Kodus address opens from the internet over HTTPS, then use Test connection.",
     'trust-denied':
         "The role does not trust this connection. Check that the role in the connection is the stack's role and that its trust policy was not edited, then use Test connection.",
     'expired': 'The sign-in expired before AWS answered. Run the scan again.',
@@ -170,6 +226,76 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'cancelled': 'The scan was cancelled before this account was read.',
 };
 
+const DETAIL_TEXT: Partial<Record<SignInDetail, (issuer: string) => string>> = {
+    'thumbprint-mismatch': (i) =>
+        `AWS does not trust the certificate of ${i}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update.`,
+    'issuer-mismatch': (i) =>
+        `The token names an address that the provider in your stack does not list. Deploy the current stack as an update so the provider URL is exactly ${i}.`,
+    'claim-invalid': () =>
+        'AWS refused a claim in the sign-in token (subject or audience). Deploy the current stack as an update; its role trusts this connection by id.',
+    'token-malformed': () =>
+        'AWS could not read the sign-in token. This is on the Kodus side; run the scan again, and contact support if it repeats.',
+    'other': (i) =>
+        `AWS refused the sign-in and Kodus could not tell why. Check that ${i} opens from the internet over HTTPS, then use Test connection.`,
+};
+
+/** Causes that happen after AWS accepted the sign-in. */
+const AFTER_SIGN_IN: AccountCause[] = [
+    'timeout',
+    'read-error',
+    'all-modules-denied',
+    'internal',
+    'cancelled',
+];
+
+/**
+ * The lead of a failed account: 'Kodus tried to sign in as X to R.' when the
+ * sign-in was refused, 'Kodus signed in as X to R.' only when AWS accepted it
+ * and a later read failed. Empty without a role.
+ */
+export const isRefusedSignIn = (cause?: AccountCause) =>
+    !!cause && !AFTER_SIGN_IN.includes(cause);
+
+export function signInLead(
+    cause: AccountCause | undefined,
+    issuer: string | undefined,
+    role: string | undefined,
+): string {
+    if (!role) return '';
+    const verb =
+        cause && AFTER_SIGN_IN.includes(cause)
+            ? 'signed in'
+            : 'tried to sign in';
+    return `Kodus ${verb}${issuer ? ` as ${issuer}` : ''} to ${role}.`;
+}
+
+/** The host of an issuer, for isDerivedDevHost. */
+function hostOf(issuer: string): string | undefined {
+    return URL.canParse(issuer) ? new URL(issuer).hostname : undefined;
+}
+
+/**
+ * What to add to a refused sign-in about the address: both issuers when both
+ * are known, that it changed when they differ, and that an IP-derived address
+ * moves with its host. Nothing is invented for a record without a stack issuer.
+ */
+export function addressNotes(issuer?: string, stackIssuer?: string): string {
+    const notes: string[] = [];
+    if (issuer && stackIssuer) {
+        notes.push(`Stack trusts: ${stackIssuer}. Kodus signs as: ${issuer}.`);
+        if (issuer !== stackIssuer)
+            notes.push(
+                `The stack was set up for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
+            );
+    }
+    const host = issuer && hostOf(issuer);
+    if (host && isDerivedDevHost(host))
+        notes.push(
+            'This address comes from an IP and changes when the host moves. Use a fixed HTTPS address for the dashboard, then deploy the stack as an update.',
+        );
+    return notes.join(' ');
+}
+
 /**
  * The sentence for a failed account. A record from before the stage was kept
  * has cause 'unknown' and a ServiceUnavailable name: it could be either side.
@@ -187,8 +313,10 @@ export function signInText(
         if (detail === 'audience-mismatch')
             return 'The identity provider in your stack lists a different audience than Kodus signs for. Edit the connection and deploy the stack as an update.';
         if (detail === 'token-expired') return SIGN_IN_TEXT.expired;
+        if (issuer && detail && DETAIL_TEXT[detail])
+            return DETAIL_TEXT[detail](issuer);
         if (issuer)
-            return `In IAM, Identity providers, check there is a provider whose URL is exactly ${issuer}. If it differs or is missing, deploy the current stack as an update.`;
+            return `In IAM, Identity providers, check there is a provider whose URL is exactly ${issuer}. If it differs or is missing, deploy the current stack as an update. Also check that ${issuer} opens from the internet over HTTPS.`;
     }
     if (
         cause === 'unknown' &&

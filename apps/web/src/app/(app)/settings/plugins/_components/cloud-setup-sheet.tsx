@@ -19,6 +19,8 @@ import {
     type Provider,
 } from "@services/security-scans/cloud";
 import {
+    addressNotes,
+    isRefusedSignIn,
     signInText,
     type AccountCause,
     type SignInDetail,
@@ -91,6 +93,8 @@ type TestResult = {
     /** What the sign-in used. */
     issuer?: string;
     roleArn?: string;
+    /** The issuer the stack was set up for: display only. */
+    stackIssuer?: string;
 };
 /** What the API says was removed: what to delete in the cloud to remove the access. */
 type Removed = {
@@ -109,7 +113,10 @@ export function removalText(removed: Pick<Removed, "roleName" | "issuer">) {
 
 /** The Test connection line: sign-in result, issuer and role. */
 export function testLine(
-    test: Pick<TestResult, "cause" | "detail" | "issuer" | "roleArn">,
+    test: Pick<
+        TestResult,
+        "cause" | "detail" | "issuer" | "roleArn" | "stackIssuer"
+    >,
 ) {
     if (!test.cause && !test.issuer && !test.roleArn) return "";
     return [
@@ -118,6 +125,8 @@ export function testLine(
             : "Test connection: sign-in ok.",
         test.issuer && `Issuer ${test.issuer}.`,
         test.roleArn && `Role ${test.roleArn}.`,
+        isRefusedSignIn(test.cause) &&
+            addressNotes(test.issuer, test.stackIssuer),
     ]
         .filter(Boolean)
         .join(" ");
