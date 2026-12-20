@@ -20,7 +20,23 @@ export type QueueItem = {
      * cloudFindingId). Absent on reports that did not record them.
      */
     members?: string[];
+    /** One or two sentences on what to do, from the source that found it. */
+    fix?: string;
+    /** Where the evidence is: a tab of the page, and for code the finding. */
+    link?: {
+        view: 'findings' | 'dependencies' | 'infrastructure';
+        peek?: string;
+    };
+    /** Code only: the finding's id, what the copy-fix prompt takes. */
+    issueId?: string;
 };
+
+/** The first sentence of a text: a queue row stays short. */
+export const firstSentence = (text: string) =>
+    (text.trim().match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text).trim();
+
+const NO_FIXED_VERSION =
+    'No fixed version is published: remove it, pin another, or accept the risk.';
 
 /**
  * One account finding, the same on every scan whatever the ranking called
@@ -69,6 +85,19 @@ function checkTitle(c: { key: string; title: string; source?: string }) {
     return 'Base image not pinned to a digest: ' + c.title;
 }
 
+/**
+ * What to do about a package. A report from before the upgrade version was
+ * kept has advisories that name a fix but no version here: no line, rather
+ * than a wrong one.
+ */
+function packageFix(p: {
+    upgradeTo?: string;
+    advisories: { fixed?: string }[];
+}): { fix?: string } {
+    if (p.upgradeTo) return { fix: 'Upgrade to ' + p.upgradeTo + '.' };
+    return p.advisories.some((a) => a.fixed) ? {} : { fix: NO_FIXED_VERSION };
+}
+
 export function fixQueue(input: {
     findings?: {
         uuid: string;
@@ -86,18 +115,25 @@ export function fixQueue(input: {
         /** 'dev': development and test files, never queued. */
         group?: string;
         resources: { id: string }[];
+        fix?: { text: string };
     }[];
     packages?: {
         name: string;
         version: string;
         ecosystem?: string;
         urgency: string;
-        advisories: { severity: string }[];
+        /** `fixed` is the version that fixes it, when one is published. */
+        upgradeTo?: string;
+        advisories: { severity: string; fixed?: string }[];
         /** See PackageReach in advisory-details.ts. */
         reach?: { status: string; file?: string; line?: number };
     }[];
     /** `id` is cloudFindingId; reports older than that carry none. */
-    cloud?: { title: string; findings: { severity: string; id?: string }[] }[];
+    cloud?: {
+        title: string;
+        fix?: string;
+        findings: { severity: string; id?: string }[];
+    }[];
 }): QueueItem[] {
     const items: QueueItem[] = [
         ...(input.findings ?? [])
@@ -110,6 +146,8 @@ export function fixQueue(input: {
                 ...(f.filePath ? { where: f.filePath } : {}),
                 ...(f.owner ? { owner: f.owner } : {}),
                 sure: 'confirmed',
+                issueId: f.uuid,
+                link: { view: 'findings', peek: f.uuid },
             })),
         ...(input.checks ?? [])
             .filter((c) => c.group !== 'dev')
@@ -128,6 +166,8 @@ export function fixQueue(input: {
                       }
                     : {}),
                 sure: 'checked',
+                ...(c.fix?.text ? { fix: firstSentence(c.fix.text) } : {}),
+                link: { view: 'infrastructure' },
             })),
         ...(input.packages ?? [])
             .filter((p) => p.urgency !== 'later')
@@ -158,6 +198,8 @@ export function fixQueue(input: {
                         }
                       : {}),
                 sure: 'reported',
+                ...packageFix(p),
+                link: { view: 'dependencies' },
             })),
         ...(input.cloud ?? []).map((c): QueueItem => {
             const members = c.findings.flatMap((f) => (f.id ? [f.id] : []));
@@ -174,6 +216,8 @@ export function fixQueue(input: {
                     ),
                 title: c.title,
                 sure: 'checked',
+                ...(c.fix ? { fix: c.fix } : {}),
+                link: { view: 'infrastructure' },
             };
         }),
     ];

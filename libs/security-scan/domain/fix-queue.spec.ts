@@ -214,3 +214,73 @@ it('never queues checks of the development group', () => {
         'container:container-runs-as-root',
     ]);
 });
+
+it('gives every item its fix text, where to look and, for code, the finding id', () => {
+    const queue = fixQueue({
+        findings: [
+            { uuid: 'u1', title: 'IDOR', severity: 'high', status: 'open' },
+        ],
+        checks: [
+            {
+                key: 'secret:x',
+                title: 'Credential',
+                severity: 'high',
+                resources: [{ id: 'a.ts:1' }],
+                fix: { text: 'Revoke it at the provider. Then move it out.' },
+            },
+            { key: 'agent:y', title: 'Agent', severity: 'high', resources: [] },
+        ],
+        packages: [
+            {
+                name: 'lodash',
+                version: '4.17.0',
+                urgency: 'now',
+                upgradeTo: '4.17.21',
+                advisories: [{ severity: 'high', fixed: '4.17.21' }],
+            },
+            {
+                name: 'abandoned',
+                version: '1.0.0',
+                urgency: 'now',
+                advisories: [{ severity: 'high' }],
+            },
+            {
+                name: 'oldreport',
+                version: '1.0.0',
+                urgency: 'now',
+                advisories: [{ severity: 'high', fixed: '1.0.1' }],
+            },
+        ],
+        cloud: [
+            {
+                title: 'Make buckets private',
+                fix: 'Turn on block public access.',
+                findings: [{ severity: 'high' }],
+            },
+        ],
+    });
+    const by = (t: string) => queue.find((i) => i.title === t)!;
+    expect(by('IDOR')).toMatchObject({
+        issueId: 'u1',
+        link: { view: 'findings', peek: 'u1' },
+    });
+    expect(by('IDOR').fix).toBeUndefined();
+    expect(by('Credential')).toMatchObject({
+        fix: 'Revoke it at the provider.',
+        link: { view: 'infrastructure' },
+    });
+    expect(by('Agent').fix).toBeUndefined();
+    expect(by('lodash@4.17.0')).toMatchObject({
+        fix: 'Upgrade to 4.17.21.',
+        link: { view: 'dependencies' },
+    });
+    expect(by('abandoned@1.0.0').fix).toBe(
+        'No fixed version is published: remove it, pin another, or accept the risk.',
+    );
+    expect(by('oldreport@1.0.0').fix).toBeUndefined();
+    expect(by('Make buckets private')).toMatchObject({
+        fix: 'Turn on block public access.',
+        link: { view: 'infrastructure' },
+    });
+    expect(by('Credential').issueId).toBeUndefined();
+});

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { IssueSeverityLevelBadge } from "@components/system/issue-severity-level-badge";
 import { Badge } from "@components/ui/badge";
+import { Button } from "@components/ui/button";
 import {
     cloudFindingId,
     diffQueues,
@@ -19,8 +20,11 @@ import { repositoryChecks } from "@libs/security-scan/domain/repository-checks";
 import type { IssueListItem } from "@services/issues/types";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
+import { useQueryState } from "nuqs";
 
+import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
 import { formatOwner } from "../../issues/_components/security-scan/format";
+import { reportPresent } from "./security-overview";
 
 type Report = NonNullable<SecurityScan["applicationReport"]>;
 
@@ -39,6 +43,7 @@ const sureCopy = {
 const cloudOf = (report: Report) =>
     report.cloudPriorities?.map((p) => ({
         title: p.title,
+        fix: p.fix,
         findings: p.findings.map((f) => ({
             severity: f.severity,
             id: cloudFindingId(f.account, f),
@@ -53,6 +58,22 @@ const queueOf = (report?: Report): QueueItem[] =>
               cloud: cloudOf(report),
           })
         : [];
+
+const QUEUE_STATUSES = ["completed", "stopped_by_budget", "failed"];
+
+/** Opens the finding in the existing side sheet, staying on the page. */
+function PeekButton({ uuid }: { uuid: string }) {
+    const [, setPeek] = useQueryState("peek");
+    return (
+        <Button
+            type="button"
+            variant="helper"
+            size="xs"
+            onClick={() => setPeek(uuid)}>
+            Open
+        </Button>
+    );
+}
 
 /** Which count of a report an item belongs to; code findings have none. */
 function countArea(item: QueueItem): string | undefined {
@@ -181,15 +202,28 @@ export function compareQueues(
 export function FixQueue({
     scans,
     findings,
+    navigate,
 }: {
     scans: SecurityScan[];
     findings: IssueListItem[];
+    navigate?: (view: string) => void;
 }) {
+    // The newest scan that has a report, even one that stopped: its code
+    // findings are a floor, the rest it read on its own.
     const withReport = scans
-        .filter((s) => s.status === "completed" && s.contextProfile)
+        .filter(
+            (s) =>
+                QUEUE_STATUSES.includes(s.status) &&
+                reportPresent(s) &&
+                s.contextProfile,
+        )
         .slice(0, 2);
-    const [reports, setReports] = useState<(Report | undefined)[]>([]);
+    const [loaded, setLoaded] = useState<{
+        ids: string;
+        reports: (Report | undefined)[];
+    }>({ ids: "", reports: [] });
     const ids = withReport.map((s) => s.uuid).join(",");
+    const reports = loaded.ids === ids ? loaded.reports : [];
     useEffect(() => {
         let live = true;
         Promise.all(
@@ -198,7 +232,7 @@ export function FixQueue({
                     .then((d) => d.applicationReport)
                     .catch(() => undefined),
             ),
-        ).then((r) => live && setReports(r));
+        ).then((r) => live && setLoaded({ ids, reports: r }));
         return () => {
             live = false;
         };
@@ -213,6 +247,20 @@ export function FixQueue({
                   withReport[0].repository,
               )
             : undefined;
+    const latestScan = withReport[0];
+    const latestDate = latestScan
+        ? new Date(latestScan.createdAt).toLocaleDateString(undefined, {
+              month: "short",
+              day: "numeric",
+          })
+        : "";
+    const cut =
+        latestScan?.status === "stopped_by_budget"
+            ? "which stopped at the spending limit. Code findings are a sample."
+            : latestScan?.status === "failed"
+              ? "which failed before it finished."
+              : "";
+    const reportMissing = !!latestScan && loaded.ids === ids && !latest;
     const date = withReport[1]
         ? new Date(withReport[1].createdAt).toLocaleDateString(undefined, {
               month: "short",
@@ -259,6 +307,17 @@ export function FixQueue({
                         : ""}
                 </span>
             </header>
+            {cut && (
+                <p className="text-text-secondary text-xs">
+                    From the scan of {latestDate}, {cut}
+                </p>
+            )}
+            {reportMissing && (
+                <p className="text-text-secondary text-xs">
+                    Only code findings are listed: the report of this scan could
+                    not be loaded.
+                </p>
+            )}
             {comparison && comparison.notCompared.length > 0 && (
                 <p className="text-text-secondary text-xs">
                     {comparison.new.length +
@@ -298,6 +357,36 @@ export function FixQueue({
                                     .filter(Boolean)
                                     .join(" · ")}
                             </span>
+                        )}
+                        {item.fix && (
+                            <p
+                                title={item.fix}
+                                className="text-text-secondary line-clamp-2 w-full pl-8 text-xs">
+                                {item.fix}
+                            </p>
+                        )}
+                        {(item.issueId || (item.link && navigate)) && (
+                            <div className="flex w-full flex-wrap items-center gap-2 pl-8">
+                                {item.issueId ? (
+                                    <PeekButton uuid={item.issueId} />
+                                ) : (
+                                    <Button
+                                        type="button"
+                                        variant="helper"
+                                        size="xs"
+                                        onClick={() =>
+                                            navigate?.(item.link!.view)
+                                        }>
+                                        Open
+                                    </Button>
+                                )}
+                                {item.issueId && (
+                                    <CopyFixPromptButton
+                                        ids={[item.issueId]}
+                                        label="Copy fix prompt"
+                                    />
+                                )}
+                            </div>
                         )}
                     </li>
                 ))}

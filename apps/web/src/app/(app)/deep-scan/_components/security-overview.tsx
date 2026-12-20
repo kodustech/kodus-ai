@@ -45,7 +45,7 @@ const ENDED = ["completed", "stopped_by_budget", "failed"];
  * out and marks it with `hasReport`; rows saved before that field count a
  * completed scan, or one with stored gaps, as having one.
  */
-function reportPresent(scan: SecurityScan) {
+export function reportPresent(scan: SecurityScan) {
     if (!ENDED.includes(scan.status)) return false;
     if (scan.hasReport !== undefined) return scan.hasReport;
     return scan.status === "completed" || !!scan.readGaps?.length;

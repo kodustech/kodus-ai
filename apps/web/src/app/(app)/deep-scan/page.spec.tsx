@@ -56,6 +56,13 @@ jest.mock(
 jest.mock("./_components/cloud-accounts", () => ({
     CloudAccounts: () => null,
 }));
+jest.mock("./_components/fix-queue", () => ({
+    FixQueue: ({ navigate }: { navigate: (view: string) => void }) => (
+        <button type="button" onClick={() => navigate("dependencies")}>
+            queue navigate
+        </button>
+    ),
+}));
 jest.mock("./_components/schedules-dialog", () => ({
     SchedulesButton: () => null,
 }));
@@ -183,4 +190,16 @@ it.each([
     } finally {
         mockScans = [];
     }
+});
+
+it("hands the fix queue a navigate that switches the tab", () => {
+    render(
+        <NuqsTestingAdapter hasMemory>
+            <DeepScanPage />
+        </NuqsTestingAdapter>,
+    );
+    fireEvent.click(screen.getByText("queue navigate"));
+    expect(
+        screen.getByRole("tab", { name: "Dependencies", selected: true }),
+    ).toBeTruthy();
 });

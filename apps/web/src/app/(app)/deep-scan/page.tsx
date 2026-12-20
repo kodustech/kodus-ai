@@ -249,6 +249,7 @@ export default function DeepScanPage() {
                                     <FixQueue
                                         scans={scans}
                                         findings={findings}
+                                        navigate={navigate}
                                     />
                                 )}
                                 {!scansError &&

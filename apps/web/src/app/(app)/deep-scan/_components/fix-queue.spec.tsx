@@ -3,8 +3,21 @@ import type { IssueListItem } from "@services/issues/types";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import type { SecurityScan } from "@services/security-scans/types";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
-import { FixQueue } from "./fix-queue";
+import { FixQueue as Queue } from "./fix-queue";
+
+jest.mock("../../issues/_components/copy-fix-prompt-button", () => ({
+    CopyFixPromptButton: ({ ids }: { ids: string[] }) => (
+        <button type="button">Copy fix prompt {ids.join(",")}</button>
+    ),
+}));
+
+const FixQueue = (props: React.ComponentProps<typeof Queue>) => (
+    <NuqsTestingAdapter hasMemory>
+        <Queue {...props} />
+    </NuqsTestingAdapter>
+);
 
 jest.mock("@services/security-scans/fetch", () => ({
     getSecurityScan: jest.fn(),
@@ -212,5 +225,150 @@ it("does not say a cloud item is fixed when its account name moved to another co
     expect(
         await screen.findByText(/Not compared with the scan of/),
     ).toBeTruthy();
+    expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
+});
+
+const full = (extra: Record<string, unknown>) => ({
+    applicationReport: {
+        ...report(false).applicationReport,
+        ...extra,
+    },
+});
+const stopped = {
+    uuid: "stop",
+    status: "stopped_by_budget",
+    hasReport: true,
+    contextProfile: "repository",
+    repository,
+    createdAt: "2026-12-16T12:00:00Z",
+} as unknown as SecurityScan;
+const cloudReport = {
+    cloudPriorities: [
+        {
+            title: "Make buckets private",
+            why: "",
+            impact: "",
+            fix: "Turn on block public access for the account.",
+            findings: [
+                {
+                    account: "prod",
+                    severity: "high",
+                    kind: "exposure",
+                    title: "Public bucket",
+                    resource: "b1",
+                },
+            ],
+        },
+    ],
+};
+const packageReport = {
+    monitoring: {
+        enabled: true,
+        packages: [
+            {
+                name: "lodash",
+                version: "4.17.0",
+                urgency: "now",
+                upgradeTo: "4.17.21",
+                advisories: [{ id: "A", severity: "high", fixed: "4.17.21" }],
+            },
+        ],
+    },
+};
+
+it("reads a stopped newest scan and tells it is a sample", async () => {
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(
+            full({ ...cloudReport, ...packageReport }) as never,
+        )
+        .mockResolvedValueOnce(report(false) as never);
+    render(<FixQueue scans={[stopped, two[1]]} findings={[]} />);
+    expect(await screen.findByText("lodash@4.17.0")).toBeTruthy();
+    expect(screen.getByText("Make buckets private")).toBeTruthy();
+    expect(
+        screen.getByText(/which stopped at the spending limit/),
+    ).toBeTruthy();
+    expect(screen.getByText("Upgrade to 4.17.21.")).toBeTruthy();
+    expect(
+        screen.getByText("Turn on block public access for the account."),
+    ).toBeTruthy();
+});
+
+it("opens the tab of a package, check or cloud row", async () => {
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(
+            full({
+                ...cloudReport,
+                ...packageReport,
+                sources: [
+                    {
+                        ...(report(false).applicationReport
+                            .sources[0] as object),
+                        secretRisks: [
+                            {
+                                rule: "repository-secret",
+                                severity: "high",
+                                path: "src/config.ts",
+                                line: 3,
+                            },
+                        ],
+                    },
+                ],
+            }) as never,
+        )
+        .mockResolvedValueOnce(undefined as never);
+    const navigate = jest.fn();
+    render(<FixQueue scans={[stopped]} findings={[]} navigate={navigate} />);
+    await screen.findByText("lodash@4.17.0");
+    const buttons = screen.getAllByRole("button", { name: "Open" });
+    expect(buttons).toHaveLength(3);
+    buttons.forEach((b) => fireEvent.click(b));
+    expect(navigate.mock.calls.map((c) => c[0]).sort()).toEqual([
+        "dependencies",
+        "infrastructure",
+        "infrastructure",
+    ]);
+});
+
+it("gives a code row the Open button and the copy prompt for its finding", async () => {
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValue({} as never);
+    const findings = [
+        { uuid: "uuid-1", title: "IDOR", severity: "high", status: "open" },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[]} findings={findings} navigate={jest.fn()} />);
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(
+        screen.getByRole("button", { name: "Copy fix prompt uuid-1" }),
+    ).toBeTruthy();
+});
+
+it("lists code findings only when the report could not be loaded", async () => {
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValue({} as never);
+    const findings = [
+        { uuid: "u", title: "IDOR", severity: "high", status: "open" },
+    ] as IssueListItem[];
+    render(<FixQueue scans={[stopped]} findings={findings} />);
+    expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
+    expect(screen.getByText("IDOR")).toBeTruthy();
+});
+
+it("never says fixed since for a credential area the stopped scan did not read in full", async () => {
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(report(false, { secretsMore: true }) as never)
+        .mockResolvedValueOnce(report(true) as never);
+    render(
+        <FixQueue
+            scans={[{ ...stopped, analyses: undefined }, two[1]]}
+            findings={[]}
+        />,
+    );
+    await screen.findByText(/Not compared with the scan of/);
     expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
 });
