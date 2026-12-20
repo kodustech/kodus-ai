@@ -274,12 +274,26 @@ export class GetSecurityScansUseCase {
         return out;
     }
 
+    /** Carries `hasReport` through every strip below: it holds no report content. */
     private visibleReport(
         scan: SecurityScanRecord,
         scope: ScanRepositoryKey[] | undefined,
         issues: ScanRepositoryKey[] | undefined,
         cloudAccounts = false,
-    ) {
+    ): SecurityScanRecord {
+        const hasReport = !!scan.applicationReport || !!scan.hasReport;
+        const shown = this.stripReport(scan, scope, issues, cloudAccounts);
+        return hasReport && !shown.hasReport
+            ? { ...shown, hasReport: true }
+            : shown;
+    }
+
+    private stripReport(
+        scan: SecurityScanRecord,
+        scope: ScanRepositoryKey[] | undefined,
+        issues: ScanRepositoryKey[] | undefined,
+        cloudAccounts = false,
+    ): SecurityScanRecord {
         const report = scan.contractReport;
         // What the scan read of a cloud account, and the review written from
         // it, are shown only to who may see the account check itself.

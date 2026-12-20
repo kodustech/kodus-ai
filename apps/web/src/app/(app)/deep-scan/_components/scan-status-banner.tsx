@@ -1,6 +1,7 @@
 "use client";
 
 import type { PropsWithChildren, ReactNode } from "react";
+import { codeCoverageText } from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     isSecurityScanActive,
@@ -91,12 +92,14 @@ export const ScanStatusBanner = ({
 
     // Completed, but areas failed (a provider refused a lens): not a clean
     // pass, and running it again retries them.
-    const failedAreas =
-        last.status === "completed" ? (last.coverage?.unitsFailed ?? 0) : 0;
+    const ended = ["completed", "stopped_by_budget", "failed"].includes(
+        last.status,
+    );
+    const failedAreas = ended ? (last.coverage?.unitsFailed ?? 0) : 0;
     // What the plan itself could not hold: a clean pass over the rest is
     // still not full coverage.
     const planGaps =
-        last.status === "completed"
+        last.coverage && last.status === "completed"
             ? [
                   last.coverage?.filesBeyondPlan
                       ? `${last.coverage.filesBeyondPlan} ${last.coverage.filesBeyondPlan === 1 ? "file" : "files"} past the plan's limit not read`
@@ -143,10 +146,8 @@ export const ScanStatusBanner = ({
                         formatScanOutcome(last.outcome),
                     analysisLabel(last),
                     formatScanSpend(last),
-                    last.status === "stopped_by_budget" &&
-                    last.coverage?.unitsSkippedByBudget
-                        ? `${last.coverage.unitsSkippedByBudget} areas not reached; run it again to continue`
-                        : "",
+                    last.status !== "completed" &&
+                        codeCoverageText(last.status, last.coverage),
                     failedAreas > 0
                         ? `${failedAreas} ${failedAreas === 1 ? "area" : "areas"} failed; run it again to retry`
                         : "",

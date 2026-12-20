@@ -19,8 +19,9 @@ jest.mock("src/core/providers/permissions.provider", () => ({
 jest.mock("src/core/utils/permission-map", () => ({
     hasPermission: () => true,
 }));
+let mockScans: unknown[] = [];
 jest.mock("@services/security-scans/hooks", () => ({
-    useSecurityScans: () => ({ data: [], isFetched: true }),
+    useSecurityScans: () => ({ data: mockScans, isFetched: true }),
 }));
 jest.mock("@services/issues/hooks", () => ({
     useIssues: () => ({
@@ -63,7 +64,7 @@ jest.mock("./_components/scan-history", () => ({
     ScanHistory: () => null,
 }));
 jest.mock("./_components/scan-status-banner", () => ({
-    ScanStatusBanner: () => null,
+    ScanStatusBanner: () => <p>scan status banner</p>,
 }));
 jest.mock("./_components/severity-summary", () => ({
     SeveritySummary: () => null,
@@ -150,4 +151,36 @@ it.each([
     expect(
         screen.getByRole("tab", { name: label, selected: true }),
     ).toBeTruthy();
+});
+
+it.each([
+    ["stopped_by_budget", true],
+    ["failed", true],
+    ["completed", false],
+])("shows the scan status banner for a newest %s scan: %s", (status, shown) => {
+    global.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    };
+    mockScans = [
+        {
+            uuid: "s",
+            organizationId: "org",
+            status,
+            analyses: ["code"],
+            repository: { id: "shop", fullName: "acme/shop" },
+            createdAt: "2026-12-17",
+        },
+    ];
+    try {
+        render(
+            <NuqsTestingAdapter hasMemory>
+                <DeepScanPage />
+            </NuqsTestingAdapter>,
+        );
+        expect(!!screen.queryByText("scan status banner")).toBe(shown);
+    } finally {
+        mockScans = [];
+    }
 });

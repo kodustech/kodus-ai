@@ -334,6 +334,8 @@ export type SecurityScan = {
     }[];
     /** What the application report could not read; absent on older scans. */
     readGaps?: import("./read-gaps").ReadGap[];
+    /** The scan has a report, even when the list leaves its content out. */
+    hasReport?: true;
     createdAt: string;
     updatedAt: string;
 };

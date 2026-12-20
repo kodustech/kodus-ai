@@ -507,3 +507,21 @@ it("says what the Cloud environments read covers", () => {
     const blurb = screen.getByText(/Security Hub and GuardDuty findings/);
     expect(blurb.textContent).toContain("IAM");
 });
+
+it("shows a scan stopped at the spending limit as partly read, not as clean", () => {
+    const scan = {
+        uuid: "stopped",
+        repository: { fullName: "org/stopped" },
+        analyses: ["code", "supply"],
+        contextProfile: "repository",
+        createdAt: "2026-12-18",
+        status: "stopped_by_budget",
+        coverage: { unitsTotal: 10, unitsDone: 3, unitsSkippedByBudget: 7 },
+        readGaps: ["alerts-off"],
+    } as unknown as SecurityScan;
+    render(<ApplicationResults scans={[scan]} view="supply" />);
+    expect(screen.getByText(/Stopped at the spending limit/)).toBeTruthy();
+    expect(screen.getByText(/Partly read:/).textContent).toContain(
+        "some of the code was not read",
+    );
+});

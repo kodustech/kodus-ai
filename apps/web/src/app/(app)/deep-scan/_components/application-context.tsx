@@ -8,7 +8,12 @@ import {
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
-import { READ_GAP_TEXT, readGaps } from "@services/security-scans/read-gaps";
+import {
+    codeReadGap,
+    READ_GAP_TEXT,
+    readGaps,
+    type ViewGap,
+} from "@services/security-scans/read-gaps";
 import {
     analysisLabel,
     analysisNames,
@@ -368,10 +373,12 @@ export function ScanReport({
     const code = !scan.analyses || scan.analyses.includes("code");
     // The stored list is frozen when the scan is saved, so an older scan never
     // gains a gap kind added later: with the report open, add what it proves.
-    const gaps = [
-        ...new Set([
+    // The code gap is worked out from the coverage, never stored.
+    const gaps: ViewGap[] = [
+        ...new Set<ViewGap>([
             ...(scan.readGaps ?? []),
             ...(report ? readGaps(report) : []),
+            ...(code && codeReadGap(scan.coverage) ? (["code"] as const) : []),
         ]),
     ];
     // On the Cloud tab, an AWS account the scan read in full shows its
@@ -444,18 +451,23 @@ export function ScanReport({
                                     </span>
                                 )}
                                 {scan.status === "stopped_by_budget" &&
-                                    " · Budget reached"}
+                                    " · Stopped at the spending limit"}
                             </div>
-                            {scan.status === "completed" && gaps.length > 0 && (
-                                <div className="text-warning mt-0.5 text-xs">
-                                    Partly read:{" "}
-                                    {gaps
-                                        .map((g) => READ_GAP_TEXT[g])
-                                        .join(", ")}
-                                    . Not reading something is not the same as
-                                    clean.
-                                </div>
-                            )}
+                            {[
+                                "completed",
+                                "stopped_by_budget",
+                                "failed",
+                            ].includes(scan.status) &&
+                                gaps.length > 0 && (
+                                    <div className="text-warning mt-0.5 text-xs">
+                                        Partly read:{" "}
+                                        {gaps
+                                            .map((g) => READ_GAP_TEXT[g])
+                                            .join(", ")}
+                                        . Not reading something is not the same
+                                        as clean.
+                                    </div>
+                                )}
                         </div>
                         <time
                             className="text-text-secondary text-xs tabular-nums"

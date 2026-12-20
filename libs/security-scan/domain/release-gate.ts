@@ -1,4 +1,4 @@
-import { readGaps } from './read-gaps';
+import { type CodeCoverage, codeReadGap, readGaps } from './read-gaps';
 
 /**
  * The release gate: may this repository ship, as far as the deep scan knows?
@@ -216,23 +216,12 @@ export function gateSeverity(value: unknown): GateSeverity | undefined {
 /** A scan that stopped before the end of its plan, or left areas unread. */
 export function scanIsPartial(scan: {
     status: string;
-    coverage?: {
-        unitsFailed?: number;
-        unitsSkippedByBudget?: number;
-        notExaminedTotal?: number;
-        mapFailedLanguages?: string[];
-        filesBeyondPlan?: number;
-    };
+    coverage?: CodeCoverage;
 }): boolean {
-    const c = scan.coverage;
     return (
         scan.status !== 'completed' ||
-        !c ||
-        (c.unitsFailed ?? 0) > 0 ||
-        (c.unitsSkippedByBudget ?? 0) > 0 ||
-        (c.notExaminedTotal ?? 0) > 0 ||
-        (c.mapFailedLanguages?.length ?? 0) > 0 ||
-        (c.filesBeyondPlan ?? 0) > 0
+        !scan.coverage ||
+        codeReadGap(scan.coverage)
     );
 }
 

@@ -177,6 +177,11 @@ export interface SecurityScanRecord {
     refutedFindings?: import('./refuted-findings').RefutedRecord[];
     /** What its application report could not read; kept beside it for lists. */
     readGaps?: import('./read-gaps').ReadGap[];
+    /**
+     * Set on what a reader gets (never stored): the scan has an application
+     * report, even when the list leaves its content out.
+     */
+    hasReport?: true;
     /** Model the scan ran on, as `provider:model`. */
     modelName?: string;
     /**

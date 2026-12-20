@@ -70,7 +70,7 @@ it("shows the latest run per area and separates incomplete coverage from missing
     expect(screen.queryByText("older/repo")).toBeNull();
     expect(screen.getAllByText("No recent scan")).toHaveLength(2);
     fireEvent.click(
-        screen.getByRole("button", { name: /Code security.*Partial/ }),
+        screen.getByRole("button", { name: /Code security.*Partly read/ }),
     );
     fireEvent.click(
         screen.getByRole("button", { name: /Dependencies.*Completed/ }),
@@ -91,7 +91,7 @@ it("takes a failed scan to its history instead of a previous report", () => {
         />,
     );
     fireEvent.click(
-        screen.getByRole("button", { name: /Dependencies.*Failed/ }),
+        screen.getByRole("button", { name: /Dependencies.*Not read/ }),
     );
     expect(navigate).toHaveBeenCalledWith("scans");
 });
@@ -110,9 +110,9 @@ it("shows an area the scan only partly read as partial, with what was not read, 
             navigate={jest.fn()}
         />,
     );
-    screen.getByRole("button", { name: /Dependencies.*Partial/ });
-    screen.getByRole("button", { name: /Cloud environments.*Partial/ });
-    screen.getByRole("button", { name: /Infrastructure as code.*Partial/ });
+    screen.getByRole("button", { name: /Dependencies.*Partly read/ });
+    screen.getByRole("button", { name: /Cloud environments.*Partly read/ });
+    screen.getByRole("button", { name: /Infrastructure as code.*Partly read/ });
     screen.getByText(/turn on Dependency alerts/);
     screen.getByText(/possible secrets may be missing/i);
     expect(screen.queryByText("Completed")).toBeNull();
@@ -147,4 +147,83 @@ it("names accounts and causes only to plugin managers; others learn only that on
     render(<SecurityOverview scans={[cloudScan]} navigate={jest.fn()} />);
     expect(screen.getByText("Prod")).toBeTruthy();
     expect(screen.getByText("Not read")).toBeTruthy();
+});
+
+const stopped = {
+    ...scan,
+    status: "stopped_by_budget",
+    analyses: ["code", "supply", "infrastructure", "cloud"],
+    hasReport: true,
+    readGaps: ["cloud", "alerts-off", "files", "agents", "secrets"],
+    coverage: {
+        unitsTotal: 2028,
+        unitsDone: 6,
+        unitsFailed: 0,
+        unitsSkippedByBudget: 3,
+        filesBeyondPlan: 3896,
+    },
+} as unknown as SecurityScan;
+
+it("shows what a scan stopped at the spending limit did and did not read, per area", () => {
+    mockManage.mockReturnValue(true);
+    render(<SecurityOverview scans={[stopped]} navigate={jest.fn()} />);
+    screen.getByRole("button", {
+        name: /Code security.*Stopped at the spending limit/,
+    });
+    screen.getByText(
+        "Code: 6 of 2,028 files read (0.3 percent). The scan stopped at the spending limit.",
+    );
+    screen.getByText("3,896 files past the plan were never planned.");
+    screen.getByRole("button", { name: /Dependencies.*Partly read/ });
+    screen.getByRole("button", { name: /Cloud environments.*Partly read/ });
+    screen.getByText(/turn on Dependency alerts/);
+    expect(screen.getByText("Prod")).toBeTruthy();
+    expect(screen.getByText("Not read")).toBeTruthy();
+});
+
+it("says a failed scan without a report read none of the other areas, and does not throw", () => {
+    mockManage.mockReturnValue(false);
+    render(
+        <SecurityOverview
+            scans={[
+                {
+                    ...stopped,
+                    status: "failed",
+                    hasReport: false,
+                    readGaps: undefined,
+                },
+            ]}
+            navigate={jest.fn()}
+        />,
+    );
+    screen.getByRole("button", { name: /Code security.*Failed/ });
+    screen.getByRole("button", { name: /Dependencies.*Not read/ });
+    screen.getByRole("button", { name: /Infrastructure as code.*Not read/ });
+    screen.getByRole("button", { name: /Cloud environments.*Not read/ });
+    expect(
+        screen.getAllByText("The scan ended before it read this area."),
+    ).toHaveLength(3);
+    screen.getByText(
+        "No cloud account was read: the scan ended before it reached the cloud.",
+    );
+});
+
+it("shows an area of a failed scan as completed when its own report finished", () => {
+    mockManage.mockReturnValue(false);
+    render(
+        <SecurityOverview
+            scans={[
+                {
+                    ...stopped,
+                    status: "failed",
+                    analyses: ["code", "supply"],
+                    readGaps: [],
+                },
+            ]}
+            navigate={jest.fn()}
+        />,
+    );
+    screen.getByRole("button", { name: /Code security.*Failed/ });
+    screen.getByRole("button", { name: /Dependencies.*Completed/ });
+    screen.getByText(/The scan failed\./);
 });

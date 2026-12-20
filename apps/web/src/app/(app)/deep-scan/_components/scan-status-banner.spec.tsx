@@ -114,3 +114,21 @@ it("does not call a scan clean when the plan could not hold every file", () => {
     ).toBeTruthy();
     expect(screen.getByText(/could not map Go files/)).toBeTruthy();
 });
+
+it("says how much the code read when the scan stopped at the spending limit, without promising a continuation", () => {
+    const stopped = scan("a", "acme/api", "stopped_by_budget");
+    stopped.coverage = {
+        unitsTotal: 2028,
+        unitsDone: 6,
+        unitsFailed: 0,
+        unitsSkippedByBudget: 3,
+        filesBeyondPlan: 3896,
+    };
+    render(<ScanStatusBanner scans={[stopped]} />);
+
+    expect(screen.getByText(/Code: 6 of 2,028 files read/)).toBeTruthy();
+    expect(
+        screen.getByText(/3,896 files past the plan were never planned/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/run it again to continue/)).toBeNull();
+});

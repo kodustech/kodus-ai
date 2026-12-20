@@ -523,7 +523,28 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             .sort({ createdAt: -1 })
             .limit(limit)
             .exec();
-        return docs.map(toRecord);
+        // The list leaves the report out: ask which of these scans have one,
+        // by id only, so the screens can tell "no report" from "not loaded".
+        const withReport = new Set(
+            docs.length
+                ? (
+                      await this.model
+                          .find({
+                              _id: { $in: docs.map((d) => d._id) },
+                              applicationReport: { $exists: true },
+                          })
+                          .select({ _id: 1 })
+                          .lean()
+                          .exec()
+                  ).map((d) => String(d._id))
+                : [],
+        );
+        return docs.map((doc) => ({
+            ...toRecord(doc),
+            ...(withReport.has(String(doc._id))
+                ? { hasReport: true as const }
+                : {}),
+        }));
     }
 
     async findActive(

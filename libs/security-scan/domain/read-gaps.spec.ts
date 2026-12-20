@@ -1,4 +1,10 @@
-import { READ_GAP_AREAS, READ_GAP_TEXT, readGaps } from './read-gaps';
+import {
+    codeCoverageText,
+    codeReadGap,
+    READ_GAP_AREAS,
+    READ_GAP_TEXT,
+    readGaps,
+} from './read-gaps';
 
 const source = (packages: number, partial = false) =>
     ({ packages: Array(packages).fill({}), partial }) as any;
@@ -29,6 +35,7 @@ it('says what the report could not read, so no list shows it as clean', () => {
         'files',
         'agents',
         'secrets',
+        'code',
     ]);
 });
 it('counts packages looked up on OSV during the scan as checked', () => {
@@ -118,4 +125,69 @@ it.each([
             sources: [{ ...source(1), ...flag }],
         }),
     ).toContain(gap);
+});
+
+describe('codeReadGap', () => {
+    const full = { unitsTotal: 10, unitsDone: 10 };
+    it('is false for a fully read plan and when nothing is known', () => {
+        expect(codeReadGap(full)).toBe(false);
+        expect(codeReadGap(undefined)).toBe(false);
+    });
+    it.each([
+        [{ ...full, filesBeyondPlan: 1 }],
+        [{ ...full, unitsSkippedByBudget: 1 }],
+        [{ ...full, unitsFailed: 1 }],
+        [{ ...full, notExaminedTotal: 2 }],
+        [{ ...full, mapFailedLanguages: ['go'] }],
+        [{ unitsTotal: 10, unitsDone: 4 }],
+    ])('is true when any part of the code was not read', (coverage) => {
+        expect(codeReadGap(coverage)).toBe(true);
+    });
+});
+
+describe('codeCoverageText', () => {
+    const stopped = {
+        unitsTotal: 2028,
+        unitsDone: 6,
+        unitsSkippedByBudget: 3,
+        filesBeyondPlan: 3896,
+    };
+    it('leads with how much was read, then why it stopped', () => {
+        expect(codeCoverageText('stopped_by_budget', stopped)).toBe(
+            'Code: 6 of 2,028 files read (0.3 percent). The scan stopped at the spending limit. 3,896 files past the plan were never planned.',
+        );
+        expect(
+            codeCoverageText('failed', { ...stopped, filesBeyondPlan: 1 }),
+        ).toBe(
+            'Code: 6 of 2,028 files read (0.3 percent). The scan failed. 1 file past the plan was never planned.',
+        );
+    });
+    it('rounds by size and never shows a small share as 0', () => {
+        expect(
+            codeCoverageText('stopped_by_budget', {
+                unitsTotal: 100,
+                unitsDone: 0,
+            }),
+        ).toContain('(0 percent)');
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 10000,
+                unitsDone: 1,
+                unitsSkippedByBudget: 1,
+            }),
+        ).toBe('Code: 1 of 10,000 files read (under 0.1 percent).');
+        expect(
+            codeCoverageText('completed', {
+                unitsTotal: 3,
+                unitsDone: 2,
+                unitsFailed: 1,
+            }),
+        ).toContain('(67 percent)');
+    });
+    it('is empty when nothing is missing or coverage is unknown', () => {
+        expect(
+            codeCoverageText('completed', { unitsTotal: 1, unitsDone: 1 }),
+        ).toBe('');
+        expect(codeCoverageText('failed', undefined)).toBe('');
+    });
 });

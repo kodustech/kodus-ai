@@ -1,3 +1,4 @@
+import { codeReadGap } from './read-gaps';
 import {
     gateConcerns,
     releaseGate,
@@ -111,6 +112,27 @@ describe('scanIsPartial', () => {
             scanIsPartial({
                 status: 'completed',
                 coverage: { ...coverage, filesBeyondPlan: 3 },
+            }),
+        ).toBe(true);
+    });
+    it.each([
+        [{ unitsTotal: 10, unitsDone: 10 }],
+        [{ unitsTotal: 10, unitsDone: 10, filesBeyondPlan: 2 }],
+        [{ unitsTotal: 10, unitsDone: 9 }],
+        [{ unitsTotal: 10, unitsDone: 10, unitsSkippedByBudget: 1 }],
+        [{ unitsTotal: 10, unitsDone: 9, unitsFailed: 1 }],
+        [{ unitsTotal: 10, unitsDone: 10, mapFailedLanguages: ['go'] }],
+        [{ unitsTotal: 10, unitsDone: 10, notExaminedTotal: 1 }],
+    ])('agrees with the overview on the code coverage %j', (c) => {
+        expect(scanIsPartial({ status: 'completed', coverage: c })).toBe(
+            codeReadGap(c),
+        );
+    });
+    it('stays partial for a stopped scan with full coverage', () => {
+        expect(
+            scanIsPartial({
+                status: 'stopped_by_budget',
+                coverage: { unitsTotal: 3, unitsDone: 3 },
             }),
         ).toBe(true);
     });

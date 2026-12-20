@@ -613,3 +613,46 @@ describe('cloud account findings on a scan', () => {
         expect(shown.instructionReview).toBeDefined();
     });
 });
+
+describe('hasReport', () => {
+    const scan = (over: Record<string, unknown> = {}) => ({
+        organizationId: 'org',
+        repository,
+        contextProfile: 'dev',
+        ...over,
+    });
+    it('tells a stripped report from a missing one without carrying its content', async () => {
+        const { scans, useCase } = setup();
+        const applicationReport = {
+            sources: [],
+            buckets: [{ name: 'private-bucket' }],
+        };
+        scans.findById.mockResolvedValue(scan({ applicationReport }) as any);
+        const hidden = await useCase.get('org', id, ['123'], null);
+        expect(hidden.applicationReport).toBeUndefined();
+        expect(hidden.hasReport).toBe(true);
+        expect(JSON.stringify(hidden)).not.toContain('private-bucket');
+
+        scans.findById.mockResolvedValue(
+            scan({ instructionReview: {} }) as any,
+        );
+        expect(
+            (await useCase.get('org', id, ['123'], null)).hasReport,
+        ).toBeUndefined();
+    });
+    it('keeps what the list marked, since the list never loads the report', async () => {
+        const { scans, useCase } = setup();
+        scans.findRecent.mockResolvedValue([
+            scan({ hasReport: true, customInstructions: 'x' }),
+            scan({ customInstructions: 'x' }),
+        ] as any);
+        const [withReport, without] = await useCase.list(
+            'org',
+            undefined,
+            20,
+            null,
+        );
+        expect(withReport.hasReport).toBe(true);
+        expect(without.hasReport).toBeUndefined();
+    });
+});

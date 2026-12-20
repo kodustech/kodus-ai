@@ -207,7 +207,9 @@ export default function DeepScanPage() {
                         )}
                         {view === "overview" && (
                             <>
-                                {scans.some(isSecurityScanActive) && (
+                                {(scans.some(isSecurityScanActive) ||
+                                    scans[0]?.status === "stopped_by_budget" ||
+                                    scans[0]?.status === "failed") && (
                                     <ScanStatusBanner scans={scans} />
                                 )}
                                 <section className="bg-card-lv1 border-card-lv3/60 flex flex-wrap items-center justify-between gap-4 rounded-xl border p-5">
