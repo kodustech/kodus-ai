@@ -2,12 +2,7 @@ import { posix } from 'node:path';
 
 import { isFileMatchingGlobCaseInsensitive } from '@libs/common/utils/glob-utils';
 
-/**
- * Files that hold credentials when a repository commits them: env files,
- * private keys and keystores. Their content would reach the model provider
- * and the review's trace, so no agent tool returns it.
- */
-export const SECRET_FILE_GLOBS = [
+const KEY_FILE_GLOBS = [
     '**/.env*',
     '**/*.pem',
     '**/*.key',
@@ -21,14 +16,59 @@ export const SECRET_FILE_GLOBS = [
     '**/id_ed25519*',
 ];
 
+/**
+ * Tool config files that carry a token or password when committed: package
+ * registry and git credentials, Terraform state and variables, cluster and
+ * cloud credential files, password stores.
+ */
+const CREDENTIAL_FILE_GLOBS = [
+    '**/.npmrc',
+    '**/.pypirc',
+    '**/.netrc',
+    '**/_netrc',
+    '**/.git-credentials',
+    '**/.pgpass',
+    '**/.htpasswd',
+    '**/.vault-token',
+    '**/*.tfstate',
+    '**/*.tfstate.*',
+    '**/*.tfvars',
+    '**/*.tfvars.json',
+    '**/kubeconfig',
+    '**/kubeconfig.*',
+    '**/.kube/config',
+    '**/.aws/credentials',
+    '**/.docker/config.json',
+    '**/application_default_credentials.json',
+    '**/*service-account*.json',
+    '**/*serviceaccount*.json',
+    '**/*.kdbx',
+];
+
+/**
+ * Files that hold credentials when a repository commits them: env files,
+ * private keys and keystores, and tool credential files. Their content would
+ * reach the model provider and the review's trace, so no agent tool returns it.
+ */
+export const SECRET_FILE_GLOBS = [...KEY_FILE_GLOBS, ...CREDENTIAL_FILE_GLOBS];
+
 /** Env file templates: variable names, not values. */
 const ENV_TEMPLATE = /(^|\/)\.env\.(example|sample|template|dist)$/i;
+/** Templates of the tool credential files: `.npmrc.example`, `x.tfvars.sample`. */
+const TEMPLATE_SUFFIX = /\.(example|sample|template|dist)$/i;
 
 export function isSecretFilePath(filePath: string): boolean {
     // The sandbox resolves `a/./b` and `a/../b`: every spelling is one file.
     const normalized = posix.normalize(filePath).replace(/^\.?\/+/, '');
     if (!normalized || ENV_TEMPLATE.test(normalized)) return false;
-    return isFileMatchingGlobCaseInsensitive(normalized, SECRET_FILE_GLOBS);
+    if (isFileMatchingGlobCaseInsensitive(normalized, KEY_FILE_GLOBS)) {
+        return true;
+    }
+    if (TEMPLATE_SUFFIX.test(normalized)) return false;
+    return isFileMatchingGlobCaseInsensitive(
+        normalized,
+        CREDENTIAL_FILE_GLOBS,
+    );
 }
 
 export function secretFileRefusal(filePath: string): string {
@@ -73,10 +113,18 @@ const MAX_PATH_LENGTH = 4096;
  * The last path segment every pattern in SECRET_FILE_GLOBS requires: a
  * cheap screen so only a plausible prefix pays for the full glob match.
  */
-const SECRET_NAME_START = /^(?:\.env|id_(?:rsa|dsa|ecdsa|ed25519))/i;
-const SECRET_NAME_END = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
-/** Longer than any name start or extension the two patterns above test. */
-const NAME_EDGE = 16;
+const SECRET_NAME_START =
+    /^(?:\.env|id_(?:rsa|dsa|ecdsa|ed25519)|kubeconfig(?:\.|$))/i;
+const SECRET_NAME_END =
+    /(?:\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfvars\.json)|\.tfstate(?:\.[^./]*)?)$/i;
+/** Whole names: tested only when the name is this short. */
+const CREDENTIAL_NAME =
+    /^(?:\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.htpasswd|\.vault-token|config|config\.json|credentials|application_default_credentials\.json)$/i;
+const SERVICE_ACCOUNT_NAME = /service-?account.*\.json$/i;
+/** Longer than any name start or extension the patterns above test. */
+const NAME_EDGE = 32;
+/** Longer than any whole name, or service-account file name, worth testing. */
+const SHORT_NAME = 256;
 /**
  * Tests only the name's head and tail, never the whole of it. The one regex
  * this replaces had an extension branch anchored only at the end, so every
@@ -88,7 +136,9 @@ const NAME_EDGE = 16;
 const SECRET_BASENAME = {
     test: (name: string): boolean =>
         SECRET_NAME_START.test(name.slice(0, NAME_EDGE)) ||
-        SECRET_NAME_END.test(name.slice(-NAME_EDGE)),
+        SECRET_NAME_END.test(name.slice(-NAME_EDGE)) ||
+        (name.length <= SHORT_NAME &&
+            (CREDENTIAL_NAME.test(name) || SERVICE_ACCOUNT_NAME.test(name))),
 };
 
 const isSeparator = (c: number) => c === 47 || c === 92; // `/` or `\\`

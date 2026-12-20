@@ -16,8 +16,10 @@ import {
  */
 
 /**
- * Credential files the shared list (SECRET_FILE_GLOBS) does not cover. Only
- * the Deep Scan reads through this list; the shared one is not edited.
+ * Credential files, by name, for the Deep Scan's own read guard and the
+ * "credential file committed" check. The shared list (SECRET_FILE_GLOBS)
+ * carries the same names, so every agent's tools refuse them too; the one
+ * entry only this list holds is the gcloud config folder.
  */
 export const DEEP_SCAN_EXTRA_SECRET_GLOBS = [
     '**/.npmrc',

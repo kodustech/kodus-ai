@@ -589,22 +589,23 @@ describe('through the real lens tools', () => {
         (new LocalSandboxService({} as any) as any).buildRemoteCommands(dir);
 
     it.each(['.npmrc', 'infra/terraform.tfstate', '.aws/credentials'])(
-        'readFile returns a refusal for %s on the guarded commands, the content on the plain ones',
+        'readFile refuses %s on the plain commands (the code review) and on the guarded ones',
         async (file) => {
             const plain = buildAgentTools(commands());
-            expect(
-                String(await plain.readFile.execute({ path: file })),
-            ).toContain(SENTINEL);
+            const plainOut = String(
+                await plain.readFile.execute({ path: file }),
+            );
+            expect(plainOut).not.toContain(SENTINEL);
+            expect(plainOut).toContain('secret file');
             const recorder = new DataManifestRecorder();
             const guarded = buildAgentTools(
                 guardRemoteCommands(commands(), recorder),
             );
             const out = String(await guarded.readFile.execute({ path: file }));
             expect(out).not.toContain(SENTINEL);
-            expect(out).toContain('credential file');
-            expect(recorder.snapshot().refused.map((r) => r.path)).toEqual([
-                file,
-            ]);
+            // The shared guard answers before the sandbox command runs, so
+            // this read never reaches the recorder (as with .env files).
+            expect(out).toContain('secret file');
         },
     );
 

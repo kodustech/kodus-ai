@@ -1,4 +1,4 @@
-import { withoutSecretFileLines } from './secret-files';
+import { isSecretFilePath, withoutSecretFileLines } from './secret-files';
 
 /**
  * The name screen tests only a name's head and tail. These pin that a long
@@ -26,5 +26,72 @@ describe('withoutSecretFileLines — name screen at both ends', () => {
             (_, i) => `l-${i % 9}-${(i * 7) % 9}`,
         ).join(' ')}"`;
         expect(withoutSecretFileLines(svg)).toBe(svg);
+    });
+});
+
+describe('isSecretFilePath — tool credential files', () => {
+    it.each([
+        '.npmrc',
+        'packages/web/.npmrc',
+        '.pypirc',
+        '.netrc',
+        '_netrc',
+        '.git-credentials',
+        '.pgpass',
+        '.htpasswd',
+        '.vault-token',
+        'infra/terraform.tfstate',
+        'infra/terraform.tfstate.backup',
+        'infra/prod.tfvars',
+        'infra/prod.tfvars.json',
+        'kubeconfig',
+        'ops/kubeconfig.prod',
+        'home/.kube/config',
+        'home/.aws/credentials',
+        'home/.docker/config.json',
+        'gcp/application_default_credentials.json',
+        'keys/ci-service-account.json',
+        'keys/serviceaccount-prod.json',
+        'vault/team.kdbx',
+        'INFRA/PROD.TFVARS',
+    ])('refuses %s', (p) => {
+        expect(isSecretFilePath(p)).toBe(true);
+    });
+
+    it.each([
+        '.npmrc.example',
+        'infra/prod.tfvars.sample',
+        'ops/kubeconfig.template',
+        'src/config.ts',
+        'src/config/index.ts',
+        'apps/web/config.json',
+        'k8s/service-account.yaml',
+        'docs/credentials.md',
+        'infra/main.tf',
+        '.env.example',
+    ])('reads %s', (p) => {
+        expect(isSecretFilePath(p)).toBe(false);
+    });
+
+    it('still refuses a private key whatever its name ends with', () => {
+        expect(isSecretFilePath('certs/id_rsa.example')).toBe(true);
+    });
+
+    it.each([
+        'infra/terraform.tfstate:12:"secret": "x"',
+        'home/.aws/credentials:2:aws_secret_access_key = x',
+        'web/.npmrc:1://registry.npmjs.org/:_authToken=x',
+        'home/.kube/config-3-    token: x',
+        'keys/ci-service-account.json:4:"private_key": "x"',
+        'ops/kubeconfig.prod',
+    ])('drops grep lines from %s', (line) => {
+        expect(withoutSecretFileLines(`src/a.ts:1:ok\n${line}`)).toBe(
+            'src/a.ts:1:ok',
+        );
+    });
+
+    it('keeps grep lines from ordinary config files', () => {
+        const out = 'src/config.ts:3:export const x = 1\napps/web/config.json:2:{}';
+        expect(withoutSecretFileLines(out)).toBe(out);
     });
 });
