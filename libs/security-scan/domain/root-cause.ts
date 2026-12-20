@@ -43,8 +43,8 @@ const SHARED_STEPS = 3;
 
 /**
  * Two findings are one cause with no model asked: same kind of weakness,
- * same exact CWE, same file, the same entry, and at least three steps of the
- * path in common. Strict on purpose: a wrong merge hides a bug, a miss only
+ * same exact CWE, same file, the same entry, at least three steps of the
+ * path in common, and the same sink file with no two different functions. Strict on purpose: a wrong merge hides a bug, a miss only
  * leaves a duplicate for the model to judge.
  */
 export function sameCauseByEvidence(
@@ -69,7 +69,20 @@ export function sameCauseByEvidence(
             shared++;
         }
     }
-    return shared >= SHARED_STEPS;
+    return shared >= SHARED_STEPS && sameSink(a, b);
+}
+
+/**
+ * The two paths end at the same place: the same file for the last step, and
+ * no two different named functions. Lines are not compared: one cause is
+ * often reported at the guard by one lens and at the sink by another.
+ */
+function sameSink(a: ScanReportedFinding, b: ScanReportedFinding): boolean {
+    if (a.symbol && b.symbol && a.symbol !== b.symbol) return false;
+    const last = (f: ScanReportedFinding) => f.attackPath?.at(-1)?.file;
+    const la = last(a);
+    const lb = last(b);
+    return !!la && !!lb && sameFilePath(la, lb);
 }
 
 /** Lines apart that still read as one place in a file with no named function. */

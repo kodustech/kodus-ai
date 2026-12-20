@@ -250,6 +250,7 @@ describe('readAccountForScan failures', () => {
                 cause: 'kodus-address',
                 error: 'CloudIssuerAddressError',
                 region: 'us-east-1',
+                stage: 'kodus',
             },
         });
         expect(final).not.toHaveProperty('report');

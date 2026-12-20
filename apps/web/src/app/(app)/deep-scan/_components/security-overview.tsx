@@ -72,7 +72,9 @@ function statusFor(scan: SecurityScan, area: Analysis) {
                 ? "Failed"
                 : "Stopped at the spending limit";
         if (!reportPresent(scan)) return "Not read";
-        return gapsFor(scan, area).length ? "Partly read" : "Completed";
+        // The scan did not finish: no stored gap is not proof the area was
+        // read, so it never says "Completed".
+        return gapsFor(scan, area).length ? "Partly read" : "Not confirmed";
     }
     if (scan.status !== "completed") return SCAN_STATUS_LABEL[scan.status];
     const partial =

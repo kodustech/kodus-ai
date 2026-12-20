@@ -65,7 +65,14 @@ type ReportEntry = Binding & {
     finishedAt?: Date;
     report?: AccountReport;
     /** Why the last read failed: a closed category, never a message. */
-    failure?: { cause: AccountCause; error?: string; region?: string };
+    failure?: {
+        cause: AccountCause;
+        error?: string;
+        region?: string;
+        /** Whose side the sign-in broke on. Older records lack it. */
+        stage?: 'kodus' | 'aws';
+        retried?: true;
+    };
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
 };
@@ -217,6 +224,10 @@ export class CloudConnections {
                         failure: {
                             cause: report.signIn.cause ?? 'unknown',
                             error: report.signIn.error,
+                            ...(report.signIn.stage && {
+                                stage: report.signIn.stage,
+                            }),
+                            ...(report.signIn.retried && { retried: true }),
                             ...(report.region && { region: report.region }),
                         },
                     },

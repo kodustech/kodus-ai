@@ -128,6 +128,8 @@ export type AccountCheck =
               cause: import("./cloud-sign-in").AccountCause;
               error?: string;
               region?: string;
+              stage?: "kodus" | "aws";
+              retried?: true;
           };
           /** `until`: when the team decides again; `expired` once it passed. */
           ignored?: {

@@ -289,6 +289,21 @@ describe('sameCauseByEvidence', () => {
         ).toBe(false);
     });
 
+    it('keeps apart two sinks in different functions or files that share a 3-step prefix', () => {
+        expect(
+            sameCauseByEvidence(
+                { ...a, symbol: 'first' },
+                { ...b, symbol: 'second' },
+            ),
+        ).toBe(false);
+        expect(
+            sameCauseByEvidence(a, {
+                ...b,
+                attackPath: [...shared, step('internal/mirror/other.go', 75)],
+            }),
+        ).toBe(false);
+    });
+
     it('keeps apart another CWE, another class and another file', () => {
         expect(sameCauseByEvidence(a, { ...b, cwe: 'CWE-400' })).toBe(false);
         expect(

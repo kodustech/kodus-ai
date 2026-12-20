@@ -6,6 +6,7 @@ import {
     bareServiceHost,
     commentExample,
     credentialMatches,
+    privateKeyBody,
 } from './credential-shapes';
 
 const key = (...parts: string[]) => parts.join('');
@@ -136,5 +137,28 @@ describe('placeholders and key bodies', () => {
                 (m) => m.kind,
             ),
         ).toEqual(['private key']);
+    });
+    it('reads a header ending a string literal split over lines, or a redirect, as a key', () => {
+        for (const line of [
+            'const key = "-----BEGIN RSA PRIVATE KEY-----\\n" +',
+            'String k = "-----BEGIN PRIVATE KEY-----\\n"+',
+            'echo "-----BEGIN RSA PRIVATE KEY-----" > k.pem',
+        ])
+            expect(credentialMatches(line).map((m) => m.kind)).toEqual([
+                'private key',
+            ]);
+        expect(privateKeyBody('-----BEGIN RSA PRIVATE KEY-----\\n" +')).toBe(
+            'empty',
+        );
+    });
+    it('keeps a real password found and masked when the host carries a trailing ellipsis', () => {
+        const line =
+            'see postgres://admin:' + 'Xk9mQ2vL7pRt' + '@db.prod.internal...';
+        expect(credentialMatches(line).map((m) => m.kind)).toEqual([
+            'database URL with a password',
+        ]);
+        expect(maskCredentials(line)).not.toContain('Xk9mQ2vL7pRt');
+        // A placeholder in the password itself is still one.
+        expect(credentialMatches('postgres://u:pa...ss12@h/db')).toEqual([]);
     });
 });

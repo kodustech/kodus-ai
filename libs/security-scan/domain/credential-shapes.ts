@@ -41,14 +41,33 @@ export const KNOWN_KEY_FORMAT = CREDENTIAL_SHAPES.map(
  * of "password") are not credentials.
  */
 export function isPlaceholder(value: string): boolean {
+    // A database URL: "...", a <name> or the word "password" read as a
+    // placeholder only in the password. The same text in the host or the
+    // path (`db.prod.internal...`) is prose around a real URL.
+    const pw = URL_PASSWORD.exec(value)?.[1];
+    if (pw !== undefined) {
+        return (
+            WHOLE_PLACEHOLDER.test(value) ||
+            PASSWORD_PLACEHOLDER.test(pw) ||
+            // A masked password: [REDACTED], [password]…
+            /[\[\]]/.test(pw)
+        );
+    }
     return (
-        /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@|redacted|\*{3,}|\.{3}|\u2026|<[^>]*>|\bpassw?o?r?d\b|[$%]\{|\{\{/i.test(
-            value,
-        ) ||
+        WHOLE_PLACEHOLDER.test(value) ||
+        PASSWORD_PLACEHOLDER.test(value) ||
         // A masked password: [REDACTED], [password]…
         /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:[^\s@]*[\[\]]/i.test(value)
     );
 }
+
+/** The password of a URL with credentials: the text between the colon and the last @. */
+const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:([^\s@]*)@/i;
+/** Placeholder text that is one anywhere in a matched value. */
+const WHOLE_PLACEHOLDER =
+    /EXAMPLE|x{4}|(.)\1{7,}|dummy|fake|changeme|placeholder|your[_-]|:password@|:pass(word)?123@|:secret@|redacted|\*{3,}|[$%]\{|\{\{/i;
+/** Placeholder text that only counts in the value that would be the secret. */
+const PASSWORD_PLACEHOLDER = /\.{3}|\u2026|<[^>]*>|\bpassw?o?r?d\b/i;
 
 const PRIVATE_KEY_HEADER = /^-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
@@ -59,10 +78,13 @@ const PRIVATE_KEY_HEADER = /^-----BEGIN [A-Z ]*PRIVATE KEY-----/;
  * kept.
  */
 export function privateKeyBody(match: string): 'body' | 'empty' | 'none' {
+    // Quotes, whitespace and the joins of a string literal split over lines
+    // (`"-----BEGIN ...-----\\n" +`) or a shell redirect (`> key.pem`) end the
+    // line with the header: the body is on the next one.
     const tail = match
         .replace(PRIVATE_KEY_HEADER, '')
-        .replace(/^(\\n|["'\s])+/, '');
-    if (!tail) return 'empty';
+        .replace(/^(\\n|["'\s+,;)\\])+/, '');
+    if (!tail || /^>>?\s*\S+$/.test(tail)) return 'empty';
     return /^[A-Za-z0-9+/=]{24}/.test(tail) ? 'body' : 'none';
 }
 
@@ -156,14 +178,14 @@ export function bareServiceHost(url: string): boolean {
 }
 
 /**
- * A database URL whose password looks generated: 16 characters or more with
+ * A database URL whose password looks generated: 10 characters or more with
  * letters and digits, and not one everybody guesses.
  */
 export function generatedPassword(url: string): boolean {
     const pw = /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:([^\s@]+)@/i.exec(url)?.[1];
     return (
         !!pw &&
-        pw.length >= 16 &&
+        pw.length >= 10 &&
         /[a-z]/i.test(pw) &&
         /\d/.test(pw) &&
         !weakPassword(url)

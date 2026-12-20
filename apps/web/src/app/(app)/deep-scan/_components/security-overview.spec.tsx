@@ -189,7 +189,7 @@ it("says a failed scan without a report read none of the other areas, and does n
                 {
                     ...stopped,
                     status: "failed",
-                    hasReport: false,
+                    hasReport: undefined,
                     readGaps: undefined,
                 },
             ]}
@@ -208,7 +208,7 @@ it("says a failed scan without a report read none of the other areas, and does n
     );
 });
 
-it("shows an area of a failed scan as completed when its own report finished", () => {
+it("never says Completed for an area of a failed scan: no stored gap is not proof it was read", () => {
     mockManage.mockReturnValue(false);
     render(
         <SecurityOverview
@@ -224,6 +224,7 @@ it("shows an area of a failed scan as completed when its own report finished", (
         />,
     );
     screen.getByRole("button", { name: /Code security.*Failed/ });
-    screen.getByRole("button", { name: /Dependencies.*Completed/ });
+    screen.getByRole("button", { name: /Dependencies.*Not confirmed/ });
+    expect(screen.queryByText("Completed")).toBeNull();
     screen.getByText(/The scan failed\./);
 });

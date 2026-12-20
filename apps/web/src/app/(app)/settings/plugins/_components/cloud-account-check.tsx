@@ -362,6 +362,7 @@ export function AccountCheckPanel({
                             ? signInText(
                                   check.failure.cause,
                                   check.failure.error,
+                                  check.failure.stage,
                               ) +
                               (check.failure.error
                                   ? ` (${check.failure.error})`

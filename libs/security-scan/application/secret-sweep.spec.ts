@@ -337,10 +337,10 @@ describe('development or sample tier', () => {
             `/repo/deploy/e.yaml:1:postgres://app:${'Xk9mQ2vL7pR4tYw8Zn3B'}@prod-db:5432/app`,
         ]);
         expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['deploy/d.yaml', 'high'],
             ['deploy/e.yaml', 'high'],
             ['src/b.ts', 'high'],
             ['src/c.ts', 'high'],
-            ['deploy/d.yaml', 'low'],
             ['src/a.ts', 'low'],
         ]);
     });
@@ -500,6 +500,15 @@ describe('secret precision', () => {
                     'development or sample',
                 ],
             },
+        ]);
+    });
+
+    it('keeps a 12-character non-guessable password on a bare service host at high', async () => {
+        const risks = await sweep([
+            `/repo/deploy/k8s.yml:3:postgres://app:${'Xk9mQ2vL7pRt'}@db:5432/app`,
+        ]);
+        expect(risks).toMatchObject([
+            { severity: 'high', rule: 'repository-secret' },
         ]);
     });
 
