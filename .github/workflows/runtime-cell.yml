@@ -67,7 +67,7 @@ jobs:
                   set -euo pipefail
                   npm ci --ignore-scripts --no-audit --no-fund
                   npx playwright-core install --with-deps chromium-headless-shell
-                  KODY_TEST_CHROMIUM="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell | head -n 1)"
+                  KODY_TEST_CHROMIUM="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)"
                   test -x "$KODY_TEST_CHROMIUM"
                   export KODY_TEST_CHROMIUM
                   node --test --test-timeout=60000 --test-reporter=tap privacy-mask.test.mjs | tee "$RUNNER_TEMP/privacy-mask.tap"
