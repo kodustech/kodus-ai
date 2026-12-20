@@ -581,3 +581,44 @@ describe('the repair of probes refused for their shape', () => {
         );
     });
 });
+
+describe('a sentence about the problem the PR fixes is never asserted', () => {
+    // A bug-fix PR's description says what went wrong before it ("`GET /x` responde 401"): asserting that on the
+    // PR flags the fix itself as "not what the PR describes".
+    const description = [
+        '## Motivação',
+        '',
+        'O operador toma 401 ao abrir o caixa. Visto em produção em 19/12: `GET /till/history` responde 401 e o modal fica no erro.',
+        '',
+        '## Summary',
+        '',
+        '- `GET /till/history` answers 200 with the sessions for a manager.',
+        '- **Problem:** `GET /till/current` returns 401 for an operator.',
+        '- `GET /till/config` currently returns 500 for an empty store.',
+    ].join('\n');
+    const request = { method: 'GET', path: '/till/history' };
+    const run = (quote: string, status: number) =>
+        checkIntentProbes(answer([quoteProbe({ quote, request, assertions: [{ kind: 'status', status }] })]), input({ description, entryPoints: [{ id: 'GET /till/history' }] }));
+
+    it('drops a sentence under a motivation heading, behind a problem label or reporting what is seen today', () => {
+        for (const quote of [
+            'O operador toma 401 ao abrir o caixa.',
+            'Visto em produção em 19/12: `GET /till/history` responde 401 e o modal fica no erro.',
+            '**Problem:** `GET /till/current` returns 401 for an operator.',
+            '`GET /till/config` currently returns 500 for an empty store.',
+        ]) {
+            const checked = run(quote, 401);
+            expect(checked.probes).toEqual([]);
+            expect(checked.dropped.map((d) => d.reason)).toEqual(['probe 1: the quote describes the problem the pull request fixes, not what it makes the app do']);
+        }
+    });
+
+    it('keeps a sentence of what the PR makes the app do', () => {
+        expect(run('`GET /till/history` answers 200 with the sessions for a manager.', 200).probes).toHaveLength(1);
+    });
+
+    it('tells the author so', () => {
+        const [system] = intentAuthorMessages(input());
+        expect(system.content).toMatch(/Never quote a sentence about the problem the pull request fixes/);
+    });
+});
