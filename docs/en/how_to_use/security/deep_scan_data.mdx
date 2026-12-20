@@ -7,22 +7,26 @@ This page says what a Deep Scan sends out, what Kodus keeps, and what its cloud 
 
 ## Where data goes
 
-**Model provider.** The scan reads files of the repository with tools and sends the model what it needs to judge them: tool reads, quoted snippets, and facts derived from the files it reads. The provider is the one you set up under [BYOK](/en/how_to_use/byok), so its terms are the ones in your contract with it. Credential files are never sent to the model. Every scan records which files it sent, as paths and byte counts, in its data manifest.
+**Model provider.** The scan reads files of the repository with tools and sends the model what it needs to judge them: tool reads, quoted snippets, and facts derived from the files it reads. The provider is the one you set up under [BYOK](/en/how_to_use/byok), so its terms are the ones in your contract with it.
+
+**Files that are not read.** Deep Scan does not read a file whose name is on a fixed list: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, SSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`), and also `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.htpasswd`, `.vault-token`, `.git-credentials`, Terraform state and `*.tfvars` files, kubeconfig files, `.aws/credentials`, `.docker/config.json` and the gcloud config folder. The full list is `DEEP_SCAN_EXTRA_SECRET_GLOBS` in `libs/security-scan/domain/data-manifest.ts` plus the shared `SECRET_FILE_GLOBS` in `libs/common/utils/tool-output/secret-files.ts`. The match is by name only. A secret kept in a file with another name, such as `secrets.yaml` or `config/prod.yml`, is not on the list and can be read and sent to the model. Lines of search results that come from a listed file are dropped.
+
+**Data manifest.** Every scan records the files its tools read and the snippets it sent, as paths and byte counts, and the paths it refused. Facts derived from inventory and agent files are listed but not sized.
 
 **Kodus storage.** Kodus keeps:
 
 - the scan record: status, spend, the commit, and the plan;
-- findings, with file paths, line numbers, quoted lines and attack paths;
+- findings, with file paths, line numbers, quoted lines, descriptions and attack paths;
 - coverage: how much of the plan was read, and what was not;
 - the report: packages, agent files and, for cloud, metadata of resources;
+- fix checks: the lines quoted from a merged change;
 - the data manifest: the paths and byte counts of what was sent to the model;
 - the decision log: who accepted or dismissed something, with their user and email, the reason and the date.
 
-## What is not stored
+## What is kept out of storage
 
-- File contents beyond the quoted lines of a finding.
-- Secret values. A finding names where an exposed value is, not the value.
-- Error text from your model provider.
+- Whole files are not stored. Findings and fix checks quote lines of your code, and the text a finding or report writes about them can repeat repository text.
+- Values that look like credentials (by their shape, for example key prefixes and token formats) are masked before a quote or description is stored. A secret with no recognizable shape can still appear in a quoted line, so keep real secrets out of the repository.
 
 ## Cloud read access
 
