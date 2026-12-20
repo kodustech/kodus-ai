@@ -371,14 +371,20 @@ func (s *Store) removeView(st State) {
 	s.mu.Lock()
 	trash, err := s.trashLocked(st.overlay, "view")
 	if err == nil {
-		s.removing[trash] = true
+		s.removeLaterLocked(trash, "build.state.view", st.machine)
 	}
 	s.mu.Unlock()
 	if err != nil {
 		// Not in the trash: removed here, as before.
 		_ = os.RemoveAll(st.overlay)
-		return
 	}
+}
+
+// removeLaterLocked deletes a directory just moved into the trash, in the
+// background: Evict skips it meanwhile, and Settle waits for it. event names
+// the log lines ("<event>.removed", "<event>.remove_failed"). The caller holds s.mu.
+func (s *Store) removeLaterLocked(trash, event, machine string) {
+	s.removing[trash] = true
 	s.removals.Add(1)
 	go func() {
 		defer s.removals.Done()
@@ -388,10 +394,10 @@ func (s *Store) removeView(st State) {
 		delete(s.removing, trash)
 		s.mu.Unlock()
 		if err != nil {
-			s.log.Warn("build.state.view.remove_failed", "machine", st.machine, "err", err)
+			s.log.Warn(event+".remove_failed", "machine", machine, "err", err)
 			return
 		}
-		s.log.Info("build.state.view.removed", "machine", st.machine, "ms", time.Since(began).Milliseconds())
+		s.log.Info(event+".removed", "machine", machine, "ms", time.Since(began).Milliseconds())
 	}()
 }
 
@@ -433,7 +439,7 @@ func (s *Store) lockSeed(ctx context.Context, dir string) bool {
 		s.mu.Unlock()
 		return false
 	case h.readers == 0:
-		h.seed = seedHeld
+		s.seizeLocked(dir, h)
 		s.mu.Unlock()
 		return true
 	}
@@ -451,11 +457,25 @@ func (s *Store) lockSeed(ctx context.Context, dir string) bool {
 	h.drained = nil
 	// The readers may have gone just as the wait ended: take it then too.
 	if h.readers == 0 {
-		h.seed = seedHeld
+		s.seizeLocked(dir, h)
 		return true
 	}
 	h.seed = seedNone
 	return false
+}
+
+// seizeLocked gives the state to its seed. The state's spare goes now, not at
+// the seed's release: it is a reflink clone of the state, so every block the
+// seed rewrites and everything BuildKit's GC deletes stayed on the disk for as
+// long as the spare lived, and at the release it sat in the trash beside the
+// next spare until a sweep emptied it (the disk's lowest point of a setup).
+// It could never be taken again anyway: the release moves the generation.
+// The generation moves here too, so a spare being cloned now is dropped when
+// it ends instead of holding the old blocks through the seed. The caller holds s.mu.
+func (s *Store) seizeLocked(dir string, h *stateHold) {
+	h.seed = seedHeld
+	s.gen[dir]++
+	s.dropSpareLocked(dir)
 }
 
 func (s *Store) unlock(dir string, seeds bool) {
