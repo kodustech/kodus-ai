@@ -37,7 +37,7 @@ export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
  * only when it was made by this version (run/plan-reuse.ts). Change it with
  * any change to what the planner is told or allowed.
  */
-export const TEST_PLANNER_VERSION = 'planner-2026-12-18.1';
+export const TEST_PLANNER_VERSION = 'planner-2026-12-20.1';
 export const SUBMIT_PLAN_TOOL = 'submit_plan';
 export const EXEC_ON_BASE_TOOL = 'exec_on_base';
 export const BROWSER_EXPLORE_TOOL = 'browser_explore';
@@ -76,6 +76,9 @@ export const TEST_PLANNER_LIMITS = {
      */
     stepGrowth: 8_000,
 } as const;
+
+/** Why the import graph stopped, when it stopped at a budget rather than at the routes or the end of the repository (reach.ts GraphOutcome). */
+const GRAPH_CUT_STOPS: ReadonlySet<string> = new Set(['reads', 'time', 'calls', 'scan']);
 
 /** The tokens a round of the plan may use: the first reads the repository, the later ones start from notes. */
 export const plannerRoundTokens = (round: number): number => (round === 0 ? TEST_PLANNER_LIMITS.maxTokens : TEST_PLANNER_LIMITS.laterRoundTokens);
@@ -156,7 +159,7 @@ export interface TestPlannerInput {
     signal?: AbortSignal;
     /** Lowers TEST_PLANNER_LIMITS.maxTokens to what the Run's LLM budget reserved for this round. */
     maxTokens?: number;
-    /** Overrides the import graph's read budget (IMPORT_GRAPH_LIMITS.reads); its 60 s cap always holds. */
+    /** Overrides the import graph's read budget (IMPORT_GRAPH_LIMITS.reads); its time cap (IMPORT_GRAPH_LIMITS.millis) always holds. */
     importGraph?: ImportGraphBudget;
     /**
      * Keeps the file texts the Run's rounds read (run-file-texts.ts), per organization, Run, repository, base and this
@@ -174,6 +177,11 @@ interface PlannerState {
     refusals: number;
     /** The import graph named a route for a changed file: a plan with no probe then has something it did not try. */
     routesFound?: boolean;
+    /**
+     * The import graph stopped at a budget (reads, time, calls or scanned bytes) before every changed file reached a
+     * route: what it found is not all there is, so a plan with no probe may have a route left that nobody looked for.
+     */
+    graphCut?: boolean;
     /** The first entry candidate's request, as the nudge to explore quotes it. */
     firstCandidate?: string;
     /** The finder's candidates per unmapped file, as the plan check reads them (run-plan.ts PlanScope.reach). */
@@ -600,7 +608,7 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
                 // holds. Any round with commands left is sent back, not only the first: a Run that tried one wrong request
                 // (a GET on a POST route, no credential, a 404) and then declined in round 1 stood with no probe while four
                 // commands were left. A round that follows commands says what to do with a 4xx they answered.
-                if (!problems.length && !checked.probes.length && !state.exploreNudged && canExec && (scope.mapped.length > 0 || state.routesFound)) {
+                if (!problems.length && !checked.probes.length && !state.exploreNudged && canExec && (scope.mapped.length > 0 || state.routesFound || state.graphCut)) {
                     state.exploreNudged = true;
                     if (request.round > 0) {
                         return {
@@ -783,6 +791,7 @@ export async function planTests(
     };
     const environmentNotes = await readEnvironmentNotes(deps.base);
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;
+    state.graphCut = !!graph && GRAPH_CUT_STOPS.has(graph.stopped);
     state.firstCandidate = firstCandidateOf(entries, unmapped);
     state.reach = reachOf(entries, unmapped);
     state.candidates = candidatesShown(entries, unmapped);

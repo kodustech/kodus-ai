@@ -19,9 +19,18 @@ import { type Given, GivenSchema, givenProblem } from './probe-given';
 export const RUN_PLAN_PATH = 'internal/runtime/plan';
 
 export const RUN_PLAN_LIMITS = {
-    /** Shell commands on the base machine, over all rounds of one plan. */
-    maxExplore: 5,
-    /** Rounds that ran commands; the round after the last one has no exec tool. */
+    /**
+     * Shell commands on the base machine, over all rounds of one plan. 5 left a planner that tried one wrong request per
+     * candidate route (method, prefix, credential) with nothing to try the route that runs the change. Their output goes
+     * into the later rounds (laterRoundTokens, test-planner.agent.ts): 8 commands at stdoutChars + stderrChars is about
+     * 10k tokens of a 50k round. The product validates a request against this, so it ships before the runtime-worker.
+     */
+    maxExplore: 8,
+    /**
+     * Rounds that ran commands; the round after the last one has no exec tool. Rounds 0, 1 and 2 already spend
+     * 80k + 50k + 50k of a Run's default 200k tokens (DEFAULT_MAX_TOKENS_PER_RUN): a fourth round would end the Run on
+     * the budget, so more exploring goes into commands, not rounds.
+     */
     maxExecRounds: 2,
     /** Observed output of one command the model reads. */
     stdoutChars: 4_000,

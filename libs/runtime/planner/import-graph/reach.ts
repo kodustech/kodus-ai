@@ -26,9 +26,11 @@ export const IMPORT_GRAPH_LIMITS = {
      * Code files one call reads (the changed files at the head not counted), by
      * default; a caller may give another budget (ImportGraphBudget). 400 reads
      * found an HTTP route for 17/61 diffs of the corpus, 2,000 for 30/61; the
-     * wall-clock cap below bounds the call whatever the budget.
+     * wall-clock cap below bounds the call whatever the budget. 1,000 ran out
+     * on most rounds of a large monorepo, before a route of the changed files
+     * was found, and the planner then declined them.
      */
-    reads: 1_000,
+    reads: 2_000,
     /**
      * Reads, past `reads`, the entry finder spends looking above the routes it found (the app that mounts
      * them, the Firebase export and the index that names it): the files nearest those routes.
@@ -69,9 +71,10 @@ export const IMPORT_GRAPH_LIMITS = {
      * Time one call spends reading before it answers with what it read. A batched Git API read takes about 1.7 s per 50
      * files: a monorepo where the page that renders a shared component sits in another workspace (a component of
      * packages/ rendered by an app's file-routed page, 3 hops) needed 800 reads, about 42 s; 15 s stopped at 350 reads with
-     * no route and the planner gave up on the file. The plan round's own call allows 4 minutes.
+     * no route and the planner gave up on the file. 1,000 reads of a large monorepo took 40-60 s, so 2,000 need about
+     * 100 s. The plan round's own call allows 4 minutes (TEST_PLANNER_TIMEOUT_MS): this leaves the model more than half.
      */
-    millis: 60_000,
+    millis: 100_000,
     /**
      * Reader calls one call makes (tree, listings, reads, batch reads), by
      * default; a caller may give another bound (ImportGraphBudget). With a
@@ -568,7 +571,7 @@ interface Reached {
 }
 
 /**
- * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the 60 s cap
+ * Why the reverse walk stopped reading, and what it spent: every target reached a route (`routes`), the time cap
  * (`time`), the read budget (`reads`), the call bound (`calls`), the byte bound (`scan`), nothing left to read
  * (`exhausted`), or no graph at all (`no_graph`: no tree, no JS/TS target). Logged with the planner round, so an
  * empty answer says which bound cut it short.

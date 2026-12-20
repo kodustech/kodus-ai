@@ -783,6 +783,27 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         expect(r).toMatchObject({ status: 'explore', commands: [expect.stringContaining('wget')], notes: expect.stringContaining('POST /orders') });
     });
 
+    // Behavior: the import graph ran out of budget before it found a route (a large monorepo), so "no route" is not known:
+    // the no-probe plan is sent back to explore too, as when a route was found.
+    it('sends a no-probe plan back to explore when the import graph stopped at its budget without a route', async () => {
+        const big: Record<string, string> = { ...MONO };
+        delete big['functions/orders/src/index.ts'];
+        delete big['functions/health/src/index.ts'];
+        for (let i = 0; i < 40; i++) big[`packages/shared/src/use${String(i).padStart(2, '0')}.ts`] = "import { total } from './total';\nexport const x = total([]);";
+        const decline = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: could not trace a route'] } };
+        const prompts = scripted([decline, { tool: EXEC_ON_BASE_TOOL, input: { commands: ['ls /app'], notes: 'look for the server' } }]);
+        const req = monoRequest();
+        const r = await planTests(
+            { runner: new AiSdkAgentRunner(undefined), base: readerOf(big), head: readerOf(big) },
+            { runId: req.runId, organizationId: 'org-a', repositoryName: 'acme/mono-cut', baseSha: 'e'.repeat(40), request: req, importGraph: { reads: 5 } },
+        );
+        expect(r.finder.graph?.stopped).toBe('reads');
+        expect(r.finder.filesWithRoutes).toBe(0);
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('Call exec_on_base first');
+        expect(r).toMatchObject({ status: 'explore', commands: ['ls /app'] });
+    });
+
     // Behavior: the nudge happens once; a second empty plan from the same round stands with its reasons.
     it('lets a no-probe plan stand once it was sent back and still holds', async () => {
         const empty = { tool: SUBMIT_PLAN_TOOL, input: { probes: [], cannotProve: ['packages/shared/src/total.ts: only a job reaches it'] } };
