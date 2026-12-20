@@ -620,6 +620,12 @@ export function ScanReport({
                             Only the inventory is available. AI analysis failed.
                         </p>
                     )}
+                    {!report.review && report.reviewSkipped && (
+                        <p role="status">
+                            AI analysis not written: the AI provider gave no
+                            usable answer. The rest of the scan ran without it.
+                        </p>
+                    )}
                     {report.partial && (
                         <p>
                             Partial coverage. Some files or comparisons could

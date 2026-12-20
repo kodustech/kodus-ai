@@ -183,6 +183,8 @@ export type SecurityScan = {
     applicationReport?: {
         monitoring?: AdvisoryMonitoring;
         review?: Partial<Record<Exclude<Analysis, "code">, string>>;
+        /** The written summary was not produced; the rest of the scan ran. */
+        reviewSkipped?: "unavailable";
         partial: boolean;
         catalog: boolean;
         /** Cloud accounts the scan read; shown only to plugin managers. */

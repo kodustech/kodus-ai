@@ -394,6 +394,59 @@ describe('SecurityScanJobProcessor', () => {
             run.mockRestore();
         }
     });
+    it('runs the code scan when the inventory summary comes back empty', async () => {
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({
+                analyses: ['code', 'supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+            }),
+        );
+        await trackRecord(scans);
+        const empty = Object.assign(new Error('No output generated.'), {
+            name: 'AI_NoOutputGeneratedError',
+        });
+        const run = jest.spyOn(LLM, 'run').mockRejectedValue(empty);
+        try {
+            await processor.process('job-1');
+            const saved = await scans.findById();
+            expect(saved).toMatchObject({
+                status: SecurityScanStatus.COMPLETED,
+                applicationReport: { reviewSkipped: 'unavailable' },
+            });
+            expect(saved).not.toHaveProperty('applicationReport.review');
+            expect(
+                run.mock.calls.filter(
+                    ([req]) => req.runName === 'deep-scan.inventory-review',
+                ),
+            ).toHaveLength(1);
+        } finally {
+            run.mockRestore();
+        }
+    });
+    it('still fails a code scan on an unexpected summary error', async () => {
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({
+                analyses: ['code', 'supply'],
+                requestedBy: { userId: 'owner' },
+                contextProfile: 'repository',
+            }),
+        );
+        await trackRecord(scans);
+        const run = jest
+            .spyOn(LLM, 'run')
+            .mockRejectedValue(new TypeError('x is undefined'));
+        try {
+            await processor.process('job-1');
+            const saved = await scans.findById();
+            expect(saved).toMatchObject({ status: SecurityScanStatus.FAILED });
+            expect(saved).not.toHaveProperty('applicationReport.reviewSkipped');
+        } finally {
+            run.mockRestore();
+        }
+    });
     it('writes no issue from a slice still running after its job timed out', async () => {
         const { processor, issuesService, scans } = setup({});
         let resume!: () => void;

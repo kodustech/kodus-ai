@@ -302,6 +302,8 @@ export type AttackChain = {
 };
 export type ApplicationReport = {
     review?: Partial<Record<'supply' | 'infrastructure' | 'cloud', string>>;
+    /** The written summary was not produced; the rest of the scan ran. */
+    reviewSkipped?: 'unavailable';
     sources: Source[];
     partial: boolean;
     catalog: boolean;

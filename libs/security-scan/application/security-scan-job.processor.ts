@@ -135,6 +135,21 @@ import {
 const logger = createLogger('SecurityScanJobProcessor');
 
 /**
+ * The model gave no answer, or one the summary's shape rejects: the AI SDK's
+ * empty-output error, or the schema check that reads the answer.
+ */
+function isUnusableAnswer(error: unknown): boolean {
+    const name = (error as { name?: unknown })?.name;
+    return (
+        name === 'AI_NoOutputGeneratedError' ||
+        name === 'NoOutputGeneratedError' ||
+        name === 'ZodError' ||
+        name === 'AI_NoObjectGeneratedError' ||
+        name === 'AI_TypeValidationError'
+    );
+}
+
+/**
  * The E2B sandbox lives at most 35 minutes and the job is cut at 34: stop
  * starting units at 20, leaving room for the unit in flight (five lenses and
  * a reproduction test whose install is capped at 5 minutes).
@@ -625,7 +640,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             model: SecurityScanModel,
             meter: ScanBudgetMeter,
         ) => {
-            if (!report || report.review) return true;
+            if (!report || report.review || report.reviewSkipped) return true;
             if (!model.slot) throw new ScanFailure(SCAN_NEEDS_BYOK_MESSAGE);
             const slot = model.slot;
             let review: Report['review'];
@@ -654,13 +669,25 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         'The AI provider was unavailable or rate-limited during inventory review. The collected inventory is saved. Try again later.',
                     );
                 }
-                if (!meter.isExhausted()) throw error;
-                await this.ownedUpdate(scan, jobId, {
-                    status: SecurityScanStatus.STOPPED_BY_BUDGET,
-                    finishedAt: new Date().toISOString(),
-                    spend: meter.committedSpend(),
+                if (meter.isExhausted()) {
+                    await this.ownedUpdate(scan, jobId, {
+                        status: SecurityScanStatus.STOPPED_BY_BUDGET,
+                        finishedAt: new Date().toISOString(),
+                        spend: meter.committedSpend(),
+                    });
+                    return false;
+                }
+                // The written summary is a bonus to a code scan: a model that
+                // answers with nothing, or with an answer that does not fit,
+                // leaves the inventory without it and the code still read.
+                // Anything else stays a failure.
+                if (!code || !isUnusableAnswer(error)) throw error;
+                logger.warn({
+                    message: `Security scan ${scan.uuid} inventory summary not written`,
+                    context: SecurityScanJobProcessor.name,
+                    error,
+                    metadata: { scanId: scan.uuid },
                 });
-                return false;
             }
             // The cloud ranking is a bonus: a failure leaves the review and
             // the account findings as they are.
@@ -688,7 +715,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             }
             storedReport = {
                 ...report,
-                review,
+                ...(review
+                    ? { review }
+                    : { reviewSkipped: 'unavailable' as const }),
                 ...(cloudPriorities?.length && { cloudPriorities }),
             };
             await this.ownedUpdate(scan, jobId, {
