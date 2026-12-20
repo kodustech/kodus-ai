@@ -148,6 +148,56 @@ it("keeps a saved inventory accessible when the model fails without claiming sec
     expect(getSecurityScan).toHaveBeenCalledWith("one");
 });
 
+it("shows what was sent to the model once the scan's detail loads, collapsed", async () => {
+    const scan = {
+        uuid: "two",
+        createdAt: "2026-12-01",
+        repository: { fullName: "example/repo" },
+        status: "failed",
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({
+        ...scan,
+        dataManifest: {
+            provider: "api.example.test",
+            model: "m",
+            paths: [{ path: "src/a.ts", bytes: 10, reads: 1, via: ["tool"] }],
+            refused: [],
+            totals: {
+                pathsSent: 1,
+                bytesSent: 10,
+                refusedCount: 0,
+                unattributedBytes: 0,
+                promptInputTokens: 0,
+            },
+        },
+    });
+    render(<ApplicationResults scans={[scan]} />);
+    const detail = screen.getByText(/Security scan failed/).closest("details")!;
+    fireEvent.click(detail.querySelector("summary")!);
+    expect(await screen.findByText("What was sent to the model")).toBeTruthy();
+    expect(screen.queryByText("src/a.ts")).toBeNull();
+});
+
+it("tells a scan stored before the data record that it has none", async () => {
+    const scan = {
+        uuid: "three",
+        createdAt: "2026-12-01",
+        repository: { fullName: "example/repo" },
+        status: "failed",
+        contextProfile: "repository",
+    } as SecurityScan;
+    jest.mocked(getSecurityScan).mockResolvedValueOnce({ ...scan });
+    render(<ApplicationResults scans={[scan]} />);
+    const detail = screen.getByText(/Security scan failed/).closest("details")!;
+    fireEvent.click(detail.querySelector("summary")!);
+    expect(
+        await screen.findByText(
+            "This scan ran before the data record existed.",
+        ),
+    ).toBeTruthy();
+});
+
 it("preserves edges from scoped parents in a truncated lockfile", () => {
     const parent = "@scope/parent@1.0.0";
     const bom = cyclone({

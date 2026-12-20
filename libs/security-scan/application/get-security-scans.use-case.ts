@@ -185,6 +185,7 @@ export class GetSecurityScansUseCase {
             !scan.contractReport &&
             !scan.applicationReport &&
             !scan.instructionReview &&
+            !scan.dataManifest &&
             !scan.businessPolicies?.length &&
             !scan.customInstructions
         )
@@ -360,6 +361,28 @@ export class GetSecurityScansUseCase {
             .map((allowed) => new Set(allowed.map(keyOf)));
         const visible = (repo: ScanRepositoryKey) =>
             allowedSets.every((allowed) => allowed.has(keyOf(repo)));
+        // Paths of linked repositories name files the reader may not see:
+        // a reader limited to some repositories gets this one's paths only.
+        if (
+            (scan.dataManifest?.paths.some((p) => p.repo) ||
+                scan.dataManifest?.refused.some((p) => p.repo)) &&
+            allowedSets.length
+        ) {
+            const manifest = scan.dataManifest;
+            const own = manifest.paths.filter((p) => !p.repo);
+            scan = {
+                ...scan,
+                dataManifest: {
+                    ...manifest,
+                    paths: own,
+                    refused: manifest.refused.filter((p) => !p.repo),
+                    truncated:
+                        (manifest.truncated ?? 0) +
+                        manifest.paths.length -
+                        own.length,
+                },
+            };
+        }
         // List results omit the inventory sources. Never show derived text if
         // the reader cannot see the underlying repositories and issues.
         if (

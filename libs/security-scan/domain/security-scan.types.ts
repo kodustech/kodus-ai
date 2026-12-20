@@ -211,6 +211,11 @@ export interface SecurityScanRecord {
     /** The schedule that started it, when a schedule did. */
     scheduleId?: string;
     includeLinkedRepositories?: boolean;
+    /**
+     * What reached the model provider: paths and byte counts, never file
+     * text. Absent on scans before it existed.
+     */
+    dataManifest?: import('./data-manifest').DataManifest;
     instructionReview?:
         | {
               summary: string;

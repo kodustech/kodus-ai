@@ -482,7 +482,15 @@ describe('SecurityScanEngine', () => {
             // Its verify drops a finding that crosses no security boundary.
             expect(input.laneFocus).toMatch(/crosses a security boundary/);
             expect(input.systemPrompt).toMatch(/not reviewing a pull request/);
-            expect(secrets.remoteCommands).toBe(sandbox.remoteCommands);
+            // The same sandbox behind the deny-list, not the bare object.
+            expect(secrets.remoteCommands).not.toBe(sandbox.remoteCommands);
+            await secrets.remoteCommands.read('src/util/date.ts', 1, 2);
+            expect(sandbox.remoteCommands.read).toHaveBeenCalledWith(
+                'src/util/date.ts',
+                1,
+                2,
+                undefined,
+            );
         },
     );
 
@@ -519,7 +527,9 @@ describe('SecurityScanEngine', () => {
         } as any);
 
         const [input, secrets] = runLens.mock.calls[0];
-        expect(secrets.linkedRepoAccess).toBe(linkedRepoAccess);
+        expect(secrets.linkedRepoAccess.list()).toEqual(
+            linkedRepoAccess.list(),
+        );
         expect(input.userPrompt).toContain(
             '- acme/billing-gateway (ref main): Calls the orders API',
         );

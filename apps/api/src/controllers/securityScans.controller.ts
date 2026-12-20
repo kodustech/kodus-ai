@@ -832,6 +832,7 @@ export class SecurityScansController {
         const {
             applicationReport: _applicationReport,
             contractReport: _contractReport,
+            dataManifest: _dataManifest,
             ...record
         } = cancelled;
         return record;

@@ -377,6 +377,65 @@ const gate = resolveMongoTestGate('kodus_test', false);
             expect(LLM.run).toHaveBeenCalledTimes(1);
             expect((await issue())?.status).toBe('open');
         });
+        const withManifest = () =>
+            scans.updateOne(
+                {},
+                {
+                    $set: {
+                        dataManifest: {
+                            provider: 'api.example.test',
+                            model: 'm',
+                            paths: [],
+                            refused: [],
+                            totals: {
+                                pathsSent: 0,
+                                bytesSent: 0,
+                                refusedCount: 0,
+                                unattributedBytes: 0,
+                                promptInputTokens: 0,
+                            },
+                        },
+                    },
+                },
+            );
+        it('records what a fix check sends in the scan data record', async () => {
+            await withManifest();
+            await deliver('merged');
+            const scan: any = await scans.findOne({}).lean();
+            expect(scan.dataManifest.later).toEqual([
+                expect.objectContaining({
+                    kind: 'fix-check',
+                    path: 'example.ts',
+                    bytes: Buffer.byteLength('return oldValue();' + added),
+                }),
+            ]);
+            expect(JSON.stringify(scan.dataManifest)).not.toContain(added);
+        });
+        it('never reads a credential file for a fix check: no read, no AI request, not checked', async () => {
+            await withManifest();
+            files.push({
+                filename: '.npmrc',
+                patch: '@@ -1,2 +1,2 @@\n-return oldValue();\n+' + added,
+            });
+            await issues.updateOne({}, { $set: { filePath: '.npmrc' } });
+            try {
+                await deliver('merged');
+            } finally {
+                files.pop();
+            }
+            expect(LLM.run).not.toHaveBeenCalled();
+            expect(git.getFileContentAtRef).not.toHaveBeenCalledWith(
+                expect.objectContaining({ path: '.npmrc' }),
+            );
+            expect((await issue())?.status).toBe('open');
+            const scan: any = await scans.findOne({}).lean();
+            expect(scan.dataManifest.later[0]).toMatchObject({
+                kind: 'fix-check',
+                path: '.npmrc',
+                bytes: 0,
+                refused: true,
+            });
+        });
         it('reads the merged lockfile once and retains the update on later advisory checks', async () => {
             await issues.deleteMany({});
             await watches.create({

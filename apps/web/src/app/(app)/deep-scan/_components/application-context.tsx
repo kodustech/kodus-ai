@@ -38,6 +38,7 @@ import {
 
 import { AgentChanges } from "./agent-changes";
 import { AttackChains } from "./attack-chains";
+import { DataManifest } from "./data-manifest";
 import { DependencyAdvisories } from "./dependency-advisories";
 import {
     AcceptedChecksProvider,
@@ -363,6 +364,10 @@ export function ScanReport({
     compact?: boolean;
 }) {
     const [report, set] = useState<Report>();
+    // The scan's data record, once its detail is loaded (the list leaves it out).
+    const [record, setRecord] = useState<{
+        manifest?: SecurityScan["dataManifest"];
+    }>();
     const [message, status] = useState("");
     const supply =
         (view === "overview" || view === "supply") &&
@@ -399,6 +404,7 @@ export function ScanReport({
         try {
             const data = await getSecurityScan(scan.uuid);
             set(data.applicationReport);
+            setRecord({ manifest: data.dataManifest });
             status(
                 data.applicationReport
                     ? ""
@@ -491,6 +497,14 @@ export function ScanReport({
                 <p role="status" className="text-text-secondary px-4 pb-4">
                     {message}
                 </p>
+            )}
+            {record && (
+                <div className="px-4 pb-4">
+                    <DataManifest
+                        scanId={scan.uuid}
+                        manifest={record.manifest}
+                    />
+                </div>
             )}
             {report && (
                 <div className="space-y-4 border-t p-4 [overflow-wrap:anywhere]">

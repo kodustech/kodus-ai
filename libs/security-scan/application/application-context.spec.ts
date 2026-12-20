@@ -7,6 +7,7 @@ import {
     ACCOUNT_FINDINGS_LIMIT,
 } from './application-context';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
+import { DataManifestRecorder } from '../domain/data-manifest';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 
 const repository = {
@@ -756,4 +757,51 @@ describe('the agent surface read plan', () => {
         expect(out.agentsIncomplete).toBe(true);
         expect(out.partial).toBe(false);
     });
+});
+
+it('never reads a credential file the inventory would otherwise pick, and records what it read', async () => {
+    const body = 'FROM node:24';
+    const hash = 'a'.repeat(40);
+    const kube = 'b'.repeat(40);
+    const run = jest
+        .fn()
+        .mockResolvedValueOnce({ exitCode: 0, stdout: hash })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout:
+                '100644 blob ' +
+                hash +
+                '  ' +
+                body.length +
+                '\tDockerfile\0' +
+                '100644 blob ' +
+                kube +
+                '  20\tdeploy/kubeconfig.yaml\0',
+        })
+        .mockResolvedValueOnce({
+            exitCode: 0,
+            stdout: Buffer.from(
+                hash + ' blob ' + body.length + '\n' + body + '\n',
+            ).toString('base64'),
+        });
+    const sandbox = { repoDir: '/repo', run } as unknown as SandboxInstance;
+    const recorder = new DataManifestRecorder();
+    const output = await readContext(
+        sandbox,
+        repository,
+        undefined,
+        undefined,
+        recorder,
+    );
+    // Only the Dockerfile's blob is asked for.
+    const commands = run.mock.calls.map((c) => String(c[0]));
+    expect(commands.some((c) => c.includes(kube))).toBe(false);
+    expect(output.partial).toBe(true);
+    const manifest = recorder.snapshot();
+    expect(manifest.refused).toEqual([
+        { path: 'deploy/kubeconfig.yaml', count: 1 },
+    ]);
+    expect(manifest.paths.map((p) => [p.path, p.via])).toEqual([
+        ['Dockerfile', ['derived']],
+    ]);
 });

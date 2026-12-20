@@ -106,6 +106,8 @@ export class SecurityScanModel extends CoreDocument {
     public businessPolicies?: string[];
 
     @Prop({ type: Object })
+    public dataManifest?: import('../domain/data-manifest').DataManifest;
+    @Prop({ type: Object })
     public instructionReview?: import('../domain/security-scan.types').SecurityScanRecord['instructionReview'];
     @Prop({ type: [String], default: undefined })
     public analyses?: import('../domain/scan-analyses').Analysis[];

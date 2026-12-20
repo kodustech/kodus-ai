@@ -42,6 +42,12 @@ import type {
 } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
 import type { LinkedRepoAccess } from '@libs/ee/linked-repositories/domain/linked-repository.types';
+import {
+    DataManifestRecorder,
+    deepScanRefusal,
+    guardRemoteCommands,
+    isDeepScanDeniedPath,
+} from '../domain/data-manifest';
 import { createLogger } from '@libs/core/log/logger';
 
 import type { ScanBudgetMeter } from '../domain/budget-meter';
@@ -261,6 +267,11 @@ export interface SecurityScanEngineParams {
     repositoryFullName: string;
     sandbox: SandboxInstance;
     /**
+     * What this scan sent to the model: every read that feeds a prompt is
+     * recorded here, and a credential file is refused (data-manifest.ts).
+     */
+    dataManifest?: DataManifestRecorder;
+    /**
      * The repositories linked to this one, readable by the lenses and the
      * verifier (cloned into the sandbox on first use). Unset: this one only.
      */
@@ -440,6 +451,12 @@ function teamFactsFor(areas: ThreatArea[] | undefined, files: string[]) {
     );
 }
 
+interface ScanGuard {
+    recorder: DataManifestRecorder;
+    roots: Map<string, string>;
+    commands: SandboxInstance['remoteCommands'];
+}
+
 /** A finding whose identity (its CWE, its function) could not be read. */
 const UNIDENTIFIED = Symbol('unidentified finding');
 
@@ -449,6 +466,7 @@ export class SecurityScanEngine {
     private readonly collect: typeof collectSurface;
     private readonly verifier: ScanVerifier;
     private readonly now: () => number;
+    private readonly guards = new WeakMap<object, ScanGuard>();
 
     constructor(deps: SecurityScanEngineDeps = {}) {
         this.runLens = deps.runLens ?? runAgentLoopViaCore;
@@ -587,7 +605,7 @@ export class SecurityScanEngine {
         // Collected on every run, a continuation too: the lenses read its
         // hits as leads, and a resumed plan would audit without them.
         const rawSurface = await this.collect(
-            params.sandbox.remoteCommands.grep as GrepFn,
+            this.guardOf(params).commands.grep as GrepFn,
             { languages, signal },
         );
         // rg may see untracked files; only the checkout's listing can admit
@@ -1427,7 +1445,7 @@ export class SecurityScanEngine {
         signal: AbortSignal,
     ) {
         const { snippet } = await this.readAround(
-            params.sandbox,
+            params,
             finding.filePath,
             finding.startLine,
             finding.endLine,
@@ -2200,13 +2218,51 @@ export class SecurityScanEngine {
     /** What every lens and verifier runs with: the scan's sandbox and model,
      * and the linked repositories when the scan includes them. */
     private secretsOf(params: SecurityScanEngineParams) {
+        const guard = this.guardOf(params);
+        const access = params.linkedRepoAccess;
         return {
-            remoteCommands: params.sandbox.remoteCommands,
+            remoteCommands: guard.commands,
             byokConfig: params.model.slot,
-            ...(params.linkedRepoAccess && {
-                linkedRepoAccess: params.linkedRepoAccess,
+            ...(access && {
+                // The tools hop into a linked clone by name: the record
+                // learns which repository each clone root belongs to.
+                linkedRepoAccess: {
+                    list: () => access.list(),
+                    getMetadata: () => access.getMetadata(),
+                    ensureCloned: async (key: string) => {
+                        const cloned = await access.ensureCloned(key);
+                        if (cloned.ok)
+                            guard.roots.set(cloned.rootPath, cloned.repository);
+                        return cloned;
+                    },
+                } satisfies LinkedRepoAccess,
             }),
         };
+    }
+
+    /**
+     * The scan's reads with the Deep Scan deny-list in front and the data
+     * record behind (data-manifest.ts): one per sandbox, whoever asks.
+     */
+    private guardOf(params: SecurityScanEngineParams): ScanGuard {
+        const known = this.guards.get(params.sandbox);
+        const recorder =
+            params.dataManifest ??
+            known?.recorder ??
+            new DataManifestRecorder();
+        if (known && known.recorder === recorder) return known;
+        const roots = new Map<string, string>();
+        const guard: ScanGuard = {
+            recorder,
+            roots,
+            commands: guardRemoteCommands(
+                params.sandbox.remoteCommands,
+                recorder,
+                (root) => roots.get(root),
+            ),
+        };
+        this.guards.set(params.sandbox, guard);
+        return guard;
     }
 
     private lensInput(
@@ -2309,6 +2365,7 @@ export class SecurityScanEngine {
                             glob,
                             options,
                         ),
+                    // Compared against the fix's own text, never sent on.
                     read: (path, start, end) =>
                         sandbox.remoteCommands.read(path, start, end),
                     blobs,
@@ -2321,14 +2378,20 @@ export class SecurityScanEngine {
     }
 
     private async readAround(
-        sandbox: SandboxInstance,
+        params: SecurityScanEngineParams,
         file: string,
         start: number,
         end: number,
         pad = 25,
     ): Promise<{ snippet: string; whole?: string; error?: unknown }> {
+        const { recorder } = this.guardOf(params);
+        // A credential file is never read for a prompt.
+        if (isDeepScanDeniedPath(file)) {
+            recorder.refuse(file);
+            return { snippet: '', error: new Error(deepScanRefusal(file)) };
+        }
         try {
-            const whole = await sandbox.remoteCommands.read(file, 0, 0);
+            const whole = await params.sandbox.remoteCommands.read(file, 0, 0);
             const lines = whole.split('\n');
             const from = Math.max(1, start - pad);
             const to = Math.min(lines.length, end + pad);
@@ -2336,6 +2399,8 @@ export class SecurityScanEngine {
                 .slice(from - 1, to)
                 .map((l, i) => `${from + i}: ${l}`)
                 .join('\n');
+            // Only the snippet goes into the prompt, not the whole file.
+            recorder.recordText(file, snippet, 'snippet');
             return { snippet, whole };
         } catch (error) {
             return { snippet: '', error };
@@ -2369,7 +2434,7 @@ export class SecurityScanEngine {
             snippet,
             whole,
             error: unread,
-        } = await this.readAround(params.sandbox, filePath, startLine, endLine);
+        } = await this.readAround(params, filePath, startLine, endLine);
         // Without the file there is no function to name, and the function
         // is half the finding's identity.
         if (whole === undefined) {
@@ -2499,7 +2564,7 @@ export class SecurityScanEngine {
         const sandbox = params.sandbox;
         try {
             const { snippet } = await this.readAround(
-                sandbox,
+                params,
                 finding.filePath,
                 finding.startLine,
                 finding.endLine,
@@ -2514,7 +2579,7 @@ export class SecurityScanEngine {
                     finding: finding.description,
                     filePath: finding.filePath,
                     code: snippet,
-                    testHints: await this.testHints(sandbox, finding.language),
+                    testHints: await this.testHints(params, finding.language),
                 }),
                 runName: `${SCAN_RUN_NAME}-repro`,
                 organizationId: params.organizationId,
@@ -2933,9 +2998,11 @@ export class SecurityScanEngine {
     }
 
     private async testHints(
-        sandbox: SandboxInstance,
+        params: SecurityScanEngineParams,
         language: string,
     ): Promise<string> {
+        const sandbox = params.sandbox;
+        const { recorder } = this.guardOf(params);
         const manifests: Record<string, string[]> = {
             typescript: ['package.json'],
             python: ['pyproject.toml', 'pytest.ini', 'setup.cfg'],
@@ -2949,11 +3016,16 @@ export class SecurityScanEngine {
         };
         const parts: string[] = [];
         for (const file of manifests[language] ?? []) {
+            if (isDeepScanDeniedPath(file)) {
+                recorder.refuse(file);
+                continue;
+            }
             const content = await sandbox.remoteCommands
                 .read(file, 1, 80)
                 .catch(() => '');
             if (content) {
                 parts.push(`${file}:\n${content}`);
+                recorder.recordText(file, content, 'test-hints');
             }
         }
         const tests = await sandbox.remoteCommands
@@ -2962,7 +3034,13 @@ export class SecurityScanEngine {
             )
             .catch(() => undefined);
         if (tests?.stdout) {
-            parts.push(`Existing test files:\n${tests.stdout}`);
+            // File names only, minus any a credential list would hide.
+            const names = tests.stdout
+                .split('\n')
+                .filter((n) => !isDeepScanDeniedPath(n.trim()))
+                .join('\n');
+            parts.push(`Existing test files:\n${names}`);
+            recorder.addUnattributed(Buffer.byteLength(names, 'utf8'));
         }
         return parts.join('\n\n').slice(0, 6000);
     }

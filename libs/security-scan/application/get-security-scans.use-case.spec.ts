@@ -656,3 +656,46 @@ describe('hasReport', () => {
         expect(without.hasReport).toBeUndefined();
     });
 });
+
+it('shows a reader limited to some repositories the data record of this one only', async () => {
+    const { useCase, scans } = setup();
+    const manifest = {
+        provider: 'api.example.test',
+        model: 'm',
+        paths: [
+            { path: 'src/a.ts', bytes: 5, reads: 1, via: ['tool'] },
+            {
+                path: 'api.yaml',
+                repo: 'acme/other',
+                bytes: 5,
+                reads: 1,
+                via: ['derived'],
+            },
+        ],
+        refused: [
+            { path: '.npmrc', repo: 'acme/other', count: 1 },
+            { path: '.env', count: 1 },
+        ],
+        totals: {
+            pathsSent: 2,
+            bytesSent: 10,
+            refusedCount: 2,
+            unattributedBytes: 0,
+            promptInputTokens: 0,
+        },
+    };
+    scans.findById.mockResolvedValue({
+        organizationId: 'org',
+        repository,
+        dataManifest: manifest,
+    } as any);
+    const limited = await useCase.get('org', id, ['123']);
+    expect(limited.dataManifest?.paths.map((p) => p.path)).toEqual([
+        'src/a.ts',
+    ]);
+    expect(limited.dataManifest?.refused.map((p) => p.path)).toEqual(['.env']);
+    expect(JSON.stringify(limited)).not.toContain('acme/other');
+    // Organization-wide readers see all of it.
+    const all = await useCase.get('org', id, undefined, null);
+    expect(all.dataManifest).toEqual(manifest);
+});

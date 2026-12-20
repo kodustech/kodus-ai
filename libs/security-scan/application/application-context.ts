@@ -10,6 +10,10 @@ import {
 } from '../domain/application-report';
 import type { ContractRepository } from '../domain/service-contracts';
 import {
+    isDeepScanDeniedPath,
+    type DataManifestRecorder,
+} from '../domain/data-manifest';
+import {
     agentClassOf,
     isAgentFile,
     type AgentClass,
@@ -71,6 +75,10 @@ export async function readContext(
     repo: Omit<ContractRepository, 'revision'>,
     signal?: AbortSignal,
     analyses?: SecurityScanRecord['analyses'],
+    /** What was read here is entered in the scan's data record. */
+    recorder?: DataManifestRecorder,
+    /** Set for a linked repository: its name in the record. */
+    repoTag?: string,
 ): Promise<Source> {
     const deadline = AbortSignal.timeout(45000);
     const readSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
@@ -123,6 +131,12 @@ export async function readContext(
             const cls = agentsInScope ? agentClassOf(path) : undefined;
             if (cls) {
                 found[cls] = (found[cls] ?? 0) + 1;
+                // A credential file is not read, whatever kind it is filed as.
+                if (isDeepScanDeniedPath(path)) {
+                    recorder?.refuse(path, repoTag);
+                    agentsUnread = true;
+                    continue;
+                }
                 agentCandidates.push({
                     hash,
                     size: Number(size),
@@ -156,6 +170,11 @@ export async function readContext(
                 )
             )
                 continue;
+            if (isDeepScanDeniedPath(path)) {
+                recorder?.refuse(path, repoTag);
+                partial = true;
+                continue;
+            }
             candidates.push({
                 hash,
                 size: Number(size),
@@ -230,6 +249,10 @@ export async function readContext(
                     readSignal,
                 );
                 for (const [path, body] of contents) files.set(path, body);
+                // Parsed here into facts; those facts, not the text, reach
+                // the review prompts. Listed so the record never understates.
+                for (const path of contents.keys())
+                    recorder?.record(path, 0, 'derived', repoTag);
             } catch {
                 readSignal.throwIfAborted();
                 // A failed frame invalidates this batch only. Retry each file
@@ -244,6 +267,7 @@ export async function readContext(
                             readSignal,
                         );
                         files.set(file.path, recovered.get(file.path)!);
+                        recorder?.record(file.path, 0, 'derived', repoTag);
                     } catch {
                         readSignal.throwIfAborted();
                         if (isAgentFile(file.path)) agentsUnread = true;

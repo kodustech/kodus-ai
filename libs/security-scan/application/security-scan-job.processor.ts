@@ -83,6 +83,7 @@ import {
     ISecurityScanRepository,
     SECURITY_SCAN_REPOSITORY_TOKEN,
 } from '../infrastructure/security-scan.repository';
+import { DataManifestRecorder, providerHost } from '../domain/data-manifest';
 import {
     SecurityScanEngine,
     type SecurityScanEngineParams,
@@ -152,6 +153,27 @@ export interface SecurityScanJobPayload {
 
 @Injectable()
 export class SecurityScanJobProcessor implements IJobProcessorService {
+    /** What each running scan has sent to the model so far (this job's). */
+    private readonly manifests = new WeakMap<
+        SecurityScanRecord,
+        DataManifestRecorder
+    >();
+
+    /** The scan's data record as it stands, for a write that carries it. */
+    private manifestOf(
+        scan: SecurityScanRecord,
+        spend?: { inputTokens?: number },
+    ): { dataManifest: NonNullable<SecurityScanRecord['dataManifest']> } | {} {
+        const recorder = this.manifests.get(scan);
+        return recorder
+            ? {
+                  dataManifest: recorder.snapshot(
+                      spend?.inputTokens ?? scan.spend?.inputTokens ?? 0,
+                  ),
+              }
+            : {};
+    }
+
     constructor(
         @Inject(WORKFLOW_JOB_REPOSITORY_TOKEN)
         private readonly jobRepository: IWorkflowJobRepository,
@@ -279,7 +301,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 if (sliceMeter) {
                     await this.scans.update(
                         scan.uuid,
-                        { spend: sliceMeter.committedSpend() },
+                        {
+                            spend: sliceMeter.committedSpend(),
+                            ...this.manifestOf(
+                                scan,
+                                sliceMeter.committedSpend(),
+                            ),
+                        },
                         undefined,
                         {
                             statuses: active,
@@ -314,6 +342,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     ...(sliceMeter
                         ? { spend: sliceMeter.committedSpend() }
                         : {}),
+                    ...this.manifestOf(scan, sliceMeter?.committedSpend()),
                 },
                 undefined,
                 { statuses: active, ownedBy: jobId, orUnowned: true },
@@ -359,6 +388,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             model: SecurityScanModel;
             meter: ScanBudgetMeter;
             signal?: AbortSignal;
+            recorder?: DataManifestRecorder;
         },
     ): Promise<AttackChain[]> {
         const seen = new Set<string>();
@@ -392,6 +422,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
             ...scope,
             repositoryFullName: scan.repository.fullName,
             sandbox: run.sandbox,
+            dataManifest: run.recorder,
             model: run.model,
             meter: run.meter,
             signal: run.signal,
@@ -452,10 +483,22 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         jobId: string,
         changes: Parameters<ISecurityScanRepository['update']>[1],
     ): Promise<void> {
-        const written = await this.scans.update(scan.uuid, changes, undefined, {
-            statuses: [SecurityScanStatus.QUEUED, SecurityScanStatus.RUNNING],
-            ownedBy: jobId,
-        });
+        const written = await this.scans.update(
+            scan.uuid,
+            // Every write of the scan carries what it has sent so far, so a
+            // stopped or failed scan keeps its record.
+            changes.dataManifest
+                ? changes
+                : { ...changes, ...this.manifestOf(scan, changes.spend) },
+            undefined,
+            {
+                statuses: [
+                    SecurityScanStatus.QUEUED,
+                    SecurityScanStatus.RUNNING,
+                ],
+                ownedBy: jobId,
+            },
+        );
         if (!written) {
             throw new Error(
                 `Security scan ${scan.uuid} is no longer run by job ${jobId}`,
@@ -472,6 +515,9 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         onMeter: (meter: ScanBudgetMeter) => void = () => undefined,
     ): Promise<Record<string, unknown>> {
         const sliceStartedAt = Date.now();
+        // A scan's later jobs add to the record its earlier jobs wrote.
+        const recorder = DataManifestRecorder.from(scan.dataManifest);
+        this.manifests.set(scan, recorder);
 
         const { code, inventory } = selection(scan);
         const prepareModel = async () => {
@@ -510,6 +556,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 this.scans.raiseCommittedSpend(scan.uuid, committed, jobId),
             );
             onMeter(meter);
+            recorder.setModel(providerHost(model.slot), model.modelName);
 
             return { model, rates, meter };
         };
@@ -641,6 +688,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     scan,
                     scope,
                     signal,
+                    recorder,
                 );
             }
         }
@@ -764,6 +812,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                                             },
                                             signal,
                                             scan.analyses,
+                                            recorder,
                                         ),
                                         await sweep(),
                                     ),
@@ -815,6 +864,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 sandbox,
                 linked,
                 signal,
+                recorder,
             ));
         if (
             (commitSha && commitSha !== scan.commitSha) ||
@@ -920,6 +970,7 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         // What this job reported, beside what earlier jobs of the scan did.
         const jobReported: ScanReportedFinding[] = [];
         const result = await engine.run({
+            dataManifest: recorder,
             organizationId: scan.organizationId,
             teamId: scan.teamId,
             repositoryId: scan.repository.id,
@@ -1151,6 +1202,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     {
                         spend: meter.snapshot(),
                         outcome: counts,
+                        // Once per unit, with the unit's own write.
+                        ...this.manifestOf(scan, meter.snapshot()),
                         ...(liveCoverage && { coverage: liveCoverage }),
                     },
                     reported,
@@ -1223,9 +1276,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                 : {}),
             ...((result.notAppCode ?? scan.coverage?.notAppCode)?.length
                 ? {
-                      notAppCode: (
-                          result.notAppCode ?? scan.coverage?.notAppCode
-                      )!.slice(0, 200),
+                      notAppCode: (result.notAppCode ??
+                          scan.coverage?.notAppCode)!.slice(0, 200),
                       notAppCodeTotal:
                           result.notAppCode?.length ??
                           scan.coverage?.notAppCodeTotal,
@@ -1440,7 +1492,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       scan,
                       chainBase,
                       [...(scan.reported ?? []), ...jobReported],
-                      { sandbox, model, meter: foldingMeter, signal },
+                      {
+                          sandbox,
+                          model,
+                          meter: foldingMeter,
+                          signal,
+                          recorder,
+                      },
                   ).catch(() => {
                       signal?.throwIfAborted();
                       return undefined;

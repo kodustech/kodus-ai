@@ -21,6 +21,7 @@ import { SecurityScanStatus } from '../domain/security-scan.types';
 import { scanFixVerdictSchema } from './scan-fix-verdict';
 import { resolveScanModel } from './scan-model';
 import { isLockfile } from '../domain/lockfiles';
+import { isDeepScanDeniedPath } from '../domain/data-manifest';
 
 const branchName = (name: string) => name?.replace(/^refs\/heads\//, '');
 const safePath = (path: string) =>
@@ -47,6 +48,37 @@ export class ScanFixReview {
         private readonly permissionValidationService: PermissionValidationService,
         private readonly pricingResolver: PricingResolver,
     ) {}
+    /**
+     * A fix check reads after the scan closed: its reads go to the scan's
+     * data record as they happen, never the file text. Only a scan that has
+     * a record gets one; the write never fails the check.
+     */
+    private async noteRead(
+        scanId: string,
+        entry: { path: string; bytes: number; model: string; refused?: true },
+    ) {
+        await this.scans
+            .updateOne(
+                { _id: scanId, dataManifest: { $exists: true } },
+                {
+                    $push: {
+                        'dataManifest.later': {
+                            $each: [
+                                {
+                                    at: new Date().toISOString(),
+                                    kind: 'fix-check',
+                                    ...entry,
+                                },
+                            ],
+                            $slice: -200,
+                        },
+                    },
+                },
+            )
+            .exec()
+            .catch(() => undefined);
+    }
+
     async runDue() {
         const until = Date.now() + 50_000;
         for (let n = 0; n < 80 && Date.now() < until; n++) {
@@ -354,6 +386,17 @@ export class ScanFixReview {
                 !scan.requestedBy?.userId
             )
                 continue;
+            // A credential file is never read for a prompt: the fix stays
+            // not checked.
+            if (isDeepScanDeniedPath(issue.filePath)) {
+                await this.noteRead(issue.lastSeenScanId, {
+                    path: issue.filePath,
+                    bytes: 0,
+                    model: scan.modelName ?? '',
+                    refused: true,
+                });
+                continue;
+            }
             checks++;
             if (!permissions.has(issue.lastSeenScanId)) {
                 const allowed = await this.access.scope({
@@ -447,6 +490,11 @@ export class ScanFixReview {
                 model.slot.maxOutputTokens || 1200,
                 1200,
             );
+            await this.noteRead(issue.lastSeenScanId, {
+                path: issue.filePath,
+                bytes: Buffer.byteLength(before + after, 'utf8'),
+                model: model.slot.model ?? '',
+            });
             const answer = scanFixVerdictSchema.parse(
                 await LLM.run({
                     organizationId,

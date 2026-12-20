@@ -518,6 +518,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 progress: 0,
                 reported: 0,
                 applicationReport: 0,
+                dataManifest: 0,
                 refutedFindings: 0,
             })
             .sort({ createdAt: -1 })
@@ -854,6 +855,7 @@ function toRecord(doc: any): SecurityScanRecord {
             customInstructions: o.customInstructions,
         }),
         ...(o.instructionReview && { instructionReview: o.instructionReview }),
+        ...(o.dataManifest && { dataManifest: o.dataManifest }),
         ...(o.contextProfile && { contextProfile: o.contextProfile }),
         ...(o.applicationReport && { applicationReport: o.applicationReport }),
         ...(o.contractReport && { contractReport: o.contractReport }),

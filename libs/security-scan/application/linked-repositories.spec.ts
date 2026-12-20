@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { LinkedRepositories, refCandidates } from './linked-repositories';
 import { SecurityScanRecord } from '../domain/security-scan.types';
+import { DataManifestRecorder } from '../domain/data-manifest';
 
 const key = (id: string) => ({
     id,
@@ -242,4 +243,63 @@ describe('refCandidates', () => {
         ]);
         expect(refCandidates(sha)).toEqual([{ branch: sha, checkoutSha: sha }]);
     });
+});
+
+it('leaves a credential file out of the contract read, and records what it read by repository', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'linked-repositories-'));
+    try {
+        const api = checkout(root, 'api', '');
+        const worker = checkout(root, 'worker', '');
+        // A file that declares an interface in the shape the search looks for,
+        // under a name that holds credentials.
+        writeFileSync(
+            join(worker.repoDir, 'ops-service-account.json'),
+            '{"openapi": "3.1.0", "private_key": "sentinel-token-9f3a"}',
+        );
+        execFileSync('git', ['-C', worker.repoDir, 'add', '-A']);
+        execFileSync('git', [
+            '-C',
+            worker.repoDir,
+            '-c',
+            'user.name=Contract Test',
+            '-c',
+            'user.email=test@example.test',
+            '-c',
+            'commit.gpgsign=false',
+            'commit',
+            '-qm',
+            'more',
+        ]);
+        const runs: string[] = [];
+        const spy = {
+            ...worker,
+            run: async (command: string) => {
+                runs.push(command);
+                return worker.run(command);
+            },
+        };
+        const { linked } = service(spy as any);
+        const recorder = new DataManifestRecorder();
+        const snapshots = await linked.prepare(
+            scan,
+            await linked.scope(scan),
+            undefined,
+            recorder,
+        );
+        await linked.compare(scan, api as any, snapshots, undefined, recorder);
+        // The blob of the credential file was never asked for.
+        expect(runs.some((c) => c.includes('ops-service-account.json'))).toBe(
+            false,
+        );
+        const manifest = recorder.snapshot();
+        expect(manifest.refused).toEqual([
+            { path: 'ops-service-account.json', repo: 'org/worker', count: 1 },
+        ]);
+        expect(manifest.paths.find((p) => p.repo === 'org/worker')?.path).toBe(
+            'api.yaml',
+        );
+        expect(JSON.stringify(manifest)).not.toContain('sentinel-token-9f3a');
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });

@@ -39,6 +39,36 @@ type ContractLocation = {
     line: number;
 };
 
+/** Paths and byte counts of what a scan sent to the model: never file text. */
+export type DataManifest = {
+    provider: string;
+    model: string;
+    paths: Array<{
+        path: string;
+        repo?: string;
+        bytes: number;
+        reads: number;
+        via: string[];
+    }>;
+    refused: Array<{ path: string; repo?: string; count: number }>;
+    totals: {
+        pathsSent: number;
+        bytesSent: number;
+        refusedCount: number;
+        unattributedBytes: number;
+        promptInputTokens: number;
+    };
+    truncated?: number;
+    later?: Array<{
+        at: string;
+        kind: "fix-check";
+        path: string;
+        bytes: number;
+        model: string;
+        refused?: true;
+    }>;
+};
+
 export type SecurityScan = {
     uuid: string;
     organizationId: string;
@@ -107,6 +137,8 @@ export type SecurityScan = {
     /** The model picked for this scan; the Deep scan routing's when unset. */
     modelId?: string;
     includeLinkedRepositories?: boolean;
+    /** What reached the model provider; absent on scans before it existed. */
+    dataManifest?: DataManifest;
     instructionReview?:
         | {
               summary: string;

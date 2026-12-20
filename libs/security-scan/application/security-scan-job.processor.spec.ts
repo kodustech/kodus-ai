@@ -882,7 +882,12 @@ describe('SecurityScanJobProcessor', () => {
         );
         expect(scans.update).toHaveBeenCalledWith(
             'scan-1',
-            { commitSha: 'abc123', units: [], progress: [], reported: [] },
+            expect.objectContaining({
+                commitSha: 'abc123',
+                units: [],
+                progress: [],
+                reported: [],
+            }),
             undefined,
             expect.objectContaining({ ownedBy: 'job-1' }),
         );
@@ -2616,5 +2621,93 @@ describe('SecurityScanJobProcessor forecast and lens trace', () => {
         await processor.process('job-1');
 
         expect((run.mock.calls[0] as any[])[0].lensCostBasis).toBeUndefined();
+    });
+});
+
+describe('what a scan sent to the model', () => {
+    const readsInEngine =
+        (stop = false) =>
+        () =>
+            (SecurityScanEngine as unknown as jest.Mock).mockImplementation(
+                () => ({
+                    run: jest.fn(async (params: any) => {
+                        params.dataManifest.record('src/a.ts', 120, 'tool');
+                        params.dataManifest.refuse('.npmrc');
+                        await params.onUnitDone(
+                            { unitId: 'u1', state: 'done', findings: 0 },
+                            [],
+                            [],
+                            undefined,
+                        );
+                        return finishedResult({ stoppedByBudget: stop });
+                    }),
+                }),
+            );
+
+    it('hands the engine a record, and writes it with each unit', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        readsInEngine()();
+        await processor.process('job-1');
+        const [, , changes] = scans.recordUnit.mock.calls[0] as any;
+        expect(changes.dataManifest).toMatchObject({
+            paths: [{ path: 'src/a.ts', bytes: 120, reads: 1 }],
+            refused: [{ path: '.npmrc', count: 1 }],
+            totals: { pathsSent: 1, bytesSent: 120, refusedCount: 1 },
+        });
+        expect(changes.dataManifest.provider).toEqual(expect.any(String));
+    });
+
+    it('keeps the record when the scan stops at its limit or fails', async () => {
+        const stopped = setup({ result: finishedResult() });
+        readsInEngine(true)();
+        await stopped.processor.process('job-1');
+        expect(lastUpdate(stopped.scans).dataManifest.totals.bytesSent).toBe(
+            120,
+        );
+        const failed = setup({ result: finishedResult() });
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run: jest.fn(async (params: any) => {
+                params.dataManifest.record('src/b.ts', 30, 'tool');
+                throw new Error('engine down');
+            }),
+        }));
+        await failed.processor.process('job-1');
+        expect(lastUpdate(failed.scans)).toMatchObject({
+            status: SecurityScanStatus.FAILED,
+            dataManifest: { totals: { bytesSent: 30 } },
+        });
+    });
+
+    it('carries on the record an earlier job of the scan wrote', async () => {
+        const stored = {
+            provider: 'api.example.test',
+            model: 'm',
+            paths: [{ path: 'src/old.ts', bytes: 10, reads: 1, via: ['tool'] }],
+            refused: [],
+            totals: {
+                pathsSent: 1,
+                bytesSent: 10,
+                refusedCount: 0,
+                unattributedBytes: 0,
+                promptInputTokens: 0,
+            },
+        };
+        const { processor, scans } = setup(
+            { result: finishedResult() },
+            scanRecord({ dataManifest: stored } as any),
+        );
+        readsInEngine()();
+        await processor.process('job-1');
+        const [, , changes] = scans.recordUnit.mock.calls[0] as any;
+        expect(changes.dataManifest.totals).toMatchObject({
+            pathsSent: 2,
+            bytesSent: 130,
+        });
+    });
+
+    it('still runs a scan stored before the record existed', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        await processor.process('job-1');
+        expect(lastUpdate(scans).status).toBe(SecurityScanStatus.COMPLETED);
     });
 });
