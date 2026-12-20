@@ -233,12 +233,13 @@ func TestASetupsPushIsSealedForTheBuildsAfterIt(t *testing.T) {
 func TestTheNextSetupStartsTheSeedOverAndItsServicesShareIt(t *testing.T) {
 	d, docker := registryDriver(t)
 	seedRegistry(t, d)
-	old := filepath.Join(seedDir(d), "docker/registry/v2/blobs/sha256/ee", strings.Repeat("e", 64), "data")
+	old := filepath.Join(seedDir(d), "docker", "registry", "v2", "blobs", "sha256", "ee", strings.Repeat("e", 64), "data")
 	setup := machine("claim-next-setup", bakeEnv)
 	asSetup(d, setup, true)
 	var blobs []string
+	sums := []string{strings.Repeat("c", 64), strings.Repeat("d", 64)}
 	docker.duringBuild = func(dockercli.BuildRun) {
-		sum := strings.Repeat(string(rune('c'+len(blobs))), 64)
+		sum := sums[len(blobs)]
 		blobs = append(blobs, writeBlob(t, docker.registries[len(docker.registries)-1].StorageDir, sum, 0o644))
 	}
 	for _, service := range []string{"api", "web"} {
