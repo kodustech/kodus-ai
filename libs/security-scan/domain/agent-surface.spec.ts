@@ -1157,7 +1157,7 @@ it('treats a self-edit grant in a docs or example folder as low', () => {
     };
     expect(one('docs/.claude/settings.json')).toEqual([
         'low',
-        ['Edit(.claude/**)', 'in a docs or example folder'],
+        ['any file', 'in a docs or example folder'],
     ]);
     expect(one('.claude/settings.json')[0]).toBe('medium');
     expect(one('packages/app/.claude/settings.json')[0]).toBe('medium');
