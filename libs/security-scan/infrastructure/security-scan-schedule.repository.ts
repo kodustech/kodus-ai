@@ -2,7 +2,11 @@ import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 
-import type { SecurityScanSchedule } from '../domain/scan-schedule';
+import {
+    SCHEDULE_ERROR_CODES,
+    type ScheduleErrorCode,
+    type SecurityScanSchedule,
+} from '../domain/scan-schedule';
 import { SecurityScanScheduleModel } from './security-scan-schedule.model';
 import type { ScanRepositoryKey } from './security-scan.repository';
 
@@ -72,7 +76,7 @@ export interface ISecurityScanScheduleRepository {
             lastRunAt: string;
             lastScanId?: string;
             lastError?: string;
-            lastErrorCode?: 'start-failed';
+            lastErrorCode?: ScheduleErrorCode;
         },
     ): Promise<void>;
     /** Says why a due run has not started yet, leaving its last run as is. */
@@ -286,7 +290,7 @@ export class SecurityScanScheduleRepository implements ISecurityScanScheduleRepo
             lastRunAt: string;
             lastScanId?: string;
             lastError?: string;
-            lastErrorCode?: 'start-failed';
+            lastErrorCode?: ScheduleErrorCode;
         },
     ): Promise<void> {
         await this.model.updateOne(
@@ -343,8 +347,10 @@ function toSchedule(doc: any): SecurityScanSchedule {
         ...(doc.lastRunAt ? { lastRunAt: doc.lastRunAt } : {}),
         ...(doc.lastScanId ? { lastScanId: doc.lastScanId } : {}),
         ...(doc.lastError ? { lastError: doc.lastError } : {}),
-        ...(doc.lastErrorCode === 'start-failed'
-            ? { lastErrorCode: 'start-failed' as const }
+        ...(SCHEDULE_ERROR_CODES.includes(
+            doc.lastErrorCode as ScheduleErrorCode,
+        )
+            ? { lastErrorCode: doc.lastErrorCode as ScheduleErrorCode }
             : {}),
         ...(doc.createdBy ? { createdBy: doc.createdBy } : {}),
     };

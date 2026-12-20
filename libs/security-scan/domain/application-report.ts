@@ -148,13 +148,19 @@ export type AccountSummary = {
     stage?: 'kodus' | 'aws';
     /** Why the account was not read in full. Older scans lack it. */
     cause?: import('./cloud-sign-in').AccountCause;
-    /** Which modules were read, refused or off. Older scans lack it. */
+    /** Which modules were read, not granted, failed or off. Older scans lack it. */
     modules?: Partial<
         Record<
             import('./cloud-connection').CloudModule,
-            'read' | 'denied' | 'off'
+            'read' | 'denied' | 'failed' | 'off'
         >
     >;
+    /** The modules the connection asked for: a failed sign-in read none of them. Older scans lack it. */
+    enabled?: import('./cloud-connection').CloudModule[];
+    /** What AWS's answer narrowed a refused sign-in down to, in a closed set. */
+    detail?: import('./cloud-sign-in').SignInDetail;
+    /** The public values the sign-in was made with. Older scans lack it. */
+    signedWith?: import('./cloud-sign-in').SignedWith;
     total: number;
     /** What the read covered: region, buckets and the Security Hub filter. Older scans lack it. */
     coverage?: {

@@ -5,6 +5,7 @@ import {
     ListEntitiesForPolicyCommand,
 } from '@aws-sdk/client-iam';
 import type { AccountFinding, AccountReport } from './cloud-account';
+import { moduleFailure } from '../domain/cloud-sign-in';
 
 type Credentials = {
     accessKeyId: string;
@@ -206,8 +207,8 @@ export async function governance(
             });
         report.findings.push(...findings);
         report.modules.governance = 'read';
-    } catch {
-        report.modules.governance = 'denied';
+    } catch (error) {
+        report.modules.governance = moduleFailure(error);
     } finally {
         iam.destroy();
     }

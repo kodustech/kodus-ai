@@ -27,12 +27,16 @@ import {
 import { awsCredentials, SignInStageError, type Aws } from './cloud-read';
 import {
     failureCause,
+    moduleFailure,
     signInCause,
+    signInDetail,
     type AccountCause,
+    type SignedWith,
     type SignInCause,
     type SignInStage,
 } from '../domain/cloud-sign-in';
-import { keysGranted } from './leaked-keys';
+import { issuerFor } from './cloud-identity';
+import { keysState } from './leaked-keys';
 import { governance } from './cloud-governance';
 import { gcpGovernance } from './gcp-governance';
 
@@ -69,7 +73,8 @@ export type AccountFinding = {
  */
 export type FindingKind =
     'threat' | 'exposure' | 'account' | 'vulnerability' | 'hygiene';
-export type ModuleRead = 'read' | 'denied' | 'off';
+/** read: answered; denied: the role is not granted it; failed: the read broke for another reason; off: not asked for. */
+export type ModuleRead = 'read' | 'denied' | 'failed' | 'off';
 export type AccountReport = {
     checkedAt: string;
     modules: Partial<Record<CloudModule, ModuleRead>>;
@@ -111,6 +116,11 @@ export type AccountReport = {
      * Set when the cloud refused the sign-in itself, so no module was read:
      * the error name it answered (e.g. InvalidIdentityToken, AccessDenied).
      */
+    /**
+     * The public values a refused sign-in was made with and the closed detail
+     * of the answer, kept beside `signIn`. Never AWS's message.
+     */
+    signedWith?: SignedWith;
     signIn?: {
         error: string;
         cause?: SignInCause;
@@ -155,11 +165,13 @@ const RETRY_SIGN_IN: SignInCause[] = [
     'kodus-signer',
 ];
 
-/** The closed description of a sign-in error: name, cause, stage. Never the message. */
-function describeSignIn(error: unknown) {
+/** The closed description of a sign-in error: name, cause, detail, stage. Never the message. */
+export function describeSignIn(error: unknown) {
     const e = error as { name?: string; message?: string };
     const stage: SignInStage =
         error instanceof SignInStageError ? error.kind : 'aws';
+    const status = (error as { $metadata?: { httpStatusCode?: number } })
+        ?.$metadata?.httpStatusCode;
     return {
         stage,
         error: untrusted(e?.name || 'Error').slice(0, 80),
@@ -167,9 +179,37 @@ function describeSignIn(error: unknown) {
             String(e?.name ?? ''),
             String(e?.message ?? ''),
             stage,
-            (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
-                ?.httpStatusCode,
+            status,
         ),
+        detail: signInDetail(
+            String(e?.name ?? ''),
+            String(e?.message ?? ''),
+            stage,
+            status,
+        ),
+    };
+}
+
+/**
+ * What a sign-in was made with, at the time it was made: the issuer is the
+ * one derived now for this connection, not read from storage.
+ */
+export function signedWithOf(
+    profile: Aws,
+    detail?: SignedWith['detail'],
+): SignedWith {
+    let issuer: string | undefined;
+    if (profile.issueAssertion)
+        try {
+            issuer = issuerFor(profile.id);
+        } catch {
+            issuer = undefined;
+        }
+    return {
+        ...(issuer && { issuer }),
+        roleArn: profile.roleArn,
+        region: profile.region,
+        ...(detail && { detail }),
     };
 }
 
@@ -192,7 +232,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
  */
 export async function readAccount(
     profile: CloudConnection,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; scanId?: string } = {},
 ): Promise<AccountReport> {
     const enabled = modulesOf(profile);
     const report: AccountReport = {
@@ -217,7 +257,7 @@ export async function readAccount(
     let retried = false;
     try {
         try {
-            c = await awsCredentials(profile, sts, signal);
+            c = await awsCredentials(profile, sts, signal, options.scanId);
         } catch (first) {
             // One repeat of the same sign-in, only when waiting can fix it.
             if (
@@ -228,7 +268,7 @@ export async function readAccount(
             await sleep(2000 + Math.random() * 1000, signal);
             if (signal.aborted) throw first;
             retried = true;
-            c = await awsCredentials(profile, sts, signal);
+            c = await awsCredentials(profile, sts, signal, options.scanId);
         }
     } catch (error) {
         sts.destroy();
@@ -239,6 +279,7 @@ export async function readAccount(
             stage: s.stage === 'aws' ? 'aws' : 'kodus',
             ...(retried ? { retried: true as const } : {}),
         };
+        report.signedWith = signedWithOf(profile, s.detail);
         return report;
     }
     try {
@@ -257,13 +298,14 @@ export async function readAccount(
         // Keys are checked by a scan that finds one; here, only the grant.
         if (enabled.includes('keys'))
             tasks.push(
-                keysGranted(credentials, signal).then((granted) => {
-                    report.modules.keys = granted ? 'read' : 'denied';
+                keysState(credentials, signal).then((state) => {
+                    report.modules.keys = state;
                 }),
             );
         await Promise.all(tasks);
     } catch (error) {
-        for (const m of enabled) report.modules[m] ??= 'denied';
+        // Refused is not granted; any other error is a read that failed.
+        for (const m of enabled) report.modules[m] ??= moduleFailure(error);
         // Nothing came back: say why by category, never as a refusal.
         if (!enabled.some((m) => report.modules[m] === 'read'))
             report.failure = { cause: failureCause(error) };
@@ -357,8 +399,8 @@ async function posture(
         // Some bucket answered in part is still a read: the status says how many.
         report.modules.posture =
             names.length === 0 || answered ? 'read' : 'denied';
-    } catch {
-        report.modules.posture = 'denied';
+    } catch (error) {
+        report.modules.posture = moduleFailure(error);
     } finally {
         s3.destroy();
     }
@@ -640,8 +682,8 @@ async function threats(
             ...(FindingIds.length >= 50 && { capped: true as const }),
         };
         report.modules.threats = 'read';
-    } catch {
-        report.modules.threats = 'denied';
+    } catch (error) {
+        report.modules.threats = moduleFailure(error);
     } finally {
         gd.destroy();
     }

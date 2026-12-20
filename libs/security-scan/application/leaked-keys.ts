@@ -7,6 +7,7 @@ import {
 import { modulesOf, type CloudConnection } from '../domain/cloud-connection';
 import type { KeyCheck, KeyState } from '../domain/application-report';
 import { awsCredentials, type Aws } from './cloud-read';
+import { moduleFailure } from '../domain/cloud-sign-in';
 
 export type { KeyCheck, KeyState };
 
@@ -37,6 +38,14 @@ export async function keysGranted(
     credentials: Credentials,
     signal: AbortSignal,
 ): Promise<boolean> {
+    return (await keysState(credentials, signal)) === 'read';
+}
+
+/** The Keys grant as the account read reports it: not granted and a failed call are told apart. */
+export async function keysState(
+    credentials: Credentials,
+    signal: AbortSignal,
+): Promise<'read' | 'denied' | 'failed'> {
     const iam = new IAMClient({
         region: 'us-east-1',
         credentials,
@@ -46,9 +55,10 @@ export async function keysGranted(
         await iam.send(new ListAccessKeysCommand({ UserName: PROBE_USER }), {
             abortSignal: signal,
         });
-        return true;
+        return 'read';
     } catch (error) {
-        return (error as Error)?.name === 'NoSuchEntityException';
+        if ((error as Error)?.name === 'NoSuchEntityException') return 'read';
+        return moduleFailure(error);
     } finally {
         iam.destroy();
     }
@@ -65,6 +75,7 @@ export async function checkKeys(
     profiles: CloudConnection[],
     keyIds: string[],
     signal?: AbortSignal,
+    scanId?: string,
 ): Promise<Map<string, KeyCheck>> {
     const ids = [...new Set(keyIds.filter((k) => ACCESS_KEY_ID.test(k)))].slice(
         0,
@@ -80,9 +91,12 @@ export async function checkKeys(
             return !state || state === 'elsewhere' || state === 'unknown';
         });
         if (!open.length) break;
-        const checked = await checkConnection(profile, open, signal).catch(
-            () => new Map<string, KeyCheck>(),
-        );
+        const checked = await checkConnection(
+            profile,
+            open,
+            signal,
+            scanId,
+        ).catch(() => new Map<string, KeyCheck>());
         // The owning account's answer beats another's "not mine", which
         // beats no answer.
         for (const [id, check] of checked) {
@@ -98,6 +112,7 @@ async function checkConnection(
     profile: Aws,
     ids: string[],
     signal?: AbortSignal,
+    scanId?: string,
 ): Promise<Map<string, KeyCheck>> {
     const timeout = AbortSignal.timeout(30_000);
     const abortSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
@@ -107,7 +122,7 @@ async function checkConnection(
     const sts = new STSClient({ region: profile.region, maxAttempts: 2 });
     let iam: IAMClient | undefined;
     try {
-        const c = await awsCredentials(profile, sts, abortSignal);
+        const c = await awsCredentials(profile, sts, abortSignal, scanId);
         const credentials = {
             accessKeyId: c.AccessKeyId,
             secretAccessKey: c.SecretAccessKey,

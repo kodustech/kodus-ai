@@ -454,6 +454,7 @@ export async function buildReport(
                           ),
                       },
                 signal,
+                scan.uuid,
             );
             const kind = storageKinds[profile.provider];
             const items = compareBuckets(sources, observations, kind);
@@ -478,7 +479,9 @@ export async function buildReport(
         ),
     );
     const keys = keyIds.length
-        ? await checkKeys(profiles, keyIds, signal).catch(() => new Map())
+        ? await checkKeys(profiles, keyIds, signal, scan.uuid).catch(
+              () => new Map(),
+          )
         : new Map();
     sources = sources.map((source) =>
         source.secretRisks
@@ -580,7 +583,11 @@ export function accountSummary(
     profile: CloudConnection,
     report: AccountReport | undefined,
 ): AccountSummary {
-    const base = { connectionId: profile.id, name: profile.name ?? profile.id };
+    const base = {
+        connectionId: profile.id,
+        name: profile.name ?? profile.id,
+        enabled: modulesOf(profile),
+    };
     if (!report) return { ...base, status: 'failed', total: 0, findings: [] };
     // The read stopped on an error: nothing was read, and the category says why.
     if (report.failure)
@@ -600,6 +607,10 @@ export function accountSummary(
             cause: report.signIn.cause ?? 'unknown',
             error: report.signIn.error,
             ...(report.signIn.stage && { stage: report.signIn.stage }),
+            ...(report.signedWith?.detail && {
+                detail: report.signedWith.detail,
+            }),
+            ...(report.signedWith && { signedWith: report.signedWith }),
             ...(report.region && { coverage: { region: report.region } }),
             total: 0,
             findings: [],
@@ -611,7 +622,7 @@ export function accountSummary(
         (posture?.leftOut ?? 0) > 0 ||
         report.threats?.incomplete === 'error';
     const states = Object.values(report.modules);
-    const refused = states.some((m) => m === 'denied');
+    const refused = states.some((m) => m === 'denied' || m === 'failed');
     // Every module refused: nothing was read, so it is not a partial read.
     const nothingRead = states.length > 0 && !states.some((m) => m === 'read');
     const modules = Object.fromEntries(
@@ -637,7 +648,11 @@ export function accountSummary(
     return {
         ...base,
         status: nothingRead ? 'failed' : refused || gaps ? 'partial' : 'read',
-        ...(nothingRead && { cause: 'all-modules-denied' as const }),
+        ...(nothingRead && {
+            cause: states.every((m) => m === 'denied' || m === 'off')
+                ? ('all-modules-denied' as const)
+                : ('read-error' as const),
+        }),
         ...(Object.keys(modules ?? {}).length && { modules }),
         ...(Object.keys(coverage).length && { coverage }),
         total: report.findings.length,

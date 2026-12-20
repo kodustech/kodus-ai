@@ -4,6 +4,8 @@ import {
     isTransient,
     signInCause,
     signInText,
+    signInDetail,
+    moduleFailure,
     type AccountCause,
 } from './cloud-sign-in';
 
@@ -121,4 +123,63 @@ it('keeps an honest either-side sentence for a record from before the stage was 
         SIGN_IN_TEXT.unknown,
     );
     expect(signInText('unknown', 'Error')).toBe(SIGN_IN_TEXT.unknown);
+});
+
+it('narrows a token refusal to a closed detail and never keeps the message', () => {
+    expect(
+        signInDetail(
+            'InvalidIdentityToken',
+            "Couldn't retrieve verification key from your identity provider",
+            'aws',
+        ),
+    ).toBe('key-fetch-failed');
+    expect(
+        signInDetail('InvalidIdentityToken', 'Incorrect token audience'),
+    ).toBe('audience-mismatch');
+    expect(signInDetail('InvalidIdentityToken', 'Token expired')).toBe(
+        'token-expired',
+    );
+    expect(signInDetail('InvalidIdentityToken', 'x')).toBe('other');
+    expect(
+        signInDetail('InvalidIdentityToken', 'No OpenIDConnect provider found'),
+    ).toBe('no-provider-for-issuer');
+    expect(signInDetail('AccessDenied', 'x')).toBeUndefined();
+    expect(signInDetail('Error', 'x', 'kodus-signer')).toBeUndefined();
+});
+
+it('words the check for each detail with the issuer, and drops the stale Test connection wording', () => {
+    const issuer = 'https://app.example/api/proxy/api/cloud-identity/c_1';
+    expect(
+        signInText(
+            'token-rejected',
+            undefined,
+            'aws',
+            'key-fetch-failed',
+            issuer,
+        ),
+    ).toBe(
+        `AWS could not fetch Kodus's signing keys from ${issuer}. Check that the address is reachable from the internet over HTTPS, then use Test connection.`,
+    );
+    expect(
+        signInText(
+            'token-rejected',
+            undefined,
+            'aws',
+            'audience-mismatch',
+            issuer,
+        ),
+    ).toMatch(/different audience/);
+    expect(
+        signInText('token-rejected', undefined, 'aws', 'other', issuer),
+    ).toContain(`whose URL is exactly ${issuer}`);
+    for (const text of Object.values(SIGN_IN_TEXT))
+        expect(text).not.toMatch(/Test connection shows|what AWS says/);
+});
+
+it('tells a refused read from one that failed', () => {
+    expect(moduleFailure({ name: 'AccessDeniedException' })).toBe('denied');
+    expect(
+        moduleFailure({ name: 'X', $metadata: { httpStatusCode: 403 } }),
+    ).toBe('denied');
+    expect(moduleFailure({ name: 'SocketError' })).toBe('failed');
 });

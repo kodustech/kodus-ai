@@ -9,6 +9,17 @@ export const SCAN_CADENCES: readonly ScanCadence[] = ['daily', 'weekly'];
 /** The hour (UTC) a scheduled scan is due: outside business hours in most regions. */
 export const SCHEDULED_SCAN_HOUR_UTC = 3;
 
+/**
+ * Why a due run did not start: it failed to start, or the person who saved the
+ * schedule no longer has access to scan the repository.
+ */
+export type ScheduleErrorCode = 'start-failed' | 'creator-access-lost';
+
+export const SCHEDULE_ERROR_CODES: readonly ScheduleErrorCode[] = [
+    'start-failed',
+    'creator-access-lost',
+];
+
 export interface SecurityScanSchedule {
     uuid: string;
     organizationId: string;
@@ -34,7 +45,7 @@ export interface SecurityScanSchedule {
      * Set when a due run failed to start (not when it waited for room): what
      * the release gate reads. A started run or a wait clears it.
      */
-    lastErrorCode?: 'start-failed';
+    lastErrorCode?: ScheduleErrorCode;
     createdBy?: { userId?: string; email?: string };
 }
 

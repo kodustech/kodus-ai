@@ -30,18 +30,41 @@ const names = (modules: string[]) =>
 
 /** What was read and what was not, by module name, then the bucket count. */
 export function readText(account: Account) {
-    if (accountState(account) === "failed")
-        return `Nothing was read from this account.${account.coverage?.region ? ` Region: ${account.coverage.region}.` : ""}`;
     const entries = Object.entries(account.modules ?? {});
-    const read = names(entries.filter(([, v]) => v === "read").map(([k]) => k));
-    const denied = names(
-        entries.filter(([, v]) => v === "denied").map(([k]) => k),
-    );
+    const state = accountState(account);
+    // A refused sign-in read nothing: every module the connection asked for is not read.
+    if (
+        state === "failed" &&
+        (account.stage || account.signedWith || !entries.length)
+    ) {
+        const unread = names(account.enabled ?? []);
+        const region = account.coverage?.region;
+        return [
+            unread.length
+                ? `Not read: ${unread.join(", ")}.${account.stage || account.signedWith ? " The sign-in failed." : ""}`
+                : "Nothing was read from this account.",
+            region && `Region: ${region}.`,
+        ]
+            .filter(Boolean)
+            .join(" ");
+    }
+    const group = (value: string) =>
+        names(entries.filter(([, v]) => v === value).map(([k]) => k));
+    const read = group("read");
+    const denied = group("denied");
+    const failed = group("failed");
     const { region, buckets, threats } = account.coverage ?? {};
+    const asked = entries.filter(([, v]) => v !== "off").length;
     return [
         read.length && `Read: ${read.join(", ")}.`,
-        denied.length && `Not readable: ${denied.join(", ")} (access denied).`,
+        denied.length && `Not granted: ${denied.join(", ")}.`,
+        failed.length && `Failed: ${failed.join(", ")} (run the scan again).`,
         buckets && `${buckets.read} of ${buckets.total} buckets read.`,
+        // Never clean for a module that was not read.
+        account.total === 0 &&
+            read.length > 0 &&
+            read.length < asked &&
+            `No findings in the modules that were read (${read.length} of ${asked}).`,
         threats &&
             threats.source !== "none" &&
             `Threats from ${threats.source}${threats.filter ? `: ${threats.filter}` : ""}${threats.capped ? ", page limit reached" : ""}${threats.incomplete ? ", not read to the end (the service did not answer)" : ""}.`,
@@ -53,11 +76,22 @@ export function readText(account: Account) {
 
 /** One cause and one action; a scan stored before causes were kept says so. */
 export function causeText(account: Account) {
-    if (account.cause)
-        return (
-            signInText(account.cause, account.error, account.stage) +
-            (account.error ? ` (${account.error})` : "")
-        );
+    if (account.cause) {
+        const { issuer, roleArn } = account.signedWith ?? {};
+        return [
+            roleArn &&
+                `Kodus signed in${issuer ? ` as ${issuer}` : ""} to ${roleArn}.`,
+            signInText(
+                account.cause,
+                account.error,
+                account.stage,
+                account.detail,
+                issuer,
+            ) + (account.error ? ` (${account.error})` : ""),
+        ]
+            .filter(Boolean)
+            .join(" ");
+    }
     if (accountState(account) === "failed")
         return "The scan did not record why. Use Test connection to see why.";
     if (account.status === "partial" && account.modules)

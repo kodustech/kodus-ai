@@ -27,6 +27,9 @@ export type Connection = {
     target?: string;
     /** The AWS region it is read in, when the API says. */
     region?: string;
+    /** What to delete to remove the access: the role's name and the issuer URL. */
+    roleName?: string;
+    issuer?: string;
     /** When an unverified connection is removed. */
     expiresAt?: string;
     verifiedAt?: string;
@@ -85,7 +88,7 @@ export type AccountFinding = {
 };
 export type AccountReport = {
     checkedAt: string;
-    modules: Partial<Record<CloudModule, "read" | "denied" | "off">>;
+    modules: Partial<Record<CloudModule, "read" | "denied" | "failed" | "off">>;
     findings: AccountFinding[];
     /** The region the account was read in. Older reports lack it. */
     region?: string;
@@ -107,6 +110,8 @@ export type AccountReport = {
         incomplete?: "error";
         hub?: "not-available";
     };
+    /** What a refused sign-in was made with and the closed detail of the answer. */
+    signedWith?: import("./cloud-sign-in").SignedWith;
     signIn?: {
         error: string;
         cause?: import("./cloud-sign-in").SignInCause;
@@ -130,6 +135,7 @@ export type AccountCheck =
               region?: string;
               stage?: "kodus" | "aws";
               retried?: true;
+              signedWith?: import("./cloud-sign-in").SignedWith;
           };
           /** `until`: when the team decides again; `expired` once it passed. */
           ignored?: {

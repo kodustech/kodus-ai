@@ -497,3 +497,43 @@ it("leaves the account read to the deep scan and points there", async () => {
     expect(mockSave).not.toHaveBeenCalled();
     mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
 });
+
+it("names the role and the issuer to delete before and after disconnecting, and keeps them on screen", async () => {
+    const issuer = "https://app.example/api/proxy/api/cloud-identity/c_1";
+    const refetch = jest.fn();
+    mockConnections.mockReturnValue({
+        data: [
+            {
+                id: "c_" + "a".repeat(32),
+                provider: "aws",
+                name: "Production",
+                count: 0,
+                verified: true,
+                target: "Account 123456789012 · us-east-1",
+                roleName: "kodus-x",
+                issuer,
+            },
+        ],
+        refetch,
+    });
+    answer({
+        removed: true,
+        roleName: "kodus-x",
+        issuer,
+        account: "Account 123456789012 · us-east-1",
+        verified: true,
+    });
+    render(<CloudPlugins />);
+    fireEvent.click(screen.getByText("Manage"));
+    fireEvent.click(await screen.findByText("Disconnect environment"));
+    expect(
+        screen.getByText(/Nothing is deleted in your AWS\s+account/),
+    ).toBeTruthy();
+    const line = `To remove the access, delete the CloudFormation stack that created role kodus-x and the identity provider ${issuer}.`;
+    expect(screen.getByText(line)).toBeTruthy();
+    fireEvent.click(screen.getByText("Confirm disconnect"));
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByText("Confirm disconnect")).toBeNull();
+    mockConnections.mockReset();
+    mockConnections.mockReturnValue({ data: [], refetch: jest.fn() });
+});

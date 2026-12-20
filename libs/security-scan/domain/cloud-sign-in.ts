@@ -53,6 +53,59 @@ export function signInCause(
 }
 
 /**
+ * What AWS's message narrowed a refused sign-in down to, in a closed set.
+ * The message is matched here and dropped: never stored, never shown.
+ */
+export type SignInDetail =
+    | 'no-provider-for-issuer'
+    | 'key-fetch-failed'
+    | 'audience-mismatch'
+    | 'token-expired'
+    | 'other';
+
+/** The public values a sign-in was made with, for the failed row and Test connection. */
+export type SignedWith = {
+    issuer?: string;
+    roleArn: string;
+    region?: string;
+    detail?: SignInDetail;
+};
+
+/**
+ * The closed detail of an AWS answer to the token exchange. Only token
+ * refusals carry one; every other cause is already specific.
+ */
+export function signInDetail(
+    name = '',
+    message = '',
+    stage?: SignInStage,
+    httpStatus?: number,
+): SignInDetail | undefined {
+    const cause = signInCause(name, message, stage, httpStatus);
+    if (cause === 'issuer-changed') return 'no-provider-for-issuer';
+    if (cause !== 'token-rejected') return undefined;
+    if (/(retriev|fetch)\w*[^.]{0,40}key/i.test(message))
+        return 'key-fetch-failed';
+    if (/audience/i.test(message)) return 'audience-mismatch';
+    if (/expired/i.test(message)) return 'token-expired';
+    return 'other';
+}
+
+/** Whether a read error means the role was not granted that call, or the read failed for another reason. */
+export function moduleFailure(error: unknown): 'denied' | 'failed' {
+    const e = error as {
+        name?: unknown;
+        $metadata?: { httpStatusCode?: number };
+    };
+    const name = String(e?.name ?? '');
+    return /AccessDenied|Unauthorized|NotAuthorized|AuthorizationError|Forbidden|AccessForbidden|InvalidAccessException/i.test(
+        name,
+    ) || e?.$metadata?.httpStatusCode === 403
+        ? 'denied'
+        : 'failed';
+}
+
+/**
  * Why a cloud account was not read, in a closed set: the sign-in causes
  * above and the ones that happen after it. Never a provider message.
  */
@@ -105,13 +158,13 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'aws-unavailable':
         'AWS was busy or unavailable when Kodus signed in (retried once). Try again later. Nothing needs to change in your stack.',
     'unknown':
-        'The sign-in failed and Kodus could not tell why. Use Test connection to see what AWS says. If it repeats, contact support.',
+        'The sign-in failed and Kodus could not tell why. Use Test connection to see the cause, the issuer and the role. If it repeats, contact support.',
     'timeout':
         'The read ran out of time (90 s). Run the scan again; if it repeats, narrow the connection to fewer buckets.',
     'internal':
         'Kodus could not save or load the read. Run the scan again; if it repeats, contact support.',
     'read-error':
-        'The read stopped on an unexpected error. Use Test connection to see what AWS says.',
+        'The read stopped on an unexpected error. Use Test connection to see the cause, the issuer and the role.',
     'all-modules-denied':
         'AWS signed Kodus in but refused every read. Edit the connection and deploy the stack it gives as an update: it grants the read-only access again.',
     'cancelled': 'The scan was cancelled before this account was read.',
@@ -125,7 +178,18 @@ export function signInText(
     cause: AccountCause,
     error?: string,
     stage?: 'kodus' | 'aws',
+    detail?: SignInDetail,
+    issuer?: string,
 ) {
+    if (cause === 'token-rejected') {
+        if (detail === 'key-fetch-failed' && issuer)
+            return `AWS could not fetch Kodus's signing keys from ${issuer}. Check that the address is reachable from the internet over HTTPS, then use Test connection.`;
+        if (detail === 'audience-mismatch')
+            return 'The identity provider in your stack lists a different audience than Kodus signs for. Edit the connection and deploy the stack as an update.';
+        if (detail === 'token-expired') return SIGN_IN_TEXT.expired;
+        if (issuer)
+            return `In IAM, Identity providers, check there is a provider whose URL is exactly ${issuer}. If it differs or is missing, deploy the current stack as an update.`;
+    }
     if (
         cause === 'unknown' &&
         !stage &&

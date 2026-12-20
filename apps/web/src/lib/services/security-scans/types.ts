@@ -186,13 +186,19 @@ export type SecurityScan = {
             error?: string;
             /** Whose side a refused sign-in broke on. Older scans lack it. */
             stage?: "kodus" | "aws";
-            /** Which modules were read, refused or off. Older scans lack it. */
+            /** Which modules were read, not granted, failed or off. Older scans lack it. */
             modules?: Partial<
                 Record<
                     "posture" | "threats" | "keys" | "governance",
-                    "read" | "denied" | "off"
+                    "read" | "denied" | "failed" | "off"
                 >
             >;
+            /** The modules the connection asked for. Older scans lack it. */
+            enabled?: ("posture" | "threats" | "keys" | "governance")[];
+            /** What AWS's answer narrowed a refused sign-in down to. */
+            detail?: import("./cloud-sign-in").SignInDetail;
+            /** The issuer, role and region a refused sign-in was made with. */
+            signedWith?: import("./cloud-sign-in").SignedWith;
             coverage?: {
                 region?: string;
                 buckets?: { total: number; read: number };

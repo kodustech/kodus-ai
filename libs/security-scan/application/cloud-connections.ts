@@ -41,8 +41,17 @@ import {
 } from '../domain/decision-state';
 import { DecisionLog, subjectKeyOf } from './decision-log';
 import { checkModules, type ModuleState } from './cloud-modules';
-import { readAccount, type AccountReport } from './cloud-account';
-import { failureCause, type AccountCause } from '../domain/cloud-sign-in';
+import {
+    describeSignIn,
+    readAccount,
+    signedWithOf,
+    type AccountReport,
+} from './cloud-account';
+import {
+    failureCause,
+    type AccountCause,
+    type SignedWith,
+} from '../domain/cloud-sign-in';
 import { TerraformCode } from './terraform-code';
 import { traceToCode } from './terraform-map';
 
@@ -84,6 +93,8 @@ type ReportEntry = Binding & {
         /** Whose side the sign-in broke on. Older records lack it. */
         stage?: 'kodus' | 'aws';
         retried?: true;
+        /** The issuer and role the sign-in used, and the closed detail. Older records lack it. */
+        signedWith?: SignedWith;
     };
     /** Issues the team decided not to act on, by issue key, with why. */
     ignored?: Ignored[];
@@ -104,6 +115,27 @@ const failed = (cause: AccountCause): AccountReport => ({
     findings: [],
     failure: { cause },
 });
+/**
+ * What the customer deletes to remove the access: the role name (last
+ * segment of its ARN) and the issuer URL. Public values; the issuer is
+ * derived now and left out when Kodus's own address is not usable.
+ */
+export function roleAndIssuer(id: string, config: CloudConfig) {
+    let issuer: string | undefined;
+    try {
+        issuer = issuerFor(id);
+    } catch {
+        issuer = undefined;
+    }
+    const roleName =
+        config.provider === 'aws'
+            ? config.roleArn.split('/').pop() || undefined
+            : undefined;
+    return {
+        ...(roleName && { roleName }),
+        ...(issuer && { issuer }),
+    };
+}
 /** Where a connection points, so the screen can name the account it reads. */
 function target(config: CloudConfig) {
     if (config.provider === 'aws')
@@ -188,7 +220,7 @@ export class CloudConnections {
      * empty read.
      */
     async readAccountForScan(
-        org: Scope,
+        org: Scope & { uuid?: string },
         profile: CloudConnection,
         signal?: AbortSignal,
     ): Promise<AccountReport> {
@@ -204,7 +236,10 @@ export class CloudConnections {
                 { $set: { status: 'running', startedAt: new Date() } },
                 { upsert: true },
             );
-            const report = await readAccount(profile, { signal });
+            const report = await readAccount(profile, {
+                signal,
+                scanId: org.uuid,
+            });
             // A cancelled scan read part of the account: the last full read stays.
             if (signal?.aborted) {
                 await this.reports.updateOne(filter, [
@@ -246,6 +281,9 @@ export class CloudConnections {
                             }),
                             ...(report.signIn.retried && { retried: true }),
                             ...(report.region && { region: report.region }),
+                            ...(report.signedWith && {
+                                signedWith: report.signedWith,
+                            }),
                         },
                     },
                 });
@@ -538,6 +576,7 @@ export class CloudConnections {
                 provider: config.provider,
                 count: config.buckets.length,
                 target: target(config),
+                ...roleAndIssuer(id, config),
                 modules: modulesOf(config),
                 ...(active ? { active } : {}),
                 ...(pending ? { waiting: waitingOf(config, pending) } : {}),
@@ -691,6 +730,9 @@ export class CloudConnections {
     }
     async disconnect(org: Scope, id: string) {
         const entry = await this.lookup(org, id, { includeExpired: true });
+        const named = entry.identity
+            ? roleAndIssuer(id, entry.config)
+            : { roleName: undefined, issuer: undefined };
         const result = await this.entries.deleteOne({ ...bind(org), id });
         if (!result.deletedCount) throw unavailable();
         await this.reports
@@ -706,7 +748,12 @@ export class CloudConnections {
                     metadata: { connectionId: id },
                 }),
             );
-        return { removed: true };
+        return {
+            removed: true,
+            ...named,
+            account: target(entry.config),
+            verified: !!entry.verified,
+        };
     }
     private async lookup(
         org: Scope,
@@ -812,7 +859,10 @@ export class CloudConnections {
                 : entry,
         );
         // Posture must hold (every listed name, or the account listing); other modules report on their own.
-        const { modules, observed } = await checkModules(profile);
+        const { modules, observed, signInError } = await checkModules(
+            profile,
+            'test',
+        );
         // A verified connection keeps working on its current grants while a change waits.
         const verified = pending ? true : modules.posture === true;
         const granted =
@@ -843,11 +893,24 @@ export class CloudConnections {
             );
             if (!result.matchedCount) throw unavailable();
         }
+        // What the sign-in used is public and shown either way; the cause only when it failed.
+        const signed =
+            profile.provider === 'aws' ? signedWithOf(profile) : undefined;
+        const why =
+            profile.provider === 'aws' && signInError !== undefined
+                ? describeSignIn(signInError)
+                : undefined;
         return {
             verified,
             observed,
             total: config.buckets.length,
             modules,
+            ...(why && {
+                cause: why.cause,
+                ...(why.detail && { detail: why.detail }),
+            }),
+            ...(signed?.issuer && { issuer: signed.issuer }),
+            ...(signed && { roleArn: signed.roleArn }),
             ...(pending
                 ? {
                       waiting: granted

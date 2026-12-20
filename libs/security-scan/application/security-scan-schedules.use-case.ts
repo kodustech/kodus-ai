@@ -19,6 +19,15 @@ import {
 } from '@nestjs/common';
 
 import { createLogger } from '@libs/core/log/logger';
+import {
+    Action,
+    ResourceType,
+} from '@libs/identity/domain/permissions/enums/permissions.enum';
+import {
+    USER_SERVICE_TOKEN,
+    type IUsersService,
+} from '@libs/identity/domain/user/contracts/user.service.contract';
+import { AuthorizationService } from '@libs/identity/infrastructure/adapters/services/permissions/authorization.service';
 import type { OrganizationAndTeamData } from '@libs/core/infrastructure/config/types/general/organizationAndTeamData';
 
 import type { SecurityScanMode } from '../domain/coverage-ledger';
@@ -26,6 +35,7 @@ import {
     nextRunAt,
     SCAN_CADENCES,
     type ScanCadence,
+    type ScheduleErrorCode,
     type SecurityScanSchedule,
 } from '../domain/scan-schedule';
 import type { SecurityScanBudget } from '../domain/security-scan.types';
@@ -41,6 +51,16 @@ const logger = createLogger('SecurityScanSchedules');
 
 export const SCHEDULE_NOT_FOUND_MESSAGE =
     'This repository has no deep scan schedule.';
+
+export const CREATOR_ACCESS_LOST_MESSAGE =
+    'The person who created this schedule no longer has access to scan this repository. Ask a Repository Admin to save the schedule again.';
+
+/** The person who saved the schedule can no longer start its scan: the run is skipped. */
+export class CreatorAccessLostError extends ForbiddenException {
+    constructor() {
+        super(CREATOR_ACCESS_LOST_MESSAGE);
+    }
+}
 
 /** How long a run that found no room waits before trying again. */
 const BUSY_RETRY_MS = 30 * 60 * 1000;
@@ -104,7 +124,34 @@ export class SecurityScanSchedulesUseCase {
         private readonly deepScanGate: DeepScanGate,
         private readonly scans: GetSecurityScansUseCase,
         private readonly cloudConnections?: CloudConnections,
+        @Inject(USER_SERVICE_TOKEN)
+        private readonly users?: IUsersService,
+        private readonly authorization?: AuthorizationService,
     ) {}
+
+    /**
+     * A schedule keeps starting scans as the person who saved it: that
+     * person must still be in the organization and still allowed to scan the
+     * repository. Schedules from before the creator was recorded stay
+     * unchecked.
+     */
+    private async requireCreatorAccess(schedule: SecurityScanSchedule) {
+        const userId = schedule.createdBy?.userId;
+        if (!userId || !this.users || !this.authorization) return;
+        const owner = await this.users.findOne({
+            uuid: userId,
+            organization: { uuid: schedule.organizationId },
+        });
+        const allowed =
+            !!owner &&
+            (await this.authorization.check({
+                user: owner.toObject(),
+                action: Action.Create,
+                resource: ResourceType.SecurityScan,
+                repoIds: [schedule.repository.id],
+            }));
+        if (!allowed) throw new CreatorAccessLostError();
+    }
 
     /**
      * The organization's schedules, within the repositories the caller sees,
@@ -324,6 +371,7 @@ export class SecurityScanSchedulesUseCase {
                         DEEP_SCAN_NOT_ENABLED_MESSAGE,
                     );
                 }
+                await this.requireCreatorAccess(schedule);
                 // Earlier inventory schedules could be saved without a model budget.
                 requireScheduleBudget(schedule.budget);
                 if (schedule.contextProfile && !schedule.createdBy?.userId)
@@ -395,7 +443,10 @@ export class SecurityScanSchedulesUseCase {
                     .recordRun(schedule.uuid, {
                         lastRunAt,
                         lastError: message,
-                        lastErrorCode: 'start-failed',
+                        lastErrorCode:
+                            error instanceof CreatorAccessLostError
+                                ? ('creator-access-lost' as ScheduleErrorCode)
+                                : ('start-failed' as ScheduleErrorCode),
                     })
                     .catch(() => undefined);
                 logger.warn({

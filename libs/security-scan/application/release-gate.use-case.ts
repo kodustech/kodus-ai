@@ -80,8 +80,7 @@ export class ReleaseGateUseCase {
             key,
         );
         const schedule = await this.schedules.find(params.organizationId, key);
-        const scheduleFailing =
-            !!schedule?.enabled && schedule.lastErrorCode === 'start-failed';
+        const scheduleFailing = !!schedule?.enabled && !!schedule.lastErrorCode;
         const issues = await this.issues.findOpenScanFindingVerdicts({
             organizationId: params.organizationId,
             repositoryPlatform: key.platform as PlatformType,

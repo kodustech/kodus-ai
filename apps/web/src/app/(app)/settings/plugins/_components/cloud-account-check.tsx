@@ -47,6 +47,13 @@ const moduleOf: Record<Kind, CloudModule[]> = {
     vulnerability: ["threats"],
     hygiene: ["posture"],
 };
+/** 'Kodus signed in as {issuer} to {roleArn}. ' from the values a sign-in was made with. */
+export function signedInLine(signed?: { issuer?: string; roleArn: string }) {
+    return signed?.roleArn
+        ? `Kodus signed in${signed.issuer ? ` as ${signed.issuer}` : ""} to ${signed.roleArn}. `
+        : "";
+}
+
 export const moduleNames: Record<CloudModule, string> = {
     posture: "Posture",
     threats: "Threats",
@@ -259,6 +266,11 @@ export function AccountCheckPanel({
               (m) => report.modules[m] === "denied",
           )
         : [];
+    const unread = report
+        ? (Object.keys(moduleNames) as CloudModule[]).filter(
+              (m) => report.modules[m] === "failed",
+          )
+        : [];
     const hub = report?.threats?.source !== "none";
     // Only the modules the connection asks for; Google Cloud reads only
     // governance here, its storage is compared elsewhere.
@@ -397,10 +409,13 @@ export function AccountCheckPanel({
                     {error ||
                         (check?.status === "failed" && check.failure
                             ? `Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: ` +
+                              signedInLine(check.failure.signedWith) +
                               signInText(
                                   check.failure.cause,
                                   check.failure.error,
                                   check.failure.stage,
+                                  check.failure.signedWith?.detail,
+                                  check.failure.signedWith?.issuer,
                               ) +
                               (check.failure.error
                                   ? ` (${check.failure.error})`
@@ -410,11 +425,13 @@ export function AccountCheckPanel({
             )}
             {report?.signIn && !failedRead && (
                 <Notice>
-                    Nothing was read:{" "}
+                    Nothing was read: {signedInLine(report.signedWith)}
                     {signInText(
                         report.signIn.cause ?? "unknown",
                         report.signIn.error,
                         report.signIn.stage,
+                        report.signedWith?.detail,
+                        report.signedWith?.issuer,
                     )}{" "}
                     <span className="text-text-tertiary">
                         ({report.signIn.error})
@@ -427,6 +444,12 @@ export function AccountCheckPanel({
                     {denied.map((m) => moduleNames[m]).join(", ")} read. Test
                     the connection; the stack may be missing that module’s
                     grant.
+                </Notice>
+            )}
+            {unread.length > 0 && (
+                <Notice>
+                    Failed: {unread.map((m) => moduleNames[m]).join(", ")} (run
+                    the scan again).
                 </Notice>
             )}
             {!hub && (

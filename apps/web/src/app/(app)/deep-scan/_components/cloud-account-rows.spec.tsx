@@ -39,7 +39,7 @@ it("shows a failed account as Not read in danger and a partial one as Partly rea
     ).toBeTruthy();
     expect(
         screen.getByText(
-            "Read: Posture. Not readable: Account governance (access denied). 41 of 52 buckets read.",
+            "Read: Posture. Not granted: Account governance. 41 of 52 buckets read.",
         ),
     ).toBeTruthy();
 });
@@ -128,4 +128,78 @@ it("says either side for a ServiceUnavailable stored before the stage was kept",
         "Either Kodus could not create its sign-in token or AWS was unavailable",
     );
     expect(container.textContent).not.toMatch(/AWS refused/);
+});
+
+const issuer = "https://app.example/api/proxy/api/cloud-identity/c_1";
+const roleArn = "arn:aws:iam::123456789012:role/kodus-x";
+const refused = {
+    ...failed,
+    cause: "token-rejected" as const,
+    error: "InvalidIdentityToken",
+    stage: "aws" as const,
+    enabled: ["posture" as const, "threats" as const],
+    signedWith: { issuer, roleArn, region: "us-east-1" },
+};
+
+it.each([
+    [
+        "key-fetch-failed",
+        "AWS could not fetch Kodus's signing keys from " + issuer,
+    ],
+    ["audience-mismatch", "lists a different audience than Kodus signs for"],
+    ["other", "whose URL is exactly " + issuer],
+    [undefined, "whose URL is exactly " + issuer],
+])(
+    "shows what the sign-in used and what to check for detail %s",
+    (detail, text) => {
+        const { container } = render(
+            <CloudAccountRows
+                accounts={[
+                    { ...refused, detail } as typeof refused & {
+                        detail: never;
+                    },
+                ]}
+            />,
+        );
+        expect(container.textContent).toContain(
+            `Kodus signed in as ${issuer} to ${roleArn}.`,
+        );
+        expect(container.textContent).toContain(text);
+        expect(container.textContent).not.toContain("Test connection shows");
+    },
+);
+
+it("lists every enabled module as not read when the sign-in failed", () => {
+    const { container } = render(<CloudAccountRows accounts={[refused]} />);
+    expect(container.textContent).toContain(
+        "Not read: Posture, Threats. The sign-in failed.",
+    );
+});
+
+it("lists Read, Not granted and Failed, and never says clean for an unread module", () => {
+    const { container } = render(
+        <CloudAccountRows
+            accounts={[
+                {
+                    connectionId: "c",
+                    name: "Dev",
+                    status: "partial" as const,
+                    total: 0,
+                    modules: {
+                        posture: "read" as const,
+                        threats: "failed" as const,
+                        governance: "denied" as const,
+                    },
+                },
+            ]}
+        />,
+    );
+    expect(container.textContent).toContain("Read: Posture.");
+    expect(container.textContent).toContain("Not granted: Account governance.");
+    expect(container.textContent).toContain(
+        "Failed: Threats (run the scan again).",
+    );
+    expect(container.textContent).toContain(
+        "No findings in the modules that were read (1 of 3).",
+    );
 });
