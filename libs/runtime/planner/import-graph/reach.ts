@@ -38,6 +38,12 @@ export const IMPORT_GRAPH_LIMITS = {
     entryReads: 160,
     /** The most reads a caller's budget may ask for. */
     maxReads: 5_000,
+    /**
+     * The read budget once the base reader has read files one platform call each (RepoReader.singleReads: a Git
+     * platform with no batch read, where every read is a REST call against the installation's rate limit, shared with
+     * the code review): the budget before 2,000, whatever the caller gave, once most of what it read was single calls.
+     */
+    singleCallReads: 1_000,
     /** tsconfig/jsconfig/package.json files read to resolve aliases and workspace packages. */
     configReads: 60,
     /**
@@ -72,7 +78,9 @@ export const IMPORT_GRAPH_LIMITS = {
      * files: a monorepo where the page that renders a shared component sits in another workspace (a component of
      * packages/ rendered by an app's file-routed page, 3 hops) needed 800 reads, about 42 s; 15 s stopped at 350 reads with
      * no route and the planner gave up on the file. 1,000 reads of a large monorepo took 40-60 s, so 2,000 need about
-     * 100 s. The plan round's own call allows 4 minutes (TEST_PLANNER_TIMEOUT_MS): this leaves the model more than half.
+     * 100 s. One deadline holds for every reading phase of a call (the tree, the walk, the reads above the routes:
+     * ReachSource.deadline), and the entry finder's own 15 s follow: about 115 s of the plan round's 4 minutes
+     * (TEST_PLANNER_TIMEOUT_MS), leaving the model more than half.
      */
     millis: 100_000,
     /**
@@ -389,8 +397,8 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     return { files, aliases, packages };
 }
 
-async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, known?: FileTexts): Promise<CommitGraph | undefined> {
-    const paths = await treeOf(reader, changed, Date.now() + IMPORT_GRAPH_LIMITS.millis, spend);
+async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, deadline: number, known?: FileTexts): Promise<CommitGraph | undefined> {
+    const paths = await treeOf(reader, changed, deadline, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
     return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed, known), nodes: new Map() };
@@ -517,7 +525,7 @@ export async function routesReaching(
     changedPaths: readonly string[],
     targets: readonly string[] = changedPaths,
 ): Promise<Record<string, ReachedRoute[]>> {
-    return (await reachGraph(source, changedPaths, targets))?.routes ?? {};
+    return (await reachGraph(withDeadline(source), changedPaths, targets))?.routes ?? {};
 }
 
 /**
@@ -533,10 +541,18 @@ type ReachSource = {
     texts?: { base: FileTexts; head: FileTexts };
     signal?: AbortSignal;
     budget?: ImportGraphBudget;
+    /**
+     * When the whole call stops reading (epoch ms): one deadline for every phase (tree, walk, the reads above the
+     * routes), so the call never spends more than IMPORT_GRAPH_LIMITS.millis reading whatever phase it is in.
+     */
+    deadline?: number;
 };
 
+/** The source with its one reading deadline, set at the first phase that runs. */
+const withDeadline = <T extends { deadline?: number }>(source: T): T & { deadline: number } => ({ ...source, deadline: source.deadline ?? Date.now() + IMPORT_GRAPH_LIMITS.millis });
+
 /** The routes reaching each target, and the graph they were found in (for the entry finder). */
-async function reachGraph(source: ReachSource, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
+async function reachGraph(source: ReachSource & { deadline: number }, changedPaths: readonly string[], targets: readonly string[]): Promise<Reached | undefined> {
     const wanted = targets.filter(isGraphFile);
     if (!wanted.length) return undefined;
     try {
@@ -544,7 +560,7 @@ async function reachGraph(source: ReachSource, changedPaths: readonly string[], 
         const spend = new Spend(importGraphCallsOf(source.budget));
         let pending = source.cacheKey ? cache.get(source.cacheKey) : undefined;
         if (pending === undefined) {
-            pending = commitGraph(source.base, [...changedPaths], spend, source.texts?.base);
+            pending = commitGraph(source.base, [...changedPaths], spend, source.deadline, source.texts?.base);
             if (source.cacheKey) cache.set(source.cacheKey, pending);
         }
         // No graph adds no route, so the plan is unchanged and the file stays unmapped (never settled).
@@ -600,14 +616,15 @@ export async function entriesReaching(
     targets: readonly string[],
     changedLines: (path: string) => readonly number[] = () => [],
 ): Promise<{ routes: Record<string, ReachedRoute[]>; entries: Record<string, EntryCandidate[]>; graph: GraphOutcome }> {
-    const reached = await reachGraph(source, changedPaths, targets);
+    const timed = withDeadline(source);
+    const reached = await reachGraph(timed, changedPaths, targets);
     if (!reached) return { routes: {}, entries: {}, graph: { stopped: 'no_graph', reads: 0, calls: 0 } };
     const entries: Record<string, EntryCandidate[]> = {};
     const routes: Record<string, ReachedRoute[]> = { ...reached.routes };
     try {
         const { nodes, view, changedTexts, spend } = reached;
         const started = Date.now();
-        await readAbove(source, reached, Object.values(reached.routes).flat().map((r) => r.file), IMPORT_GRAPH_LIMITS.entryReads, started);
+        await readAbove(timed, reached, Object.values(reached.routes).flat().map((r) => r.file), IMPORT_GRAPH_LIMITS.entryReads);
         const rev = reverseEdges(nodes);
         const bindings = bindingsOf(nodes);
         const read = async (paths: string[]) => {
@@ -657,7 +674,7 @@ export async function entriesReaching(
  * `reads` files: the app that mounts a router and the index that exports a function live near it and are
  * never read when the routes alone settle the plan.
  */
-async function readAbove(source: ReachSource, r: Reached, routeFiles: string[], reads: number, started: number): Promise<void> {
+async function readAbove(source: ReachSource & { deadline: number }, r: Reached, routeFiles: string[], reads: number): Promise<void> {
     const { nodes, view: g, spend } = r;
     const near = [...new Set(routeFiles)];
     if (!near.length) return;
@@ -665,7 +682,7 @@ async function readAbove(source: ReachSource, r: Reached, routeFiles: string[], 
     const dirSegs = new Map<string, string[]>();
     const segsOf = (d: string) => dirSegs.get(d) ?? (dirSegs.set(d, d ? d.split('/') : []), dirSegs.get(d)!);
     let done = 0;
-    while (done < reads && Date.now() - started < IMPORT_GRAPH_LIMITS.millis && source.signal?.aborted !== true && spend.callsLeft > 0 && spend.scanLeft > 0) {
+    while (done < reads && Date.now() < source.deadline && source.signal?.aborted !== true && spend.callsLeft > 0 && spend.scanLeft > 0) {
         const rest = unread();
         if (!rest.length) return;
         // Files above a route: the importers known so far of every file the routes sit in, up to a few hops.
@@ -705,15 +722,17 @@ function projectOf(text: string | null): string | undefined {
 }
 
 async function reach(
-    source: Pick<ReachSource, 'base' | 'head' | 'texts' | 'signal' | 'budget'>,
+    source: Pick<ReachSource, 'base' | 'head' | 'texts' | 'signal' | 'budget'> & { deadline: number },
     g: CommitGraph,
     changedPaths: readonly string[],
     wanted: string[],
     spend: Spend,
 ): Promise<Reached> {
-    const started = Date.now();
     const maxReads = importGraphReadsOf(source.budget);
-    const outOfTime = () => Date.now() - started > IMPORT_GRAPH_LIMITS.millis || source.signal?.aborted === true;
+    // A platform that reads one call a file spends the shared rate limit: once most reads were single calls (a batch that
+    // leaves out a few large files does not count), the walk keeps the lower budget.
+    const readCap = () => ((source.base.singleReads?.() ?? 0) * 2 > Math.max(reads, IMPORT_GRAPH_LIMITS.batch) ? Math.min(maxReads, IMPORT_GRAPH_LIMITS.singleCallReads) : maxReads);
+    const outOfTime = () => Date.now() > source.deadline || source.signal?.aborted === true;
     const changed = new Set(changedPaths.filter(isGraphFile));
     // The changed files as the PR has them; the base graph never stores them.
     const nodes = new Map(g.nodes);
@@ -730,7 +749,7 @@ async function reach(
     const segsOf = (d: string) => dirSegs.get(d) ?? (dirSegs.set(d, d ? d.split('/') : []), dirSegs.get(d)!);
     let reads = 0;
     let stopped: GraphOutcome['stopped'] | undefined;
-    while (reads < maxReads && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0) {
+    while (reads < readCap() && !outOfTime() && spend.callsLeft > 0 && spend.scanLeft > 0) {
         // Read next the unread files nearest what the walk has reached so far (routes-looking files first).
         const rev = reverseEdges(nodes);
         const reached = new Set<string>();
@@ -764,7 +783,7 @@ async function reach(
         const batch = unread
             .map((p) => [p, rank(p)] as const)
             .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
-            .slice(0, Math.min(IMPORT_GRAPH_LIMITS.batch, maxReads - reads))
+            .slice(0, Math.min(IMPORT_GRAPH_LIMITS.batch, readCap() - reads))
             .map(([p]) => p);
         // A reader of many files at once reads the whole batch in one call; else one call a file, a few at a time,
         // the clock checked between them.
@@ -789,6 +808,6 @@ async function reach(
         const routes = walk(t, nodes, rev).routes.slice(0, IMPORT_GRAPH_LIMITS.routesPerFile);
         if (routes.length) out[t] = routes;
     }
-    stopped ??= outOfTime() ? 'time' : reads >= maxReads ? 'reads' : spend.callsLeft <= 0 ? 'calls' : spend.scanLeft <= 0 ? 'scan' : 'routes';
+    stopped ??= outOfTime() ? 'time' : reads >= readCap() ? 'reads' : spend.callsLeft <= 0 ? 'calls' : spend.scanLeft <= 0 ? 'scan' : 'routes';
     return { routes: out, nodes, view, changedTexts, spend, graph: { stopped, reads, calls: spend.calls } };
 }

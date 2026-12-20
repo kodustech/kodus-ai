@@ -53,6 +53,8 @@ function cut(text: string, maxBytes: number): string {
  */
 export class GitRepoReader implements RepoReader {
     private tree?: Promise<string[]>;
+    /** Files a readMany read one Git API call each (the platform had no batch read for them). */
+    private readonly single = { count: 0 };
 
     constructor(
         private readonly git: Pick<RuntimeGitPort, 'readFileAtCommit' | 'listFilesAtCommit'> & Partial<Pick<RuntimeGitPort, 'readFilesAtCommit'>>,
@@ -138,7 +140,7 @@ export class GitRepoReader implements RepoReader {
                 else out.set(path, null);
             }
             if (readable.size > 0) {
-                const got = await this.git.readFilesAtCommit({ ...this.target, paths: [...new Set(readable.values())], maxBytes: GIT_READ_MAX_BYTES });
+                const got = await this.git.readFilesAtCommit({ ...this.target, paths: [...new Set(readable.values())], maxBytes: GIT_READ_MAX_BYTES, singleReads: this.single });
                 if (got === 'unsupported_platform') throw new RepoPathError('this Git platform cannot read a file at a commit');
                 for (const [path, p] of readable) {
                     const text = got.get(p);
@@ -147,6 +149,7 @@ export class GitRepoReader implements RepoReader {
             }
             return out;
         }
+        this.single.count += paths.length;
         let next = 0;
         const worker = async () => {
             while (next < paths.length) {
@@ -161,6 +164,10 @@ export class GitRepoReader implements RepoReader {
         };
         await Promise.all(Array.from({ length: Math.min(GIT_READ_MANY_PARALLEL, paths.length) }, worker));
         return out;
+    }
+
+    singleReads(): number {
+        return this.single.count;
     }
 
     async read(path: string, maxBytes: number): Promise<string | null> {
