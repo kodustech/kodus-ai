@@ -510,3 +510,25 @@ describe('attributeToNotBootedServices', () => {
         expect(attributeToNotBootedServices(uncovered, undefined, [])).toEqual(uncovered);
     });
 });
+
+describe('the planner\'s declined cause in uncoveredOf', () => {
+    const file = 'unmapped:src/jobs/sync.ts';
+    const causes = (cause: any) => (_entryPoint: string) => cause as any;
+
+    it('carries the cause only with planner_declined', () => {
+        const [row] = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes('needs_login'));
+        expect(row).toMatchObject({ noProbeCause: 'planner_declined', declinedCause: 'needs_login' });
+        expect(RuntimeRunReportSchema.shape.uncovered.safeParse([row]).success).toBe(true);
+        const [other] = uncoveredOf([], [file], false, () => 'plan_failed', undefined, undefined, undefined, causes('needs_login'));
+        expect(other).not.toHaveProperty('declinedCause');
+        const [none] = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes(undefined));
+        expect(none).not.toHaveProperty('declinedCause');
+    });
+
+    it('drops it when a not booted service becomes the cause', () => {
+        const rows = uncoveredOf([], [file], false, () => 'planner_declined', undefined, undefined, undefined, causes('other'));
+        const out = attributeToNotBootedServices(rows, [{ name: 'worker', sourceRoots: ['src/jobs'] } as any], []);
+        expect(out[0]).toMatchObject({ noProbeCause: 'service_not_booted' });
+        expect(out[0]).not.toHaveProperty('declinedCause');
+    });
+});

@@ -6,7 +6,7 @@ import { DEFAULT_EXERCISED_LINES_THRESHOLD_PERCENT } from '@libs/runtime/contrac
 import { EXERCISED_LINES_LIMITS, type ExercisedResult, ExercisedRequestSchema, ExercisedResultSchema } from '@libs/runtime/protocol/messages';
 import { exercisedSummaryOf } from '@libs/runtime/run/exercised-lines';
 import { isKeptCheckNotRun } from '@libs/runtime/contracts/kept-check';
-import type { ReportExercised } from '@libs/runtime/run/run-report';
+import { declinedCauseOf, type ReportExercised } from '@libs/runtime/run/run-report';
 import type { RunCapacityTimeline, RuntimeRunProjection } from '@libs/runtime/run/run-projection';
 import { AcquireRequest, Blocked, buildCacheLogFields, cacheNotReaching, Claim, isBlocked, isCapacityWait, readyDeadlineOf, readyTimeoutMinutes } from '@libs/runtime/environment';
 import {
@@ -87,7 +87,7 @@ import { exitedNoteOf, unreachableReason, type UnreachableSide } from './unreach
 import { replayIntentProbes, replayKeptChecks, replayProbes } from './replay-probes';
 import { observed, settled, settledCleanup } from '../../shared/observability/degrade';
 import { type PhaseEstimates, phaseEstimates } from './run-estimates';
-import { addTokens, finishedLine, newTally, phaseLine, tallyProbeCounts, type RunTally } from './run-log';
+import { addTokens, declinedCountsOf, finishedLine, newTally, phaseLine, tallyProbeCounts, type RunTally } from './run-log';
 import { type EarlyPlan, type FirstBaseRounds, type FirstSide, planWhileThePrBoots, prBuildBegun } from './early-plan';
 import { DEFAULT_SHARD_TIMEOUT_MS } from '../suite/suite-config';
 import { RERUN_TIMEOUT_MS } from '../suite/suite-engine';
@@ -2160,7 +2160,9 @@ async function reportVerdict(run: RunScope, ready: ReadySides, t: TestedRun): Pr
             const spec = plan.probes.find((p) => p.probe.id === probeId)?.probe.spec;
             return spec?.kind === 'http' ? spec.role : undefined;
         },
+        (entryPoint) => declinedCauseOf(plan.declinedCauses, entryPoint),
     );
+    tally.declined = declinedCountsOf(uncovered);
     // Only changes no request reaches are left: a neutral check that says to review them as code. The detail must be whole (uncoveredOf keeps 100),
     // and each file must be one the PR edits or adds in place: a renamed or deleted file, or one whose patch cannot be read, never qualifies.
     const inPlace = new Map<string, boolean>();

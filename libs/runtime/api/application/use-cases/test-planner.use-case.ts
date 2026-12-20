@@ -243,7 +243,15 @@ export class RuntimeTestPlannerUseCase {
                 round: req.round,
                 status: answer.status,
                 steps: answer.steps,
-                ...(answer.status === 'planned' ? { probes: answer.plan.probes.length, rejected: answer.rejected.length } : {}),
+                ...(answer.status === 'planned'
+                    ? {
+                          probes: answer.plan.probes.length,
+                          rejected: answer.rejected.length,
+                          // Why each was refused (the checks' own words, clipped) and the closed causes the planner gave for what it left untested.
+                          ...(answer.rejected.length ? { rejectedReasons: rejectedReasonsForLog(answer.rejected) } : {}),
+                          ...(answer.plan.declinedCauses?.length ? { declined: declinedCauseCounts(answer.plan.declinedCauses) } : {}),
+                      }
+                    : {}),
                 ...(answer.status === 'explore' ? { commands: answer.commands.length } : {}),
                 finder,
                 ...usage,
@@ -251,4 +259,20 @@ export class RuntimeTestPlannerUseCase {
         });
         return { ...answer, usage };
     }
+}
+
+/** At most this many rejected probe reasons go to the log line, each cut to REJECTED_REASON_LOG_CHARS. */
+export const REJECTED_REASONS_LOG_MAX = 10;
+export const REJECTED_REASON_LOG_CHARS = 160;
+
+/** The checks' reasons a probe or plan was refused, for the round's log line: the first few, each cut. */
+export function rejectedReasonsForLog(rejected: readonly string[]): string[] {
+    return rejected.slice(0, REJECTED_REASONS_LOG_MAX).map((r) => (r.length > REJECTED_REASON_LOG_CHARS ? `${r.slice(0, REJECTED_REASON_LOG_CHARS - 1)}…` : r));
+}
+
+/** How many entry points the planner declined per closed cause (run-plan.ts CANNOT_PROVE_CAUSES): fixed words and numbers. */
+export function declinedCauseCounts(causes: ReadonlyArray<{ cause: string }>): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const { cause } of causes) counts[cause] = (counts[cause] ?? 0) + 1;
+    return counts;
 }

@@ -1,7 +1,7 @@
 import { notBootedServiceOf, type SetupService } from '@libs/runtime/run/service-attribution';
 import { classifyBlocker, type BlockerInput } from '@libs/runtime/blockers/catalog';
 import { BLOCKER_KINDS, type BlockerKind } from '@libs/runtime/contracts/enums';
-import { type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
+import { type CannotProveCause, type UnreachableTarget, validUnreachableTargets } from '@libs/runtime/contracts/run-plan';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
 import type { GateStep } from '@libs/runtime/gate';
 import { PIXEL_CHANGE_THRESHOLD } from '@libs/runtime/gate/probe-fields';
@@ -364,6 +364,8 @@ export function uncoveredOf(
     probeNotSent?: (entryPoint: string) => string | undefined,
     /** The probe role a planned probe carried (its spec's `role`), by probe id: the name only, never a value. */
     roleOf?: (probeId: string) => string | undefined,
+    /** The planner's closed cause for declining this entry point (declinedCauseOf), carried only with planner_declined. */
+    declinedCause?: (entryPoint: string) => CannotProveCause | undefined,
 ): Uncovered[] {
     return entryPoints.slice(0, 100).map((entryPoint) => {
         const probe = probes.find((p) => p.entryPoint === entryPoint && UNCOVERED_FROM_VERDICT[p.verdict]);
@@ -376,6 +378,8 @@ export function uncoveredOf(
         const declined = refusedOnly ? undefined : reason === 'no_probe' ? noProbeCause?.(entryPoint) : undefined;
         const unreachable = declined === 'planner_declined' ? unreachableTarget?.(entryPoint) : undefined;
         const cause = refusedOnly ? ('validation_only' as const) : unreachable ? ('target_not_exposed' as const) : declined;
+        // Only with planner_declined: any other cause has its own words, and the planner's cause says nothing about it.
+        const declinedWhy = cause === 'planner_declined' ? declinedCause?.(entryPoint) : undefined;
         // The gate's own refusal reason (a closed string it writes), never the planner's text: the status both sides refused with.
         const refused = reason === 'inconclusive' && probe ? handlerNotReachedStatus(probe.reason) : undefined;
         // 401 or 403 on every round of both sides.
@@ -389,7 +393,7 @@ export function uncoveredOf(
         const notServed = refused === '404' || refused === '405';
         // The cell's own word for a browser round it could not play (a closed category, never the page's URL).
         const notPlayed = reason === 'inconclusive' && !refused ? probe?.browserRefusal : undefined;
-        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
+        return { entryPoint: clip(entryPoint, 512), reason, ...(cause ? { noProbeCause: cause } : {}), ...(declinedWhy ? { declinedCause: declinedWhy } : {}), ...(unreachable ? { unreachableTarget: { service: unreachable.service, port: unreachable.port } } : {}), ...(unauthenticated ? { inconclusiveCause: 'not_authenticated' as const, ...(refusedRole && /^[a-z][a-z0-9_-]{0,31}$/.test(refusedRole) ? { refusedRole } : {}) } : {}), ...(notServed ? { inconclusiveCause: 'route_not_served' as const } : {}), ...(notPlayed ? { inconclusiveCause: 'browser_not_played' as const, browserRefusal: notPlayed } : {}), ...(notSent ? { inconclusiveCause: 'probe_not_sent' as const, probeNotSent: notSent } : {}), ...(blocker ? { blocker } : {}) };
     });
 }
 
@@ -405,7 +409,10 @@ export function attributeToNotBootedServices(uncovered: Uncovered[], services: r
         if (u.reason !== 'no_probe' || !u.entryPoint.startsWith('unmapped:')) return u;
         if (u.noProbeCause === 'validation_only' || u.noProbeCause === 'target_not_exposed') return u;
         const service = notBootedServiceOf(u.entryPoint.slice('unmapped:'.length), services, booted);
-        return service ? { ...u, noProbeCause: 'service_not_booted' as const, notBootedService: service } : u;
+        if (!service) return u;
+        // The service is the cause now: the planner's cause for declining it no longer applies.
+        const { declinedCause: _declined, ...rest } = u;
+        return { ...rest, noProbeCause: 'service_not_booted' as const, notBootedService: service };
     });
 }
 
