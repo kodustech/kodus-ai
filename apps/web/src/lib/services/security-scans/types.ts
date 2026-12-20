@@ -350,7 +350,31 @@ export type SecurityScan = {
             agentsMore?: true;
             /** What changed since the scan named in agentsSince. */
             agentChanges?: AgentChange[];
-            agentsSince?: { scanId: string; at: string; incomplete?: true };
+            agentsSince?: {
+                scanId: string;
+                at: string;
+                incomplete?: true;
+                /** The report's own baseline did not read the agents in full: this is the nearest scan that did. */
+                carried?: true;
+                /** No scan within reach read the agents: nothing was compared. */
+                unavailable?: true;
+                scanner?: number;
+            };
+            /** The scanner version that read the agent files; absent is version 1. */
+            agentsScanner?: number;
+            /** Agent files found and not read, by class and cause. */
+            agentUnread?: {
+                class:
+                    | "workflows"
+                    | "skills"
+                    | "mcp"
+                    | "settings"
+                    | "instructions"
+                    | "catalogs";
+                paths: string[];
+                more?: number;
+                reason: "count" | "bytes" | "size" | "failed" | "denied";
+            }[];
             /** An agent file was not read or did not parse. */
             agentsIncomplete?: true;
             /** Agent files found and read, per kind. Absent on older scans. */
@@ -548,7 +572,7 @@ export type AgentEntry = {
 };
 
 export type AgentChange = {
-    change: "added" | "removed" | "changed";
+    change: "added" | "removed" | "changed" | "detected";
     kind: AgentKind;
     path: string;
     name?: string;

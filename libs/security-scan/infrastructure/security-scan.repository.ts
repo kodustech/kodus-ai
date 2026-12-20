@@ -41,6 +41,47 @@ export type ContextEvidence = {
     failedAccounts: number;
 };
 
+/** One earlier scan's agents, for the since-last-scan comparison. */
+export type AgentHistoryEntry = {
+    scanId: string;
+    at: string;
+    /** Absent when the scan recorded no agents for the repository. */
+    agents?: AgentEntry[];
+    /** Agent files were not all read, or the list was cut. */
+    incomplete: boolean;
+    /** The scanner that read them; 1 when the scan stored no version. */
+    scanner: number;
+    /** Classes it found more files of than it read. */
+    capped: string[];
+};
+
+const REPORT_COUNT_FIELDS = {
+    'createdAt': 1,
+    'analyses': 1,
+    'applicationReport.catalog': 1,
+    'applicationReport.sources.repository': 1,
+    'applicationReport.sources.partial': 1,
+    'applicationReport.sources.partialCauses': 1,
+    'applicationReport.sources.secretRisks.severity': 1,
+    'applicationReport.sources.secretRisks.alsoIn': 1,
+    'applicationReport.sources.secretsMore': 1,
+    'applicationReport.sources.secretsUnread': 1,
+    'applicationReport.sources.advisoriesChecked': 1,
+    'applicationReport.sources.packages.advisories': 1,
+    'applicationReport.sources.containerRisks.rule': 1,
+    'applicationReport.sources.agentRisks.severity': 1,
+    'applicationReport.sources.agentsMore': 1,
+    'applicationReport.sources.agentsIncomplete': 1,
+    'applicationReport.accounts.connectionId': 1,
+    'applicationReport.accounts.name': 1,
+    'applicationReport.accounts.status': 1,
+    'applicationReport.accounts.total': 1,
+    'applicationReport.accounts.findings.severity': 1,
+    'applicationReport.accounts.findings.kind': 1,
+    'applicationReport.accounts.findings.title': 1,
+    'applicationReport.accounts.findings.resource': 1,
+};
+
 export interface ISecurityScanRepository {
     create(scan: NewSecurityScan): Promise<SecurityScanRecord>;
     findById(uuid: string): Promise<SecurityScanRecord | null>;
@@ -151,6 +192,36 @@ export interface ISecurityScanRepository {
         analyses?: string[];
         report: CountedReport;
     } | null>;
+    /**
+     * Up to `limit` completed scans of the repository created before
+     * `before`, newest first, with the same parts as findPreviousReport:
+     * the look-back for an area the baseline did not read in full.
+     */
+    findEarlierReports(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        limit: number,
+    ): Promise<
+        {
+            scanId: string;
+            at: string;
+            analyses?: string[];
+            report: CountedReport;
+        }[]
+    >;
+    /**
+     * The agents of the completed scans of the repository from `from`
+     * (inclusive) backwards, newest first, at most `limit`, `excludeId`
+     * left out. A scan that recorded none has no `agents`.
+     */
+    findAgentHistory(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        from: string,
+        excludeId: string,
+        limit: number,
+    ): Promise<AgentHistoryEntry[]>;
     /** How many scans of the organization are queued or running. */
     countActive(organizationId: string): Promise<number>;
     /** The organization's oldest queued or running scans, at most `limit`. */
@@ -778,6 +849,95 @@ export class SecurityScanRepository implements ISecurityScanRepository {
         };
     }
 
+    async findEarlierReports(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        before: string,
+        limit: number,
+    ) {
+        const docs = (await this.model
+            .find({
+                organizationId,
+                ...sameRepository(repository),
+                status: SecurityScanStatus.COMPLETED,
+                createdAt: { $lt: new Date(before) },
+                applicationReport: { $exists: true },
+            })
+            .select(REPORT_COUNT_FIELDS)
+            .sort({ createdAt: -1 })
+            .limit(limit)
+            .lean()
+            .exec()) as any[];
+        return docs
+            .filter((doc) => doc?.applicationReport)
+            .map((doc) => ({
+                scanId: String(doc._id),
+                at: new Date(doc.createdAt).toISOString(),
+                ...(Array.isArray(doc.analyses) && { analyses: doc.analyses }),
+                report: doc.applicationReport as CountedReport,
+            }));
+    }
+
+    async findAgentHistory(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+        from: string,
+        excludeId: string,
+        limit: number,
+    ): Promise<AgentHistoryEntry[]> {
+        const docs = (await this.model
+            .find({
+                organizationId,
+                ...sameRepository(repository),
+                status: SecurityScanStatus.COMPLETED,
+                createdAt: { $lte: new Date(from) },
+                applicationReport: { $exists: true },
+            })
+            .select({
+                'createdAt': 1,
+                'applicationReport.sources.repository': 1,
+                'applicationReport.sources.agents': 1,
+                'applicationReport.sources.agentsMore': 1,
+                'applicationReport.sources.agentsIncomplete': 1,
+                'applicationReport.sources.agentsScanner': 1,
+                'applicationReport.sources.agentCoverage': 1,
+            })
+            .sort({ createdAt: -1 })
+            .limit(limit + 1)
+            .lean()
+            .exec()) as any[];
+        return docs
+            .filter((doc) => String(doc._id) !== excludeId)
+            .slice(0, limit)
+            .map((doc) => {
+                const source = doc.applicationReport?.sources?.find(
+                    (s: any) =>
+                        s?.repository?.id === repository.id &&
+                        s?.repository?.host === repository.host,
+                );
+                const capped = Object.entries(source?.agentCoverage ?? {})
+                    .filter(([, c]: [string, any]) => c?.read < c?.found)
+                    .map(([cls]) => cls);
+                return {
+                    scanId: String(doc._id),
+                    at: new Date(doc.createdAt).toISOString(),
+                    ...(Array.isArray(source?.agents) && {
+                        agents: source.agents as AgentEntry[],
+                    }),
+                    incomplete: !!(
+                        source?.agentsMore ||
+                        source?.agentsIncomplete ||
+                        capped.length
+                    ),
+                    scanner:
+                        typeof source?.agentsScanner === 'number'
+                            ? source.agentsScanner
+                            : 1,
+                    capped,
+                };
+            });
+    }
+
     async findPreviousReport(
         organizationId: string,
         repository: ScanRepositoryKey,
@@ -792,30 +952,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 createdAt: { $lt: new Date(before) },
                 applicationReport: { $exists: true },
             })
-            .select({
-                'createdAt': 1,
-                'analyses': 1,
-                'applicationReport.catalog': 1,
-                'applicationReport.sources.repository': 1,
-                'applicationReport.sources.partial': 1,
-                'applicationReport.sources.secretRisks.severity': 1,
-                'applicationReport.sources.secretsMore': 1,
-                'applicationReport.sources.secretsUnread': 1,
-                'applicationReport.sources.advisoriesChecked': 1,
-                'applicationReport.sources.packages.advisories': 1,
-                'applicationReport.sources.containerRisks.rule': 1,
-                'applicationReport.sources.agentRisks.severity': 1,
-                'applicationReport.sources.agentsMore': 1,
-                'applicationReport.sources.agentsIncomplete': 1,
-                'applicationReport.accounts.connectionId': 1,
-                'applicationReport.accounts.name': 1,
-                'applicationReport.accounts.status': 1,
-                'applicationReport.accounts.total': 1,
-                'applicationReport.accounts.findings.severity': 1,
-                'applicationReport.accounts.findings.kind': 1,
-                'applicationReport.accounts.findings.title': 1,
-                'applicationReport.accounts.findings.resource': 1,
-            })
+            .select(REPORT_COUNT_FIELDS)
             .sort({ createdAt: -1 })
             .lean()
             .exec()) as any;

@@ -1,3 +1,4 @@
+import { AGENT_CLASS_NOUN } from "./read-gaps";
 import type { AgentChange, AgentEntry, AgentKind, SecurityScan } from "./types";
 
 export const AGENT_KIND_LABEL: Record<AgentKind, string> = {
@@ -60,6 +61,7 @@ export function agentDetails(entry: AgentEntry): string {
 /** One change, as a sentence of what moved: never file text. */
 export function changeText(change: AgentChange): string {
     if (change.change === "added") return "New";
+    if (change.change === "detected") return "Newly detected";
     if (change.change === "removed") return "Removed";
     return (change.details ?? [])
         .map((d) =>
@@ -90,7 +92,30 @@ const CLASS_ORDER: Class[] = [
     "catalogs",
     "instructions",
 ];
-const INSTRUCTION_LIMIT = 20;
+const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+type Unread = NonNullable<
+    NonNullable<
+        SecurityScan["applicationReport"]
+    >["sources"][number]["agentUnread"]
+>[number];
+
+const UNREAD_CAUSE: Record<Unread["reason"], string> = {
+    count: "past the file limit",
+    bytes: "past the size budget",
+    size: "larger than 256 KiB",
+    failed: "could not be read",
+    denied: "credential files, never read",
+};
+
+/** One group of files that were not read: the count and the cause. */
+export const agentUnreadSummary = (u: Unread) =>
+    `${upper(AGENT_CLASS_NOUN[u.class] ?? u.class)} not read: ${u.paths.length + (u.more ?? 0)} (${UNREAD_CAUSE[u.reason]})`;
+
+/** The paths of one group, and that the list stops at 50. */
+export const agentUnreadPaths = (u: Unread) =>
+    `Not read: ${u.paths.join(", ")}.` +
+    (u.more ? ` The first ${u.paths.length} are shown.` : "");
 
 /**
  * What the agent checks read, in the coverage vocabulary: how many agent
@@ -151,9 +176,7 @@ export function agentCoverageText(sources: AgentSources): {
     const cut = classes.filter((c) => total[c]!.read < total[c]!.found);
     const notes = cut.map((c) => {
         const missed = total[c]!.found - total[c]!.read;
-        return c === "instructions" && total[c]!.found > INSTRUCTION_LIMIT
-            ? `${missed} instruction files were not read (limit ${INSTRUCTION_LIMIT}, shallowest first).`
-            : `${missed} ${CLASS_LABEL[c]} files were not read.`;
+        return `${upper(AGENT_CLASS_NOUN[c] ?? c)}: ${total[c]!.read} of ${total[c]!.found} read. Not read: ${missed}.`;
     });
     const names = cut.map((c) => CLASS_LABEL[c]);
     const others = cut.reduce(

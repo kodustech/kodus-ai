@@ -876,17 +876,18 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                       this.recordAccount(scan.uuid),
                   )
                 : undefined;
-        // What changed in the repository's agents since the last scan that
-        // recorded them. A failed lookup only leaves the list without it.
-        if (applicationReport)
-            await compareAgents(this.scans, scan, applicationReport).catch(() =>
-                signal?.throwIfAborted(),
-            );
         // What moved since the last completed scan, compared only where both
         // read the area in full. A failed lookup leaves the report without it.
         if (applicationReport)
             await compareReports(this.scans, scan, applicationReport).catch(
                 () => signal?.throwIfAborted(),
+            );
+        // What changed in the repository's agents since that same scan (or the
+        // nearest one before it that read them in full), so a report has one
+        // baseline. A failed lookup only leaves the list without it.
+        if (applicationReport)
+            await compareAgents(this.scans, scan, applicationReport).catch(() =>
+                signal?.throwIfAborted(),
             );
         // Where the repository's code names the resources the account read
         // found: read here, while the checkout is at hand.

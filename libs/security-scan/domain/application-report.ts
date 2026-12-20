@@ -7,8 +7,10 @@ import { agentRisks, isAgentFile, type AgentRisk } from './agent-surface';
 import {
     agentEntries,
     MAX_AGENT_ENTRIES,
+    MAX_AGENT_RISKS,
     type AgentChange,
     type AgentEntry,
+    type AgentUnread,
 } from './agent-inventory';
 import {
     containerRisks,
@@ -99,8 +101,25 @@ export type Source = {
     >;
     /** What changed since the last scan of this repository that recorded agents. */
     agentChanges?: AgentChange[];
-    /** That scan's id, so the change list says what it compares against. */
-    agentsSince?: { scanId: string; at: string; incomplete?: true };
+    /**
+     * That scan's id, so the change list says what it compares against.
+     * `carried`: the report's own baseline did not read the agents in full,
+     * so this is the nearest earlier scan that did. `unavailable`: no scan
+     * within reach read them, so nothing was compared.
+     */
+    agentsSince?: {
+        scanId: string;
+        at: string;
+        incomplete?: true;
+        carried?: true;
+        unavailable?: true;
+        /** The scanner version of that scan; absent is version 1. */
+        scanner?: number;
+    };
+    /** The scanner version that read this scan's agent files. */
+    agentsScanner?: number;
+    /** Agent files found but not read, by class and cause (50 paths each). */
+    agentUnread?: AgentUnread[];
     /** .github/dependabot.yml was read and lists github-actions. */
     githubActionsUpdates?: true;
     /** How the repository runs its containers; see container-surface.ts. */
@@ -423,7 +442,10 @@ export function inventory(
             if (risks.length) {
                 source.agentRisks ??= [];
                 source.agentRisks.push(
-                    ...risks.slice(0, 100 - source.agentRisks.length),
+                    ...risks.slice(
+                        0,
+                        MAX_AGENT_RISKS - source.agentRisks.length,
+                    ),
                 );
             }
             if (!/\.ya?ml$/.test(path)) continue;

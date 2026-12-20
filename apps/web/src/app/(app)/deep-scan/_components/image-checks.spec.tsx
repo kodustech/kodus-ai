@@ -372,7 +372,7 @@ describe("AgentChecks", () => {
             "Read 75 of 244 agent files: workflows 55 of 55, instructions 20 of 189.",
         );
         expect(container.textContent).toContain(
-            "169 instruction files were not read (limit 20, shallowest first).",
+            "Instruction files: 20 of 189 read. Not read: 169.",
         );
         expect(container.textContent).toContain(
             "No risks found in what was read. Instructions were read only in part, so risks in the other 169 may be missing.",

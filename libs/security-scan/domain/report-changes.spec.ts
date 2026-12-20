@@ -1,5 +1,6 @@
 import {
     areaComparable,
+    areaGap,
     CHANGE_AREA_TEXT,
     reportChanges,
     reportCounts,
@@ -77,7 +78,14 @@ it('never compares a count with one from a scan that did not read the area in fu
         ),
     ).toEqual({
         changes: [],
-        notComparable: [{ area: 'cloud', account: 'prod' }],
+        notComparable: [
+            {
+                area: 'cloud',
+                account: 'prod',
+                reason: 'earlier-unread',
+                detail: 'did not read the account in full',
+            },
+        ],
     });
     expect(
         compare(
@@ -94,19 +102,19 @@ it('never compares a count with one from a scan that did not read the area in fu
                 },
             }),
         ).notComparable,
-    ).toEqual([{ area: 'vulnerable-packages' }]);
+    ).toEqual([expect.objectContaining({ area: 'vulnerable-packages' })]);
     expect(
         compare(
             report({ source: { containerRisks: [1, 2] } }),
             report({ source: { partial: true, containerRisks: [] } }),
         ).notComparable,
-    ).toContainEqual({ area: 'container-risks' });
+    ).toContainEqual(expect.objectContaining({ area: 'container-risks' }));
     expect(
         compare(
             report({ source: { secretRisks: high(2) } }),
             report({ source: { secretRisks: high(30), secretsMore: true } }),
         ).notComparable,
-    ).toContainEqual({ area: 'secrets' });
+    ).toContainEqual(expect.objectContaining({ area: 'secrets' }));
 });
 
 it('treats a capped account list that is all severe as a floor, not a count', () => {
@@ -117,7 +125,14 @@ it('treats a capped account list that is all severe as a floor, not a count', ()
         ),
     ).toEqual({
         changes: [],
-        notComparable: [{ area: 'cloud', account: 'prod' }],
+        notComparable: [
+            {
+                area: 'cloud',
+                account: 'prod',
+                reason: 'now-unread',
+                detail: 'found more cloud findings than it lists',
+            },
+        ],
     });
 });
 
@@ -184,7 +199,9 @@ it('never compares secrets when the search was cut or did not finish', () => {
             report({ source: { secretRisks: [], ...cut } }),
         );
         expect(out.changes).toEqual([]);
-        expect(out.notComparable).toContainEqual({ area: 'secrets' });
+        expect(out.notComparable).toContainEqual(
+            expect.objectContaining({ area: 'secrets' }),
+        );
     }
 });
 
@@ -200,7 +217,7 @@ it('counts high agent risks, and not when the agent read was cut', () => {
             report({ source: { agentRisks: high(2) } }),
             report({ source: { agentsIncomplete: true } }),
         ).notComparable,
-    ).toContainEqual({ area: 'agents' });
+    ).toContainEqual(expect.objectContaining({ area: 'agents' }));
 });
 
 it('says whether both reports read an area in full', () => {
@@ -274,4 +291,98 @@ it('does not count container risks when a container file was not read', () => {
     expect(
         counts.find((c) => c.id === 'container-risks')?.count,
     ).toBeUndefined();
+});
+
+describe('the cause of an area that was not compared', () => {
+    const baseline = { scanId: 'abcd1234ef', at: '2026-12-19T00:00:00.000Z' };
+    const gapOf = (a: CountedReport, id: string) => areaGap(a, repo, id);
+
+    it('names the earlier scan and its cause when it did not finish the credential search', () => {
+        const out = reportChanges(
+            reportCounts(report({ source: { secretsUnread: true } }), repo),
+            reportCounts(report({ source: { secretRisks: high(1) } }), repo),
+            baseline,
+        );
+        expect(out.notComparable).toContainEqual({
+            area: 'secrets',
+            against: baseline,
+            reason: 'earlier-unread',
+            detail: 'did not finish the credential search',
+        });
+    });
+
+    it('does not say "found more places" when no scan found more places', () => {
+        const out = reportChanges(
+            reportCounts(report({ source: { secretsUnread: true } }), repo),
+            reportCounts(report({ source: { secretRisks: high(1) } }), repo),
+            baseline,
+        );
+        expect(
+            out.notComparable.find((n) => n.area === 'secrets')?.detail,
+        ).not.toMatch(/more/);
+    });
+
+    it('says which scan read less when this one did', () => {
+        const out = reportChanges(
+            reportCounts(report({}), repo),
+            reportCounts(report({ source: { agentsIncomplete: true } }), repo),
+            baseline,
+        );
+        expect(out.notComparable).toContainEqual({
+            area: 'agents',
+            against: baseline,
+            reason: 'now-unread',
+            detail: 'did not read every agent file',
+        });
+    });
+
+    it('says an area one scan did not choose to analyse was not selected', () => {
+        const out = reportChanges(
+            reportCounts(report({}), repo, ['supply']),
+            reportCounts(report({}), repo, ['supply', 'infrastructure']),
+            baseline,
+        );
+        expect(out.notComparable).toContainEqual(
+            expect.objectContaining({
+                area: 'container-risks',
+                reason: 'not-selected',
+                against: baseline,
+            }),
+        );
+    });
+
+    it('mirrors the conditions that blank each count', () => {
+        expect(
+            gapOf(report({ source: { secretsMore: true } }), 'secrets'),
+        ).toBe('found more credential places than it lists');
+        expect(gapOf(report({ source: { agentsMore: true } }), 'agents')).toBe(
+            'did not read every agent file',
+        );
+        expect(
+            gapOf(
+                report({
+                    source: {
+                        partial: true,
+                        partialCauses: { packages: true },
+                    },
+                }),
+                'vulnerable-packages',
+            ),
+        ).toBe('did not read every lockfile');
+        expect(
+            gapOf(
+                report({
+                    source: {
+                        partial: true,
+                        partialCauses: { containers: true },
+                    },
+                }),
+                'container-risks',
+            ),
+        ).toBe('did not read every file');
+        expect(
+            gapOf(report({ accounts: account('failed', []) }), 'cloud:c1'),
+        ).toBe('did not read the account in full');
+        expect(gapOf(report({}), 'secrets')).toBeUndefined();
+    });
 });

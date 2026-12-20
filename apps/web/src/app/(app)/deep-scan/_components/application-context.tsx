@@ -6,6 +6,8 @@ import {
     AGENT_KIND_LABEL,
     agentCoverageText,
     agentDetails,
+    agentUnreadPaths,
+    agentUnreadSummary,
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
@@ -20,6 +22,7 @@ import {
     unreadLockfilesText,
 } from "@services/security-scans/package-answer";
 import {
+    agentGapText,
     codeReadGap,
     READ_GAP_TEXT,
     readGaps,
@@ -530,7 +533,11 @@ export function ScanReport({
                                     <div className="text-warning mt-0.5 text-xs">
                                         Partly read:{" "}
                                         {gaps
-                                            .map((g) => READ_GAP_TEXT[g])
+                                            .map((g) =>
+                                                g === "agents"
+                                                    ? agentGapText(report)
+                                                    : READ_GAP_TEXT[g],
+                                            )
                                             .join(", ")}
                                         . Not reading something is not the same
                                         as clean.
@@ -808,10 +815,25 @@ export function ScanReport({
                                 )}
                                 {infrastructure && s.agents && (
                                     <>
-                                        <AgentChanges source={s} />
+                                        <AgentChanges
+                                            source={s}
+                                            baseline={report.since}
+                                        />
                                         <p className="text-text-secondary text-xs">
                                             {agentCoverageText([s]).line}
                                         </p>
+                                        {s.agentUnread?.map((u, i) => (
+                                            <details
+                                                key={i}
+                                                className="text-xs">
+                                                <summary className="text-text-secondary cursor-pointer">
+                                                    {agentUnreadSummary(u)}
+                                                </summary>
+                                                <p className="text-text-secondary mt-1 break-all">
+                                                    {agentUnreadPaths(u)}
+                                                </p>
+                                            </details>
+                                        ))}
                                         <EvidenceTable
                                             title={
                                                 s.agents.length +

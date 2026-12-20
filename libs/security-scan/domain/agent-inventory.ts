@@ -4,13 +4,16 @@ import {
     AGENT_ACTION,
     AGENT_RUN,
     INSTRUCTIONS,
+    MARKETPLACE,
     MCP,
     named,
     RUNNERS,
     SETTINGS,
     SKILL,
+    SKILLS_LOCK,
     skillGrants,
     WORKFLOW,
+    type AgentClass,
 } from './agent-surface';
 
 /**
@@ -54,6 +57,21 @@ export type AgentEntry = {
 };
 
 /** What changed in one entry, as the values above: never file text. */
+/**
+ * Agent files of one class that were found and not read, with the cause.
+ * `count`: past the file cap; `bytes`: past the size budget; `size`: one file
+ * over the per-file limit; `failed`: the read or the path did not work;
+ * `denied`: a credential file, never opened.
+ */
+export type AgentUnread = {
+    class: AgentClass;
+    /** Repo-relative, in the read order (shallowest first); at most 50. */
+    paths: string[];
+    /** More paths of this class and cause than the 50 listed. */
+    more?: number;
+    reason: 'count' | 'bytes' | 'size' | 'failed' | 'denied';
+};
+
 export type AgentChangeDetail = {
     field: string;
     before?: string;
@@ -61,16 +79,92 @@ export type AgentChangeDetail = {
 };
 
 export type AgentChange = {
-    change: 'added' | 'removed' | 'changed';
+    /**
+     * `detected`: the earlier scan could not read this kind of file, so this
+     * is a first sight, not a change in the repository.
+     */
+    change: 'added' | 'removed' | 'changed' | 'detected';
     kind: AgentKind;
     path: string;
     name?: string;
     details?: AgentChangeDetail[];
 };
 
-export const MAX_AGENT_ENTRIES = 300;
+// One entry per instruction file: the 400 files the read allows fit.
+export const MAX_AGENT_ENTRIES = 600;
+/** Risks kept per source: instruction files are read in full, so more rows fit. */
+export const MAX_AGENT_RISKS = 200;
 export const MAX_AGENT_CHANGES = 100;
+/** First sights are listed after the real changes, so they never push one out. */
+export const MAX_AGENT_DETECTED = 200;
 const MAX_NAMES = 30;
+
+/**
+ * Which scanner read a scan's agent files. Scans stored without the number
+ * are version 1. Raise it, and add what the new version began to read to
+ * AGENT_CLASS_INTRODUCED, whenever the patterns in agent-surface.ts or the
+ * read plan in application-context.ts change: a spec compares the patterns
+ * with a stored hash and fails until both move together.
+ */
+export const AGENT_SCANNER_VERSION = 2;
+
+/** The skill rule before version 2: only inside a dot directory. */
+const SKILL_V1 =
+    /(^|\/)\.(claude|agents|codex|cursor|gemini|opencode)\/(skills\/[^/]+\/SKILL\.md|commands\/[^/]+\.md|agents\/[^/]+\.md)$/;
+
+export type AgentReadContext = {
+    /** The scanner version of the earlier scan; absent reads as 1. */
+    earlierVersion: number;
+    /** Classes the earlier scan found more files of than it read. */
+    earlierCapped?: readonly AgentClass[];
+};
+
+/** What each scanner version began to read. */
+export const AGENT_CLASS_INTRODUCED: {
+    version: number;
+    what: string;
+    test: (path: string, ctx: AgentReadContext) => boolean;
+}[] = [
+    {
+        version: 2,
+        what: 'skills, commands and subagents outside dot directories and in plugins',
+        test: (path) => SKILL.test(path) && !SKILL_V1.test(path),
+    },
+    {
+        version: 2,
+        // Version 1 read the 20 shallowest instruction files; version 2
+        // reads 400. A file the earlier scan left out may be old.
+        what: 'instruction files beyond the first 20',
+        test: (path, ctx) =>
+            INSTRUCTIONS.test(path) &&
+            !!ctx.earlierCapped?.includes('instructions'),
+    },
+];
+
+/** Digest of the patterns that decide which files are agent files. */
+export const agentPatternHash = () =>
+    createHash('sha256')
+        .update(
+            [
+                MCP,
+                SETTINGS,
+                INSTRUCTIONS,
+                WORKFLOW,
+                MARKETPLACE,
+                SKILLS_LOCK,
+                SKILL,
+            ]
+                .map((r) => r.source)
+                .join('\n'),
+        )
+        .digest('hex')
+        .slice(0, 16);
+
+const introducedAfter = (path: string, ctx?: AgentReadContext) =>
+    !!ctx &&
+    AGENT_CLASS_INTRODUCED.some(
+        (rule) => rule.version > ctx.earlierVersion && rule.test(path, ctx),
+    );
 
 const digest = (body: string) =>
     createHash('sha256').update(body).digest('hex').slice(0, 16);
@@ -265,6 +359,7 @@ export function agentChanges(
     after: AgentEntry[],
     /** Either list missed files: what is absent is unknown, not removed. */
     incomplete = false,
+    ctx?: AgentReadContext,
 ): AgentChange[] {
     const previous = new Map(before.map((e) => [keyOf(e), e]));
     const changes: AgentChange[] = [];
@@ -277,7 +372,10 @@ export function agentChanges(
         const old = previous.get(keyOf(entry));
         previous.delete(keyOf(entry));
         if (!old) {
-            changes.push({ change: 'added', ...at(entry) });
+            changes.push({
+                change: introducedAfter(entry.path, ctx) ? 'detected' : 'added',
+                ...at(entry),
+            });
             continue;
         }
         const was = fields(old);
@@ -308,5 +406,12 @@ export function agentChanges(
     if (!incomplete)
         for (const entry of previous.values())
             changes.push({ change: 'removed', ...at(entry) });
-    return changes.slice(0, MAX_AGENT_CHANGES);
+    return [
+        ...changes
+            .filter((c) => c.change !== 'detected')
+            .slice(0, MAX_AGENT_CHANGES),
+        ...changes
+            .filter((c) => c.change === 'detected')
+            .slice(0, MAX_AGENT_DETECTED),
+    ];
 }

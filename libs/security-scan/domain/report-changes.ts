@@ -13,15 +13,38 @@ export type ChangeArea =
 /** One area of one report, or one cloud account. */
 export type ChangeKey = { area: ChangeArea; account?: string };
 
+/** The scan a count was compared with. */
+export type ChangeBaseline = { scanId: string; at: string };
+
 /** A count that moved; `account` is the connection's name for cloud. */
-export type ReportChange = ChangeKey & { before: number; now: number };
+export type ReportChange = ChangeKey & {
+    before: number;
+    now: number;
+    /** Set when the count was compared with a scan other than the report's baseline. */
+    against?: ChangeBaseline;
+};
+
+/**
+ * Why an area was not compared: the earlier scan did not read it in full,
+ * this scan did not, or one of them did not choose to analyse it.
+ */
+export type NotComparedReason =
+    'earlier-unread' | 'now-unread' | 'not-selected';
+
+export type NotComparable = ChangeKey & {
+    /** The earlier scan the area would have been compared with. */
+    against?: ChangeBaseline;
+    reason?: NotComparedReason;
+    /** The cause, from areaGap: a closed phrase, never file text. */
+    detail?: string;
+};
 
 export type ReportSince = {
     scanId: string;
     at: string;
     changes: ReportChange[];
     /** Areas both scans covered, where one of them did not read it in full. */
-    notComparable: ChangeKey[];
+    notComparable: NotComparable[];
 };
 
 /** The parts of a report the counts read; older reports may lack any. */
@@ -60,7 +83,12 @@ export type CountedReport = {
     }[];
 };
 
-type Count = ChangeKey & { id: string; count?: number };
+type Count = ChangeKey & {
+    id: string;
+    count?: number;
+    /** Why `count` is undefined, from areaGap. */
+    gap?: string;
+};
 
 const severe = (s?: string) => s === 'critical' || s === 'high';
 
@@ -148,7 +176,68 @@ export function reportCounts(
                         : worst,
             });
         }
-    return counts;
+    return counts.map((c) =>
+        c.count === undefined
+            ? { ...c, gap: areaGap(report, repository, c.id) }
+            : c,
+    );
+}
+
+/**
+ * Why a report did not read an area in full, as the phrase that finishes
+ * "The scan ...". It mirrors the conditions in reportCounts: a count is
+ * undefined exactly when one of these holds. Undefined when the area was
+ * read in full.
+ */
+export function areaGap(
+    report: CountedReport,
+    repository: { id: string; host: string },
+    id: string,
+): string | undefined {
+    const source = report.sources?.find(
+        (s) =>
+            s.repository?.id === repository.id &&
+            s.repository?.host === repository.host,
+    );
+    if (id.startsWith('cloud:')) {
+        const account = report.accounts?.find(
+            (a) => 'cloud:' + a.connectionId === id,
+        );
+        if (!account) return undefined;
+        if (account.status !== 'read')
+            return 'did not read the account in full';
+        const kept = account.findings ?? [];
+        return kept.every((f) => severe(f.severity)) &&
+            account.total > kept.length
+            ? 'found more cloud findings than it lists'
+            : undefined;
+    }
+    if (!source) return undefined;
+    switch (id) {
+        case 'secrets':
+            return source.secretsMore
+                ? 'found more credential places than it lists'
+                : source.secretsUnread
+                  ? 'did not finish the credential search'
+                  : undefined;
+        case 'agents':
+            return source.agentsMore || source.agentsIncomplete
+                ? 'did not read every agent file'
+                : undefined;
+        case 'vulnerable-packages':
+            return partialAreas(source).packages
+                ? 'did not read every lockfile'
+                : report.catalog || source.advisoriesChecked
+                  ? undefined
+                  : 'did not look up known vulnerabilities';
+        case 'container-risks': {
+            const a = partialAreas(source);
+            return a.containers || a.terraform
+                ? 'did not read every file'
+                : undefined;
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -178,31 +267,62 @@ export const NOT_COMPARED_REASON: Record<ChangeArea, string> = {
     'cloud': 'not read in full',
 };
 
-/** What moved between two scans' counts, and what could not be compared. */
+/**
+ * What moved between two scans' counts, and what could not be compared.
+ * `baseline` is the earlier scan the counts come from: each area that could
+ * not be compared names it and the cause.
+ */
 export function reportChanges(
     before: Count[],
     now: Count[],
+    baseline?: ChangeBaseline,
 ): Pick<ReportSince, 'changes' | 'notComparable'> {
     const earlier = new Map(before.map((c) => [c.id, c]));
+    const latest = new Map(now.map((c) => [c.id, c]));
     const changes: ReportChange[] = [];
-    const notComparable: ChangeKey[] = [];
+    const notComparable: NotComparable[] = [];
+    const keyOf = (c: Count): ChangeKey => ({
+        area: c.area,
+        ...(c.account !== undefined && { account: c.account }),
+    });
+    const skip = (
+        c: Count,
+        reason: NotComparedReason,
+        detail?: string,
+    ): NotComparable => ({
+        ...keyOf(c),
+        ...(baseline && { against: baseline }),
+        reason,
+        ...(detail && { detail }),
+    });
+    // Areas of the scanned repository only: a cloud account that one scan
+    // did not have is new, not unselected.
+    const repoCounts = (counts: Count[]) =>
+        counts.filter((c) => c.area !== 'cloud');
     for (const current of now) {
         const previous = earlier.get(current.id);
-        // Not read by the earlier scan at all: nothing to compare with.
-        if (!previous) continue;
-        const key: ChangeKey = {
-            area: current.area,
-            ...(current.account !== undefined && { account: current.account }),
-        };
-        if (previous.count === undefined || current.count === undefined)
-            notComparable.push(key);
+        if (!previous) {
+            // The earlier scan did not analyse this area at all.
+            if (current.area !== 'cloud' && repoCounts(before).length)
+                notComparable.push(skip(current, 'not-selected'));
+            continue;
+        }
+        if (previous.count === undefined)
+            notComparable.push(skip(current, 'earlier-unread', previous.gap));
+        else if (current.count === undefined)
+            notComparable.push(skip(current, 'now-unread', current.gap));
         else if (previous.count !== current.count)
             changes.push({
-                ...key,
+                ...keyOf(current),
                 before: previous.count,
                 now: current.count,
             });
     }
+    // An area this scan did not analyse, though the earlier one did.
+    if (repoCounts(now).length)
+        for (const previous of repoCounts(before))
+            if (!latest.has(previous.id))
+                notComparable.push(skip(previous, 'not-selected'));
     return { changes, notComparable };
 }
 

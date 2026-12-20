@@ -14,6 +14,10 @@ import {
     type DataManifestRecorder,
 } from '../domain/data-manifest';
 import {
+    AGENT_SCANNER_VERSION,
+    type AgentUnread,
+} from '../domain/agent-inventory';
+import {
     agentClassOf,
     isAgentFile,
     type AgentClass,
@@ -124,6 +128,17 @@ export async function readContext(
     const agentsInScope = !analyses || analyses.includes('infrastructure');
     let agentsUnread = false;
     const agentFound: Partial<Record<AgentClass, number>> = {};
+    // Every agent file the tree lists, and why one was not read; what is in
+    // `files` at the end was read, the rest is listed with its cause.
+    const agentCandidates: {
+        hash: string;
+        size: number;
+        path: string;
+        rank: number;
+        cls: AgentClass;
+        denied?: true;
+    }[] = [];
+    const agentSkipped = new Map<string, AgentUnread['reason']>();
     try {
         const dir = shSingleQuote(sandbox.repoDir);
         const git = (args: string) =>
@@ -147,9 +162,6 @@ export async function readContext(
             path: string;
             rank: number;
         }[] = [];
-        const agentCandidates: ((typeof candidates)[number] & {
-            cls: AgentClass;
-        })[] = [];
         const found = agentFound;
         for (const line of entries) {
             const match =
@@ -170,6 +182,15 @@ export async function readContext(
                 if (isDeepScanDeniedPath(path)) {
                     recorder?.refuse(path, repoTag);
                     agentsUnread = true;
+                    agentSkipped.set(path, 'denied');
+                    agentCandidates.push({
+                        hash,
+                        size: Number(size),
+                        path,
+                        rank: 0,
+                        cls,
+                        denied: true,
+                    });
                     continue;
                 }
                 agentCandidates.push({
@@ -253,27 +274,35 @@ export async function readContext(
             },
             { classes: ['skills'], files: 60, bytes: 512 * 1024 },
             { classes: ['workflows'], files: 128, bytes: 1024 * 1024 },
-            { classes: ['instructions'], files: 20, bytes: 512 * 1024 },
+            // Pattern matches on the text, no model: the cap is a read budget.
+            { classes: ['instructions'], files: 400, bytes: 4 * 1024 * 1024 },
         ];
         const depth = (path: string) => path.split('/').length;
         for (const { classes, files: limit, bytes: budget } of plan) {
             let bytes = budget,
                 count = limit;
             const group = agentCandidates
-                .filter((c) => classes.includes(c.cls))
+                .filter((c) => !c.denied && classes.includes(c.cls))
                 .sort(
                     (a, b) =>
                         depth(a.path) - depth(b.path) ||
                         (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
                 );
             for (const candidate of group) {
-                if (
-                    count <= 0 ||
-                    candidate.path.length > 200 ||
-                    candidate.size > 256 * 1024 ||
-                    candidate.size > bytes
-                )
+                const skip: AgentUnread['reason'] | undefined =
+                    candidate.size > 256 * 1024
+                        ? 'size'
+                        : candidate.path.length > 200
+                          ? 'failed'
+                          : count <= 0
+                            ? 'count'
+                            : candidate.size > bytes
+                              ? 'bytes'
+                              : undefined;
+                if (skip) {
+                    agentSkipped.set(candidate.path, skip);
                     continue;
+                }
                 bytes -= candidate.size;
                 count--;
                 selected.push(candidate);
@@ -310,8 +339,10 @@ export async function readContext(
                         recorder?.record(file.path, 0, 'derived', repoTag);
                     } catch {
                         readSignal.throwIfAborted();
-                        if (isAgentFile(file.path)) agentsUnread = true;
-                        else {
+                        if (isAgentFile(file.path)) {
+                            agentsUnread = true;
+                            agentSkipped.set(file.path, 'failed');
+                        } else {
                             mark(file.path);
                             unread(file.path);
                         }
@@ -341,6 +372,30 @@ export async function readContext(
             if (cls && coverage[cls]) coverage[cls]!.read++;
         }
         if (Object.keys(coverage).length) source.agentCoverage = coverage;
+        source.agentsScanner = AGENT_SCANNER_VERSION;
+        // The depth-then-path order the read used, so the list is the same
+        // whatever order git listed the tree in.
+        const depth = (path: string) => path.split('/').length;
+        const lists = new Map<string, AgentUnread>();
+        for (const c of [...agentCandidates].sort(
+            (a, b) =>
+                depth(a.path) - depth(b.path) ||
+                (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+        )) {
+            if (files.has(c.path)) continue;
+            // A candidate neither read nor refused for a cause failed: the
+            // tree read ended early.
+            const reason = agentSkipped.get(c.path) ?? 'failed';
+            const entry = lists.get(c.cls + reason) ?? {
+                class: c.cls,
+                paths: [],
+                reason,
+            };
+            lists.set(c.cls + reason, entry);
+            if (entry.paths.length < 50) entry.paths.push(c.path);
+            else entry.more = (entry.more ?? 0) + 1;
+        }
+        if (lists.size) source.agentUnread = [...lists.values()];
         if (
             agentsUnread ||
             Object.values(coverage).some((c) => c.read < c.found)

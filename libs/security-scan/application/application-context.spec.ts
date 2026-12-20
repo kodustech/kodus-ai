@@ -6,6 +6,7 @@ import {
     buildReport,
     ACCOUNT_FINDINGS_LIMIT,
 } from './application-context';
+import { AGENT_SCANNER_VERSION } from '../domain/agent-inventory';
 import type { SecurityScanRecord } from '../domain/security-scan.types';
 import { DataManifestRecorder } from '../domain/data-manifest';
 import type { SandboxInstance } from '@libs/sandbox/domain/contracts/sandbox.provider';
@@ -687,8 +688,9 @@ describe('the agent surface read plan', () => {
             mcpServers: { a: { command: 'npx', args: ['a'] } },
         }),
         e: JSON.stringify({ permissions: { allow: [] } }),
+        f: '# Rules\nUse pnpm.\u{E0041}\u{E0042}',
     } as Record<string, string>;
-    const entry = (path: string, kind: string, size = bodies[kind].length) =>
+    const entry = (path: string, kind: string, size = Buffer.byteLength(bodies[kind])) =>
         '100644 blob ' + kind.repeat(40) + '  ' + size + '\t' + path + '\0';
     const sandboxFor = (paths: [string, string, number?][]) => {
         const tree = paths.map(([p, k, n]) => entry(p, k, n)).join('');
@@ -705,7 +707,7 @@ describe('the agent surface read plan', () => {
                                 return (
                                     h +
                                     ' blob ' +
-                                    body.length +
+                                    Buffer.byteLength(body) +
                                     '\n' +
                                     body +
                                     '\n'
@@ -741,17 +743,76 @@ describe('the agent surface read plan', () => {
         expect(kinds('skill')).toHaveLength(4);
         expect(kinds('mcp')).toHaveLength(1);
         expect(kinds('settings')).toHaveLength(1);
-        expect(kinds('instructions').length).toBeLessThanOrEqual(20);
+        expect(kinds('instructions')).toHaveLength(190);
         expect(out.agents!.some((a) => a.path === 'AGENTS.md')).toBe(true);
         expect(out.agentCoverage).toMatchObject({
-            instructions: { found: 190, read: 20 },
+            instructions: { found: 190, read: 190 },
             workflows: { found: 55, read: 55 },
             skills: { found: 4, read: 4 },
             mcp: { found: 1, read: 1 },
             settings: { found: 1, read: 1 },
         });
-        expect(out.agentsIncomplete).toBe(true);
+        expect(out.agentsIncomplete).toBeUndefined();
+        expect(out.agentUnread).toBeUndefined();
+        expect(out.agentsMore).toBeUndefined();
+        expect(out.agentsScanner).toBe(AGENT_SCANNER_VERSION);
         expect(out.partial).toBe(false);
+    });
+    it('reads a hidden-character tripwire in the 150th instruction file by depth order', async () => {
+        const list = big();
+        const at = list.findIndex(([p]) => p === 'apps/x/150/AGENTS.md');
+        list[at] = ['apps/x/150/AGENTS.md', 'f'];
+        const out = await readContext(sandboxFor(list), repository);
+        expect(
+            out.agentRisks?.filter((r) => r.rule === 'hidden-instructions'),
+        ).toEqual([expect.objectContaining({ path: 'apps/x/150/AGENTS.md' })]);
+    });
+    it('keeps the instruction cap as a read budget and lists the paths it left out', async () => {
+        const many: [string, string, number?][] = [
+            ...Array.from({ length: 500 }, (_, i): [string, string] => [
+                'p/' + String(i).padStart(3, '0') + '/AGENTS.md',
+                'a',
+            ]),
+            ['docs/CLAUDE.md', 'a', 300 * 1024],
+        ];
+        const out = await readContext(sandboxFor(many), repository);
+        expect(out.agentCoverage?.instructions).toEqual({
+            found: 501,
+            read: 400,
+        });
+        const left = out.agentUnread!.find((u) => u.reason === 'count')!;
+        expect(left).toMatchObject({ class: 'instructions', more: 50 });
+        expect(left.paths).toHaveLength(50);
+        // Shallowest first, then by path: docs/CLAUDE.md is the same depth.
+        expect(out.agentUnread!.find((u) => u.reason === 'size')).toEqual({
+            class: 'instructions',
+            paths: ['docs/CLAUDE.md'],
+            reason: 'size',
+        });
+        expect(out.agentsIncomplete).toBe(true);
+        // Reading 400 files does not trip the entries cap.
+        expect(out.agentsMore).toBeUndefined();
+        // Shuffling the listing leaves the same unread list.
+        const again = await readContext(
+            sandboxFor([...many].reverse()),
+            repository,
+        );
+        expect(again.agentUnread).toEqual(out.agentUnread);
+    });
+    it('lists a credential-named agent file as denied, never read', async () => {
+        const out = await readContext(
+            sandboxFor([
+                ['AGENTS.md', 'a'],
+                ['.claude/settings.local.json', 'e'],
+            ]),
+            repository,
+        );
+        const denied = out.agentUnread?.filter((u) => u.reason === 'denied');
+        expect(
+            (denied ?? []).every(
+                (u) => !out.agents!.some((a) => u.paths.includes(a.path)),
+            ),
+        ).toBe(true);
     });
     it('reads the same files whatever order git lists them in', async () => {
         const list = big();

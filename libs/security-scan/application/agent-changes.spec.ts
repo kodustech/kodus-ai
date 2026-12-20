@@ -8,9 +8,29 @@ const scan = {
     repository: { ...repository, name: 'r', fullName: 'o/r' },
     createdAt: '2026-12-19T10:00:00.000Z',
 } as any;
+const since = (scanId = 'scan-1', at = '2026-12-15T10:00:00.000Z') => ({
+    scanId,
+    at,
+    changes: [],
+    notComparable: [],
+});
+const entry = (
+    scanId: string,
+    at: string,
+    over: Record<string, unknown> = {},
+) => ({
+    scanId,
+    at,
+    agents: [] as any[],
+    incomplete: false,
+    scanner: 2,
+    capped: [] as string[],
+    ...over,
+});
 
-const report = (agents?: any[]): ApplicationReport =>
+const report = (agents?: any[], baseline = since()): ApplicationReport =>
     ({
+        since: baseline,
         sources: [
             {
                 repository: { ...repository, fullName: 'o/r', revision: 'b' },
@@ -33,28 +53,29 @@ const mcp = (version?: string) => ({
 });
 
 describe('compareAgents', () => {
-    it('marks the changes since the last scan that recorded agents', async () => {
+    it('marks the changes since the report baseline', async () => {
         const scans = {
-            findPreviousAgents: jest.fn().mockResolvedValue({
-                scanId: 'scan-1',
-                at: '2026-12-15T10:00:00.000Z',
-                agents: [mcp('1.0.0')],
-                incomplete: false,
-            }),
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: [mcp('1.0.0')],
+                }),
+            ]),
         };
         const r = report([mcp()]);
 
         await compareAgents(scans, scan, r);
 
-        expect(scans.findPreviousAgents).toHaveBeenCalledWith(
+        expect(scans.findAgentHistory).toHaveBeenCalledWith(
             'org',
             repository,
-            scan.createdAt,
+            '2026-12-15T10:00:00.000Z',
             'scan-2',
+            6,
         );
         expect(r.sources[0].agentsSince).toEqual({
             scanId: 'scan-1',
             at: '2026-12-15T10:00:00.000Z',
+            scanner: 2,
         });
         expect(r.sources[0].agentChanges).toEqual([
             expect.objectContaining({
@@ -74,12 +95,11 @@ describe('compareAgents', () => {
         ['the removal of its last agent file', [mcp()], [], 'removed'],
     ])('reports %s', async (_case, before, after, change) => {
         const scans = {
-            findPreviousAgents: jest.fn().mockResolvedValue({
-                scanId: 'scan-1',
-                at: '2026-12-15T10:00:00.000Z',
-                agents: before,
-                incomplete: false,
-            }),
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: before,
+                }),
+            ]),
         };
         const r = report(after as any[]);
 
@@ -90,14 +110,13 @@ describe('compareAgents', () => {
         ]);
     });
 
-    it('lists no removal when either scan missed agent files, and says so', async () => {
+    it('lists no removal when this scan missed agent files, and says so', async () => {
         const scans = {
-            findPreviousAgents: jest.fn().mockResolvedValue({
-                scanId: 'scan-1',
-                at: '2026-12-15T10:00:00.000Z',
-                agents: [mcp()],
-                incomplete: false,
-            }),
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: [mcp()],
+                }),
+            ]),
         };
         const r = report([]);
         r.sources[0].agentsIncomplete = true;
@@ -108,21 +127,117 @@ describe('compareAgents', () => {
         expect(r.sources[0].agentsSince?.incomplete).toBe(true);
     });
 
-    it('marks nothing on a first inventory', async () => {
-        const scans = { findPreviousAgents: jest.fn().mockResolvedValue(null) };
+    it('marks nothing without a report baseline', async () => {
+        const scans = { findAgentHistory: jest.fn() };
         const r = report([mcp()]);
+        delete (r as any).since;
 
         await compareAgents(scans, scan, r);
 
+        expect(scans.findAgentHistory).not.toHaveBeenCalled();
         expect(r.sources[0].agentChanges).toBeUndefined();
         expect(r.sources[0].agentsSince).toBeUndefined();
     });
 
     it('does not look up when the scan read no agent files', async () => {
-        const scans = { findPreviousAgents: jest.fn() };
+        const scans = { findAgentHistory: jest.fn() };
 
         await compareAgents(scans, scan, report());
 
-        expect(scans.findPreviousAgents).not.toHaveBeenCalled();
+        expect(scans.findAgentHistory).not.toHaveBeenCalled();
+    });
+
+    // Before this change the agents were compared with their own newest
+    // scan, which differed from the report's baseline (two "since" per page).
+    it('uses the same scan as the report baseline when it read the agents', async () => {
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-a', '2026-12-20T10:00:00.000Z', {
+                    agents: [mcp('1.0.0')],
+                }),
+                entry('scan-b', '2026-12-19T10:00:00.000Z', { agents: [] }),
+            ]),
+        };
+        const r = report([mcp()], since('scan-a', '2026-12-20T10:00:00.000Z'));
+
+        await compareAgents(scans, scan, r);
+
+        expect(r.sources[0].agentsSince?.scanId).toBe(r.since!.scanId);
+        expect(r.sources[0].agentsSince?.carried).toBeUndefined();
+    });
+
+    it('walks back to the nearest scan that read the agents in full and says it was carried', async () => {
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-a', '2026-12-20T10:00:00.000Z', {
+                    agents: [mcp('2.0.0')],
+                    incomplete: true,
+                }),
+                entry('scan-b', '2026-12-19T10:00:00.000Z', {
+                    agents: [mcp('1.0.0')],
+                }),
+            ]),
+        };
+        const r = report(
+            [mcp('2.0.0')],
+            since('scan-a', '2026-12-20T10:00:00.000Z'),
+        );
+
+        await compareAgents(scans, scan, r);
+
+        expect(r.since!.scanId).toBe('scan-a');
+        expect(r.sources[0].agentsSince).toMatchObject({
+            scanId: 'scan-b',
+            carried: true,
+        });
+        expect(r.sources[0].agentChanges).toEqual([
+            expect.objectContaining({ change: 'changed' }),
+        ]);
+    });
+
+    it('says it could not compare when the baseline recorded no agents and none is in reach', async () => {
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: undefined,
+                    scanner: 1,
+                }),
+            ]),
+        };
+        const r = report([mcp()]);
+
+        await compareAgents(scans, scan, r);
+
+        expect(r.sources[0].agentChanges).toBeUndefined();
+        expect(r.sources[0].agentsSince).toEqual({
+            scanId: 'scan-1',
+            at: '2026-12-15T10:00:00.000Z',
+            unavailable: true,
+            scanner: 1,
+        });
+    });
+
+    it('reports what an older scanner could not read as newly detected, not added', async () => {
+        const skill = {
+            kind: 'skill',
+            path: 'skills/a/SKILL.md',
+            name: 'a',
+            digest: 'x',
+        };
+        const scans = {
+            findAgentHistory: jest.fn().mockResolvedValue([
+                entry('scan-1', '2026-12-15T10:00:00.000Z', {
+                    agents: [],
+                    scanner: 1,
+                }),
+            ]),
+        };
+        const r = report([skill]);
+
+        await compareAgents(scans, scan, r);
+
+        expect(r.sources[0].agentChanges).toEqual([
+            expect.objectContaining({ change: 'detected' }),
+        ]);
     });
 });

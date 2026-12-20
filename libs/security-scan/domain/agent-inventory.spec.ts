@@ -1,4 +1,11 @@
-import { agentChanges, agentEntries, type AgentEntry } from './agent-inventory';
+import {
+    AGENT_CLASS_INTRODUCED,
+    AGENT_SCANNER_VERSION,
+    agentChanges,
+    agentEntries,
+    agentPatternHash,
+    type AgentEntry,
+} from './agent-inventory';
 import { inventory } from './application-report';
 
 const MARKER = 'kodus-marker-must-not-leak';
@@ -307,5 +314,79 @@ describe('what a skill may do without asking', () => {
         const after = skill('Read WebFetch');
         const { grants: _, ...recordedEarlier } = after;
         expect(agentChanges([recordedEarlier], [after])).toEqual([]);
+    });
+});
+
+describe('what a newer scanner reads is newly detected, not added', () => {
+    const skill = (path: string): AgentEntry => ({
+        kind: 'skill',
+        path,
+        name: 'a',
+        digest: 'x',
+    });
+
+    it('reports a skill outside a dot directory as detected for a version 1 scan, added for version 2', () => {
+        const after = [skill('skills/a/SKILL.md')];
+        expect(agentChanges([], after, false, { earlierVersion: 1 })).toEqual([
+            expect.objectContaining({ change: 'detected' }),
+        ]);
+        expect(agentChanges([], after, false, { earlierVersion: 2 })).toEqual([
+            expect.objectContaining({ change: 'added' }),
+        ]);
+        // Without a context, as before: added.
+        expect(agentChanges([], after)).toEqual([
+            expect.objectContaining({ change: 'added' }),
+        ]);
+    });
+
+    it('keeps a skill version 1 could read as added', () => {
+        expect(
+            agentChanges([], [skill('.claude/skills/a/SKILL.md')], false, {
+                earlierVersion: 1,
+            }),
+        ).toEqual([expect.objectContaining({ change: 'added' })]);
+    });
+
+    it('reports an instruction file as detected only when the earlier scan was capped', () => {
+        const after: AgentEntry[] = [
+            { kind: 'instructions', path: 'a/AGENTS.md', digest: 'x' },
+        ];
+        expect(
+            agentChanges([], after, false, {
+                earlierVersion: 1,
+                earlierCapped: ['instructions'],
+            }),
+        ).toEqual([expect.objectContaining({ change: 'detected' })]);
+        expect(agentChanges([], after, false, { earlierVersion: 1 })).toEqual([
+            expect.objectContaining({ change: 'added' }),
+        ]);
+    });
+
+    it('lists real changes before first sights', () => {
+        const out = agentChanges(
+            [],
+            [
+                skill('skills/a/SKILL.md'),
+                { kind: 'mcp', path: '.mcp.json', name: 'x', mcp: {} },
+            ],
+            false,
+            { earlierVersion: 1 },
+        );
+        expect(out.map((c) => c.change)).toEqual(['added', 'detected']);
+    });
+
+    // Changing which files count as agent files changes what a scan can
+    // read, so the version moves with it: add the new hash below, and what
+    // the version began to read to AGENT_CLASS_INTRODUCED.
+    it('moves the scanner version whenever the agent file patterns change', () => {
+        const HASH_AT_VERSION: Record<number, string> = {
+            2: '4ea86bb44461ccd4',
+        };
+        expect(agentPatternHash()).toBe(HASH_AT_VERSION[AGENT_SCANNER_VERSION]);
+        expect(
+            AGENT_CLASS_INTRODUCED.some(
+                (r) => r.version === AGENT_SCANNER_VERSION,
+            ),
+        ).toBe(true);
     });
 });

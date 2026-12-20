@@ -1,4 +1,6 @@
 export {
+    AGENT_CLASS_NOUN,
+    agentGapText,
     accountState,
     areaReadLine,
     cloudAreaState,

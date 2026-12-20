@@ -18,7 +18,9 @@ it("shows what went up and what went down, and names what was not compared", () 
         />,
     );
     expect(screen.getByText(/1 count went up since the scan of/)).toBeTruthy();
-    expect(screen.getByText("Credentials written in the code (all places)")).toBeTruthy();
+    expect(
+        screen.getByText("Credentials written in the code (all places)"),
+    ).toBeTruthy();
     expect(screen.getByText("1 → 3")).toBeTruthy();
     expect(
         screen.getByText("Critical and high cloud findings · prod"),
@@ -36,8 +38,59 @@ it("shows nothing on a first scan or when nothing moved", () => {
     expect(container.innerHTML).toBe("");
     rerender(
         <ReportChanges
-            since={{ scanId: "s", at: "2026-12-12T00:00:00.000Z", changes: [], notComparable: [] }}
+            since={{
+                scanId: "s",
+                at: "2026-12-12T00:00:00.000Z",
+                changes: [],
+                notComparable: [],
+            }}
         />,
     );
     expect(container.innerHTML).toBe("");
+});
+
+it("names the earlier scan and the cause, and the scan a change was compared with", () => {
+    render(
+        <ReportChanges
+            since={{
+                scanId: "6b27c342ffff",
+                at: "2026-12-20T00:00:00.000Z",
+                changes: [
+                    {
+                        area: "secrets",
+                        before: 1,
+                        now: 3,
+                        against: {
+                            scanId: "6b26f0cdaaaa",
+                            at: "2026-12-19T00:00:00.000Z",
+                        },
+                    },
+                ],
+                notComparable: [
+                    {
+                        area: "agents",
+                        reason: "earlier-unread",
+                        detail: "did not read every agent file",
+                        against: {
+                            scanId: "6b27c342ffff",
+                            at: "2026-12-20T00:00:00.000Z",
+                        },
+                    },
+                ],
+            }}
+        />,
+    );
+    expect(
+        screen.getByText(/since the scan of 20 Dec 2026 \(6b27c342\)\./),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            "Compared with the scan of 19 Dec 2026 (6b26f0cd): the scan of 20 Dec 2026 did not read it in full.",
+        ),
+    ).toBeTruthy();
+    expect(
+        screen.getByText(
+            "Not compared: High and critical AI agent risks. The scan of 20 Dec 2026 (6b27c342) did not read every agent file.",
+        ),
+    ).toBeTruthy();
 });

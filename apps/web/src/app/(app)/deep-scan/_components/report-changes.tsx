@@ -2,15 +2,14 @@
 
 import {
     CHANGE_AREA_TEXT,
-    NOT_COMPARED_REASON,
+    comparedWithText,
+    notComparedText,
+    scanLabel,
     type ReportSince,
 } from "@services/security-scans/report-changes";
 
 const label = (c: { area: keyof typeof CHANGE_AREA_TEXT; account?: string }) =>
     CHANGE_AREA_TEXT[c.area] + (c.account ? ` · ${c.account}` : "");
-
-const reason = (c: { area: keyof typeof CHANGE_AREA_TEXT; account?: string }) =>
-    `${label(c)} (${NOT_COMPARED_REASON[c.area]})`;
 
 /**
  * What moved since the last completed scan of the repository: counts only,
@@ -21,7 +20,10 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
     if (!since) return null;
     const { changes, notComparable } = since;
     if (!changes.length && !notComparable.length) return null;
-    const date = new Date(since.at).toLocaleDateString();
+    const when = scanLabel(since);
+    // An entry stored before the cause was recorded keeps the generic line.
+    const legacy = notComparable.filter((n) => !n.reason);
+    const named = notComparable.filter((n) => n.reason);
     const worse = changes.filter((c) => c.now > c.before);
     return (
         <section
@@ -30,8 +32,8 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
             <header>
                 <h5 className="text-xs font-medium">
                     {worse.length
-                        ? `${worse.length} ${worse.length === 1 ? "count went up" : "counts went up"} since the scan of ${date}`
-                        : `Since the scan of ${date}`}
+                        ? `${worse.length} ${worse.length === 1 ? "count went up" : "counts went up"} since the scan of ${when}.`
+                        : `Since the scan of ${when}.`}
                 </h5>
                 <p className="text-text-secondary text-xs">
                     Compared only where both scans read the area in full.
@@ -52,15 +54,25 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
                                 }>
                                 {c.before} → {c.now}
                             </span>
+                            {c.against && (
+                                <span className="text-text-secondary w-full">
+                                    {comparedWithText(c, since)}
+                                </span>
+                            )}
                         </li>
                     ))}
                 </ul>
             )}
-            {notComparable.length > 0 && (
+            {legacy.length > 0 && (
                 <p className="text-text-secondary text-xs">
-                    Not compared: {notComparable.map(reason).join(", ")}.
+                    Not compared: {legacy.map(notComparedText).join(", ")}.
                 </p>
             )}
+            {named.map((n, i) => (
+                <p key={i} className="text-text-secondary text-xs">
+                    {notComparedText(n)}
+                </p>
+            ))}
         </section>
     );
 }

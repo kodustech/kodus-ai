@@ -300,6 +300,51 @@ export const READ_GAP_TEXT: Record<ViewGap, string> = {
     'code': 'some of the code was not read, so the code findings are a sample',
 };
 
+/** Each agent file class as a noun that follows a count. */
+export const AGENT_CLASS_NOUN: Record<string, string> = {
+    workflows: 'workflow files',
+    skills: 'skill files',
+    mcp: 'MCP config files',
+    settings: 'agent settings files',
+    catalogs: 'plugin catalog files',
+    instructions: 'instruction files',
+};
+
+/**
+ * The agents gap in words. With the unread list on a source it names each
+ * class that was cut and how many of its files were read; without it (an
+ * older scan) it is the general text.
+ */
+export function agentGapText(report?: {
+    sources?: {
+        agentUnread?: unknown[];
+        agentCoverage?: Record<string, { found: number; read: number }>;
+    }[];
+}): string {
+    const sources = (report?.sources ?? []).filter(
+        (s) => s.agentUnread?.length,
+    );
+    if (!sources.length) return READ_GAP_TEXT.agents;
+    const total: Record<string, { found: number; read: number }> = {};
+    for (const s of sources)
+        for (const [cls, c] of Object.entries(s.agentCoverage ?? {})) {
+            const t = (total[cls] ??= { found: 0, read: 0 });
+            t.found += c.found;
+            t.read += c.read;
+        }
+    const cut = Object.entries(total).filter(([, c]) => c.read < c.found);
+    if (!cut.length) return READ_GAP_TEXT.agents;
+    return (
+        'some AI agent files were not read: ' +
+        cut
+            .map(
+                ([cls, c]) =>
+                    `${AGENT_CLASS_NOUN[cls] ?? cls} ${c.read} of ${c.found}`,
+            )
+            .join(', ')
+    );
+}
+
 /**
  * Where each gap shows on the overview, so an area the scan only partly
  * read never shows as completed. Unpacked lockfiles and manifests leave

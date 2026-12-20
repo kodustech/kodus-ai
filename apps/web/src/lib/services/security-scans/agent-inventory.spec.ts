@@ -1,4 +1,9 @@
-import { agentDetails, changeText } from "./agent-inventory";
+import {
+    agentDetails,
+    agentUnreadPaths,
+    agentUnreadSummary,
+    changeText,
+} from "./agent-inventory";
 
 describe("agentDetails", () => {
     it("names an MCP server's package, address and variable names", () => {
@@ -52,5 +57,26 @@ describe("changeText", () => {
                 details: [{ field: "content" }],
             }),
         ).toBe("Content changed");
+    });
+});
+
+describe("agent files that were not read", () => {
+    it("says how many, why, and that the list stops at 50", () => {
+        const u = {
+            class: "instructions" as const,
+            paths: Array.from(
+                { length: 50 },
+                (_, i) => "p/" + i + "/AGENTS.md",
+            ),
+            more: 50,
+            reason: "count" as const,
+        };
+        expect(agentUnreadSummary(u)).toBe(
+            "Instruction files not read: 100 (past the file limit)",
+        );
+        expect(agentUnreadPaths(u)).toMatch(/The first 50 are shown\.$/);
+        expect(
+            changeText({ change: "detected", kind: "skill", path: "a" }),
+        ).toBe("Newly detected");
     });
 });

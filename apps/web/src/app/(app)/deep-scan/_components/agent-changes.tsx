@@ -5,11 +5,17 @@ import {
     AGENT_KIND_LABEL,
     changeText,
 } from "@services/security-scans/agent-inventory";
+import { scanDate, scanLabel } from "@services/security-scans/report-changes";
 import type { SecurityScan } from "@services/security-scans/types";
 
 type Source = NonNullable<SecurityScan["applicationReport"]>["sources"][number];
 
-const CHANGE_LABEL = { added: "New", removed: "Removed", changed: "Changed" };
+const CHANGE_LABEL = {
+    added: "New",
+    removed: "Removed",
+    changed: "Changed",
+    detected: "Newly detected",
+};
 
 /**
  * What changed in the repository's agents since an earlier scan: new and
@@ -17,21 +23,57 @@ const CHANGE_LABEL = { added: "New", removed: "Removed", changed: "Changed" };
  * addresses and variable names. Compared from the files only; Kodus never
  * starts an MCP server. Shown only when something changed.
  */
-export function AgentChanges({ source }: { source: Source }) {
+export function AgentChanges({
+    source,
+    baseline,
+}: {
+    source: Source;
+    /** The report's one baseline (report.since): what a carried comparison names. */
+    baseline?: { scanId: string; at: string };
+}) {
     const changes = source.agentChanges;
     const since = source.agentsSince;
-    if (!since || (!changes?.length && !since.incomplete)) return null;
-    const date = new Date(since.at).toLocaleDateString();
-    const count = changes?.length ?? 0;
+    if (!since) return null;
+    if (since.unavailable)
+        return (
+            <section
+                aria-label="AI agent changes"
+                className="rounded-xl border px-3 py-2.5">
+                <p className="text-text-secondary text-xs">
+                    Not compared: AI agents. The scan of {scanLabel(since)}{" "}
+                    {(since.scanner ?? 1) < 2
+                        ? "was made by an older scanner that could not read this."
+                        : "did not read every agent file."}
+                </p>
+            </section>
+        );
+    if (!changes?.length && !since.incomplete && !since.carried) return null;
+    const date = scanDate(since.at);
+    const detected =
+        changes?.filter((c) => c.change === "detected").length ?? 0;
+    const count = (changes?.length ?? 0) - detected;
     return (
         <section
             aria-label="AI agent changes"
             className="space-y-2 rounded-xl border px-3 py-2.5">
             <header>
                 <h5 className="text-xs font-medium">
-                    {count} {count === 1 ? "agent change" : "agent changes"}{" "}
-                    since the scan of {date}
+                    {detected
+                        ? `${count} changed since the scan of ${date}. ${detected} newly detected: the scanner now reads them.`
+                        : `${count} ${count === 1 ? "agent change" : "agent changes"} since the scan of ${date}`}
                 </h5>
+                {since.carried && baseline && (
+                    <p className="text-text-secondary text-xs">
+                        Compared with the scan of {scanLabel(since)}: the scan
+                        of {scanLabel(baseline)} did not read it in full.
+                    </p>
+                )}
+                {detected > 0 && (
+                    <p className="text-text-secondary text-xs">
+                        Newly detected means the scanner now reads this kind of
+                        file; the file may have been there before.
+                    </p>
+                )}
                 <p className="text-text-secondary text-xs">
                     Compared from the files only: Kodus never starts an MCP
                     server. Check that each change was meant to happen.

@@ -549,6 +549,108 @@ describe('SecurityScanRepository.findPreviousAgents', () => {
     });
 });
 
+describe('SecurityScanRepository look-backs', () => {
+    const repo = { platform: 'github', host: 'github.com', id: '42' };
+    const query = (docs: unknown[]) => {
+        const chain: any = {};
+        for (const m of ['find', 'select', 'sort', 'limit', 'lean'])
+            chain[m] = jest.fn(() => chain);
+        chain.exec = jest.fn(async () => docs);
+        return chain;
+    };
+
+    it('reads the agent history from a scan backwards, with its scanner and what it capped', async () => {
+        const chain = query([
+            {
+                _id: 'baseline',
+                createdAt: new Date('2026-12-19T00:00:00Z'),
+                applicationReport: {
+                    sources: [
+                        {
+                            repository: { id: '42', host: 'github.com' },
+                            agents: [{ kind: 'mcp' }],
+                            agentsScanner: 2,
+                            agentCoverage: {
+                                instructions: { found: 189, read: 20 },
+                            },
+                        },
+                    ],
+                },
+            },
+            { _id: 'current', createdAt: new Date('2026-12-18T00:00:00Z') },
+            {
+                _id: 'old',
+                createdAt: new Date('2026-12-17T00:00:00Z'),
+                applicationReport: { sources: [] },
+            },
+        ]);
+        const repository = new SecurityScanRepository(chain);
+
+        const history = await repository.findAgentHistory(
+            'org-1',
+            repo,
+            '2026-12-19T00:00:00Z',
+            'current',
+            6,
+        );
+
+        expect(history).toEqual([
+            {
+                scanId: 'baseline',
+                at: '2026-12-19T00:00:00.000Z',
+                agents: [{ kind: 'mcp' }],
+                incomplete: true,
+                scanner: 2,
+                capped: ['instructions'],
+            },
+            {
+                scanId: 'old',
+                at: '2026-12-17T00:00:00.000Z',
+                incomplete: false,
+                scanner: 1,
+                capped: [],
+            },
+        ]);
+        const [filter] = chain.find.mock.calls[0];
+        expect(filter).toMatchObject({
+            status: 'completed',
+            createdAt: { $lte: new Date('2026-12-19T00:00:00Z') },
+        });
+    });
+
+    it('reads up to the limit of completed reports before a scan, newest first', async () => {
+        const chain = query([
+            {
+                _id: 'a',
+                createdAt: new Date('2026-12-10T00:00:00Z'),
+                analyses: ['supply'],
+                applicationReport: { sources: [] },
+            },
+        ]);
+        const repository = new SecurityScanRepository(chain);
+
+        await expect(
+            repository.findEarlierReports(
+                'org-1',
+                repo,
+                '2026-12-12T00:00:00Z',
+                5,
+            ),
+        ).resolves.toEqual([
+            {
+                scanId: 'a',
+                at: '2026-12-10T00:00:00.000Z',
+                analyses: ['supply'],
+                report: { sources: [] },
+            },
+        ]);
+        expect(chain.limit).toHaveBeenCalledWith(5);
+        expect(chain.find.mock.calls[0][0]).toMatchObject({
+            createdAt: { $lt: new Date('2026-12-12T00:00:00Z') },
+        });
+    });
+});
+
 describe('SecurityScanRepository cloud progress', () => {
     it('writes one entry per connection to an active scan only', async () => {
         const updateOne = jest.fn().mockReturnValue({ exec: async () => ({}) });

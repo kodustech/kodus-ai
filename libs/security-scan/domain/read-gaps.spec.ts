@@ -7,6 +7,7 @@ import {
     codeReadGap,
     READ_GAP_AREAS,
     READ_GAP_TEXT,
+    agentGapText,
     readGaps,
 } from './read-gaps';
 
@@ -338,4 +339,35 @@ it('names the files not read after the count', () => {
     ).toBe(
         'Read 33 of 34 Dockerfiles and compose files: 2 issues. 1 not read: deploy/broken.yml.',
     );
+});
+
+describe('agentGapText', () => {
+    it('names the class that was cut and how many of its files were read', () => {
+        expect(
+            agentGapText({
+                sources: [
+                    {
+                        agentUnread: [{}],
+                        agentCoverage: {
+                            instructions: { found: 189, read: 160 },
+                            workflows: { found: 5, read: 5 },
+                        },
+                    },
+                ],
+            }),
+        ).toBe(
+            'some AI agent files were not read: instruction files 160 of 189',
+        );
+    });
+    it('keeps the general text on a scan without the unread list', () => {
+        expect(
+            agentGapText({
+                sources: [
+                    {
+                        agentCoverage: { instructions: { found: 9, read: 2 } },
+                    },
+                ],
+            }),
+        ).toBe(READ_GAP_TEXT.agents);
+    });
 });
