@@ -498,6 +498,41 @@ describe('ConversationAgentProvider — fail-safe & return-shape contract (execu
         );
     });
 
+    it('tells the forceAnswer retry which host the thread is on', async () => {
+        const prompts: string[] = [];
+        const texts = ['', 'recovered on retry'];
+        modelRef.model = new MockLanguageModelV3({
+            doGenerate: async (options: any) => {
+                prompts.push(JSON.stringify(options.prompt));
+                const text = texts[prompts.length - 1] ?? '';
+                return {
+                    content: text ? [{ type: 'text', text }] : [],
+                    finishReason: { unified: 'stop', raw: 'stop' },
+                    usage: {
+                        inputTokens: {
+                            total: 10,
+                            noCache: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                        },
+                        outputTokens: { total: 5, text: 5, reasoning: 0 },
+                    },
+                    warnings: [],
+                } as any;
+            },
+        });
+        const { provider } = build();
+
+        await expect(
+            provider.execute('hi', {
+                ...ctx,
+                prepareContext: { platformType: 'FORGEJO' },
+            }),
+        ).resolves.toBe('recovered on retry');
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain('This thread is on FORGEJO.');
+    });
+
     it('return-shape invariant: every path returns a non-empty string', async () => {
         const cases = ['plain answer', '', '{"content":""}'];
         for (const text of cases) {
