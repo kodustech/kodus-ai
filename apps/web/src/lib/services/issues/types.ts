@@ -130,6 +130,18 @@ export type IssueSecurityDetails = {
     }[];
     /** Set when this issue was folded into another as a duplicate. */
     duplicateOf?: string;
+    /** Why a person dismissed it, and the day it reopens. */
+    dismissal?: {
+        category:
+            | "false-positive"
+            | "accepted-risk"
+            | "will-not-fix"
+            | "mitigated-elsewhere";
+        reason: string;
+        until?: string;
+        by?: { userId?: string; email?: string } | "system";
+        at: string;
+    };
 };
 
 export type IssueListItem = {

@@ -13,6 +13,7 @@ import {
     ServiceUnavailableException,
 } from '@nestjs/common';
 import { UnconfiguredCloudSigner } from '../infrastructure/cloud-signer';
+import { fakeConnection } from './decision-log.fake';
 import { fakeCloudSigner } from '../test-support/fake-cloud-signer';
 
 const org = { organizationId: 'tenant', teamId: 'team' };
@@ -293,5 +294,114 @@ describe('readAccountForScan failures', () => {
             .map((c) => c[1])
             .find((u) => Array.isArray(u));
         expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
+    });
+});
+
+describe('ignored issues of an account check', () => {
+    const connection = {
+        ...org,
+        id: shared.id,
+        verified: true,
+        config: {
+            provider: 'aws',
+            roleArn: 'arn:aws:iam::123456789012:role/reader',
+            region: 'us-east-1',
+        },
+    };
+    const day = (n: number) =>
+        new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const who = { userId: 'u1', email: 'a@x.io' };
+    const report = (extra: object = {}) => ({
+        ...org,
+        connectionId: shared.id,
+        status: 'done',
+        startedAt: new Date(1000),
+        ...extra,
+    });
+    function build(reports: object[] = [report()]) {
+        const fake = fakeConnection({ connections: [connection], reports });
+        const store = new CloudConnections(fake.connection, fakeCloudSigner());
+        return { store, fake };
+    }
+
+    // FAILS ON OLD CODE: a second ignore overwrote the first through $pull and $push.
+    it('keeps each decision as an entry and never pulls or pushes on the report', async () => {
+        const { store, fake } = build();
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', reason: 'r', until: day(30) },
+            who,
+        );
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', reason: 'again', until: day(60) },
+            who,
+        );
+        expect(fake.decisions().map((d) => d.action)).toEqual([
+            'accepted',
+            'renewed',
+        ]);
+        expect(fake.decisions()[0]).toMatchObject({
+            subject: { kind: 'cloud', key: 'k', connectionId: shared.id },
+            accountLabel: 'Account 123456789012 · us-east-1',
+            by: who,
+        });
+        expect(fake.writes.updateOne).not.toHaveBeenCalled();
+        const { ignored } = (await store.report(org, shared.id)) as {
+            ignored: { reason: string; history: number }[];
+        };
+        expect(ignored).toEqual([
+            expect.objectContaining({ reason: 'again', history: 2 }),
+        ]);
+    });
+
+    // FAILS ON OLD CODE: undo pulled the mark off the report.
+    it('revokes with a reason and reads an older mark as the first entry', async () => {
+        const old = {
+            key: 'k',
+            reason: 'old',
+            by: 'o@x.io',
+            at: new Date(Date.now() - 1000),
+        };
+        const { store, fake } = build([report({ ignored: [old] })]);
+        await expect(
+            store.ignore(org, shared.id, { key: 'k', undo: true }, who),
+        ).rejects.toThrow('Say why this is no longer accepted.');
+        expect(
+            ((await store.report(org, shared.id)) as { ignored: unknown[] })
+                .ignored,
+        ).toHaveLength(1);
+        await store.ignore(
+            org,
+            shared.id,
+            { key: 'k', undo: true, reason: 'fixed' },
+            who,
+        );
+        expect(fake.decisions()[0]).toMatchObject({
+            action: 'revoked',
+            reason: 'fixed',
+        });
+        expect(fake.writes.updateOne).not.toHaveBeenCalled();
+        expect(
+            ((await store.report(org, shared.id)) as { ignored: unknown[] })
+                .ignored,
+        ).toEqual([]);
+        const history = await store.ignoredHistory(org, shared.id, {
+            key: 'k',
+        });
+        expect(history.map((e) => e.action)).toEqual(['revoked', 'accepted']);
+        expect(history[1]).toMatchObject({
+            legacy: true,
+            by: { email: 'o@x.io' },
+        });
+    });
+
+    it('asks for a deep scan with the cloud first when no check was stored', async () => {
+        const { store } = build([]);
+        await expect(
+            store.ignore(org, shared.id, { key: 'k', reason: 'r' }, who),
+        ).rejects.toThrow(/Run a deep scan/);
     });
 });

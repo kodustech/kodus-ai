@@ -236,12 +236,25 @@ it("asks why before not acting on an issue, and lists it apart with undo", async
     expect(within(exposed).getByText("1 resource")).toBeTruthy();
     expect(within(exposed).queryByText("assets")).toBeNull();
     expect(screen.getByText(/: serves the website/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(mockRequest).toHaveBeenLastCalledWith("team", {
-        operation: "ignore",
-        id,
-        config: { key: bucketKey("assets"), undo: true },
+    // Undoing asks why, and only then records a revoke (nothing is deleted).
+    fireEvent.click(screen.getByRole("button", { name: "Undo accepted" }));
+    const revoke = await screen.findByRole("button", { name: "Revoke" });
+    expect((revoke as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Why is this no longer accepted"), {
+        target: { value: "fixed in the next apply" },
     });
+    fireEvent.click(revoke);
+    await waitFor(() =>
+        expect(mockRequest).toHaveBeenLastCalledWith("team", {
+            operation: "ignore",
+            id,
+            config: {
+                key: bucketKey("assets"),
+                reason: "fixed in the next apply",
+                undo: true,
+            },
+        }),
+    );
 });
 
 it("asks for a deep scan when the account was never read, with nothing to start here", async () => {
@@ -488,7 +501,11 @@ it("a mark that names the whole title hides nothing and is listed to review, the
         expect(mockRequest).toHaveBeenCalledWith("team", {
             operation: "ignore",
             id,
-            config: { key: "exposure:Bucket is public", undo: true },
+            config: {
+                key: "exposure:Bucket is public",
+                reason: "Replaced by one acceptance per place.",
+                undo: true,
+            },
         }),
     );
     expect(mockRequest).toHaveBeenCalledWith("team", {

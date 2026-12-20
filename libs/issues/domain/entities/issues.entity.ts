@@ -52,6 +52,7 @@ export class IssuesEntity implements Entity<IIssue> {
     public occurrences?: IIssueOccurrence[];
     public fingerprintAliases?: string[];
     public duplicateOf?: string;
+    public dismissal?: IIssue['dismissal'];
 
     constructor(issue: IIssue) {
         this.uuid = issue.uuid;
@@ -87,6 +88,7 @@ export class IssuesEntity implements Entity<IIssue> {
         this.occurrences = issue.occurrences;
         this.fingerprintAliases = issue.fingerprintAliases;
         this.duplicateOf = issue.duplicateOf;
+        this.dismissal = issue.dismissal;
     }
 
     public static create(issue: IIssue): IssuesEntity {
@@ -128,6 +130,7 @@ export class IssuesEntity implements Entity<IIssue> {
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,
             duplicateOf: this.duplicateOf,
+            dismissal: this.dismissal,
         };
     }
 
@@ -166,6 +169,7 @@ export class IssuesEntity implements Entity<IIssue> {
             occurrences: this.occurrences,
             fingerprintAliases: this.fingerprintAliases,
             duplicateOf: this.duplicateOf,
+            dismissal: this.dismissal,
         };
     }
 }

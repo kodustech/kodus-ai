@@ -27,7 +27,19 @@ import {
 import type { ScanRepositoryKey } from '../infrastructure/security-scan.repository';
 import { assertion, issuerFor } from './cloud-identity';
 import { guidedConfig, onboarding } from './cloud-onboarding';
-import { expired as reviewDue, reviewBy } from '../domain/accepted-risk';
+import { reviewBy } from '../domain/accepted-risk';
+import {
+    actorOf,
+    deriveState,
+    historyView,
+    mergeHistory,
+    nextAction,
+    riskView,
+    type DecisionActor,
+    type DecisionEntry,
+    type EntryView,
+} from '../domain/decision-state';
+import { DecisionLog, subjectKeyOf } from './decision-log';
 import { checkModules, type ModuleState } from './cloud-modules';
 import { readAccount, type AccountReport } from './cloud-account';
 import { failureCause, type AccountCause } from '../domain/cloud-sign-in';
@@ -151,7 +163,11 @@ export class CloudConnections {
         @InjectConnection() private readonly connection: Connection,
         @Inject(CLOUD_SIGNER_TOKEN) private readonly signer: CloudSigner,
         @Optional() private readonly terraform?: TerraformCode,
-    ) {}
+        @Optional() decisions?: DecisionLog,
+    ) {
+        this.log = decisions ?? new DecisionLog(connection);
+    }
+    private readonly log: DecisionLog;
     private get entries() {
         return this.connection.collection<Entry>('deep_scan_cloud_connections');
     }
@@ -282,35 +298,120 @@ export class CloudConnections {
                 : {}),
             ...(found.report ? { report: found.report } : {}),
             ...(found.failure ? { failure: found.failure } : {}),
-            ignored: (found.ignored ?? []).map(
-                ({ key, reason, by, at, until }) => ({
-                    key,
-                    reason,
-                    ...(by ? { by } : {}),
-                    at: at.toISOString(),
-                    ...(until
-                        ? {
-                              until: until.toISOString(),
-                              expired: reviewDue(until),
-                          }
-                        : {}),
-                }),
-            ),
+            ignored: await this.ignoredOf(org, id, found.ignored ?? []),
         };
     }
     /**
+     * The issues of a connection the team decided not to act on: each one's
+     * entries in the decision log, with the older marks read as the first.
+     */
+    private async ignoredOf(org: Scope, id: string, legacy: Ignored[]) {
+        const organizationId = bind(org).organizationId;
+        const logged = await this.log.find({
+            organizationId,
+            kind: 'cloud',
+            connectionId: id,
+        });
+        const byKey = new Map<
+            string,
+            { legacy?: Ignored; log: DecisionEntry[] }
+        >();
+        for (const doc of legacy) byKey.set(doc.key, { legacy: doc, log: [] });
+        for (const row of logged) {
+            const slot = byKey.get(row.subject.key) ?? { log: [] };
+            slot.log.push(row.entry);
+            byKey.set(row.subject.key, slot);
+        }
+        const views = [];
+        for (const [key, slot] of byKey) {
+            const history = mergeHistory(slot.legacy, slot.log);
+            const view = riskView(key, history);
+            if (!view) continue;
+            views.push(view);
+            const state = deriveState(history);
+            // The date passed: written once so the history says it; the
+            // date alone decides what is shown.
+            if (state.expired && state.last && state.last.action !== 'expired')
+                await this.log
+                    .insert(
+                        {
+                            organizationId,
+                            subject: { kind: 'cloud', key, connectionId: id },
+                            action: 'expired',
+                            previousUntil: state.last.until,
+                            by: 'system',
+                            at: state.last.until ?? new Date(),
+                        },
+                        { after: state.last.seq },
+                    )
+                    .catch(() => undefined);
+        }
+        return views.sort((a, b) => b.at.localeCompare(a.at));
+    }
+    private async cloudHistory(
+        org: Scope,
+        id: string,
+        key: string,
+        legacy: Ignored[],
+    ) {
+        const organizationId = bind(org).organizationId;
+        const logged = await this.log.find({
+            organizationId,
+            subjectKey: subjectKeyOf({
+                kind: 'cloud',
+                key,
+                connectionId: id,
+            }),
+        });
+        return mergeHistory(
+            legacy.find((i) => i.key === key),
+            logged.map((r) => r.entry),
+        );
+    }
+    /** What happened to one issue of the connection, newest first (at most 50). */
+    async ignoredHistory(
+        org: Scope,
+        id: string,
+        input: unknown,
+    ): Promise<EntryView[]> {
+        await this.lookup(org, id);
+        const parsed = z
+            .object({ key: z.string().trim().min(1).max(400) })
+            .strict()
+            .safeParse(input);
+        if (!parsed.success)
+            throw new BadRequestException('Choose the issue to ignore.');
+        const found = await this.reports.findOne({
+            ...bind(org),
+            connectionId: id,
+        });
+        return historyView(
+            await this.cloudHistory(
+                org,
+                id,
+                parsed.data.key,
+                found?.ignored ?? [],
+            ),
+        ).slice(0, 50);
+    }
+    /**
      * Marks an issue of the connection's account check as not acted on, with
-     * the reason, or takes the mark back. Kept apart from the report, so the
-     * next check keeps it.
+     * the reason, or takes the mark back. Each is an entry of the decision
+     * log, kept apart from the report, so the next check keeps it and nothing
+     * is overwritten.
      */
     async ignore(
         org: Scope,
         id: string,
         input: unknown,
-        by: string | undefined,
+        by:
+            | DecisionActor
+            | { userId?: string; email?: string }
+            | string
+            | undefined,
     ) {
         const binding = bind(org);
-        await this.lookup(org, id);
+        const connection = await this.lookup(org, id);
         const parsed = z
             .object({
                 key: z.string().trim().min(1).max(400),
@@ -323,6 +424,10 @@ export class CloudConnections {
         if (!parsed.success)
             throw new BadRequestException('Choose the issue to ignore.');
         const { key, reason, undo } = parsed.data;
+        if (undo && !reason)
+            throw new BadRequestException(
+                'Say why this is no longer accepted.',
+            );
         if (!undo && !reason)
             throw new BadRequestException(
                 'Say why this issue is not acted on.',
@@ -335,37 +440,58 @@ export class CloudConnections {
             throw new BadRequestException(
                 'Choose a review date within the next year.',
             );
-        const filter = { ...binding, connectionId: id };
-        await this.reports.updateOne(filter, { $pull: { ignored: { key } } });
-        if (!undo) {
-            const result = await this.reports.updateOne(
-                {
-                    ...filter,
-                    $expr: {
-                        $lt: [
-                            { $size: { $ifNull: ['$ignored', []] } },
-                            MAX_IGNORED,
-                        ],
-                    },
-                },
-                {
-                    $push: {
-                        ignored: {
-                            key,
-                            reason: reason!,
-                            ...(by ? { by: by.slice(0, 200) } : {}),
-                            at: new Date(),
-                            ...(until ? { until } : {}),
-                        },
-                    },
-                },
-            );
-            if (!result.matchedCount)
-                throw new BadRequestException(
-                    'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
-                );
+        const actor = by === 'system' ? 'system' : actorOf(by);
+        const found = await this.reports.findOne({
+            ...binding,
+            connectionId: id,
+        });
+        const history = await this.cloudHistory(
+            org,
+            id,
+            key,
+            found?.ignored ?? [],
+        );
+        const state = deriveState(history);
+        const subject = { kind: 'cloud' as const, key, connectionId: id };
+        if (undo) {
+            // Already revoked, or never decided: nothing more to record.
+            if (state.last && state.last.action !== 'revoked')
+                await this.log.insert({
+                    organizationId: binding.organizationId,
+                    subject,
+                    action: 'revoked',
+                    reason,
+                    by: actor,
+                    accountLabel: target(connection.config),
+                });
+            return { ignored: false };
         }
-        return { ignored: !undo };
+        if (!found)
+            throw new BadRequestException(
+                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+            );
+        if (
+            !history.length &&
+            (await this.ignoredOf(org, id, found.ignored ?? [])).length >=
+                MAX_IGNORED
+        )
+            throw new BadRequestException(
+                'Run a deep scan with Cloud Environment first, or undo older ignored issues.',
+            );
+        const action = nextAction(state);
+        await this.log.insert({
+            organizationId: binding.organizationId,
+            subject,
+            action,
+            reason,
+            ...(until ? { until } : {}),
+            ...(action === 'renewed' && state.last?.until
+                ? { previousUntil: state.last.until }
+                : {}),
+            by: actor,
+            accountLabel: target(connection.config),
+        });
+        return { ignored: true };
     }
     /** Whether connections can be created here: the screen disables Connect otherwise. */
     get available() {

@@ -27,9 +27,14 @@ import {
     type Kind,
 } from "@services/security-scans/cloud-issues";
 import { signInText } from "@services/security-scans/cloud-sign-in";
+import type { DecisionEntry } from "@services/security-scans/decisions";
 import { standardUrl } from "@services/security-scans/image-issues";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, ExternalLink } from "lucide-react";
+import {
+    DecisionHistory,
+    RevokeAccepted,
+} from "src/app/(app)/deep-scan/_components/decision-history";
 import { severityColorVar } from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
@@ -279,15 +284,13 @@ export function AccountCheckPanel({
               ? emptyText(kind, report, connection)
               : "";
     };
-    async function ignore(key: string, reason?: string, until?: string) {
+    async function ignore(key: string, reason: string, until?: string) {
         setError("");
         try {
             await cloudRequest(teamId, {
                 operation: "ignore",
                 id: connection.id,
-                config: reason
-                    ? { key, reason, ...(until ? { until } : {}) }
-                    : { key, undo: true },
+                config: { key, reason, ...(until ? { until } : {}) },
             });
             await query.refetch();
             return true;
@@ -296,6 +299,28 @@ export function AccountCheckPanel({
             return false;
         }
     }
+    /** Takes an accepted place back: a revoked entry with why, kept in the history. */
+    async function revoke(key: string, reason: string) {
+        setError("");
+        try {
+            await cloudRequest(teamId, {
+                operation: "ignore",
+                id: connection.id,
+                config: { key, reason, undo: true },
+            });
+            await query.refetch();
+            return true;
+        } catch (err) {
+            setError(apiErrorMessage(err) ?? "Could not save that.");
+            return false;
+        }
+    }
+    const history = (key: string) =>
+        cloudRequest<DecisionEntry[]>(teamId, {
+            operation: "history",
+            id: connection.id,
+            config: { key },
+        });
     async function ignoreMany(keys: string[], reason: string, until?: string) {
         setError("");
         try {
@@ -486,7 +511,7 @@ export function AccountCheckPanel({
                     <NeedsReview
                         items={view.needsReview}
                         onAccept={ignoreMany}
-                        onUndo={ignore}
+                        onUndo={revoke}
                     />
                     {ignored.length > 0 && (
                         <details className="group/ignored rounded-lg border">
@@ -501,7 +526,7 @@ export function AccountCheckPanel({
                                     <li
                                         key={i.key}
                                         className="flex items-start justify-between gap-3 px-3 py-2">
-                                        <span>
+                                        <span className="space-y-1">
                                             <span className="font-medium">
                                                 {label}
                                             </span>
@@ -515,13 +540,21 @@ export function AccountCheckPanel({
                                                     : ""}
                                                 {": " + i.reason}
                                             </span>
+                                            <DecisionHistory
+                                                queryKey={[
+                                                    "cloud-history",
+                                                    teamId,
+                                                    connection.id,
+                                                    i.key,
+                                                ]}
+                                                load={() => history(i.key)}
+                                            />
                                         </span>
-                                        <Button
-                                            size="xs"
-                                            variant="cancel"
-                                            onClick={() => ignore(i.key)}>
-                                            Undo
-                                        </Button>
+                                        <RevokeAccepted
+                                            onRevoke={(reason) =>
+                                                revoke(i.key, reason)
+                                            }
+                                        />
                                     </li>
                                 ))}
                             </ul>
@@ -618,11 +651,7 @@ function KindSection({
     issues: Issue[];
     open: string[];
     onToggle: (key: string, open: boolean) => void;
-    onIgnore: (
-        key: string,
-        reason?: string,
-        until?: string,
-    ) => Promise<boolean>;
+    onIgnore: (key: string, reason: string, until?: string) => Promise<boolean>;
     onIgnoreMany?: (
         keys: string[],
         reason: string,
@@ -692,7 +721,7 @@ export function IssueRow({
     /** Absent where nothing is recorded to ignore by, as for base images. */
     onIgnore?: (
         key: string,
-        reason?: string,
+        reason: string,
         until?: string,
     ) => Promise<boolean>;
     /** One reason and date for several places; else one call per place. */
@@ -1021,7 +1050,7 @@ export function NeedsReview({
         reason: string,
         until?: string,
     ) => Promise<boolean>;
-    onUndo: (key: string) => Promise<boolean>;
+    onUndo: (key: string, reason: string) => Promise<boolean>;
 }) {
     if (!items.length) return null;
     return (
@@ -1066,7 +1095,7 @@ function NeedsReviewItem({
         reason: string,
         until?: string,
     ) => Promise<boolean>;
-    onUndo: (key: string) => Promise<boolean>;
+    onUndo: (key: string, reason: string) => Promise<boolean>;
 }) {
     const [days, setDays] = useState("90");
     // Its own review date while it holds; past it, a new one is asked for.
@@ -1109,19 +1138,20 @@ function NeedsReviewItem({
                                     ? mark.until!.slice(0, 10)
                                     : reviewDate(Number(days));
                                 if (await onAccept(keys, mark.reason, until))
-                                    await onUndo(mark.key);
+                                    await onUndo(
+                                        mark.key,
+                                        "Replaced by one acceptance per place.",
+                                    );
                             }}>
                             Accept the {plural(keys.length, "place")} in the
                             latest scan with the same reason
                         </Button>
                     </>
                 ) : null}
-                <Button
-                    size="xs"
-                    variant="cancel"
-                    onClick={() => onUndo(mark.key)}>
-                    Remove
-                </Button>
+                <RevokeAccepted
+                    label="Remove"
+                    onRevoke={(reason) => onUndo(mark.key, reason)}
+                />
             </span>
         </li>
     );

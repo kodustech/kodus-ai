@@ -18,12 +18,14 @@ import {
 } from "./image-checks";
 
 const mockDecide = jest.fn(async () => true);
+const mockRevoke = jest.fn(async (..._a: unknown[]) => true);
 let mockMarks: object[] = [];
 let mockDecideMany: ((...a: any[]) => Promise<boolean>) | undefined;
 jest.mock("@services/security-scans/accepted-risks", () => ({
     useAcceptedRisks: () => ({
         marks: mockMarks,
         decide: mockDecide,
+        revoke: mockRevoke,
         decideMany: mockDecideMany,
     }),
 }));
@@ -317,7 +319,10 @@ describe("accepting per place", () => {
             ),
         );
         await waitFor(() =>
-            expect(mockDecide).toHaveBeenCalledWith("secret:repository-secret"),
+            expect(mockRevoke).toHaveBeenCalledWith(
+                "secret:repository-secret",
+                "Replaced by one acceptance per place.",
+            ),
         );
         mockDecideMany = undefined;
     });

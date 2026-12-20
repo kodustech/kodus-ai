@@ -189,6 +189,10 @@ export class GetIssueByIdUseCase implements IUseCase {
                     verifiedFixes: issue.verifiedFixes,
                     fixChecks: issue.fixChecks,
                     occurrences: issue.occurrences,
+                    dismissal:
+                        issue.status === IssueStatus.DISMISSED
+                            ? issue.dismissal
+                            : undefined,
                     // A reopened duplicate is its own issue again.
                     duplicateOf:
                         issue.status === IssueStatus.DISMISSED

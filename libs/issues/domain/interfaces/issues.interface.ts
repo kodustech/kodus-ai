@@ -144,6 +144,8 @@ export interface IIssue {
     lastSeenAt?: string;
     resolvedAt?: string;
     consecutiveScanMisses?: number;
+    /** Why a person dismissed a security-scan finding, and when it comes back. */
+    dismissal?: IIssueDismissal;
     lastMissedScanId?: string;
     /**
      * Other places of the same root cause a scan folded into this issue: the
@@ -184,4 +186,18 @@ export interface IIssueOccurrence {
     lastSeenScanId?: string;
     /** When a scan last saw this place: a scan that started later prunes it. */
     lastSeenAt?: string;
+}
+
+/** The decision behind a dismissed security-scan finding (also in the decision log). */
+export interface IIssueDismissal {
+    category:
+        | 'false-positive'
+        | 'accepted-risk'
+        | 'will-not-fix'
+        | 'mitigated-elsewhere';
+    reason: string;
+    /** The review date: after it a scan that sees the finding reopens it. */
+    until?: string;
+    by: { userId?: string; email?: string } | 'system';
+    at: string;
 }

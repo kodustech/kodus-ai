@@ -16,6 +16,7 @@ import {
     secretIssues,
     terraformIssues,
 } from "@services/security-scans/container-issues";
+import type { DecisionEntry } from "@services/security-scans/decisions";
 import {
     imageIssues,
     isBuildContextIssue,
@@ -30,11 +31,16 @@ import {
 } from "src/app/(app)/settings/plugins/_components/cloud-account-check";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
 
+import { DecisionHistory, RevokeAccepted } from "./decision-history";
+
 type Sources = NonNullable<SecurityScan["applicationReport"]>["sources"];
 
 const Accepted = createContext<{
     marks: AcceptedRisk[];
-    decide?: (key: string, reason?: string, until?: string) => Promise<boolean>;
+    decide?: (key: string, reason: string, until?: string) => Promise<boolean>;
+    revoke?: (key: string, reason: string) => Promise<boolean>;
+    history?: (key: string) => Promise<DecisionEntry[]>;
+    historyKey?: unknown[];
     decideMany?: (
         keys: string[],
         reason: string,
@@ -73,7 +79,8 @@ function ChecksSection({
     /** Lines under the explanation: what was read, and what was not. */
     notes?: string[];
 }) {
-    const { marks, decide, decideMany } = useContext(Accepted);
+    const { marks, decide, decideMany, revoke, history, historyKey } =
+        useContext(Accepted);
     // A place is hidden only by a mark of its own. Past its review date it is
     // back in the list until decided again.
     const view = acceptedView(found, marks);
@@ -231,7 +238,9 @@ function ChecksSection({
                             return true;
                         })
                     }
-                    onUndo={(key) => decide(key)}
+                    onUndo={(key, reason) =>
+                        revoke?.(key, reason) ?? Promise.resolve(false)
+                    }
                 />
             )}
             {accepted.length > 0 && (
@@ -247,7 +256,7 @@ function ChecksSection({
                             <li
                                 key={m.key}
                                 className="flex items-start justify-between gap-3 px-3 py-2">
-                                <span>
+                                <span className="space-y-1">
                                     <span className="font-medium">{label}</span>
                                     <span className="text-text-secondary block">
                                         {m.by
@@ -258,14 +267,19 @@ function ChecksSection({
                                             : ""}
                                         {": " + m.reason}
                                     </span>
+                                    {history && historyKey && (
+                                        <DecisionHistory
+                                            queryKey={[...historyKey, m.key]}
+                                            load={() => history(m.key)}
+                                        />
+                                    )}
                                 </span>
-                                {decide && (
-                                    <Button
-                                        size="xs"
-                                        variant="cancel"
-                                        onClick={() => decide(m.key)}>
-                                        Undo
-                                    </Button>
+                                {revoke && (
+                                    <RevokeAccepted
+                                        onRevoke={(reason) =>
+                                            revoke(m.key, reason)
+                                        }
+                                    />
                                 )}
                             </li>
                         ))}

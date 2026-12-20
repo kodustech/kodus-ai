@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { axiosAuthorized } from "src/core/utils/axios";
 
+import type { DecisionEntry } from "./decisions";
 import { securityScansPath } from "./fetch";
 
 /** A repository check the team decided not to act on, until a review date. */
@@ -11,6 +12,8 @@ export type AcceptedRisk = {
     at: string;
     until?: string;
     expired?: boolean;
+    /** How many entries its history has. */
+    history?: number;
 };
 
 async function request<T>(payload: Record<string, unknown>) {
@@ -36,19 +39,13 @@ export function useAcceptedRisks(teamId?: string, repositoryId?: string) {
                 operation: "list",
             }),
     });
-    const decide = async (
-        checkKey: string,
-        reason?: string,
-        until?: string,
-    ) => {
+    const decide = async (checkKey: string, reason: string, until?: string) => {
         try {
             await request({
                 teamId,
                 repositoryId,
-                operation: reason ? "accept" : "undo",
-                config: reason
-                    ? { key: checkKey, reason, ...(until ? { until } : {}) }
-                    : { key: checkKey },
+                operation: "accept",
+                config: { key: checkKey, reason, ...(until ? { until } : {}) },
             });
         } catch {
             return false;
@@ -56,6 +53,29 @@ export function useAcceptedRisks(teamId?: string, repositoryId?: string) {
         await client.invalidateQueries({ queryKey: key });
         return true;
     };
+    /** Takes an accepted check back: a revoked entry, with why. */
+    const revoke = async (checkKey: string, reason: string) => {
+        try {
+            await request({
+                teamId,
+                repositoryId,
+                operation: "undo",
+                config: { key: checkKey, reason },
+            });
+        } catch {
+            return false;
+        }
+        await client.invalidateQueries({ queryKey: key });
+        return true;
+    };
+    /** What happened to one check, newest first. */
+    const history = (checkKey: string) =>
+        request<DecisionEntry[]>({
+            teamId,
+            repositoryId,
+            operation: "history",
+            config: { key: checkKey },
+        });
     /** One mark per key, one reason and date; stops at the first that fails. */
     const decideMany = async (
         checkKeys: string[],
@@ -86,5 +106,8 @@ export function useAcceptedRisks(teamId?: string, repositoryId?: string) {
         marks: query.data ?? [],
         decideMany: teamId && repositoryId ? decideMany : undefined,
         decide: teamId && repositoryId ? decide : undefined,
+        revoke: teamId && repositoryId ? revoke : undefined,
+        history: teamId && repositoryId ? history : undefined,
+        historyKey: ["accepted-risks", "history", teamId, repositoryId],
     };
 }

@@ -19,6 +19,7 @@ import { reviewInstructions, sampleForReport } from './instruction-review';
 import { selected, selection } from '../domain/scan-analyses';
 import { buildReport, readContext } from './application-context';
 import { packageReach } from './package-reach';
+import { DecisionLog } from './decision-log';
 import { ThreatModels } from './threat-models';
 import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
 import { Inject, Injectable, Optional } from '@nestjs/common';
@@ -198,6 +199,8 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         private readonly advisoryMonitors?: Model<AdvisoryMonitorModel>,
         @Optional()
         private readonly threatModels?: ThreatModels,
+        @Optional()
+        private readonly decisions?: DecisionLog,
     ) {}
 
     /**
@@ -1669,53 +1672,71 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         }
         try {
             const owner = await owners.ownerOf(finding.filePath);
-            const { outcome } = await this.issuesService.upsertScanFinding({
-                // A credential the lens quoted is named by its kind only.
-                title: maskCredentials(finding.title),
-                description: maskCredentials(
-                    buildIssueDescription(finding, commitSha),
-                ),
-                filePath: finding.filePath,
-                language: finding.language,
-                label: LabelType.SECURITY,
-                severity: finding.severity as SeverityLevel,
-                repository: {
-                    id: scan.repository.id,
-                    name: scan.repository.name,
-                    full_name: scan.repository.fullName,
-                    platform: scan.repository.platform as PlatformType,
-                    host: scan.repository.host ?? '',
-                },
-                organizationId: scan.organizationId,
-                owner,
-                reporter: { gitId: 'kodus', username: 'Kodus' },
-                fingerprint: fingerprintOf(scan, finding),
-                cwe: finding.cwe,
-                vulnerabilityClass: finding.vulnerabilityClass,
-                symbol: finding.symbol,
-                startLine: finding.startLine,
-                endLine: finding.endLine,
-                evidence: {
-                    attackPath: finding.attackPath.map((step) => ({
-                        ...step,
-                        note: maskCredentials(step.note),
-                    })),
-                    ...(finding.reproduction
-                        ? { reproduction: finding.reproduction }
-                        : {}),
-                    ...(finding.assumption
-                        ? { assumption: finding.assumption }
-                        : {}),
-                    ...(finding.verified !== undefined
-                        ? { verified: finding.verified }
-                        : {}),
-                    ...(finding.readerCheck
-                        ? { readerCheck: finding.readerCheck }
-                        : {}),
-                },
-                lastSeenScanId: scan.uuid,
-                ...(commitSha ? { lastSeenCommitSha: commitSha } : {}),
-            });
+            const { outcome, issue, dismissalLapsed } =
+                await this.issuesService.upsertScanFinding({
+                    // A credential the lens quoted is named by its kind only.
+                    title: maskCredentials(finding.title),
+                    description: maskCredentials(
+                        buildIssueDescription(finding, commitSha),
+                    ),
+                    filePath: finding.filePath,
+                    language: finding.language,
+                    label: LabelType.SECURITY,
+                    severity: finding.severity as SeverityLevel,
+                    repository: {
+                        id: scan.repository.id,
+                        name: scan.repository.name,
+                        full_name: scan.repository.fullName,
+                        platform: scan.repository.platform as PlatformType,
+                        host: scan.repository.host ?? '',
+                    },
+                    organizationId: scan.organizationId,
+                    owner,
+                    reporter: { gitId: 'kodus', username: 'Kodus' },
+                    fingerprint: fingerprintOf(scan, finding),
+                    cwe: finding.cwe,
+                    vulnerabilityClass: finding.vulnerabilityClass,
+                    symbol: finding.symbol,
+                    startLine: finding.startLine,
+                    endLine: finding.endLine,
+                    evidence: {
+                        attackPath: finding.attackPath.map((step) => ({
+                            ...step,
+                            note: maskCredentials(step.note),
+                        })),
+                        ...(finding.reproduction
+                            ? { reproduction: finding.reproduction }
+                            : {}),
+                        ...(finding.assumption
+                            ? { assumption: finding.assumption }
+                            : {}),
+                        ...(finding.verified !== undefined
+                            ? { verified: finding.verified }
+                            : {}),
+                        ...(finding.readerCheck
+                            ? { readerCheck: finding.readerCheck }
+                            : {}),
+                    },
+                    lastSeenScanId: scan.uuid,
+                    ...(commitSha ? { lastSeenCommitSha: commitSha } : {}),
+                });
+            // The review date of a dismissal passed: the issue is open again,
+            // and the log says so once. The issue is the record that matters.
+            if (dismissalLapsed && this.decisions)
+                await this.decisions
+                    .insert({
+                        organizationId: scan.organizationId,
+                        repository: {
+                            platform: scan.repository.platform,
+                            host: scan.repository.host ?? '',
+                            id: scan.repository.id,
+                        },
+                        subject: { kind: 'issue', key: issue.uuid },
+                        action: 'expired',
+                        previousUntil: new Date(dismissalLapsed.until),
+                        by: 'system',
+                    })
+                    .catch(() => undefined);
             return outcome;
         } catch (error) {
             // Not swallowed: the unit is not recorded as done, the scan fails

@@ -16,6 +16,7 @@ import { NotificationModule } from '@libs/notifications/modules/notification.mod
 import { ScanNotifications } from './application/scan-notifications';
 import { CloudConnections } from './application/cloud-connections';
 import { AcceptedRisks } from './application/accepted-risks';
+import { DecisionLog } from './application/decision-log';
 import { ThreatModels } from './application/threat-models';
 import { ReleaseGateUseCase } from './application/release-gate.use-case';
 import { TerraformCode } from './application/terraform-code';
@@ -111,6 +112,7 @@ import {
         ScanNotifications,
         CloudConnections,
         AcceptedRisks,
+        DecisionLog,
         ThreatModels,
         ReleaseGateUseCase,
         TerraformCode,
@@ -149,6 +151,7 @@ import {
         AdvisoryMonitor,
         CloudConnections,
         AcceptedRisks,
+        DecisionLog,
         ThreatModels,
         ReleaseGateUseCase,
         SECURITY_SCAN_REPOSITORY_TOKEN,

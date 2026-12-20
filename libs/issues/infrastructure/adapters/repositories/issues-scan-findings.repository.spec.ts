@@ -293,6 +293,81 @@ describe('IssuesRepository — security-scan findings', () => {
         ]);
     });
 
+    const dismissal = (until?: string) => ({
+        category: 'accepted-risk',
+        reason: 'Reviewed with the owner',
+        ...(until ? { until } : {}),
+        by: { userId: 'u1' },
+        at: '2030-01-01T00:00:00.000Z',
+    });
+
+    it('keeps a dismissed finding dismissed before its review date', async () => {
+        const until = new Date(Date.now() + 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+        expect(result.dismissalLapsed).toBeUndefined();
+    });
+
+    it('reopens a dismissed finding a scan sights after its review date', async () => {
+        const until = new Date(Date.now() - 86_400_000).toISOString();
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(until),
+            consecutiveScanMisses: 2,
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('reopened');
+        expect(result.dismissalLapsed).toEqual({ until });
+        const [filter, update] = model.findOneAndUpdate.mock
+            .calls[0] as unknown as [any, any];
+        // Lands only while it is still the dismissed issue that was read.
+        expect(filter.status).toBe(IssueStatus.DISMISSED);
+        expect(update.$set).toMatchObject({
+            status: IssueStatus.OPEN,
+            consecutiveScanMisses: 0,
+        });
+        expect(update.$unset).toEqual({ dismissal: '' });
+    });
+
+    it('keeps a dismissal without a review date dismissed', async () => {
+        const model = modelWith({
+            _id: 'i-1',
+            status: IssueStatus.DISMISSED,
+            dismissal: dismissal(),
+        });
+        const repository = new IssuesRepository(model as any);
+
+        const result = await repository.upsertScanFinding(finding);
+
+        expect(result.outcome).toBe('dismissed');
+    });
+
+    it('clears the dismissal when a finding is reopened', async () => {
+        const findByIdAndUpdate = jest.fn(async () => ({ _id: 'i-1' }));
+        const repository = new IssuesRepository({
+            ...modelWith(null),
+            findByIdAndUpdate,
+        } as any);
+
+        await repository.reopenScanIssue('i-1');
+
+        const update = (findByIdAndUpdate.mock.calls[0] as any[])[1];
+        expect(update.$set).toMatchObject({ status: IssueStatus.OPEN });
+        expect(update.$unset).toEqual({ resolvedAt: '', dismissal: '' });
+    });
+
     it('updates the issue another worker created first instead of failing', async () => {
         const model = modelWith(null);
         model.findOne

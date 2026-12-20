@@ -139,5 +139,6 @@ export type AccountCheck =
               at: string;
               until?: string;
               expired?: boolean;
+              history?: number;
           }[];
       };

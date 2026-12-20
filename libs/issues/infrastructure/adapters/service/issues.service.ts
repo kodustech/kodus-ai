@@ -19,7 +19,10 @@ import {
 } from '@libs/issues/domain/contracts/issues.repository';
 import { IIssuesService } from '@libs/issues/domain/contracts/issues.service.contract';
 import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
-import { IIssue } from '@libs/issues/domain/interfaces/issues.interface';
+import {
+    IIssue,
+    IIssueDismissal,
+} from '@libs/issues/domain/interfaces/issues.interface';
 import { IContributingSuggestion } from '@libs/issues/domain/interfaces/kodyIssuesManagement.interface';
 import { LabelType } from '@libs/common/utils/codeManagement/labels';
 import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
@@ -136,6 +139,17 @@ export class IssuesService implements IIssuesService {
         return this.issuesRepository.updateStatus(uuid, status);
     }
 
+    async dismissScanIssue(
+        uuid: string,
+        dismissal: IIssueDismissal,
+    ): Promise<IssuesEntity | null> {
+        return this.issuesRepository.dismissScanIssue(uuid, dismissal);
+    }
+
+    async reopenScanIssue(uuid: string): Promise<IssuesEntity | null> {
+        return this.issuesRepository.reopenScanIssue(uuid);
+    }
+
     async updateStatusByIds(
         uuids: string[],
         status: IssueStatus,
@@ -157,9 +171,11 @@ export class IssuesService implements IIssuesService {
     }
 
     /** Same `language` rule as `create`, for the same reason. */
-    async upsertScanFinding(
-        finding: ScanFindingUpsert,
-    ): Promise<{ issue: IssuesEntity; outcome: ScanFindingOutcome }> {
+    async upsertScanFinding(finding: ScanFindingUpsert): Promise<{
+        issue: IssuesEntity;
+        outcome: ScanFindingOutcome;
+        dismissalLapsed?: { until: string };
+    }> {
         return this.issuesRepository.upsertScanFinding({
             ...finding,
             language: finding.language?.trim() || 'unknown',

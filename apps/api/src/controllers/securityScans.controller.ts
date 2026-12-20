@@ -1,6 +1,7 @@
 import { AdvisoryMonitor } from '@libs/security-scan/application/advisory-monitor';
 import { CloudConnections } from '@libs/security-scan/application/cloud-connections';
 import { AcceptedRisks } from '@libs/security-scan/application/accepted-risks';
+import { ScanIssueDecisions } from '@libs/issues/application/scan-issue-decisions';
 import { ThreatModels } from '@libs/security-scan/application/threat-models';
 import {
     ANALYSES,
@@ -278,6 +279,7 @@ export class CloudPluginDto {
         'update',
         'report',
         'ignore',
+        'history',
     ])
     operation:
         | 'list'
@@ -287,7 +289,8 @@ export class CloudPluginDto {
         | 'prepare'
         | 'update'
         | 'report'
-        | 'ignore';
+        | 'ignore'
+        | 'history';
     @IsOptional() @Matches(/^c_[a-f0-9]{32}$/) id?: string;
     @IsOptional() @IsString() clientId?: string;
     @IsOptional() @IsObject() config?: Record<string, unknown>;
@@ -295,9 +298,17 @@ export class CloudPluginDto {
 export class AcceptedRiskDto {
     @IsString() teamId: string;
     @IsString() repositoryId: string;
-    @IsIn(['list', 'accept', 'undo'])
-    operation: 'list' | 'accept' | 'undo';
+    @IsIn(['list', 'accept', 'undo', 'history'])
+    operation: 'list' | 'accept' | 'undo' | 'history';
     @IsOptional() @IsObject() config?: Record<string, unknown>;
+}
+export class IssueDecisionDto {
+    @IsString() issueId: string;
+    @IsIn(['dismiss', 'reopen', 'list'])
+    operation: 'dismiss' | 'reopen' | 'list';
+    @IsOptional() @IsString() category?: string;
+    @IsOptional() @IsString() reason?: string;
+    @IsOptional() @IsString() reviewOn?: string;
 }
 export class ThreatModelDto {
     @IsString() teamId: string;
@@ -371,7 +382,16 @@ export class SecurityScansController {
         private readonly advisoryMonitor?: AdvisoryMonitor,
         private readonly acceptedRisk?: AcceptedRisks,
         private readonly threatModels?: ThreatModels,
+        private readonly scanDecisions?: ScanIssueDecisions,
     ) {}
+
+    /** Who decided: recorded with the decision, never a permission. */
+    private get actor() {
+        return {
+            userId: this.request.user?.uuid,
+            email: this.request.user?.email,
+        };
+    }
 
     /** The caller's organization, once the deep scan is enabled for it. */
     private async organizationId(): Promise<string> {
@@ -482,7 +502,13 @@ export class SecurityScansController {
                 scope,
                 body.id,
                 body.config,
-                this.request.user?.email,
+                this.actor,
+            );
+        if (body.operation === 'history')
+            return this.cloudConnections.ignoredHistory(
+                scope,
+                body.id,
+                body.config,
             );
         throw new BadRequestException();
     }
@@ -498,7 +524,10 @@ export class SecurityScansController {
     async acceptedRisks(@Body() body: AcceptedRiskDto) {
         await this.authorizationService.ensure({
             user: this.request.user,
-            action: body.operation === 'list' ? Action.Read : Action.Create,
+            action:
+                body.operation === 'list' || body.operation === 'history'
+                    ? Action.Read
+                    : Action.Create,
             resource: ResourceType.SecurityScan,
             repoIds: [body.repositoryId],
         });
@@ -510,14 +539,48 @@ export class SecurityScansController {
         );
         if (body.operation === 'list')
             return this.acceptedRisk.list(organizationId, repository);
+        if (body.operation === 'history')
+            return this.acceptedRisk.history(
+                organizationId,
+                repository,
+                body.config?.key,
+            );
         return this.acceptedRisk.decide(
             organizationId,
             repository,
             body.operation === 'undo'
                 ? { ...(body.config ?? {}), undo: true }
                 : (body.config ?? {}),
-            this.request.user?.email,
+            this.actor,
         );
+    }
+
+    @Post('issue-decisions')
+    @ApiOperation({
+        summary: 'Dismiss or reopen a code finding',
+        description:
+            'A finding of a deep scan is dismissed with a category, a reason and an optional review date after which it reopens, or reopened. Each is kept in the decision log with who did it. History lists them. Needs the right to update issues of its repository.',
+    })
+    @UseGuards(PolicyGuard)
+    @CheckPolicies(canReadScans)
+    async issueDecisions(@Body() body: IssueDecisionDto) {
+        if (!this.scanDecisions) throw new BadRequestException();
+        const organizationId = await this.organizationId();
+        const issue = await this.scanDecisions.load(
+            organizationId,
+            body.issueId,
+        );
+        await this.authorizationService.ensure({
+            user: this.request.user,
+            action: body.operation === 'list' ? Action.Read : Action.Update,
+            resource: ResourceType.Issues,
+            repoIds: [issue.repository.id],
+        });
+        if (body.operation === 'list')
+            return this.scanDecisions.history(issue);
+        if (body.operation === 'reopen')
+            return this.scanDecisions.reopen(issue, this.actor);
+        return this.scanDecisions.dismiss(issue, body, this.actor);
     }
 
     @Post('threat-model')

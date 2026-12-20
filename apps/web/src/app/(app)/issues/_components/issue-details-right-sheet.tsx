@@ -29,6 +29,10 @@ import { usePrevious } from "@hooks/use-previous";
 import { useShortcut } from "@hooks/use-shortcut";
 import { useIssue } from "@services/issues/hooks";
 import type { IssueListItem } from "@services/issues/types";
+import {
+    categoryLabel,
+    issueHistory,
+} from "@services/security-scans/decisions";
 import { useQueryClient } from "@tanstack/react-query";
 import {
     ArrowDownIcon,
@@ -48,6 +52,7 @@ import { ClipboardHelpers } from "src/core/utils/clipboard";
 import { cn } from "src/core/utils/components";
 import { generateQueryKey } from "src/core/utils/reactQuery";
 
+import { DecisionHistory } from "../../deep-scan/_components/decision-history";
 import { CopyFixPromptButton } from "./copy-fix-prompt-button";
 import {
     IssueSecurityEvidence,
@@ -213,6 +218,7 @@ export const IssueDetailsRightSheet = ({
                             issueId={peek}
                             status={issue.status}
                             repoId={issue.repository.id}
+                            source={issue.source}
                         />
                     </div>
                 </SheetHeader>
@@ -292,6 +298,27 @@ export const IssueDetailsRightSheet = ({
 
                     {isSecurityScan && (
                         <IssueSecurityEvidence issue={issue} issueId={peek} />
+                    )}
+
+                    {isSecurityScan && (
+                        <div className="mt-6 space-y-2 px-6 text-sm">
+                            {issue.status === "dismissed" &&
+                                issue.security?.dismissal && (
+                                    <p className="text-text-secondary">
+                                        {categoryLabel(
+                                            issue.security.dismissal.category,
+                                        )}
+                                        : {issue.security.dismissal.reason}
+                                        {issue.security.dismissal.until
+                                            ? ` It reopens on ${issue.security.dismissal.until.slice(0, 10)}.`
+                                            : ""}
+                                    </p>
+                                )}
+                            <DecisionHistory
+                                queryKey={["issue-decisions", peek]}
+                                load={() => issueHistory(peek)}
+                            />
+                        </div>
                     )}
 
                     <div className="mt-10 px-6">

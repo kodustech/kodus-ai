@@ -24,6 +24,7 @@ import { IssuesEntity } from '@libs/issues/domain/entities/issues.entity';
 import { normalizeScanPath } from '@libs/issues/domain/scan-fingerprint';
 import {
     IIssue,
+    IIssueDismissal,
     IIssueOccurrence,
     IIssueOwner,
     IssueSource,
@@ -234,6 +235,42 @@ export class IssuesRepository implements IIssuesRepository {
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
 
+    /** A person's dismissal of a scan finding: its category, reason and review date stay on it. */
+    async dismissScanIssue(
+        uuid: string,
+        dismissal: IIssueDismissal,
+    ): Promise<IssuesEntity | null> {
+        const doc = await this.issuesModel.findByIdAndUpdate(
+            uuid,
+            {
+                $set: {
+                    status: IssueStatus.DISMISSED,
+                    dismissal,
+                    consecutiveScanMisses: 0,
+                },
+                $unset: { resolvedAt: '' },
+            },
+            { returnDocument: 'after' },
+        );
+        return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
+    }
+
+    /** Back to open: the dismissal is cleared with it. */
+    async reopenScanIssue(uuid: string): Promise<IssuesEntity | null> {
+        const doc = await this.issuesModel.findByIdAndUpdate(
+            uuid,
+            {
+                $set: {
+                    status: IssueStatus.OPEN,
+                    consecutiveScanMisses: 0,
+                },
+                $unset: { resolvedAt: '', dismissal: '' },
+            },
+            { returnDocument: 'after' },
+        );
+        return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
+    }
+
     async updateStatusByIds(
         uuids: string[],
         status: IssueStatus,
@@ -290,9 +327,11 @@ export class IssuesRepository implements IIssuesRepository {
         return doc ? mapSimpleModelToEntity(doc, IssuesEntity) : null;
     }
 
-    async upsertScanFinding(
-        finding: ScanFindingUpsert,
-    ): Promise<{ issue: IssuesEntity; outcome: ScanFindingOutcome }> {
+    async upsertScanFinding(finding: ScanFindingUpsert): Promise<{
+        issue: IssuesEntity;
+        outcome: ScanFindingOutcome;
+        dismissalLapsed?: { until: string };
+    }> {
         const now = new Date().toISOString();
         const filter = {
             'organizationId': finding.organizationId,
@@ -384,7 +423,7 @@ export class IssuesRepository implements IIssuesRepository {
                 }
             }
 
-            const { update, outcome, guard } = this.scanSighting(
+            const { update, outcome, guard, lapsed } = this.scanSighting(
                 existing,
                 finding,
                 now,
@@ -398,6 +437,7 @@ export class IssuesRepository implements IIssuesRepository {
                 return {
                     issue: mapSimpleModelToEntity(doc, IssuesEntity),
                     outcome,
+                    ...(lapsed ? { dismissalLapsed: { until: lapsed } } : {}),
                 };
             }
             existing = await this.issuesModel.findOne(filter).exec();
@@ -425,6 +465,7 @@ export class IssuesRepository implements IIssuesRepository {
             startLine?: number;
             endLine?: number;
             occurrences?: IIssueOccurrence[];
+            dismissal?: IIssue['dismissal'];
         },
         finding: ScanFindingUpsert,
         now: string,
@@ -433,7 +474,16 @@ export class IssuesRepository implements IIssuesRepository {
         outcome: ScanFindingOutcome;
         /** More of the read state the write must still find. */
         guard?: Record<string, unknown>;
+        /** The review date of a dismissal that has passed: the issue reopens. */
+        lapsed?: string;
     } {
+        // A dismissal a person gave a review date comes back after it.
+        const lapsedUntil =
+            existing.status === IssueStatus.DISMISSED &&
+            existing.dismissal?.until &&
+            new Date(existing.dismissal.until).getTime() < Date.now()
+                ? existing.dismissal.until
+                : undefined;
         if (
             existing.status !== IssueStatus.DISMISSED &&
             existing.lastSeenScanId === finding.lastSeenScanId
@@ -489,7 +539,7 @@ export class IssuesRepository implements IIssuesRepository {
                 },
             };
         }
-        if (existing.status === IssueStatus.DISMISSED) {
+        if (existing.status === IssueStatus.DISMISSED && !lapsedUntil) {
             // Dismissed by a person: keep it dismissed, only record the sighting.
             return {
                 outcome: 'dismissed',
@@ -538,6 +588,15 @@ export class IssuesRepository implements IIssuesRepository {
             lastSeenScanId: existing.lastSeenScanId ?? null,
             ...sameOccurrences(existing),
         };
+        if (lapsedUntil) {
+            refreshed.status = IssueStatus.OPEN;
+            return {
+                outcome: 'reopened',
+                guard,
+                update: { $set: refreshed, $unset: { dismissal: '' } },
+                lapsed: lapsedUntil,
+            };
+        }
         if (existing.status === IssueStatus.RESOLVED) {
             refreshed.status = IssueStatus.OPEN;
             return {

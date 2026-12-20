@@ -156,6 +156,7 @@ function setup(engineResult: any, scan = scanRecord()) {
     const kodyIssuesManagement = {
         clearIssuesCache: jest.fn(async () => undefined),
     };
+    const decisions = { insert: jest.fn(async () => ({ seq: 1 })) };
 
     (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
         run: jest.fn(async (params: any) => {
@@ -190,9 +191,14 @@ function setup(engineResult: any, scan = scanRecord()) {
         issuesService as any,
         kodyIssuesManagement as any,
         linkedRepositories as any,
+        undefined,
+        undefined,
+        undefined,
+        decisions as any,
     );
 
     return {
+        decisions,
         processor,
         linkedRepositories,
         scans,
@@ -522,6 +528,34 @@ describe('SecurityScanJobProcessor', () => {
             any[],
         ];
         expect(reported.map((r) => r.fingerprint)).toEqual(['fp-open']);
+    });
+
+    it('writes an expired entry once when a dismissal past its review date reopens the issue', async () => {
+        const { processor, issuesService, decisions } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 1 },
+                    [{ ...finding, storedAs: 'fp-open' }],
+                ],
+            ],
+            result: finishedResult(),
+        });
+        issuesService.upsertScanFinding.mockResolvedValueOnce({
+            issue: { uuid: 'issue-1' },
+            outcome: 'reopened',
+            dismissalLapsed: { until: '2030-01-01T23:59:59.999Z' },
+        } as any);
+
+        await processor.process('job-1');
+
+        expect(decisions.insert).toHaveBeenCalledTimes(1);
+        expect(decisions.insert).toHaveBeenCalledWith(
+            expect.objectContaining({
+                subject: { kind: 'issue', key: 'issue-1' },
+                action: 'expired',
+                by: 'system',
+            }),
+        );
     });
 
     it('refreshes an issue a finding is stored as, without first marking it sighted', async () => {

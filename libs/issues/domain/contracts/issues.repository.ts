@@ -4,7 +4,11 @@ import { SeverityLevel } from '@libs/common/utils/enums/severityLevel.enum';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import { IssuesEntity } from '../entities/issues.entity';
-import { IIssue, IIssueOccurrence } from '../interfaces/issues.interface';
+import {
+    IIssue,
+    IIssueDismissal,
+    IIssueOccurrence,
+} from '../interfaces/issues.interface';
 import { IContributingSuggestion } from '../interfaces/kodyIssuesManagement.interface';
 
 export const ISSUES_REPOSITORY_TOKEN = Symbol.for('IssuesRepository');
@@ -192,9 +196,19 @@ export interface IIssuesRepository {
         organizationId: string,
     ): Promise<IssuesEntity | null>;
 
-    upsertScanFinding(
-        finding: ScanFindingUpsert,
-    ): Promise<{ issue: IssuesEntity; outcome: ScanFindingOutcome }>;
+    upsertScanFinding(finding: ScanFindingUpsert): Promise<{
+        issue: IssuesEntity;
+        outcome: ScanFindingOutcome;
+        /** The review date of a dismissal that passed: the issue was reopened. */
+        dismissalLapsed?: { until: string };
+    }>;
+
+    reopenScanIssue(uuid: string): Promise<IssuesEntity | null>;
+
+    dismissScanIssue(
+        uuid: string,
+        dismissal: IIssueDismissal,
+    ): Promise<IssuesEntity | null>;
 
     /**
      * Where the repository's open scan findings sit. A scan reads these again

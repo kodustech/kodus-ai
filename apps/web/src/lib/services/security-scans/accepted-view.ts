@@ -12,6 +12,7 @@ export type Mark = {
     at: string;
     until?: string;
     expired?: boolean;
+    history?: number;
 };
 
 type Viewed = {

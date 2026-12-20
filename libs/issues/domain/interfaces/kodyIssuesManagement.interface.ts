@@ -59,6 +59,8 @@ export interface IIssueDetails {
         occurrences?: IIssueOccurrence[];
         /** Set when this issue was folded into another as a duplicate. */
         duplicateOf?: string;
+        /** Why a person dismissed it, and until when. */
+        dismissal?: IIssue['dismissal'];
     };
     owner?: IIssueOwner;
 }

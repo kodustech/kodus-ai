@@ -109,6 +109,9 @@ export class IssuesModel extends CoreDocument {
     @Prop({ type: String })
     public lastMissedScanId?: string;
 
+    @Prop({ type: Object, required: false })
+    public dismissal?: IIssue['dismissal'];
+
     @Prop({ type: [Object], required: false })
     public occurrences?: IIssueOccurrence[];
 
