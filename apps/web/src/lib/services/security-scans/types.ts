@@ -334,6 +334,15 @@ export type SecurityScan = {
                 line?: number;
                 name?: string;
                 facts?: string[];
+                /** Unpinned actions: every use, and what the workflow reaches. */
+                uses?: {
+                    action: string;
+                    ref: string;
+                    line: number;
+                    job?: string;
+                }[];
+                reach?: { release?: true; idToken?: true; secrets?: true };
+                idTokenJobs?: { job: string; needed: boolean }[];
             }[];
             /** The agents, skills and MCP servers the repository declares. */
             agents?: AgentEntry[];

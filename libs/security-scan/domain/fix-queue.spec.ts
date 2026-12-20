@@ -403,3 +403,27 @@ describe('rows for checks, packages and cloud', () => {
         expect(queue[0].fullFix).toContain('Run the scan again.');
     });
 });
+
+it('keeps every place of a check, not five, and the table lines when it has them', () => {
+    const resources = Array.from({ length: 30 }, (_, i) => ({
+        id: 'f' + i + '.yml:1',
+    }));
+    const [plain] = fixQueue({
+        checks: [{ key: 'agent:x', title: 't', severity: 'high', resources }],
+    });
+    expect(plain.places).toHaveLength(30);
+    const [table] = fixQueue({
+        checks: [
+            {
+                key: 'agent:workflow-unpinned-action',
+                title: 't',
+                severity: 'high',
+                resources,
+                promptLines: ['o/a v1 → a.yml:1', 'o/b v2 → b.yml:2'],
+                promptHint: 'Never guess a SHA.',
+            },
+        ],
+    });
+    expect(table.places).toEqual(['o/a v1 → a.yml:1', 'o/b v2 → b.yml:2']);
+    expect(table.promptHint).toBe('Never guess a SHA.');
+});

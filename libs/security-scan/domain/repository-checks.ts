@@ -28,6 +28,14 @@ export type CheckIssue = {
      * low, and out of Fix first.
      */
     group?: 'dev';
+    /** Unpinned actions: one row per action (see unpinnedActionTable). */
+    actionTable?: UnpinnedActionTable;
+    /**
+     * Lines for the prompt's where: block that replace the places (one row
+     * of a table per line), and a sentence for the agent after the block.
+     */
+    promptLines?: string[];
+    promptHint?: string;
     resources: {
         id: string;
         title: string;
@@ -42,12 +50,13 @@ export type CheckIssue = {
 type Risk = Pick<
     AgentRisk | ContainerRisk | TerraformRisk,
     'severity' | 'path' | 'line' | 'name' | 'facts'
-> & {
-    rule: string;
-    /** The same row in other copies of a docs folder (secret sweep). */
-    alsoIn?: string[];
-    alsoInMore?: true;
-};
+> &
+    Partial<Pick<AgentRisk, 'uses' | 'reach' | 'idTokenJobs'>> & {
+        rule: string;
+        /** The same row in other copies of a docs folder (secret sweep). */
+        alsoIn?: string[];
+        alsoInMore?: true;
+    };
 
 export type CheckSource = {
     repository: { fullName?: string };
@@ -466,7 +475,17 @@ export function visiblePlaces<
         );
         hidden += issue.resources.length - kept.length;
         if (kept.length === issue.resources.length) out.push(issue);
-        else if (kept.length) out.push({ ...issue, resources: kept });
+        else if (kept.length) {
+            const table = (issue as { actionTable?: UnpinnedActionTable })
+                .actionTable;
+            out.push({
+                ...issue,
+                resources: kept,
+                ...(table
+                    ? { actionTable: tableWithout(table, activeKeys) }
+                    : {}),
+            });
+        }
     }
     return { issues: out, hidden };
 }
@@ -545,9 +564,16 @@ export function ruleIssues(
     );
 }
 
+export const ACTIONS_UNREAD =
+    'Run the scan again for the table with tags and every line.';
+const ACTIONS_SHA_HINT =
+    'Pin each action to the full commit SHA the person gives you for it. Never guess a SHA: if none is given, leave that action as it is and list it.';
+
 export const agentIssues = (sources: CheckSource[]) =>
     ruleIssues(sources, (s) => s.agentRisks, AGENT_RULES, 'agent').map(
         (issue) => {
+            if (!issue.key.startsWith('agent:workflow-unpinned-action'))
+                return issue;
             // Dependabot already updates actions in every repository that has
             // one of these places: say so instead of handing the block again.
             const withRisk = sources.filter((s) =>
@@ -555,19 +581,236 @@ export const agentIssues = (sources: CheckSource[]) =>
                     (r) => r.rule === 'workflow-unpinned-action',
                 ),
             );
-            return issue.key.startsWith('agent:workflow-unpinned-action') &&
-                withRisk.length &&
-                withRisk.every((s) => s.githubActionsUpdates)
-                ? {
-                      ...issue,
-                      fix: {
-                          ...issue.fix,
-                          text: ACTIONS_PIN_FIX + ' ' + ACTIONS_DEPENDABOT_SET,
-                      },
-                  }
-                : issue;
+            const covered = withRisk.filter((s) => s.githubActionsUpdates);
+            const table = issue.group
+                ? undefined
+                : unpinnedActionTable(sources);
+            const all =
+                withRisk.length > 0 && covered.length === withRisk.length;
+            const text = all
+                ? ACTIONS_PIN_FIX + ' ' + ACTIONS_DEPENDABOT_SET
+                : covered.length
+                  ? ACTIONS_PIN_FIX +
+                    ' Dependabot already updates github-actions in ' +
+                    covered
+                        .map((s) => s.repository.fullName ?? 'this repository')
+                        .join(', ') +
+                    '. ' +
+                    ACTIONS_DEPENDABOT_FIX
+                  : issue.fix.text;
+            return {
+                ...issue,
+                fix: { ...issue.fix, text },
+                ...(table?.rows.length
+                    ? {
+                          actionTable: table,
+                          promptLines: table.promptLines,
+                          promptHint: ACTIONS_SHA_HINT,
+                      }
+                    : {}),
+            };
         },
     );
+
+export type UnpinnedActionRow = {
+    action: string;
+    /** Refs in use, the most used first. */
+    tags: string[];
+    uses: number;
+    /** Every place, as path:line. */
+    places: { text: string; key: string }[];
+    badge?:
+        'publish or deploy' | 'can write an identity token' | 'gets a secret';
+    /** One command per tag the person can run; none for an unsafe name. */
+    lookups: string[];
+};
+
+export type UnpinnedActionTable = {
+    rows: UnpinnedActionRow[];
+    files: number;
+    /** Some risks were stored before the table: say to run the scan again. */
+    stale: boolean;
+    /** Said under the table when an id-token grant looks unused. */
+    idTokenNote?: string;
+    /** One line per row for the prompt, every place, none cut. */
+    promptLines: string[];
+};
+
+const SAFE_PART = /^[\w.-]+$/;
+const TIERS = [
+    'publish or deploy',
+    'can write an identity token',
+    'gets a secret',
+] as const;
+
+/** One line per row, split so that no place is cut by the 240-character clean. */
+function promptLinesOf(rows: UnpinnedActionRow[]): string[] {
+    return rows.flatMap((row) => {
+        const head = row.action + ' ' + row.tags.join(', ') + ' → ';
+        const out: string[] = [];
+        let line = '';
+        for (const p of row.places) {
+            const next = line ? line + ', ' + p.text : p.text;
+            if (line && head.length + next.length > PROMPT_LINE) {
+                out.push(head + line);
+                line = p.text;
+            } else line = next;
+        }
+        if (line) out.push(head + line);
+        return out;
+    });
+}
+
+/** The gh command that prints the commit a tag points at, or none. */
+function lookupCommand(action: string, tag: string): string | undefined {
+    const [owner, repo] = action.split('/');
+    if (!owner || !repo) return undefined;
+    if (![owner, repo, tag].every((p) => SAFE_PART.test(p))) return undefined;
+    return (
+        "gh api 'repos/" +
+        owner +
+        '/' +
+        repo +
+        '/commits/' +
+        tag +
+        "' --jq .sha"
+    );
+}
+
+/** At most this many characters per prompt line, so no place is cut by clean(). */
+const PROMPT_LINE = 200;
+
+/**
+ * The unpinned actions of every workflow read, one row per action: the tag
+ * in use, every file and line, and how much the workflow can reach. Rows of
+ * workflows that publish or deploy come first, then those that can write an
+ * identity token, then those that hand a secret to a step, then the rest;
+ * inside a tier by uses, most first, then by name. The order does not
+ * depend on the order of the sources.
+ */
+export function unpinnedActionTable(
+    sources: CheckSource[],
+): UnpinnedActionTable {
+    type Acc = {
+        tier: number;
+        refs: Map<string, number>;
+        places: { text: string; key: string }[];
+        uses: number;
+    };
+    const acc = new Map<string, Acc>();
+    const files = new Set<string>();
+    const notes: string[] = [];
+    let noteTotal = 0;
+    let stale = false;
+    for (const source of sources)
+        for (const risk of source.agentRisks ?? []) {
+            if (risk.rule !== 'workflow-unpinned-action') continue;
+            if (!risk.uses?.length) {
+                stale = true;
+                continue;
+            }
+            const path = place(sources, source, risk.path);
+            files.add(path);
+            const tier = risk.reach?.release
+                ? 0
+                : risk.reach?.idToken
+                  ? 1
+                  : risk.reach?.secrets
+                    ? 2
+                    : 3;
+            const key = placeKey(
+                'agent',
+                risk.rule,
+                path,
+                risk.name || undefined,
+            );
+            for (const u of risk.uses) {
+                let row = acc.get(u.action);
+                if (!row) {
+                    row = { tier, refs: new Map(), places: [], uses: 0 };
+                    acc.set(u.action, row);
+                }
+                row.tier = Math.min(row.tier, tier);
+                row.uses += 1;
+                row.refs.set(u.ref, (row.refs.get(u.ref) ?? 0) + 1);
+                row.places.push({ text: path + ':' + u.line, key });
+            }
+            const unused = (risk.idTokenJobs ?? []).filter((j) => !j.needed);
+            for (const j of unused) {
+                noteTotal += 1;
+                if (notes.length < 10) notes.push(j.job + '@' + path);
+            }
+        }
+    const rows = [...acc.entries()]
+        .map(([action, r]) => {
+            const tags = [...r.refs.entries()]
+                .sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1))
+                .map(([t]) => t);
+            const row: UnpinnedActionRow = {
+                action,
+                tags,
+                uses: r.uses,
+                places: r.places.sort((x, y) =>
+                    x.text < y.text ? -1 : x.text > y.text ? 1 : 0,
+                ),
+                ...(r.tier < 3 ? { badge: TIERS[r.tier] } : {}),
+                lookups: tags.flatMap((t) => lookupCommand(action, t) ?? []),
+            };
+            return { row, tier: r.tier };
+        })
+        .sort(
+            (a, b) =>
+                a.tier - b.tier ||
+                b.row.uses - a.row.uses ||
+                (a.row.action < b.row.action
+                    ? -1
+                    : a.row.action > b.row.action
+                      ? 1
+                      : 0),
+        )
+        .map((r) => r.row);
+    return {
+        rows,
+        files: files.size,
+        stale,
+        ...(noteTotal
+            ? {
+                  idTokenNote:
+                      'id-token: write is set in ' +
+                      noteTotal +
+                      (noteTotal === 1 ? ' job' : ' jobs') +
+                      ' where no step is known to use it: ' +
+                      notes.join(', ') +
+                      (noteTotal > notes.length
+                          ? ' and ' + (noteTotal - notes.length) + ' more'
+                          : '') +
+                      '. Check, then remove it from the jobs that do not sign in to a cloud or sign artifacts. Grant it per job, not at the top of the file.',
+              }
+            : {}),
+        promptLines: promptLinesOf(rows),
+    };
+}
+
+/** The table without the places a team accepted (by their place key). */
+function tableWithout(
+    table: UnpinnedActionTable,
+    hidden: ReadonlySet<string>,
+): UnpinnedActionTable {
+    const rows = table.rows.flatMap((r) => {
+        const places = r.places.filter((p) => !hidden.has(p.key));
+        return places.length ? [{ ...r, places, uses: places.length }] : [];
+    });
+    return {
+        ...table,
+        rows,
+        files: new Set(
+            rows.flatMap((r) =>
+                r.places.map((p) => p.text.replace(/:\d+$/, '')),
+            ),
+        ).size,
+        promptLines: promptLinesOf(rows),
+    };
+}
 
 /** Our words for a credential the sweep found; the value is never kept. */
 export const SECRET_RULES: RuleCopy = {
@@ -1001,6 +1244,9 @@ export type PromptIssue = {
     source: string;
     fix?: { text?: string };
     standards?: string[];
+    /** Replace the places in the where: block, and add a closing sentence. */
+    promptLines?: string[];
+    promptHint?: string;
     resources: {
         id: string;
         note?: string;
@@ -1017,9 +1263,13 @@ export type PromptIssue = {
 export const PROMPT_MAX_ISSUES = 25;
 export const PROMPT_MAX_PLACES = 20;
 
+/** A table's lines in the prompt: every one, up to this many. */
+export const PROMPT_MAX_LINES = 200;
+
 function block(issue: PromptIssue, places: number): string[] {
     const shown = issue.resources.slice(0, places);
-    const where = shown.map((r) => {
+    const lines = issue.promptLines;
+    const where = (lines?.length ? [] : shown).map((r) => {
         const code = r.code
             ? clean(
                   r.code.repository +
@@ -1039,7 +1289,12 @@ function block(issue: PromptIssue, places: number): string[] {
             (r.note ? ' (' + clean(r.note, 200) + ')' : '')
         );
     });
-    if (issue.resources.length > shown.length)
+    if (lines?.length) {
+        for (const l of lines.slice(0, PROMPT_MAX_LINES))
+            where.push('- ' + clean(l, 240));
+        if (lines.length > PROMPT_MAX_LINES)
+            where.push('- and ' + (lines.length - PROMPT_MAX_LINES) + ' more');
+    } else if (issue.resources.length > shown.length)
         where.push(
             '- and ' + (issue.resources.length - shown.length) + ' more',
         );
@@ -1083,7 +1338,7 @@ export function fixPrompt(issues: PromptIssue[]): string {
     let budget = PROMPT_MAX_PLACES;
     const blocks = picked.map((issue) => {
         const places = Math.max(1, Math.min(budget, issue.resources.length));
-        budget = Math.max(0, budget - places);
+        if (!issue.promptLines?.length) budget = Math.max(0, budget - places);
         return block(issue, places);
     });
     const many = picked.length > 1;
@@ -1110,6 +1365,9 @@ export function fixPrompt(issues: PromptIssue[]): string {
                   `${left} more issues were left out of this prompt; fix these first, then ask for the rest.`,
               ]
             : []),
+        ...picked.flatMap((i) =>
+            i.promptHint ? [clean(i.promptHint, 300)] : [],
+        ),
         'Change only what the fix needs. Where a resource is declared in Terraform, change the Terraform, not the console.',
         ...(accountOnly
             ? [

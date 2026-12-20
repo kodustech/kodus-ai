@@ -37,4 +37,36 @@ describe("queueItemPrompt", () => {
         expect(text).toContain("- ab");
         expect(text).not.toContain("not tied to a file");
     });
+
+    it("carries every place up to 200 and says how many more", () => {
+        const place = (n: number) => "w" + n + ".yml:1";
+        const base = { title: "t", severity: "high" };
+        const thirty = queueItemPrompt(
+            { ...base, places: Array.from({ length: 30 }, (_, i) => place(i)) },
+            "o/r",
+        );
+        for (let i = 0; i < 30; i++)
+            expect(thirty).toContain("- " + place(i) + "\n");
+        expect(thirty).not.toMatch(/and \d+ more/);
+        const many = queueItemPrompt(
+            {
+                ...base,
+                places: Array.from({ length: 250 }, (_, i) => place(i)),
+            },
+            "o/r",
+        );
+        expect(many).toContain("- " + place(199) + "\n");
+        expect(many).not.toContain("- " + place(200) + "\n");
+        expect(many).toContain("- and 50 more");
+    });
+
+    it("adds the closing sentence of the item after the data block", () => {
+        const text = queueItemPrompt(
+            { title: "t", severity: "low", promptHint: "Never guess a SHA." },
+            "o/r",
+        );
+        expect(text.indexOf("</scan-issue>")).toBeLessThan(
+            text.indexOf("Never guess a SHA."),
+        );
+    });
 });

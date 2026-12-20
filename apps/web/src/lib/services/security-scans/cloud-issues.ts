@@ -1,4 +1,7 @@
-import { placeKey } from "@libs/security-scan/domain/repository-checks";
+import {
+    placeKey,
+    type UnpinnedActionTable,
+} from "@libs/security-scan/domain/repository-checks";
 
 import type { AccountFinding } from "./cloud";
 
@@ -57,6 +60,11 @@ export type Issue = {
     fixedIn?: string;
     /** 'dev': development and test files, listed apart and never in Fix first. */
     group?: "dev";
+    /** Unpinned actions: one row per action (repository-checks.ts). */
+    actionTable?: UnpinnedActionTable;
+    /** Table lines and a closing sentence for the copied prompt. */
+    promptLines?: string[];
+    promptHint?: string;
     /** Each affected resource, with its own fix command when there is one. */
     resources: {
         id: string;

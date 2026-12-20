@@ -800,8 +800,171 @@ describe('workflow supply chain', () => {
                     '2 distinct third-party actions not pinned to a commit (2 uses)',
                     'some-org/deploy, other/thing',
                 ],
+                uses: [
+                    {
+                        action: 'some-org/deploy',
+                        ref: 'v2',
+                        line: 7,
+                        job: 'build',
+                    },
+                    {
+                        action: 'other/thing',
+                        ref: 'main',
+                        line: 8,
+                        job: 'build',
+                    },
+                ],
             },
         ]);
+    });
+
+    it('keeps every unpinned use with its own action, tag and line, not five names and the first line', () => {
+        const names = Array.from({ length: 8 }, (_, i) => `org${i}/act${i}`);
+        const [risk] = pin(wf(names.map((n, i) => n + '@v' + (i + 1))));
+        expect(risk.uses).toHaveLength(8);
+        expect(risk.uses![7]).toEqual({
+            action: 'org7/act7',
+            ref: 'v8',
+            line: 14,
+            job: 'build',
+        });
+        expect(risk.uses!.map((u) => u.line)).toEqual([
+            7, 8, 9, 10, 11, 12, 13, 14,
+        ]);
+    });
+
+    it('records the same action on each line it is used and caps a file at 100 uses', () => {
+        const [twice] = pin(wf(['o/a@v1', 'o/b@v1', 'o/a@v2']));
+        expect(
+            twice
+                .uses!.filter((u) => u.action === 'o/a')
+                .map((u) => [u.ref, u.line]),
+        ).toEqual([
+            ['v1', 7],
+            ['v2', 9],
+        ]);
+        const many = Array.from({ length: 150 }, (_, i) => `o${i}/a@v1`);
+        expect(pin(wf(many))[0].uses).toHaveLength(100);
+    });
+
+    it('drops an action name that is not plain text from uses and ignores a commented line', () => {
+        const body = [
+            'on: push',
+            'permissions: {}',
+            'jobs:',
+            '  b:',
+            '    steps:',
+            '      # - uses: old/thing@v1',
+            '      - uses: "ev il/x@v1"',
+            '      - uses: o/ok@v1',
+        ].join('\n');
+        const [risk] = pin(body);
+        expect(risk.uses).toEqual([
+            { action: 'o/ok', ref: 'v1', line: 8, job: 'b' },
+        ]);
+    });
+
+    describe('reach and identity-token jobs', () => {
+        const job = (name: string, perms: string[], steps: string[]) => [
+            '  ' + name + ':',
+            ...perms.map((p) => '    ' + p),
+            '    steps:',
+            ...steps.map((s) => '      ' + s),
+        ];
+        const file = (jobs: string[][]) =>
+            ['on: push', 'permissions: {}', 'jobs:', ...jobs.flat()].join('\n');
+        it('marks a workflow named for shipping, a release step or a publish command', () => {
+            const body = wf(['o/a@v1']);
+            expect(
+                allAgentRisks('.github/workflows/deploy.yml', body).find(
+                    (r) => r.rule === 'workflow-unpinned-action',
+                )!.reach,
+            ).toEqual({ release: true });
+            expect(pin(body)[0].reach).toBeUndefined();
+            expect(
+                pin(
+                    file([
+                        job(
+                            'b',
+                            [],
+                            [
+                                '- uses: o/a@v1',
+                                '- uses: docker/build-push-action@v5',
+                            ],
+                        ),
+                    ]),
+                )[0].reach,
+            ).toEqual({ release: true });
+            expect(
+                pin(
+                    file([
+                        job('b', [], ['- uses: o/a@v1', '- run: npm publish']),
+                    ]),
+                )[0].reach,
+            ).toEqual({ release: true });
+            expect(
+                pin(file([job('cd', [], ['- uses: o/a@v1'])]))[0].reach,
+            ).toEqual({ release: true });
+            expect(
+                pin(file([job('cdk-lint', [], ['- uses: o/a@v1'])]))[0].reach,
+            ).toBeUndefined();
+        });
+        it('says whether a job with id-token: write has a step known to use it', () => {
+            const [risk] = pin(
+                file([
+                    job(
+                        'tests',
+                        ['permissions:', '  id-token: write'],
+                        ['- uses: o/a@v1', '- run: npm test'],
+                    ),
+                    job(
+                        'auth',
+                        ['permissions:', '  id-token: write'],
+                        ['- uses: google-github-actions/auth@v2'],
+                    ),
+                    job(
+                        'aws',
+                        ['permissions:', '  id-token: write'],
+                        [
+                            '- uses: aws-actions/configure-aws-credentials@v4',
+                            '  with:',
+                            '    role-to-assume: arn',
+                        ],
+                    ),
+                    job(
+                        'awsbare',
+                        ['permissions:', '  id-token: write'],
+                        ['- uses: aws-actions/configure-aws-credentials@v4'],
+                    ),
+                    job(
+                        'shell',
+                        ['permissions:', '  id-token: write'],
+                        ['- run: curl $ACTIONS_ID_TOKEN_REQUEST_URL'],
+                    ),
+                ]),
+            );
+            expect(risk.idTokenJobs).toEqual([
+                { job: 'tests', needed: false },
+                { job: 'auth', needed: true },
+                { job: 'aws', needed: true },
+                { job: 'awsbare', needed: false },
+                { job: 'shell', needed: true },
+            ]);
+            expect(risk.reach).toMatchObject({ idToken: true });
+        });
+        it('counts the workflow-level grant for jobs that set no permissions of their own', () => {
+            const body = [
+                'on: push',
+                'permissions:',
+                '  id-token: write',
+                'jobs:',
+                ...job('b', [], ['- uses: o/a@v1']),
+                ...job('c', ['permissions: {}'], ['- uses: o/a@v1']),
+            ].join('\n');
+            expect(pin(body)[0].idTokenJobs).toEqual([
+                { job: 'b', needed: false },
+            ]);
+        });
     });
 
     it('names the first unpinned line past pinned ones, and scans a file with thousands of uses in one pass', () => {

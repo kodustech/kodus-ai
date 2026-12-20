@@ -50,6 +50,20 @@ export type AgentRisk = {
     name?: string;
     /** Facts the fix depends on, in our words (e.g. the triggers). */
     facts?: string[];
+    /**
+     * workflow-unpinned-action only: every unpinned use, one row per place
+     * (at most 100 per file). `action` passes `named`, `ref` is the tag or
+     * branch text after the @, `line` is where that use is written.
+     */
+    uses?: { action: string; ref: string; line: number; job?: string }[];
+    /** workflow-unpinned-action only: what the workflow can reach. */
+    reach?: { release?: true; idToken?: true; secrets?: true };
+    /**
+     * workflow-unpinned-action only: jobs that can write an identity token.
+     * `needed` is false when no step is a known consumer of it: the list of
+     * consumers is closed, so this is a hint to check, not a verdict.
+     */
+    idTokenJobs?: { job: string; needed: boolean }[];
 };
 
 export const MCP =
@@ -356,6 +370,51 @@ const writesIdToken = (permissions: unknown) =>
     typeof permissions === 'object' &&
     (permissions as Record<string, unknown>)['id-token'] === 'write';
 
+/** A workflow or job named for shipping. `cd` only as a word of its own. */
+const RELEASE_NAME =
+    /release|publish|deploy|prod|(^|[^a-z0-9])cd([^a-z0-9]|$)/i;
+const RELEASE_ACTIONS = [
+    'docker/build-push-action',
+    'pypa/gh-action-pypi-publish',
+    'aws-actions/configure-aws-credentials',
+    'google-github-actions/auth',
+    'azure/login',
+    'softprops/action-gh-release',
+    'changesets/action',
+];
+const RELEASE_RUN =
+    /npm\s+publish|docker\s+push|terraform\s+apply|kubectl\s+apply|helm\s+upgrade/;
+const OIDC_RUN = /ACTIONS_ID_TOKEN_REQUEST|--provenance/;
+const OIDC_ACTIONS = [
+    'google-github-actions/auth',
+    'azure/login',
+    'actions/attest-build-provenance',
+    'pypa/gh-action-pypi-publish',
+];
+
+/** What a step's action says about shipping and about identity tokens. */
+function useKind(
+    u: unknown,
+    owner: any,
+): { release: boolean; consumer: boolean } {
+    if (typeof u !== 'string') return { release: false, consumer: false };
+    const at = u.trim().lastIndexOf('@');
+    const target = (at < 0 ? u.trim() : u.trim().slice(0, at)).toLowerCase();
+    const aws =
+        target === 'aws-actions/configure-aws-credentials' &&
+        !!owner?.with &&
+        typeof owner.with === 'object' &&
+        'role-to-assume' in owner.with;
+    return {
+        release: RELEASE_ACTIONS.includes(target),
+        consumer:
+            aws ||
+            OIDC_ACTIONS.includes(target) ||
+            target.startsWith('sigstore/') ||
+            target.startsWith('slsa-framework/'),
+    };
+}
+
 /** A with: or env: block that passes a secrets.* value. */
 const passesSecret = (block: unknown) =>
     !!block &&
@@ -389,14 +448,47 @@ function workflowSupplyRisks(
     const unpinned: string[] = [];
     const lines: number[] = [];
     const refs = new Set<string>();
+    const found: {
+        action?: string;
+        ref: string;
+        text: string;
+        job?: string;
+    }[] = [];
+    const idTokenJobs: { job: string; needed: boolean }[] = [];
     let reach = writesIdToken(doc.permissions);
-    for (const [, job] of jobs) {
+    let secrets = false;
+    let release = RELEASE_NAME.test(path.split('/').pop() ?? '');
+    for (const [jobKey, job] of jobs) {
         const jobIdToken = writesIdToken(job?.permissions);
+        const effectiveIdToken =
+            job?.permissions === undefined
+                ? writesIdToken(doc.permissions)
+                : jobIdToken;
         const steps: any[] = Array.isArray(job?.steps)
             ? job.steps.slice(0, 100)
             : [];
         const uses: [unknown, any][] = [[job?.uses, job]];
         for (const s of steps) uses.push([s?.uses, s]);
+        if (
+            RELEASE_NAME.test(jobKey) ||
+            (typeof job?.name === 'string' && RELEASE_NAME.test(job.name))
+        )
+            release = true;
+        let consumer = false;
+        for (const [u, owner] of uses) {
+            const kind = useKind(u, owner);
+            if (kind.release) release = true;
+            if (kind.consumer) consumer = true;
+        }
+        for (const s of steps) {
+            if (typeof s?.run !== 'string') continue;
+            if (RELEASE_RUN.test(s.run)) release = true;
+            if (OIDC_RUN.test(s.run)) consumer = true;
+        }
+        if (effectiveIdToken && idTokenJobs.length < 20) {
+            const job_ = named(jobKey);
+            if (job_) idTokenJobs.push({ job: job_, needed: consumer });
+        }
         for (const [u, owner] of uses) {
             if (typeof u !== 'string') continue;
             const ref = u.trim();
@@ -413,25 +505,50 @@ function workflowSupplyRisks(
                 continue;
             unpinned.push(target);
             refs.add(ref);
+            found.push({
+                action: named(target),
+                ref: version,
+                text: ref,
+                job: named(jobKey),
+            });
             if (
                 jobIdToken ||
                 passesSecret(owner?.with) ||
                 passesSecret(owner?.env)
             )
                 reach = true;
+            if (passesSecret(owner?.with) || passesSecret(owner?.env))
+                secrets = true;
         }
     }
-    // One pass over the lines, whatever the number of uses: only the first
-    // line is kept, and a hostile file must not cost a scan per use.
+    // One pass over the lines, whatever the number of uses: every line that
+    // writes an unpinned use is kept, and a hostile file must not cost a
+    // scan per use.
+    const lineQueue = new Map<string, number[]>();
     if (refs.size) {
         const rows = body.split('\n');
         for (let i = 0; i < rows.length; i++) {
+            if (rows[i].trimStart().startsWith('#')) continue;
             const used = /\buses\s*:\s*['"]?([^\s'"#]+)/.exec(rows[i])?.[1];
             if (used && refs.has(used)) {
                 lines.push(i + 1);
-                break;
+                const q = lineQueue.get(used);
+                if (q) q.push(i + 1);
+                else lineQueue.set(used, [i + 1]);
             }
         }
+    }
+    const rows: NonNullable<AgentRisk['uses']> = [];
+    for (const f of found) {
+        const q = lineQueue.get(f.text);
+        const line = q?.length ? q.shift()! : undefined;
+        if (!f.action || !line || rows.length >= 100) continue;
+        rows.push({
+            action: f.action,
+            ref: f.ref,
+            line,
+            ...(f.job ? { job: f.job } : {}),
+        });
     }
     if (unpinned.length) {
         const distinct = [...new Set(unpinned)];
@@ -444,6 +561,19 @@ function workflowSupplyRisks(
             severity: reach ? 'high' : 'medium',
             path,
             line: lines.length ? Math.min(...lines) : undefined,
+            ...(rows.length ? { uses: rows } : {}),
+            ...(release || idTokenJobs.length || secrets
+                ? {
+                      reach: {
+                          ...(release ? { release: true as const } : {}),
+                          ...(idTokenJobs.length
+                              ? { idToken: true as const }
+                              : {}),
+                          ...(secrets ? { secrets: true as const } : {}),
+                      },
+                  }
+                : {}),
+            ...(idTokenJobs.length ? { idTokenJobs } : {}),
             facts: [
                 distinct.length +
                     (distinct.length === 1

@@ -33,8 +33,10 @@ export type QueueItem = {
     fullFix?: string;
     /** What is wrong, in our words, for the copied prompt. Not for code. */
     what?: string;
-    /** Paths or ids of the places (up to 5), for the copied prompt. */
+    /** Paths or ids of the places (up to 200), for the copied prompt. */
     places?: string[];
+    /** A sentence for the agent after the data block. */
+    promptHint?: string;
     /** Code only: the finding's id, what the copy-fix prompt takes. */
     issueId?: string;
 };
@@ -147,6 +149,9 @@ export function fixQueue(input: {
         /** 'dev': development and test files, never queued. */
         group?: string;
         resources: { id: string }[];
+        /** Replace the places in the prompt (one table row per line). */
+        promptLines?: string[];
+        promptHint?: string;
         fix?: { text: string };
     }[];
     packages?: {
@@ -211,7 +216,10 @@ export function fixQueue(input: {
                       }
                     : {}),
                 ...(c.source ? { what: c.source } : {}),
-                places: c.resources.slice(0, 5).map((r) => r.id),
+                places: c.promptLines?.length
+                    ? c.promptLines
+                    : c.resources.slice(0, 200).map((r) => r.id),
+                ...(c.promptHint ? { promptHint: c.promptHint } : {}),
                 link: { view: 'infrastructure', item: c.key },
             })),
         ...(input.packages ?? [])

@@ -35,6 +35,10 @@ import {
     DecisionHistory,
     RevokeAccepted,
 } from "src/app/(app)/deep-scan/_components/decision-history";
+import {
+    UnpinnedActionsOld,
+    UnpinnedActionsTable,
+} from "src/app/(app)/deep-scan/_components/unpinned-actions-table";
 import { severityColorVar } from "src/core/components/system/issue-severity-level-badge";
 import { apiErrorMessage } from "src/core/utils/api-error";
 import { ClipboardHelpers } from "src/core/utils/clipboard";
@@ -898,8 +902,17 @@ export function IssueRow({
                         }}>
                         {copied === "prompt"
                             ? "Copied"
-                            : "Copy prompt for your agent"}
+                            : issue.actionTable
+                              ? "Copy fix prompt"
+                              : "Copy prompt for your agent"}
                     </Button>
+                    {issue.actionTable ? (
+                        <UnpinnedActionsTable table={issue.actionTable} />
+                    ) : (
+                        issue.key.startsWith(
+                            "agent:workflow-unpinned-action",
+                        ) && <UnpinnedActionsOld />
+                    )}
                     <div className="space-y-1">
                         <p className="font-medium">
                             Affected{" "}
