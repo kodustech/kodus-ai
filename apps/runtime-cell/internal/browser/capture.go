@@ -194,7 +194,10 @@ type runnerResult struct {
 	// SessionEnd is the storage state a signed-in context ended with (cookies and local storage the app may have
 	// rotated): read only to be masked, never kept.
 	SessionEnd json.RawMessage `json:"sessionEnd,omitempty"`
-	Console    []struct {
+	// RotatedCookies are the cookie values the round's responses set, read by the runner before it blanked them in the
+	// HAR (one the app replaced or deleted is in no storage state): read only to be masked, never kept.
+	RotatedCookies []string `json:"rotatedCookies,omitempty"`
+	Console        []struct {
 		Level *string `json:"level"`
 		Text  *string `json:"text"`
 		At    *int64  `json:"at"`
@@ -336,7 +339,7 @@ func (c Capture) outcome(ctx context.Context, req Request, f *files) (*Outcome, 
 	}
 	if req.Probe.Role != nil && c.Rotated != nil {
 		// A token the app rotated during the round is a value the claim's redactor has never seen.
-		if values := RotatedValues(f.har, rr.SessionEnd); len(values) > 0 {
+		if values := append(RotatedValues(f.har, rr.SessionEnd), minSessionValues(rr.RotatedCookies)...); len(values) > 0 {
 			c.Redactor = c.Rotated(values)
 		}
 	}
@@ -926,4 +929,15 @@ func credentialValue(value any) bool {
 	default:
 		return true
 	}
+}
+
+// minSessionValues are the values long enough to be a session credential (see MinSessionValue).
+func minSessionValues(values []string) []string {
+	var out []string
+	for _, v := range values {
+		if len(v) >= MinSessionValue {
+			out = append(out, v)
+		}
+	}
+	return out
 }

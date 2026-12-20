@@ -294,6 +294,7 @@ it("shows the learned-login state and consumers on email & password rows", () =>
         emailRow("f", "cred", {
             login: { state: "failed", code: "credential_unavailable" },
         }),
+        emailRow("g", "unread", { login: { state: "unavailable" } }),
     ]);
     render(<EnvironmentConfigurationPanels id="env" canEdit />);
     const row = (role: string) => screen.getByText(role).closest("tr")!;
@@ -308,6 +309,8 @@ it("shows the learned-login state and consumers on email & password rows", () =>
     expect(within(row("fresh")).getByText("Learns on next Run")).toBeVisible();
     expect(within(row("absent")).getByText("Learns on next Run")).toBeVisible();
     expect(within(row("absent")).queryByText("Saved")).toBeNull();
+    expect(within(row("unread")).getByText("Status unavailable")).toBeVisible();
+    expect(within(row("unread")).queryByText("Learns on next Run")).toBeNull();
 
     const broken = within(row("broken"));
     expect(broken.getByText("Sign-in failed").closest("[title]")).toHaveAttribute(

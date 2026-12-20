@@ -24,10 +24,19 @@ describe('environment configuration view: learned login state', () => {
         expect(by.viewer.login).toEqual({ state: 'failed', code: 'not_signed_in', step: 3 });
         expect(by.svc.login).toBeUndefined();
     });
-    it('shows not_learned when there is no row, and when the Runtime read fails (never an error on the screen)', async () => {
-        for (const s of [{}, 'throws' as const]) {
-            const view = await useCase(s).view(caller);
-            expect(view.accounts.find((a) => a.role === 'admin')!.login).toEqual({ state: 'not_learned' });
+    it('shows not_learned when the read answered with no row', async () => {
+        const view = await useCase({}).view(caller);
+        expect(view.accounts.find((a) => a.role === 'admin')!.login).toEqual({ state: 'not_learned' });
+    });
+    it('shows unavailable, never not_learned, when the read fails or has no reader (and no error on the screen)', async () => {
+        const noReader = useCase({}) as any;
+        noReader.logins = undefined;
+        for (const uc of [useCase('throws'), noReader as EnvironmentConfigurationUseCase]) {
+            const view = await uc.view(caller);
+            const by = Object.fromEntries(view.accounts.map((a) => [a.role, a]));
+            expect(by.admin.login).toEqual({ state: 'unavailable' });
+            expect(by.viewer.login).toEqual({ state: 'unavailable' });
+            expect(by.svc.login).toBeUndefined();
         }
     });
 });

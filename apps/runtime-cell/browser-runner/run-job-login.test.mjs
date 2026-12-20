@@ -146,3 +146,26 @@ test('a round from an open session reports the storage its context ended with, f
     const plain = await run(fake());
     assert.equal(plain.result.sessionEnd, undefined);
 });
+
+test('a cookie the app set and replaced during the round is reported to the cell before the HAR is blanked, and is not in the kept HAR', async () => {
+    const f = fake();
+    const har = { log: { entries: [{ request: { url: ORIGIN + '/home', headers: [], cookies: [] }, response: { headers: [{ name: 'Set-Cookie', value: 'sid=replaced-cookie-0001; Path=/; HttpOnly' }], cookies: [{ name: 'sid', value: 'replaced-cookie-0001' }] } }] } };
+    const original = f.chromium.launch;
+    f.chromium.launch = async () => {
+        const browser = await original();
+        const make = browser.newContext;
+        browser.newContext = async (o) => {
+            const context = await make(o);
+            const close = context.close;
+            context.close = async () => { await close(); if (o.recordHar) await writeFile(o.recordHar.path, JSON.stringify(har)); };
+            return context;
+        };
+        return browser;
+    };
+    const state = { cookies: [{ name: 'sid', value: 'start', domain: 'app.kody.internal' }], origins: [] };
+    const out = await run(f, job({ login: undefined, storageState: state }));
+    assert.deepEqual(out.result.rotatedCookies, ['replaced-cookie-0001']);
+    const kept = out.files.find(([name]) => name === 'har.json');
+    assert.ok(kept && !kept[1].toString().includes('replaced-cookie-0001'));
+    assert.equal((await run(fake())).result.rotatedCookies, undefined);
+});

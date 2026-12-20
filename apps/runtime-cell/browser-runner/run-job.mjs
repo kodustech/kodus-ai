@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { checkJob, GOTO_TIMEOUT_MS, JobError, kindOf, MAX_SCREENSHOTS, playSteps } from './steps.mjs';
 import { maskInit, maskValuesOf } from './privacy-mask.mjs';
-import { LoginError, maskerOf, scrubHar, signIn } from './login.mjs';
+import { LoginError, maskerOf, scrubHar, setCookieValuesOf, signIn } from './login.mjs';
 import {installNetworkGuard,NetworkPolicyError,onLoginWall,publicThirdParty,UPSTREAM_TIMEOUT_MS} from './network-guard.mjs';
 
 const MAX_NETWORK = 200;
@@ -220,7 +220,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
         active();
         network = finishNetwork(); finishNetwork = undefined;
     };
-    let output; let sessionEnd;
+    let output; let sessionEnd; let rotatedCookies = [];
     try {
         let failure; let closeFailure;
         try { await Promise.race([execute(), expired, denied]); } catch (e) { failure = e; }
@@ -250,6 +250,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
                 if (!data) continue;
                 if (!signed && !hidden.length) { files.push([name, data]); continue; }
                 // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
+                if (name === 'har.json') rotatedCookies = setCookieValuesOf(data);
                 const kept = name === 'har.json' ? scrubHar(data, job.login, textHidden, localHidden) : null;
                 if (kept) files.push([name, kept]);
             }
@@ -259,8 +260,8 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
             const hard = /deadline/.test(String(failure?.message)) ? 'timeout' : 'error';
             consoleLines.push({ level: 'error', text: failureText(failure), at: now() });
             log('runner.partial', { err: String(failure?.message ?? failure).slice(0, 200), files: files.length });
-            output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
-        } else output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
+            output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(rotatedCookies.length ? { rotatedCookies } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), failure: failureText(failure), steps: closeOutSteps(job, played, now(), hard), console: consoleLines, ...(network ?? { network: [], networkComplete: false, networkTruncated: false }) }), files };
+        } else output = { result: mask({ t0Epoch, ...(sessionEnd ? { sessionEnd } : {}), ...(rotatedCookies.length ? { rotatedCookies } : {}), ...(full ? { videoStartMs } : {}), ...(browserVersion ? { browserVersion } : {}), steps, console: consoleLines, ...network }), files };
     } finally {
         try{await rm(work, { recursive: true, force: true });}
         finally{await networkGuard?.finish();}

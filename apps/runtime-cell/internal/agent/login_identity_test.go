@@ -169,7 +169,7 @@ func TestBrowserProbeGetsNoProbeBinding(t *testing.T) {
 	}
 	h.conn.next(t, isResult(step1))
 	if strings.Contains(string(runner.job), probeSecret) || strings.Contains(strings.ToLower(string(runner.job)), "x-probe-key") {
-		t.Fatalf("the browser job carries the probe binding: %s", runner.job)
+		t.Fatal("the browser job carries the probe binding")
 	}
 	mu.Lock()
 	defer mu.Unlock()

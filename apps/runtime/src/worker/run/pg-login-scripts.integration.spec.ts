@@ -41,6 +41,35 @@ const scriptFor = (role: string, path = '/login') => ({
         expect(await store.get({ ...scope, environmentId: 'env-2' }, 'd1')).toBeUndefined();
         expect(await store.get({ ...scope, role: 'viewer' }, 'd1')).toBeUndefined();
     });
+    it('every write changes only its own row: sibling roles, another environment and another organization are read back unchanged', async () => {
+        const siblings = [
+            { ...scope, role: 'viewer' },
+            { ...scope, environmentId: 'env-2' },
+            { ...scope, organizationId: 'org-b' },
+        ];
+        for (const [i, other] of siblings.entries()) await store.saveLearned(other, 'd1', scriptFor(other.role, `/sibling-${i}`) as never);
+        // A failed and an unreadable-credential sibling too: the writes below must not clear or set their notes.
+        const failed = { ...scope, role: 'failed-role' };
+        await store.markFailed(failed, 'd1', { code: 'step_failed', step: 1 });
+        const rowsOf = async () => (await pool.query('SELECT organization_id, environment_id, role, recipe_digest, script, state, failure_code, failure_step, verified_at, updated_at FROM runtime.runtime_login_scripts ORDER BY organization_id, environment_id, role')).rows;
+        const others = async () => (await rowsOf()).filter((r) => !(r.organization_id === scope.organizationId && r.environment_id === scope.environmentId && r.role === scope.role));
+        const before = await others();
+        expect(before).toHaveLength(4);
+        const writes: Array<() => Promise<void>> = [
+            () => store.saveLearned(scope, 'd1', scriptFor('admin') as never),
+            () => store.markUnavailable(scope, 'd1'),
+            () => store.clearUnavailable(scope),
+            () => store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 3 }),
+            () => store.saveLearned(scope, 'd2', scriptFor('admin', '/signin') as never),
+        ];
+        for (const write of writes) {
+            await write();
+            expect(await others()).toEqual(before);
+        }
+        const mine = (await rowsOf()).filter((r) => r.organization_id === scope.organizationId && r.environment_id === scope.environmentId && r.role === scope.role);
+        expect(mine).toHaveLength(1);
+        expect(mine[0]).toMatchObject({ recipe_digest: 'd2', state: 'learned', script: scriptFor('admin', '/signin') });
+    });
     it('answers only for the recipe digest it was learned under', async () => {
         await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
         expect(await store.get(scope, 'd2')).toBeUndefined();

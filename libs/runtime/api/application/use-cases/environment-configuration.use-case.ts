@@ -110,8 +110,8 @@ export class EnvironmentConfigurationUseCase {
             this.store.list(caller),
             this.setups.get(organizationId, environmentId),
             caller.credentials ? this.shared.list(organizationId) : [],
-            // A read the product cannot make shows 'not learned', never an error on the configuration screen.
-            this.logins?.states(organizationId, environmentId).catch(() => ({})) ?? Promise.resolve({}),
+            // A read the product cannot make shows 'unavailable' (not 'not learned', which is a read answer), never an error on the configuration screen.
+            this.logins?.states(organizationId, environmentId).catch(() => undefined) ?? Promise.resolve(undefined),
         ]);
         const recipe = setup?.recipe?.content ? setup.recipe : (setup?.serving?.recipe ?? setup?.recipe);
         const parsed = parseRecipe(
@@ -131,7 +131,8 @@ export class EnvironmentConfigurationUseCase {
             variables: bindings.variables.map(metadata),
             accounts: bindings.accounts.map((a) => {
                 if (a.method !== 'email_password') return metadata(a);
-                const s = (loginStates as Awaited<ReturnType<LoginScriptsReader['states']>>)[a.role];
+                if (!loginStates) return { ...metadata(a), login: { state: 'unavailable' } satisfies AccountLoginState };
+                const s = loginStates[a.role];
                 const login: AccountLoginState = s
                     ? { state: s.state, ...(s.at ? { at: s.at } : {}), ...(s.code ? { code: s.code as SessionFailureCode } : {}), ...(s.step !== undefined ? { step: s.step } : {}) }
                     : { state: 'not_learned' };

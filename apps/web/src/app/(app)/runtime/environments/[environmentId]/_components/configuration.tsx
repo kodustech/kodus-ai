@@ -92,6 +92,13 @@ function loginChip(login: AccountLogin | undefined): ReactNode {
             </span>
         );
     }
+    if (login?.state === "unavailable") {
+        return (
+            <span title="The sign-in status could not be read right now">
+                <StatusChip tone="neutral">Status unavailable</StatusChip>
+            </span>
+        );
+    }
     return (
         <span title="Kody learns the sign-in on the base side of the next Run">
             <StatusChip tone="neutral">Learns on next Run</StatusChip>

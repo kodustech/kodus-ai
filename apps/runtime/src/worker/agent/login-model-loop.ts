@@ -30,7 +30,7 @@ export function workerLoginLoop(a: { client: WorkerModelTurnClient; runId: strin
                         prompt: options.prompt,
                         tools: options.tools ?? [],
                         ...(options.toolChoice ? { toolChoice: options.toolChoice } : {}),
-                        maxOutputTokens: Math.min(options.maxOutputTokens ?? LOGIN_TURN_MAX_OUTPUT_TOKENS, LOGIN_TURN_MAX_OUTPUT_TOKENS),
+                        maxOutputTokens: Math.min(options.maxOutputTokens !== undefined && options.maxOutputTokens > 0 ? options.maxOutputTokens : LOGIN_TURN_MAX_OUTPUT_TOKENS, LOGIN_TURN_MAX_OUTPUT_TOKENS),
                         ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
                     },
                 );

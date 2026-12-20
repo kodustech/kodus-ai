@@ -65,7 +65,7 @@ export class RunRoles {
         // conflict: the configured login wins, explicitly. The other definition is dropped for this Run, so a probe of the role signs
         // in through the cell's session and never through the recipe's printenv path (`loginOverrides` lists the names, for the log).
         this.sessionRoles = new Set(Object.keys(logins));
-        this.loginOverrides = Object.keys(logins).filter((n) => n in yaml || n in configured);
+        this.loginOverrides = Object.keys(logins).filter((n) => Object.hasOwn(yaml, n) || Object.hasOwn(configured, n));
         // A literal email is known from the start: it is masked like any value read from a service.
         if (login && 'value' in login.email && login.email.value.length >= ROLE_VALUE_MIN_CHARS) {
             this.values.add(login.email.value);
