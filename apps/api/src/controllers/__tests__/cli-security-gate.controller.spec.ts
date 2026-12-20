@@ -39,7 +39,10 @@ function setup(opts: {
                 : [],
         ),
     };
-    const scans = { findRecent: jest.fn(async () => opts.scans ?? []) };
+    const scans = {
+        findRecent: jest.fn(async () => opts.scans ?? []),
+        findLatestContextEvidence: jest.fn(async () => null),
+    };
     const issues = {
         findOpenScanFindingVerdicts: jest.fn(async () => opts.issues ?? []),
     };
