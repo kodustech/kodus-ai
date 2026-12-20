@@ -291,6 +291,69 @@ describe('pr-owned hunks', () => {
             expect(out2).not.toContain('audit.log');
         });
 
+        it('keeps a push deletion of a line the PR had rewritten', () => {
+            const base = [
+                'async function remove(user, project) {',
+                '  load(project);',
+                '  if (!canDelete(user, project)) return;',
+                '  await project.destroy();',
+                '}',
+            ];
+            const reviewed = replace(
+                base,
+                '  if (!canDelete(user, project)) return;',
+                [
+                    '  if (!canDelete(user, project)) throw new ForbiddenError();',
+                ],
+            );
+            const head = replace(
+                reviewed,
+                '  if (!canDelete(user, project)) throw new ForbiddenError();',
+                [],
+            );
+            const out = run({ base, reviewed, main: base, head });
+            expect(out).toContain(
+                '-  if (!canDelete(user, project)) throw new ForbiddenError();',
+            );
+        });
+
+        it('drops merged deletions of a common line the PR also added', () => {
+            const base = [
+                'export function loadUser(id, opts) {',
+                '  if (opts.legacy) {',
+                '    return null;',
+                '  }',
+                '  return users.get(id);',
+                '}',
+                '',
+                'export function other() {',
+                '  return 1;',
+                '}',
+            ];
+            // The PR adds a function holding the same `return null;` / `}`.
+            const reviewed = [
+                ...base,
+                '',
+                'export function findUser(id) {',
+                '  if (!id) {',
+                '    return null;',
+                '  }',
+                '  return users.find(id);',
+                '}',
+            ];
+            const legacy = ['  if (opts.legacy) {', '    return null;', '  }'];
+            const dropLegacy = (lines: string[]) =>
+                lines.filter((line, idx) => !(idx >= 1 && idx <= 3));
+            const main = dropLegacy(base);
+            const head = dropLegacy(reviewed);
+            head.splice(1, 0, '  assertId(id);');
+            const out = run({ base, reviewed, main, head }) ?? '';
+            expect(out).toContain('+  assertId(id);');
+            for (const line of legacy) {
+                expect(out).not.toContain(`-${line}`);
+            }
+        });
+
         it('keeps an own deletion below a line the merge inserted', () => {
             const base = [
                 'async function handle(user, input) {',
@@ -340,8 +403,13 @@ describe('pr-owned hunks', () => {
                             false,
                         ]);
                     }
-                    // The push replaced a line the PR had added.
-                    if (!inBase && h.reworked.includes(line)) {
+                    // The push replaced a line the PR had added, or deleted
+                    // one the PR had rewritten.
+                    if (
+                        !inBase &&
+                        (h.reworked.includes(line) ||
+                            h.removedRewrites.includes(line))
+                    ) {
                         expect([context, removed.has(line)]).toEqual([
                             context,
                             true,
@@ -536,7 +604,17 @@ function randomHistory(random: () => number) {
     const reworked = pushEdits
         .filter((e) => e.kind === 'replace')
         .map((e) => merged[e.at]);
-    return { base, reviewed, main, head, reworked };
+    // Lines the PR rewrote from a base line main kept, then the push deleted:
+    // the PR diff now deletes the base line outright.
+    const rewritten = new Set(
+        prEdits
+            .filter((e) => e.kind === 'replace' && main.includes(base[e.at]))
+            .map((e) => e.text),
+    );
+    const removedRewrites = pushEdits
+        .filter((e) => e.kind === 'delete' && rewritten.has(merged[e.at]))
+        .map((e) => merged[e.at]);
+    return { base, reviewed, main, head, reworked, removedRewrites };
 }
 
 function expectConsistentHeaders(patch: string, context: string) {

@@ -51,14 +51,17 @@ export function hunkNewRanges(patch?: string): LineRange[] {
  * compare from a reviewed commit can show the same deletion after an
  * addition an earlier push made, or below a line the base merge inserted.
  *
- * `addedAtReview` holds the texts the PR had added at the reviewed commit:
- * a compare deletion of one of them is the PR reworking its own line, which
- * the current PR diff no longer shows because the base never had it.
+ * `addedAtReview` holds the lines the PR had added at the reviewed commit,
+ * numbered in that commit, which is the compare's old side: a compare
+ * deletion of one of them is the PR reworking or removing its own line,
+ * which the current PR diff no longer shows because the base never had it.
  */
 export interface PrOwnedLines {
     added: Set<number>;
     deleted: Map<string, LineRange[]>;
-    addedAtReview: Set<string>;
+    /** Spans of every PR change block that deletes, in file order. */
+    deletionSpans: LineRange[];
+    addedAtReview: Set<number>;
 }
 
 const textOf = (line: string) => line.slice(1);
@@ -104,6 +107,7 @@ export function prOwnedLines(
     const owned: PrOwnedLines = {
         added: new Set(),
         deleted: new Map(),
+        deletionSpans: [],
         addedAtReview: new Set(),
     };
     for (const entries of patchEntries(patch)) {
@@ -116,6 +120,9 @@ export function prOwnedLines(
                 } else {
                     texts.add(textOf(entry.line));
                 }
+            }
+            if (texts.size) {
+                owned.deletionSpans.push(span);
             }
             for (const text of texts) {
                 const spans = owned.deleted.get(text);
@@ -130,7 +137,7 @@ export function prOwnedLines(
     for (const entries of patchEntries(patchAtReview)) {
         for (const entry of entries) {
             if (entry.kind === 'add') {
-                owned.addedAtReview.add(textOf(entry.line));
+                owned.addedAtReview.add(entry.newLine);
             }
         }
     }
@@ -162,11 +169,29 @@ function splitHunks(patch: string): string[][] {
  * A line inside a PR hunk's context can still have changed since the last
  * review because the base branch changed it: GitHub shows it as context in
  * the PR diff. Such an addition becomes context, and a deletion is dropped
- * unless the PR diff deletes the same text in an overlapping block, or the
- * block keeps an addition of the PR and the deleted text is one the PR had
- * added at the reviewed commit (a reworked line). New-file numbering is
+ * unless the PR diff deletes the same text in an overlapping block, or it
+ * deletes a line the PR had added at the reviewed commit while the block
+ * still keeps a PR addition or overlaps a PR deletion (a reworked or
+ * removed PR line; a plain revert to base is neither). New-file numbering is
  * unchanged; old-file numbering shifts by `oldShift` onward.
  */
+const overlaps = ([a, b]: LineRange, [c, d]: LineRange) => a <= d && c <= b;
+
+/** Whether a span overlaps one of `spans`, sorted and disjoint. */
+function overlapsAny(span: LineRange, spans: LineRange[]): boolean {
+    let low = 0;
+    let high = spans.length;
+    while (low < high) {
+        const mid = (low + high) >> 1;
+        if (spans[mid][1] < span[0]) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    return low < spans.length && overlaps(span, spans[low]);
+}
+
 function keepOwnChanges(
     entries: HunkEntry[],
     owned: PrOwnedLines,
@@ -174,19 +199,20 @@ function keepOwnChanges(
 ): { entries: HunkEntry[]; oldShift: number; changed: boolean } {
     const droppedDeletions = new Set<HunkEntry>();
     for (const block of changeBlocks(entries)) {
-        const [start, end] = blockSpan(block);
-        const keepsOwnAddition = block.some(
-            (e) => e.kind === 'add' && owned.added.has(e.newLine),
-        );
+        const span = blockSpan(block);
+        const prChangesHere =
+            block.some((e) => e.kind === 'add' && owned.added.has(e.newLine)) ||
+            overlapsAny(span, owned.deletionSpans);
         for (const entry of block) {
             if (entry.kind !== 'del') {
                 continue;
             }
             const text = textOf(entry.line);
-            const deletedByPr = (owned.deleted.get(text) ?? []).some(
-                ([spanStart, spanEnd]) => spanStart <= end && start <= spanEnd,
+            const deletedByPr = (owned.deleted.get(text) ?? []).some((prSpan) =>
+                overlaps(span, prSpan),
             );
-            const reworked = keepsOwnAddition && owned.addedAtReview.has(text);
+            const reworked =
+                prChangesHere && owned.addedAtReview.has(entry.oldLine);
             if (!deletedByPr && !reworked) {
                 droppedDeletions.add(entry);
             }
