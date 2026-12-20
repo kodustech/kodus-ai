@@ -5,6 +5,7 @@ import {
     containerIssues,
     imageIssues,
     digestCommand,
+    cloudRequestedOf,
     liveCheckOf,
     isBuildContextIssue,
     secretIssues,
@@ -868,6 +869,32 @@ describe('sensitiveIssues', () => {
         );
         expect(out[0].fix.text).toContain('git filter-repo');
         expect(out[0].fix.text).toContain('Rotate first');
+    });
+
+    it('rates a kubeconfig, a docker config and a service-account name medium, not a fix-first rotation', () => {
+        const out = sensitiveIssues([
+            src([
+                { path: 'deploy/kubeconfig', kind: 'Kubernetes config' },
+                { path: 'ci/.docker/config.json', kind: 'Docker config' },
+                {
+                    path: 'docs/service-account-schema.json',
+                    kind: 'Cloud service-account key file',
+                },
+            ]),
+        ]);
+        expect(out[0].severity).toBe('medium');
+        for (const r of out[0].resources)
+            expect(r.note).toContain('May hold a token');
+        // A real key file by its own name stays high.
+        const [adc] = sensitiveIssues([
+            src([
+                {
+                    path: 'a/application_default_credentials.json',
+                    kind: 'Cloud service-account key file',
+                },
+            ]),
+        ]);
+        expect(adc.severity).toBe('high');
     });
 
     it('rates a registry file or variables file medium with a note, and a test place low in the dev group', () => {

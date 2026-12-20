@@ -624,7 +624,7 @@ const TIERS = [
 /** One line per row, split so that no place is cut by the 240-character clean. */
 function promptLinesOf(rows: UnpinnedActionRow[]): string[] {
     return rows.flatMap((row) => {
-        const head = row.action + ' ' + row.tags.join(', ') + ' → ';
+        const head = row.action + ' ' + row.tags.slice(0, 5).join(', ') + ' → ';
         const out: string[] = [];
         let line = '';
         for (const p of row.places) {
@@ -814,6 +814,25 @@ export const LOOKS_REAL_FACT = 'in a test file, looks real';
 /** What the report says about the cloud account, for keys not checked live. */
 export type LiveCheck = 'read' | 'not read' | 'none';
 
+/**
+ * The two commands that turn versioning on for one bucket, or none when the
+ * name is not a plain bucket name. Shared by the account read and by the
+ * screen, which builds one per bucket of a grouped line.
+ */
+export function bucketVersioningCommands(
+    bucket: string,
+): { command: string; then: string } | undefined {
+    if (!/^[a-z0-9][a-z0-9.-]{2,62}$/.test(bucket)) return undefined;
+    return {
+        command: `aws s3api put-bucket-versioning --bucket ${bucket} --versioning-configuration Status=Enabled`,
+        then: `aws s3api put-bucket-lifecycle-configuration --bucket ${bucket} --lifecycle-configuration '{"Rules":[{"ID":"expire-noncurrent","Status":"Enabled","Filter":{},"NoncurrentVersionExpiration":{"NoncurrentDays":90},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}}]}'`,
+    };
+}
+
+/** A scan without a list of analyses runs all of them, the cloud included. */
+export const cloudRequestedOf = (analyses?: readonly string[]) =>
+    !analyses || analyses.includes('cloud');
+
 export function liveCheckOf(
     accounts: { status: string; signIn?: unknown }[] | undefined,
     /**
@@ -982,7 +1001,12 @@ export const SENSITIVE_RULES: RuleCopy = {
 const SENSITIVE_MAYBE = new Set([
     'Terraform variables',
     'Package registry token file',
+    // Often a template, a schema, or a file that holds only settings.
+    'Kubernetes config',
+    'Docker config',
 ]);
+/** A name that says service account may be a schema or a sample, not a key. */
+const SERVICE_ACCOUNT_NAME = /service-?account/i;
 const SENSITIVE_MAYBE_NOTE =
     'May hold a token: Kodus did not open it. Open it yourself and rotate anything it holds.';
 const SENSITIVE_NAME_NOTE =
@@ -997,7 +1021,12 @@ export function sensitiveIssues(
         for (const file of source.sensitiveFiles ?? []) {
             if (typeof file?.path !== 'string' || !file.path) continue;
             const dev = isDevPlace(file.path);
-            const maybe = SENSITIVE_MAYBE.has(file.kind);
+            const maybe =
+                SENSITIVE_MAYBE.has(file.kind) ||
+                (file.kind === 'Cloud service-account key file' &&
+                    SERVICE_ACCOUNT_NAME.test(
+                        file.path.split('/').pop() ?? '',
+                    ));
             const severity: Severity = dev ? 'low' : maybe ? 'medium' : 'high';
             const key = 'sensitive:credential-file' + (dev ? '#dev' : '');
             let issue = byKey.get(key);

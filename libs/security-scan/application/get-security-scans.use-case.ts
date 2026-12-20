@@ -15,6 +15,7 @@ import { isValidObjectId } from 'mongoose';
 
 import {
     fixPrompt,
+    cloudRequestedOf,
     liveCheckOf,
     repositoryChecks,
     visiblePlaces,
@@ -304,11 +305,9 @@ export class GetSecurityScansUseCase {
                 sources,
                 liveCheckOf(
                     full.applicationReport?.accounts,
-                    !!scan.analyses?.includes('cloud'),
+                    cloudRequestedOf(scan.analyses),
                 ),
-            ).filter(
-                (i) => !keys || keys.has(i.key),
-            );
+            ).filter((i) => !keys || keys.has(i.key));
             // A place is left out only by a mark of its own; the prompt is
             // written from what is left.
             const { issues, hidden } = visiblePlaces(all, accepted);

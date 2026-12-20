@@ -372,7 +372,9 @@ const writesIdToken = (permissions: unknown) =>
 
 /** A workflow or job named for shipping. `cd` only as a word of its own. */
 const RELEASE_NAME =
-    /release|publish|deploy|prod|(^|[^a-z0-9])cd([^a-z0-9]|$)/i;
+    /(^|[^a-z0-9])(release|publish|deploy|prod|production|cd)([^a-z0-9]|$)/i;
+/** A tag or branch kept as written only when it is a plain ref name. */
+const SAFE_REF = /^[\w.\/+-]{1,100}$/;
 const RELEASE_ACTIONS = [
     'docker/build-push-action',
     'pypa/gh-action-pypi-publish',
@@ -507,7 +509,7 @@ function workflowSupplyRisks(
             refs.add(ref);
             found.push({
                 action: named(target),
-                ref: version,
+                ref: !version || SAFE_REF.test(version) ? version : 'other',
                 text: ref,
                 job: named(jobKey),
             });
@@ -527,9 +529,25 @@ function workflowSupplyRisks(
     const lineQueue = new Map<string, number[]>();
     if (refs.size) {
         const rows = body.split('\n');
+        // Best effort: only a line that starts with the key counts, and the
+        // text of a block scalar (a `run: |` script) is skipped.
+        let blockIndent = -1;
         for (let i = 0; i < rows.length; i++) {
+            const indent =
+                rows[i].length -
+                rows[i].trimStart().replace(/^-\s+/, '').length;
+            if (blockIndent >= 0) {
+                if (!rows[i].trim() || indent > blockIndent) continue;
+                blockIndent = -1;
+            }
+            if (/:\s*[|>][-+0-9]*\s*(#.*)?$/.test(rows[i])) {
+                blockIndent = indent;
+                continue;
+            }
             if (rows[i].trimStart().startsWith('#')) continue;
-            const used = /\buses\s*:\s*['"]?([^\s'"#]+)/.exec(rows[i])?.[1];
+            const used = /^\s*(?:-\s+)?uses\s*:\s*['"]?([^\s'"#]+)/.exec(
+                rows[i],
+            )?.[1];
             if (used && refs.has(used)) {
                 lines.push(i + 1);
                 const q = lineQueue.get(used);

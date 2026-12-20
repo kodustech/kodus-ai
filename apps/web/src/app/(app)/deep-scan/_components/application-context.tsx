@@ -10,7 +10,10 @@ import {
     agentUnreadSummary,
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
-import { liveCheckOf } from "@services/security-scans/container-issues";
+import {
+    cloudRequestedOf,
+    liveCheckOf,
+} from "@services/security-scans/container-issues";
 import { getSecurityScan } from "@services/security-scans/fetch";
 import {
     isDirect,
@@ -716,7 +719,7 @@ export function ScanReport({
                                 sources={report.sources}
                                 live={liveCheckOf(
                                     report.accounts,
-                                    scan.analyses?.includes("cloud"),
+                                    cloudRequestedOf(scan.analyses),
                                 )}
                                 focus={focus}
                             />

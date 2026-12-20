@@ -1,4 +1,5 @@
 import {
+    bucketVersioningCommands,
     placeKey,
     type UnpinnedActionTable,
 } from "@libs/security-scan/domain/repository-checks";
@@ -104,6 +105,9 @@ function kindOf(f: AccountFinding): Kind {
     return /^CVE-/.test(f.title) ? "vulnerability" : "account";
 }
 
+const versioning = (title: string) =>
+    title === "Versioning is off" || title === "Versioning is suspended";
+
 /**
  * One issue per problem, not per resource: the same CVE package or the same
  * bucket setting across 27 resources is one thing to decide and fix.
@@ -151,6 +155,12 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 )
             )
                 continue;
+            // The scan drops the command of a grouped line (it names one
+            // bucket): each place gets its own.
+            const own =
+                f.resources?.length && !f.fix?.command && versioning(f.title)
+                    ? bucketVersioningCommands(name)
+                    : undefined;
             issue.resources.push({
                 id: name,
                 title: f.title,
@@ -159,6 +169,7 @@ export function groupIssues(findings: AccountFinding[]): Issue[] {
                 key: placeKey("cloud", key, name),
                 ...(f.fix?.command ? { command: f.fix.command } : {}),
                 ...(f.fix?.then ? { then: f.fix.then } : {}),
+                ...(own ?? {}),
                 ...(f.code ? { code: f.code } : {}),
             });
         }

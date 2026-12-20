@@ -128,3 +128,21 @@ it("reads a grouped bucket finding as one place per bucket, with the marks the p
         old.resources.map((r) => r.key),
     );
 });
+
+it("gives each place of a grouped versioning line its own command, and none for an odd name", () => {
+    const [issue] = groupIssues([
+        {
+            module: "posture",
+            severity: "medium",
+            kind: "hygiene",
+            title: "Versioning is off",
+            source: "S3",
+            resource: "3 buckets",
+            resources: ["acme-assets", "acme-logs", "x; rm -rf"],
+        } as never,
+    ]);
+    expect(issue.resources[0].command).toContain("--bucket acme-assets ");
+    expect(issue.resources[1].command).toContain("--bucket acme-logs ");
+    expect(issue.resources[1].then).toContain("--bucket acme-logs ");
+    expect(issue.resources[2].command).toBeUndefined();
+});

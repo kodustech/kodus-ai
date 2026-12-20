@@ -545,7 +545,7 @@ export async function checkBucket(
             add(
                 'high',
                 'Public by policy; Block Public Access not read',
-                'Its bucket policy grants access to anyone. Block Public Access was not read in full, so Kodus cannot say whether it blocks it. ACLs were not read.',
+                'Its bucket policy grants access to anyone. Deep Scan reads the Block Public Access setting of this bucket, not the account-level one, so it cannot say whether the account blocks it. ACLs were not read.',
                 'account',
                 fix,
             );

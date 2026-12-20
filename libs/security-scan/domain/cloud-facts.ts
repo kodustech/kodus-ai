@@ -28,16 +28,28 @@ export function cloudFactsByFile(
     for (const account of accounts ?? []) {
         const name = account.name.replace(CONTROLS, ' ').slice(0, 48);
         for (const f of account.findings) {
-            if (!f.usedIn?.length || !RESOURCE_NAME.test(f.resource)) continue;
+            if (!f.usedIn?.length) continue;
+            // A grouped row carries its places in resources: each place is
+            // told for the name its line holds.
+            const names = RESOURCE_NAME.test(f.resource)
+                ? [{ resource: f.resource, places: f.usedIn }]
+                : (f.resources ?? [])
+                      .filter((r) => RESOURCE_NAME.test(r))
+                      .map((r) => ({
+                          resource: r,
+                          places: f.usedIn!.filter((p) => p.text.includes(r)),
+                      }));
             const what = kodusWorded(f.source)
                 ? f.title
                 : `reported by ${f.source === 'GuardDuty' ? 'GuardDuty' : 'Security Hub'}`;
-            const text = `${f.resource} (account ${name}): ${f.kind ?? 'finding'}, ${f.severity}, ${what}`;
-            for (const place of f.usedIn) {
-                const list = facts.get(place.file) ?? [];
-                if (!list.some((l) => l.text === text))
-                    list.push({ severity: rank[f.severity], text });
-                facts.set(place.file, list);
+            for (const { resource, places } of names) {
+                const text = `${resource} (account ${name}): ${f.kind ?? 'finding'}, ${f.severity}, ${what}`;
+                for (const place of places) {
+                    const list = facts.get(place.file) ?? [];
+                    if (!list.some((l) => l.text === text))
+                        list.push({ severity: rank[f.severity], text });
+                    facts.set(place.file, list);
+                }
             }
         }
     }

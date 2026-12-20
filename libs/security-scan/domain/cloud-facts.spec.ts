@@ -102,3 +102,28 @@ it('reads those files again for exposure and misconfiguration, capped', () => {
     ).toEqual([]);
     expect(factsFor(undefined, ['f0.ts'])).toEqual([]);
 });
+
+it('tells a file the fact of the grouped bucket its line names', () => {
+    const facts = cloudFactsByFile([
+        account([
+            {
+                severity: 'medium',
+                kind: 'hygiene',
+                title: 'Versioning is off',
+                resource: '2 buckets',
+                resources: ['acme-assets', 'acme-logs-2'],
+                source: 'S3',
+                usedIn: [
+                    {
+                        file: 'src/a.ts',
+                        line: 3,
+                        text: 'bucket("acme-assets")',
+                    },
+                ],
+            },
+        ]),
+    ]);
+    expect(facts.get('src/a.ts')).toEqual([
+        expect.stringContaining('acme-assets (account Prod)'),
+    ]);
+});

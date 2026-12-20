@@ -40,7 +40,7 @@ describe("queueItemPrompt", () => {
 
     it("carries every place up to 200 and says how many more", () => {
         const place = (n: number) => "w" + n + ".yml:1";
-        const base = { title: "t", severity: "high" };
+        const base = { title: "t", severity: "high" as const };
         const thirty = queueItemPrompt(
             { ...base, places: Array.from({ length: 30 }, (_, i) => place(i)) },
             "o/r",

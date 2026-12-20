@@ -818,6 +818,44 @@ describe('workflow supply chain', () => {
         ]);
     });
 
+    it('stores a plain ref as written and any other text as a fixed word', () => {
+        const [risk] = pin(
+            wf([
+                'foo/bar@main;curl&evil|sh',
+                'foo/baz@' + 'x'.repeat(300),
+                'foo/ok@release/1.2',
+            ]),
+        );
+        expect(risk.uses?.map((u) => u.ref)).toEqual([
+            'other',
+            'other',
+            'release/1.2',
+        ]);
+    });
+
+    it('does not rank a CI workflow as a release for a word that only holds prod', () => {
+        const body = (name: string) =>
+            wf(['foo/bar@v1']).replace('  build:', '  ' + name + ':');
+        for (const job of ['reproduce', 'test-products'])
+            expect(pin(body(job))[0].reach?.release).toBeFalsy();
+        expect(pin(body('deploy-prod'))[0].reach?.release).toBe(true);
+    });
+
+    it('does not take a uses line inside a run script for a step', () => {
+        const body = [
+            'on: push',
+            'permissions: {}',
+            'jobs:',
+            '  build:',
+            '    runs-on: ubuntu-latest',
+            '    steps:',
+            '      - run: |',
+            '          uses: foo/bar@v1',
+            '      - uses: foo/bar@v1',
+        ].join('\n');
+        expect(pin(body)[0].uses?.map((u) => u.line)).toEqual([9]);
+    });
+
     it('keeps every unpinned use with its own action, tag and line, not five names and the first line', () => {
         const names = Array.from({ length: 8 }, (_, i) => `org${i}/act${i}`);
         const [risk] = pin(wf(names.map((n, i) => n + '@v' + (i + 1))));
