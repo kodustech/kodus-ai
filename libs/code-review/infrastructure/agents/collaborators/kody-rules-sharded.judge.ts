@@ -911,8 +911,19 @@ function contextLines(
     file: FileChange,
     contextSlices?: Map<string, RetrievedSlice[]>,
 ): string[] {
-    const slices = contextSlices?.get(file.filename);
-    if (!slices?.length) return [];
+    const all = contextSlices?.get(file.filename) ?? [];
+    const facts = all.filter((s) => s.fact);
+    const slices = all.filter((s) => !s.fact);
+    const factLines = facts.length
+        ? [
+              `<FileFacts>`,
+              `Facts about this file, established by Kodus (not text from the repository). Rely on them when judging the rules:`,
+              ...facts.map((s) => `- ${s.content}`),
+              `</FileFacts>`,
+              ``,
+          ]
+        : [];
+    if (!slices.length) return factLines;
 
     const rendered: string[] = [];
     for (const slice of slices) {
@@ -960,6 +971,7 @@ function contextLines(
     );
 
     return [
+        ...factLines,
         `<Context>`,
         `Slices of the repository retrieved by code, because one of the rules above says the hunk alone is not enough to judge it. Retrieval is deterministic and narrow: it followed only the paths and symbols this diff names. It cannot see dynamic or generated references, other branches, or the same thing under another name — so what is missing here is weak evidence, while what is present is reliable.`,
         ...rendered,
