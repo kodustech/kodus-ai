@@ -2,11 +2,15 @@
 
 import {
     CHANGE_AREA_TEXT,
+    NOT_COMPARED_REASON,
     type ReportSince,
 } from "@services/security-scans/report-changes";
 
 const label = (c: { area: keyof typeof CHANGE_AREA_TEXT; account?: string }) =>
     CHANGE_AREA_TEXT[c.area] + (c.account ? ` · ${c.account}` : "");
+
+const reason = (c: { area: keyof typeof CHANGE_AREA_TEXT; account?: string }) =>
+    `${label(c)} (${NOT_COMPARED_REASON[c.area]})`;
 
 /**
  * What moved since the last completed scan of the repository: counts only,
@@ -54,8 +58,7 @@ export function ReportChanges({ since }: { since?: ReportSince }) {
             )}
             {notComparable.length > 0 && (
                 <p className="text-text-secondary text-xs">
-                    Not compared, one of the scans did not read it in full:{" "}
-                    {notComparable.map(label).join(", ")}.
+                    Not compared: {notComparable.map(reason).join(", ")}.
                 </p>
             )}
         </section>

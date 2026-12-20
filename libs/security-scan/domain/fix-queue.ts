@@ -15,7 +15,29 @@ export type QueueItem = {
     owner?: string;
     /** How sure: an independent agent confirmed it, or a deterministic check found it. */
     sure: 'confirmed' | 'checked' | 'reported';
+    /**
+     * Cloud items only: the ids of the account findings it covers (see
+     * cloudFindingId). Absent on reports that did not record them.
+     */
+    members?: string[];
 };
+
+/**
+ * One account finding, the same on every scan whatever the ranking called
+ * it. `account` is the connection's name, as the cloud ranking records it.
+ */
+export const cloudFindingId = (
+    account: string,
+    f: { kind?: string; title?: string; resource?: string },
+) => [account, f.kind ?? '', f.title ?? '', f.resource ?? ''].join('|');
+
+/** A short stable hash (FNV-1a) of the sorted ids: one key per set of findings. */
+function memberKey(ids: string[]) {
+    let h = 0x811c9dc5;
+    for (const ch of [...new Set(ids)].sort().join('\n'))
+        h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+    return h.toString(16).padStart(8, '0');
+}
 
 const rank: Record<QueueSeverity, number> = {
     critical: 0,
@@ -72,7 +94,8 @@ export function fixQueue(input: {
         /** See PackageReach in advisory-details.ts. */
         reach?: { status: string; file?: string; line?: number };
     }[];
-    cloud?: { title: string; findings: { severity: string }[] }[];
+    /** `id` is cloudFindingId; reports older than that carry none. */
+    cloud?: { title: string; findings: { severity: string; id?: string }[] }[];
 }): QueueItem[] {
     const items: QueueItem[] = [
         ...(input.findings ?? [])
@@ -132,18 +155,23 @@ export function fixQueue(input: {
                       : {}),
                 sure: 'reported',
             })),
-        ...(input.cloud ?? []).map((c): QueueItem => ({
-            key: 'cloud:' + c.title,
-            area: 'cloud',
-            severity: c.findings
-                .map((f) => severityOf(f.severity))
-                .reduce<QueueSeverity>(
-                    (worst, s) => (rank[s] < rank[worst] ? s : worst),
-                    'low',
-                ),
-            title: c.title,
-            sure: 'checked',
-        })),
+        ...(input.cloud ?? []).map((c): QueueItem => {
+            const members = c.findings.flatMap((f) => (f.id ? [f.id] : []));
+            return {
+                // By the findings it covers: the title is written by the ranking.
+                key: 'cloud:' + (members.length ? memberKey(members) : c.title),
+                ...(members.length ? { members } : {}),
+                area: 'cloud',
+                severity: c.findings
+                    .map((f) => severityOf(f.severity))
+                    .reduce<QueueSeverity>(
+                        (worst, s) => (rank[s] < rank[worst] ? s : worst),
+                        'low',
+                    ),
+                title: c.title,
+                sure: 'checked',
+            };
+        }),
     ];
     return items.sort(
         (a, b) =>
@@ -157,4 +185,42 @@ export function fixQueue(input: {
 export function fixedSince(earlier: string[], latest: string[]): string[] {
     const now = new Set(latest);
     return [...new Set(earlier)].filter((k) => !now.has(k));
+}
+
+/**
+ * What moved between two queues. `comparable` says whether both scans read
+ * the item's area in full: an item of an area that was not is neither new
+ * nor fixed. A cloud item is the same item while any finding it covers is
+ * still in the account (`present` tells, and defaults to the latest queue's
+ * members), and is fixed only when all of them are gone; one without
+ * recorded findings is never fixed.
+ */
+export function diffQueues(
+    earlier: QueueItem[],
+    latest: QueueItem[],
+    comparable: (item: QueueItem) => boolean,
+    present?: (id: string) => boolean,
+): { new: QueueItem[]; fixed: QueueItem[]; open: QueueItem[] } {
+    const nowKeys = new Set(latest.map((i) => i.key));
+    const nowMembers = new Set(latest.flatMap((i) => i.members ?? []));
+    const here = present ?? ((id: string) => nowMembers.has(id));
+    const wasKeys = new Set(earlier.map((i) => i.key));
+    const wasMembers = new Set(earlier.flatMap((i) => i.members ?? []));
+    const open: QueueItem[] = [];
+    const added: QueueItem[] = [];
+    for (const item of latest) {
+        if (
+            wasKeys.has(item.key) ||
+            (item.members ?? []).some((m) => wasMembers.has(m))
+        )
+            open.push(item);
+        else if (comparable(item)) added.push(item);
+    }
+    const fixed = earlier.filter((item) => {
+        if (item.members?.length) {
+            if (item.members.some(here)) return false;
+        } else if (item.area === 'cloud' || nowKeys.has(item.key)) return false;
+        return comparable(item);
+    });
+    return { new: added, fixed, open };
 }

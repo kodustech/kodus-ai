@@ -1,4 +1,4 @@
-import { fixedSince, fixQueue } from './fix-queue';
+import { cloudFindingId, diffQueues, fixedSince, fixQueue } from './fix-queue';
 
 it('puts every area in one order: severity, then how sure, then area', () => {
     const queue = fixQueue({
@@ -119,4 +119,75 @@ it('says where the code uses a package with advisories', () => {
         'Not imported by the code (it may still run as a tool)',
         undefined,
     ]);
+});
+
+const cloudItem = (title: string, ids: string[]) =>
+    fixQueue({
+        cloud: [
+            { title, findings: ids.map((id) => ({ severity: 'high', id })) },
+        ],
+    })[0];
+const yes = () => true;
+
+it('keys a cloud item by the findings it covers, so a retitle is the same item', () => {
+    const ids = [
+        cloudFindingId('prod', {
+            kind: 'exposure',
+            title: 'Public bucket',
+            resource: 'b1',
+        }),
+        cloudFindingId('prod', {
+            kind: 'exposure',
+            title: 'Public bucket',
+            resource: 'b2',
+        }),
+    ];
+    const was = cloudItem('Close the public buckets', ids);
+    const now = cloudItem('Make buckets private', [...ids].reverse());
+    expect(now.key).toBe(was.key);
+    const out = diffQueues([was], [now], yes, (id) => ids.includes(id));
+    expect([out.new.length, out.fixed.length, out.open.length]).toEqual([
+        0, 0, 1,
+    ]);
+});
+
+it('counts a cloud item fixed only when every finding it covers is gone', () => {
+    const was = cloudItem('A', ['x|k|t|r1', 'x|k|t|r2']);
+    expect(diffQueues([was], [], yes, (id) => id === 'x|k|t|r2').fixed).toEqual(
+        [],
+    );
+    expect(diffQueues([was], [], yes, () => false).fixed).toEqual([was]);
+    // Not comparable (account not read, or capped): never fixed.
+    expect(
+        diffQueues(
+            [was],
+            [],
+            () => false,
+            () => false,
+        ).fixed,
+    ).toEqual([]);
+    // An old report with no finding ids: never fixed.
+    const old = fixQueue({
+        cloud: [{ title: 'Old', findings: [{ severity: 'high' }] }],
+    })[0];
+    expect(diffQueues([old], [], yes).fixed).toEqual([]);
+});
+
+it('tells new, fixed and still open, and skips what is not comparable', () => {
+    const check = (key: string) => ({
+        key,
+        title: key,
+        severity: 'high',
+        resources: [],
+    });
+    const was = fixQueue({
+        checks: [check('secret:a'), check('agent:b'), check('secret:c')],
+    });
+    const now = fixQueue({
+        checks: [check('secret:a'), check('agent:d'), check('secret:e')],
+    });
+    const out = diffQueues(was, now, (i) => i.key.startsWith('secret'));
+    expect(out.open.map((i) => i.key)).toEqual(['secret:a']);
+    expect(out.new.map((i) => i.key)).toEqual(['secret:e']);
+    expect(out.fixed.map((i) => i.key)).toEqual(['secret:c']);
 });

@@ -689,11 +689,17 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 'applicationReport.sources.advisoriesChecked': 1,
                 'applicationReport.sources.packages.advisories': 1,
                 'applicationReport.sources.containerRisks.rule': 1,
+                'applicationReport.sources.agentRisks.severity': 1,
+                'applicationReport.sources.agentsMore': 1,
+                'applicationReport.sources.agentsIncomplete': 1,
                 'applicationReport.accounts.connectionId': 1,
                 'applicationReport.accounts.name': 1,
                 'applicationReport.accounts.status': 1,
                 'applicationReport.accounts.total': 1,
                 'applicationReport.accounts.findings.severity': 1,
+                'applicationReport.accounts.findings.kind': 1,
+                'applicationReport.accounts.findings.title': 1,
+                'applicationReport.accounts.findings.resource': 1,
             })
             .sort({ createdAt: -1 })
             .lean()

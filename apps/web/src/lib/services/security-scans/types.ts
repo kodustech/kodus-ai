@@ -143,6 +143,13 @@ export type SecurityScan = {
                 buckets?: { total: number; read: number };
             };
             total: number;
+            /** The worst findings, capped: older than 50 may be left out of this list. */
+            findings?: {
+                severity: "critical" | "high" | "medium" | "low";
+                kind?: string;
+                title: string;
+                resource: string;
+            }[];
         }[];
         /** The review's ranking of the account findings; plugin managers only. */
         cloudPriorities?: {

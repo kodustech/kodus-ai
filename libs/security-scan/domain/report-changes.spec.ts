@@ -1,4 +1,5 @@
 import {
+    areaComparable,
     CHANGE_AREA_TEXT,
     reportChanges,
     reportCounts,
@@ -58,7 +59,7 @@ it('lists only the counts that moved, before and now', () => {
         ),
     ).toEqual({
         changes: [
-            { area: 'secrets', before: 1, now: 3 },
+            { area: 'secrets', before: 2, now: 3 },
             { area: 'vulnerable-packages', before: 0, now: 1 },
             { area: 'cloud', account: 'prod', before: 0, now: 2 },
         ],
@@ -151,6 +152,7 @@ it('compares only what both scans chose to read', () => {
 it('words every area for a developer', () => {
     expect(Object.keys(CHANGE_AREA_TEXT)).toEqual([
         'secrets',
+        'agents',
         'vulnerable-packages',
         'container-risks',
         'cloud',
@@ -163,4 +165,49 @@ it('does not count secrets when the credential search stopped early', () => {
         repo,
     );
     expect(counts.find((c) => c.id === 'secrets')?.count).toBeUndefined();
+});
+
+it('counts credential places of every severity, not only the high ones', () => {
+    const medium = (n: number) => Array(n).fill({ severity: 'medium' });
+    expect(
+        compare(
+            report({ source: { secretRisks: medium(3) } }),
+            report({ source: { secretRisks: medium(5) } }),
+        ).changes,
+    ).toEqual([{ area: 'secrets', before: 3, now: 5 }]);
+});
+
+it('never compares secrets when the search was cut or did not finish', () => {
+    for (const cut of [{ secretsMore: true }, { secretsUnread: true }]) {
+        const out = compare(
+            report({ source: { secretRisks: high(2) } }),
+            report({ source: { secretRisks: [], ...cut } }),
+        );
+        expect(out.changes).toEqual([]);
+        expect(out.notComparable).toContainEqual({ area: 'secrets' });
+    }
+});
+
+it('counts high agent risks, and not when the agent read was cut', () => {
+    expect(
+        compare(
+            report({ source: { agentRisks: [{ severity: 'low' }] } }),
+            report({ source: { agentRisks: high(2) } }),
+        ).changes,
+    ).toEqual([{ area: 'agents', before: 0, now: 2 }]);
+    expect(
+        compare(
+            report({ source: { agentRisks: high(2) } }),
+            report({ source: { agentsIncomplete: true } }),
+        ).notComparable,
+    ).toContainEqual({ area: 'agents' });
+});
+
+it('says whether both reports read an area in full', () => {
+    const ok = report({ source: { secretRisks: high(1) } });
+    const cut = report({ source: { secretsMore: true } });
+    expect(areaComparable(ok, ok, repo, {}, 'secrets')).toBe(true);
+    expect(areaComparable(ok, cut, repo, {}, 'secrets')).toBe(false);
+    expect(areaComparable(cut, ok, repo, {}, 'secrets')).toBe(false);
+    expect(areaComparable(ok, ok, repo, {}, 'cloud:none')).toBe(false);
 });

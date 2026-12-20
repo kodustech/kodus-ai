@@ -7,7 +7,7 @@
  */
 
 export type ChangeArea =
-    'secrets' | 'vulnerable-packages' | 'container-risks' | 'cloud';
+    'secrets' | 'agents' | 'vulnerable-packages' | 'container-risks' | 'cloud';
 
 /** One area of one report, or one cloud account. */
 export type ChangeKey = { area: ChangeArea; account?: string };
@@ -35,13 +35,21 @@ export type CountedReport = {
         advisoriesChecked?: boolean;
         packages?: { advisories?: unknown[] }[];
         containerRisks?: unknown[];
+        agentRisks?: { severity?: string }[];
+        agentsMore?: boolean;
+        agentsIncomplete?: boolean;
     }[];
     accounts?: {
         connectionId: string;
         name: string;
         status: string;
         total: number;
-        findings?: { severity?: string }[];
+        findings?: {
+            severity?: string;
+            kind?: string;
+            title?: string;
+            resource?: string;
+        }[];
     }[];
 };
 
@@ -68,14 +76,24 @@ export function reportCounts(
     );
     if (source && (has('supply') || has('infrastructure'))) {
         // The sweep reads every file; past its cap the count is a floor.
+        // Every place counts, whatever its severity.
         counts.push({
             id: 'secrets',
             area: 'secrets',
             count:
                 source.secretsMore || source.secretsUnread
                     ? undefined
-                    : (source.secretRisks ?? []).filter(
-                          (r) => r.severity === 'high',
+                    : (source.secretRisks ?? []).length,
+        });
+        // Agent files are read by class and capped: a cut list is a floor.
+        counts.push({
+            id: 'agents',
+            area: 'agents',
+            count:
+                source.agentsMore || source.agentsIncomplete
+                    ? undefined
+                    : (source.agentRisks ?? []).filter((r) =>
+                          severe(r.severity),
                       ).length,
         });
     }
@@ -118,6 +136,33 @@ export function reportCounts(
     return counts;
 }
 
+/**
+ * Whether both reports read the area in full, so a place missing from the
+ * later one is gone and not just unread. `area` is a count id: `secrets`,
+ * `agents`, `vulnerable-packages`, `container-risks` or `cloud:<connection>`.
+ */
+export function areaComparable(
+    earlier: CountedReport,
+    latest: CountedReport,
+    repository: { id: string; host: string },
+    analyses: { earlier?: readonly string[]; latest?: readonly string[] },
+    area: string,
+): boolean {
+    const read = (r: CountedReport, a?: readonly string[]) =>
+        reportCounts(r, repository, a).find((c) => c.id === area)?.count !==
+        undefined;
+    return read(earlier, analyses.earlier) && read(latest, analyses.latest);
+}
+
+/** Why an area was not compared, in a developer's words. */
+export const NOT_COMPARED_REASON: Record<ChangeArea, string> = {
+    'secrets': 'the search found more places than it lists, or did not finish',
+    'agents': 'not every agent file was read',
+    'vulnerable-packages': 'not every lockfile was read or checked',
+    'container-risks': 'not every file was read',
+    'cloud': 'not read in full',
+};
+
 /** What moved between two scans' counts, and what could not be compared. */
 export function reportChanges(
     before: Count[],
@@ -148,7 +193,8 @@ export function reportChanges(
 
 /** Each area in a developer's words. */
 export const CHANGE_AREA_TEXT: Record<ChangeArea, string> = {
-    'secrets': 'Credentials written in the code',
+    'secrets': 'Credentials written in the code (all places)',
+    'agents': 'High and critical AI agent risks',
     'vulnerable-packages': 'Packages with known vulnerabilities',
     'container-risks': 'Container setup risks',
     'cloud': 'Critical and high cloud findings',

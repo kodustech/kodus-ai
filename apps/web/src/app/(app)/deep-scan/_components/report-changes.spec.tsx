@@ -18,14 +18,16 @@ it("shows what went up and what went down, and names what was not compared", () 
         />,
     );
     expect(screen.getByText(/1 count went up since the scan of/)).toBeTruthy();
-    expect(screen.getByText("Credentials written in the code")).toBeTruthy();
+    expect(screen.getByText("Credentials written in the code (all places)")).toBeTruthy();
     expect(screen.getByText("1 → 3")).toBeTruthy();
     expect(
         screen.getByText("Critical and high cloud findings · prod"),
     ).toBeTruthy();
     expect(screen.getByText("4 → 1")).toBeTruthy();
     expect(
-        screen.getByText(/Not compared.*Packages with known vulnerabilities/),
+        screen.getByText(
+            /Not compared: Packages with known vulnerabilities \(not every lockfile was read or checked\)/,
+        ),
     ).toBeTruthy();
 });
 
