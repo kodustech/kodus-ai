@@ -17,6 +17,7 @@ import { SecurityScanCoverageModel } from './security-scan-coverage.model';
 import type { CoverageEntry } from '../domain/coverage-ledger';
 import type { CountedReport } from '../domain/report-changes';
 import { readGaps } from '../domain/read-gaps';
+import { storedGateGaps } from '../domain/release-gate';
 import type { VulnClass } from '../domain/surface/surface.types';
 
 export const SECURITY_SCAN_REPOSITORY_TOKEN = Symbol.for(
@@ -611,12 +612,16 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 applicationReport: { $exists: true },
             })
             .select({
-                finishedAt: 1,
-                commitSha: 1,
-                analyses: 1,
-                readGaps: 1,
+                'finishedAt': 1,
+                'commitSha': 1,
+                'analyses': 1,
+                'readGaps': 1,
                 'applicationReport.sources.secretRisks.key.state': 1,
                 'applicationReport.sources.agentRisks.severity': 1,
+                'applicationReport.catalog': 1,
+                'applicationReport.sources.advisoriesChecked': 1,
+                'applicationReport.sources.advisoriesFailed': 1,
+                'applicationReport.sources.packages.advisories': 1,
                 'applicationReport.accounts.status': 1,
             })
             .sort({ createdAt: -1 })
@@ -635,7 +640,7 @@ export class SecurityScanRepository implements ISecurityScanRepository {
             ...(finished ? { finishedAt: String(finished) } : {}),
             ...(doc.commitSha ? { commitSha: String(doc.commitSha) } : {}),
             ...(Array.isArray(doc.analyses) ? { analyses: doc.analyses } : {}),
-            readGaps: Array.isArray(doc.readGaps) ? doc.readGaps : [],
+            readGaps: storedGateGaps(doc.readGaps, doc.applicationReport),
             liveKeys: sources.reduce(
                 (n, s) =>
                     n +

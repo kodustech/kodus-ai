@@ -1,4 +1,9 @@
-import { gateConcerns, releaseGate, scanIsPartial } from './release-gate';
+import {
+    gateConcerns,
+    releaseGate,
+    scanIsPartial,
+    storedGateGaps,
+} from './release-gate';
 
 const scan = { id: 's1', status: 'completed', partial: false };
 const issue = (over: Record<string, unknown> = {}) => ({
@@ -172,5 +177,30 @@ describe('gateConcerns', () => {
     });
     it.each(['advisories', 'alerts-off'])('raises on gap %s', (gap) => {
         expect(codes({ readGaps: [gap] })).toEqual(['dependencies-unchecked']);
+    });
+
+    it('reads the gap from the report when the stored list lacks it', () => {
+        const stored = storedGateGaps([], {
+            catalog: false,
+            sources: [{ packages: [{}], advisoriesChecked: false }],
+        });
+        expect(stored).toContain('alerts-off');
+        expect(codes({ readGaps: stored })).toEqual(['dependencies-unchecked']);
+        expect(
+            storedGateGaps(['files'], {
+                sources: [
+                    {
+                        packages: [{}],
+                        advisoriesChecked: false,
+                        advisoriesFailed: true,
+                    },
+                ],
+            }),
+        ).toEqual(['files', 'advisories']);
+        expect(
+            storedGateGaps([], {
+                sources: [{ packages: [{}], advisoriesChecked: true }],
+            }),
+        ).toEqual([]);
     });
 });

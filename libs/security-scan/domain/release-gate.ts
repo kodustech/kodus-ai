@@ -1,3 +1,5 @@
+import { readGaps } from './read-gaps';
+
 /**
  * The release gate: may this repository ship, as far as the deep scan knows?
  *
@@ -18,7 +20,9 @@
  * never turn anything into `fail`, and ride along on every answer. A pipeline
  * compares `scan.commitSha` with the commit it releases, and
  * `scan.finishedAt` or `scan.ageSeconds` with its own freshness limit.
- * Pass covers verified code issues only.
+ * Pass covers verified code issues only. An unread credential search, unread
+ * agent files and a partly read cloud account raise no concern (documented in
+ * docs/en/how_to_use/security/release_gate.mdx).
  */
 export const GATE_SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
 export type GateSeverity = (typeof GATE_SEVERITIES)[number];
@@ -132,6 +136,39 @@ export function gateConcerns(evidence?: GateEvidence): GateConcern[] {
             note: CONCERN_NOTES['dependencies-unchecked'],
         });
     return out;
+}
+
+/**
+ * The gaps the gate reads, for a stored scan: its stored list joined with
+ * what the report proves. An older scan may have stored a shorter list, so a
+ * dependency check that never ran still shows. `packages` need only carry
+ * its length.
+ */
+export function storedGateGaps(
+    stored: unknown,
+    report?: {
+        catalog?: boolean;
+        sources?: {
+            packages?: unknown[];
+            advisoriesChecked?: boolean;
+            advisoriesFailed?: boolean;
+        }[];
+    },
+): string[] {
+    const gaps = new Set<string>(Array.isArray(stored) ? stored : []);
+    if (report)
+        for (const g of readGaps({
+            partial: false,
+            catalog: !!report.catalog,
+            sources: (report.sources ?? []).map((s) => ({
+                packages: s.packages ?? [],
+                partial: false,
+                advisoriesChecked: s.advisoriesChecked,
+                advisoriesFailed: s.advisoriesFailed,
+            })),
+        }))
+            gaps.add(g);
+    return [...gaps];
 }
 
 export type GateVerdict = {

@@ -28,7 +28,7 @@ Pass covers verified code issues only. Every answer carries `scope: "code"`.
 - `cloud-account-failed`: a connected cloud account was not read. A partly read account does not raise this.
 - `dependencies-unchecked`: dependencies were not checked for vulnerabilities.
 
-The gate does not wait on the generic "files not read in full" gap, so a partly read repository can still pass. Concerns never turn an answer into `fail`; they turn a `pass` into `unknown` and ride along on `fail`. If your pipeline checks the `reason` against a fixed list, add `report-not-clean`.
+The gate does not raise a concern, and so can still pass, when the credential search stopped early, some AI agent files were not read, or a cloud account was only partly read (some buckets or Security Hub pages not read). Open the Deep Scan overview to see those. The gate does not wait on the generic "files not read in full" gap, so a partly read repository can still pass. Concerns never turn an answer into `fail`; they turn a `pass` into `unknown` and ride along on `fail`. If your pipeline checks the `reason` against a fixed list, add `report-not-clean`.
 
 ## Compare with your release
 
