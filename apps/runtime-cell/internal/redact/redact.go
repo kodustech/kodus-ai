@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // rulesJSON is a byte-identical copy of libs/runtime/redaction/gitleaks-rules.json
@@ -85,6 +87,10 @@ type Known struct {
 	// Fold also matches the value (and its percent encoding) in any letter case: an email is case-insensitive, and an
 	// app greets an account in the case it likes ("QA@Example.test" shown as "qa@example.test").
 	Fold bool
+	// Token matches the value (in any letter case) only as a whole token: not inside a longer word, and not as a path
+	// segment of a URL. For a short, ordinary-looking value such as an email's local part ("admin"), where masking it
+	// inside "/admin/users" or "Administrator" would rewrite text that is no secret. It implies Fold.
+	Token bool
 }
 
 // Redactor redacts the known values of one claim and the token patterns.
@@ -98,6 +104,8 @@ type variant struct {
 	label string
 	// fold, when set, matches text in any letter case (Known.Fold).
 	fold *regexp.Regexp
+	// token keeps only the matches of fold that stand alone (Known.Token).
+	token bool
 }
 
 // MinKnownLen is the shortest secret Mask, Contains and MaskingWriter act
@@ -111,6 +119,14 @@ func New(known ...Known) *Redactor {
 	r := &Redactor{rules: defaultRules}
 	seen := map[string]bool{}
 	for _, k := range known {
+		if k.Token {
+			key := "token(?i)" + strings.ToLower(k.Value)
+			if k.Value != "" && !strings.Contains(k.Value, "\x00") && !seen[key] {
+				seen[key] = true
+				r.variants = append(r.variants, variant{text: k.Value, label: k.Label, fold: regexp.MustCompile("(?i)" + regexp.QuoteMeta(k.Value)), token: true})
+			}
+			continue
+		}
 		for _, v := range Variants(k.Value) {
 			if !seen[v] && !strings.Contains(v, "\x00") {
 				seen[v] = true
@@ -152,6 +168,14 @@ func (r *Redactor) String(s string) (string, int) {
 	// written by a longer one. Sentinels turn into markers at the end.
 	var labels []string
 	for _, v := range r.variants {
+		if v.token {
+			if out, c := replaceTokens(s, v.fold, sentinel(len(labels))); c > 0 {
+				n += c
+				s = out
+				labels = append(labels, v.label)
+			}
+			continue
+		}
 		if v.fold != nil {
 			if c := len(v.fold.FindAllStringIndex(s, -1)); c > 0 {
 				n += c
@@ -179,6 +203,33 @@ func (r *Redactor) String(s string) (string, int) {
 		s = strings.NewReplacer(pairs...).Replace(s)
 	}
 	return s, n
+}
+
+// replaceTokens swaps the matches of re that stand alone for with: the rune before and after is not a letter, a digit,
+// an underscore or a slash (a path segment of a URL is behavior, not text a person reads).
+func replaceTokens(s string, re *regexp.Regexp, with string) (string, int) {
+	var out strings.Builder
+	last, n := 0, 0
+	for _, m := range re.FindAllStringIndex(s, -1) {
+		before, _ := utf8.DecodeLastRuneInString(s[:m[0]])
+		after, _ := utf8.DecodeRuneInString(s[m[1]:])
+		if (m[0] > 0 && inTokenContext(before)) || (m[1] < len(s) && inTokenContext(after)) {
+			continue
+		}
+		out.WriteString(s[last:m[0]])
+		out.WriteString(with)
+		last = m[1]
+		n++
+	}
+	if n == 0 {
+		return s, 0
+	}
+	out.WriteString(s[last:])
+	return out.String(), n
+}
+
+func inTokenContext(r rune) bool {
+	return r == '_' || r == '/' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // sentinel marks the i-th replaced value until the markers go in. Its

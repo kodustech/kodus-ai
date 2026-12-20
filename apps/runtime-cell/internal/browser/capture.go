@@ -78,7 +78,7 @@ type Request struct {
 	T0       time.Time
 	// StorageState is the open session of the probe's role (docs/runtime/environment-login.md).
 	StorageState json.RawMessage
-	// PrivacyMask is the claim's known "login" values: the runner hides them in every recorded page (browser.go job).
+	// PrivacyMask is the claim's open accounts' emails and local parts (claims.PrivacyMask): the runner hides them in every recorded page (browser.go job).
 	PrivacyMask []string
 }
 

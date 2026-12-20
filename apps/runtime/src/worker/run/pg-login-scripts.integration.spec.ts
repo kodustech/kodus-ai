@@ -88,4 +88,34 @@ const scriptFor = (role: string, path = '/login') => ({
         await store.clearUnavailable(scope);
         expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
     });
+    it('reads its learning start from the database clock, which is the clock verified_at is written with', async () => {
+        const began = await store.databaseTime();
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        const { rows } = await pool.query('SELECT verified_at FROM runtime.runtime_login_scripts');
+        expect((rows[0].verified_at as Date).getTime()).toBeGreaterThanOrEqual(began.getTime());
+        // Whatever the worker's own clock says (here a year ahead), a learning that began before the stored script was verified does not replace it.
+        const real = Date.now;
+        Date.now = () => real() + 365 * 24 * 3600 * 1000;
+        try {
+            const later = await store.databaseTime();
+            expect(Math.abs(later.getTime() - real())).toBeLessThan(60_000);
+        } finally {
+            Date.now = real;
+        }
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/stale') as never, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin'));
+    });
+    it('a failure of an attempt that began before a newer script was verified leaves that script in use; a later attempt takes it out', async () => {
+        const began = await store.databaseTime();
+        await store.saveLearned(scope, 'd1', scriptFor('admin', '/newer') as never);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, began);
+        expect(await store.get(scope, 'd1')).toEqual(scriptFor('admin', '/newer'));
+        expect((await pool.query('SELECT state, failure_code FROM runtime.runtime_login_scripts')).rows).toEqual([{ state: 'learned', failure_code: null }]);
+        await store.markFailed(scope, 'd1', { code: 'not_signed_in', step: 2 }, await store.databaseTime());
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+        // With no `since` the failure is recorded as it always was.
+        await store.saveLearned(scope, 'd1', scriptFor('admin') as never);
+        await store.markFailed(scope, 'd1', { code: 'step_failed', step: 1 });
+        expect(await store.get(scope, 'd1')).toBeUndefined();
+    });
 });

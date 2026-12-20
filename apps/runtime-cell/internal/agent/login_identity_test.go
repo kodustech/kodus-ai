@@ -41,41 +41,32 @@ func TestLoginIdentityIsMaskedInAnyCaseAndByLocalPart(t *testing.T) {
 	}
 }
 
-// The runner's privacy mask of a browser probe and of an exploration carries the email in every case and its local
-// part, through the production path (a session opened by the cell, then the frames).
+// The runner's privacy mask of a browser probe and of an exploration carries the email as saved and its local part
+// once each (the runner reads them in any letter case), through the production path (a session opened by the cell, then
+// the frames).
 func TestPrivacyMaskOfProbesAndExplorationsCarriesTheLocalPart(t *testing.T) {
 	probeRunner, exploreRunner := &rotatingRunner{}, &explorationRunner{}
 	h := newHarness(t, func(c *Config) {
 		c.Browser = probeRunner
 		c.BrowserExplore = &fakeRunner{session: okSession}
-		c.BindingReader = func(_ context.Context, _, _, key, _ string) (string, error) {
-			if key == "email-pin-v1" {
-				return mixedEmail, nil
-			}
-			return loginPassword, nil
-		}
+		c.BindingReader = mixedCaseReader
 	})
 	probeRunner.t0 = h.clk.Now()
 	h.a.accepts = protocol.Accepted(&protocol.AckBody{Accepts: []string{protocol.FeatureBrowser, protocol.FeatureBrowserExplore, protocol.FeatureLoginSessions}})
-	h.ready("claim-1", withApp, func(b *protocol.ClaimAcquireBody) {
-		b.BindingToken = ptr("claim-token-0001")
-		b.EnvironmentBindings = []protocol.ClaimAcquireBodyEnvironmentBindingsItem{loginBinding()}
-	})
+	h.ready("claim-1", withApp, withLoginBinding)
 	c, _ := h.a.claims.Get("claim-1")
 	if res := h.a.openSession(context.Background(), c, request("admin")); res.Status != protocol.SessionOpenStatusOpen {
 		t.Fatalf("session %+v", res)
 	}
-	want := []string{mixedEmail, strings.ToLower(mixedEmail), strings.ToUpper(mixedEmail), mixedLocal, strings.ToLower(mixedLocal), strings.ToUpper(mixedLocal)}
+	want := []string{mixedLocal, mixedEmail}
 	check := func(what string, job []byte) {
 		t.Helper()
 		var decoded struct{ PrivacyMask []string }
 		if err := json.Unmarshal(job, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		for _, w := range want {
-			if !slices.Contains(decoded.PrivacyMask, w) {
-				t.Fatalf("%s: privacyMask %q misses %q", what, decoded.PrivacyMask, w)
-			}
+		if !slices.Equal(decoded.PrivacyMask, want) {
+			t.Fatalf("%s: privacyMask %q, want %q once each, sorted", what, decoded.PrivacyMask, want)
 		}
 	}
 	probe := browserProbeRun(&protocol.EvidenceRequest{Capture: []protocol.EvidenceCapture{protocol.EvidenceCaptureBrowser}})
@@ -88,12 +79,12 @@ func TestPrivacyMaskOfProbesAndExplorationsCarriesTheLocalPart(t *testing.T) {
 
 	h.a.cfg.BrowserExplore = exploreRunner
 	explore := explorationBody()
-	explore.StepID = "2f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+	explore.StepID = step2
 	explore.Request.Role = ptr("admin")
 	if err := h.handle("claim-1", protocol.MessageTypeBrowserExplore, explore); err != nil {
 		t.Fatal(err)
 	}
-	h.conn.next(t, isResult("2f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b"))
+	h.conn.next(t, isResult(step2))
 	exploreRunner.mu.Lock()
 	defer exploreRunner.mu.Unlock()
 	check("exploration", exploreRunner.job)

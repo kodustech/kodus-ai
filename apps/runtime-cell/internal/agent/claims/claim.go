@@ -77,12 +77,13 @@ type Claim struct {
 	// SecretToken is the OpenBao token the hub minted for this claim, to read
 	// OrgSecrets with: in memory only, taken out of Acquire, sent to the
 	// injector in the claim's policy (agent.takeSecretToken).
-	SecretToken   policy.SecretToken
-	BindingToken  policy.SecretToken
-	BindingReadMu sync.Mutex
-	bindingValues map[string]string
-	knownValues   map[string]string
-	sessions      map[string]*Session
+	SecretToken     policy.SecretToken
+	BindingToken    policy.SecretToken
+	BindingReadMu   sync.Mutex
+	bindingValues   map[string]string
+	knownValues     map[string]string
+	loginIdentities map[string]bool
+	sessions        map[string]*Session
 	// Snapshot is what the claim asked of memory snapshots (sandbox.acquire
 	// prepares, templateKey, resumeFrom), fixed before the claim is added.
 	Snapshot SnapshotPlan
@@ -762,6 +763,12 @@ type SessionCookie struct {
 	Expires                   float64
 }
 
+// LoginLabel and LoginLocalLabel are the labels of a test account's email and of its local part (RememberKnown).
+const (
+	LoginLabel      = "login"
+	LoginLocalLabel = "login-local"
+)
+
 // RememberKnown registers a value the cell must mask (a test account's email, a session cookie) under label.
 func (c *Claim) RememberKnown(label, value string) {
 	c.mu.Lock()
@@ -806,8 +813,14 @@ func (c *Claim) BindingRedactions() []redact.Known {
 	var known []redact.Known
 	for k, v := range c.knownValues {
 		label, _, _ := strings.Cut(k, "\x00")
-		// "login" values are an account's email and its local part: matched in any letter case.
-		known = append(known, redact.Known{Label: label, Value: v, Fold: label == "login"})
+		// "login" values are an account's email, matched in any letter case; "login-local" is its local part, matched in any
+		// letter case as a whole token only (an ordinary word and a URL path stay as they are). Both read [redacted:login].
+		switch label {
+		case LoginLocalLabel:
+			known = append(known, redact.Known{Label: LoginLabel, Value: v, Fold: true, Token: true})
+		default:
+			known = append(known, redact.Known{Label: label, Value: v, Fold: label == LoginLabel})
+		}
 	}
 	for _, v := range c.bindingValues {
 		known = append(known, redact.Known{Label: "environment", Value: v})

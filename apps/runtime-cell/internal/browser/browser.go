@@ -259,8 +259,9 @@ type job struct {
 	Login *protocol.BrowserProbeLogin `json:"login,omitempty"`
 	// StorageState is an open session's (agent login_session.go): the recorded context starts from it. Never logged.
 	StorageState json.RawMessage `json:"storageState,omitempty"`
-	// PrivacyMask is what no recorded page may show: the open session's account email (the claim's known "login"
-	// values). The runner replaces it in text, attributes and inputs before paint, on base and PR alike. Never logged.
+	// PrivacyMask is what no recorded page may show: the emails of the accounts the claim opened and their local parts
+	// (claims.PrivacyMask), each once, in the case it was saved in. The runner masks an email everywhere it shows and a
+	// local part as a whole token in text and display attributes, before paint, on base and PR alike. Never logged.
 	PrivacyMask []string `json:"privacyMask,omitempty"`
 }
 

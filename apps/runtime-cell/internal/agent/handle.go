@@ -67,7 +67,9 @@ func (a *Agent) Handle(ctx context.Context, m *protocol.Message) error {
 			if c.HasAppBindings() && (b.Probe.Spec.Browser != nil || b.Probe.Spec.Shell != nil) {
 				return nack("credential_scope", "this probe cannot isolate application credentials")
 			}
-			if !onlyLoginBindings(c) {
+			// Uploaded evidence is dropped for a claim whose bindings could show in it, except a browser probe's: its runner
+			// holds no binding, and the redactor holds every binding value. (A claim with an `app` binding refused above.)
+			if !onlyLoginBindings(c) && b.Probe.Spec.Browser == nil {
 				b.Evidence = nil
 			}
 		}

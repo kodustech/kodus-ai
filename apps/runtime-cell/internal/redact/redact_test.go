@@ -262,3 +262,25 @@ func TestMaskingWriterWithNothingToMaskPassesThrough(t *testing.T) {
 		}
 	}
 }
+
+// A Token value is masked as a whole token in any letter case: not inside a longer word, not as a path segment, and
+// the same value with other neighbours (punctuation, space, the ends) is.
+func TestKnownTokenMasksAWholeTokenOnly(t *testing.T) {
+	r := New(Known{Label: "login", Value: "admin", Token: true})
+	for _, kept := range []string{"/admin/users", "Administrator", "badmin", "admin_panel", "admin2", "a/admin", "latest admin1"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
+		}
+	}
+	for text, want := range map[string]string{
+		"Hello admin":    "Hello [redacted:login]",
+		"ADMIN, welcome": "[redacted:login], welcome",
+		"(Admin)":        "([redacted:login])",
+		"admin":          "[redacted:login]",
+		"a=admin&b=1":    "a=[redacted:login]&b=1",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+}

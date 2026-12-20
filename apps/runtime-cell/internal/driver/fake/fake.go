@@ -63,6 +63,8 @@ type Driver struct {
 	Shared     []driver.SharedImage
 	// ExecService is what Capabilities says of exec on a compose service.
 	ExecService bool
+	// AppBindingEnv is what Capabilities says of process-only environment bindings (an `app` binding).
+	AppBindingEnv bool
 	// Diagnostics is what Diagnose answers (nil: an error).
 	Diagnostics *driver.Diagnostics
 	// MaxClaimSize is the largest claim size the fake grants (default none).
@@ -104,7 +106,7 @@ func (d *Driver) Capabilities() driver.Capabilities {
 	if iso == "" {
 		iso = driver.IsolationNone
 	}
-	return driver.Capabilities{Isolation: iso, NestedContainers: true, Arch: []string{"x86_64", "arm64"}, MaxClaimSize: d.MaxClaimSize, DefaultClaimSize: d.DefaultClaimSize, Backends: d.Backends, KVM: d.KVM, HostArch: d.HostArch, SandboxCellTrust: !d.NoSandboxCellTrust, ShareBakes: d.ShareBakes, ImageStore: d.ImageStore, ExecService: d.ExecService}
+	return driver.Capabilities{Isolation: iso, NestedContainers: true, Arch: []string{"x86_64", "arm64"}, MaxClaimSize: d.MaxClaimSize, DefaultClaimSize: d.DefaultClaimSize, Backends: d.Backends, KVM: d.KVM, HostArch: d.HostArch, SandboxCellTrust: !d.NoSandboxCellTrust, ShareBakes: d.ShareBakes, ImageStore: d.ImageStore, ExecService: d.ExecService, AppBindingEnv: d.AppBindingEnv}
 }
 
 // Parts is what the fake cell (-driver fake) runs: bakes, resets and the

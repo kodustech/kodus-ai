@@ -39,6 +39,8 @@ export async function precheckLogins(a: {
     const known = new Set(a.roles.sessionRoleNames());
     for (const role of new Set(a.used)) {
         if (!known.has(role)) continue;
+        // The database's time before the sign-in is tried: a script another Run verifies meanwhile is newer than this failure.
+        const attemptStarted = (await a.scripts.databaseTime?.()) ?? new Date();
         const base = await a.roles.ensureSession(a.env, a.claims.base, role, 'precheck');
         const pr = await a.roles.ensureSession(a.env, a.claims.pr, role, 'precheck');
         if (base.ok && pr.ok) {
@@ -52,7 +54,7 @@ export async function precheckLogins(a: {
         // A failure on the base side: the saved script no longer signs in; the next Run learns again.
         // Only the sign-in's own failures send the next Run back to learning; an unreadable credential is noted for the screen (the account must be saved again).
         if (bad.code === 'credential_unavailable') await a.scripts.markUnavailable({ ...a.scope, role }, a.recipeDigest);
-        else if (!base.ok && isLoginPathFailure(bad.code)) await a.scripts.markFailed({ ...a.scope, role }, a.recipeDigest, { code: bad.code as never, ...(bad.step !== undefined ? { step: bad.step } : {}) });
+        else if (!base.ok && isLoginPathFailure(bad.code)) await a.scripts.markFailed({ ...a.scope, role }, a.recipeDigest, { code: bad.code as never, ...(bad.step !== undefined ? { step: bad.step } : {}) }, attemptStarted);
         a.log?.info({ msg: 'login.session.withheld', runId: a.runId, role, code: bad.code });
     }
     return failures;

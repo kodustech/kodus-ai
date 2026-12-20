@@ -184,6 +184,7 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
 	}
 	rememberLoginIdentity(c, email)
+	c.SetLoginIdentityKnown(req.Role)
 	c.SetRedactor(a.claimRedactor(c))
 	steps := make([]protocol.LoginStep, len(req.Script.Steps))
 	var fills []browser.SecretFill
@@ -256,22 +257,39 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 	return res
 }
 
-// minLocalPart is the shortest local part of an email the cell masks on its own: a shorter one ("qa") would blank
-// unrelated text.
-const minLocalPart = 4
+// minLocalPart is the shortest local part of an email the cell masks on its own. It is masked as a whole token only
+// (never inside a longer word or a URL path), so three characters are safe; a shorter one ("qa") would still blank
+// ordinary words in a log. An account whose local part is shorter is masked by its full email only.
+const minLocalPart = 3
 
-// rememberLoginIdentity registers the account's email under "login" in the forms an app shows it in: as saved, lower
-// and upper case, and the local part (from minLocalPart characters), which an app greets a user with. The redactor
-// folds the case; the runner's privacy mask (claims.KnownOf("login")) gets every form.
+// rememberLoginIdentity registers the account's email under "login" as saved (the redactor and the runner's mask read
+// it in any letter case and its URL-encoded forms) and its local part under "login-local", which an app greets a user
+// with: masked as a whole token only.
 func rememberLoginIdentity(c *claims.Claim, email string) {
-	forms := []string{email}
+	c.RememberKnown(claims.LoginLabel, email)
 	if local, _, found := strings.Cut(email, "@"); found && len(local) >= minLocalPart {
-		forms = append(forms, local)
+		c.RememberKnown(claims.LoginLocalLabel, local)
 	}
-	for _, f := range forms {
-		for _, v := range []string{f, strings.ToLower(f), strings.ToUpper(f)} {
-			c.RememberKnown("login", v)
+}
+
+// registerLoginIdentities reads the email of every login binding of the claim into its redactor, once per role, before
+// a step runs: an exploration or a command of the planner or the learner comes before the first session.open, and
+// its answer must not show the email. A failed read is not an error here (the step goes on, and the role's own
+// session.open later answers credential_unavailable); it is tried again at the next step.
+func (a *Agent) registerLoginIdentities(ctx context.Context, c *claims.Claim) {
+	for _, b := range c.Acquire.EnvironmentBindings {
+		if b.Consumer != protocol.ClaimAcquireBodyEnvironmentBindingsItemConsumerLogin || b.EmailRef == nil || c.LoginIdentityKnown(b.Name) {
+			continue
 		}
+		emailBinding := b
+		emailBinding.Ref, emailBinding.Version, emailBinding.EmailRef = *b.EmailRef, 1, nil
+		email, err := a.resolveBinding(ctx, c, emailBinding)
+		if err != nil {
+			continue
+		}
+		rememberLoginIdentity(c, email)
+		c.SetLoginIdentityKnown(b.Name)
+		c.SetRedactor(a.claimRedactor(c))
 	}
 }
 

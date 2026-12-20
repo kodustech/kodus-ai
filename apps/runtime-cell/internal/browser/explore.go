@@ -33,7 +33,7 @@ type Explorer struct {
 	Redactions *int64
 	// StorageState is an open session's: the exploration's one context starts from it (docs/runtime/environment-login.md).
 	StorageState json.RawMessage
-	// PrivacyMask is what no explored page may show in a recording (the claim's known "login" values); the runner
+	// PrivacyMask is what no explored page may show in a recording (claims.PrivacyMask: the open accounts' emails and local parts); the runner
 	// hides it in the page (browser-runner/privacy-mask.mjs). Never logged.
 	PrivacyMask []string
 }

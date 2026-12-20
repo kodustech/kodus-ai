@@ -104,6 +104,7 @@ func (a *Agent) admitStep(s stepAdmission, work func(context.Context, *claims.Cl
 		default:
 			return // failed or released: the claim already reported
 		}
+		a.registerLoginIdentities(ctx, c)
 		work(ctx, c)
 	})
 	return nil

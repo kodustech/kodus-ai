@@ -1,6 +1,10 @@
 # Environment login (test user for probes)
 
 > Status (checked against code 2026-12-20): partial. "Learned login" below is implemented and unit-tested, not run live.
+> What is proven: the privacy mask in a real Chromium (CI step "Browser runner privacy mask tests"), the cell's masking of
+> a login account through `Handle` (explorations and commands that run before the first `session.open`, whole-token
+> local part, the 8-account job), and the login script store against a real Postgres (opt-in
+> `RUNTIME_IT_DATABASE_URL`). Not proven: a Run through the product with a login account (`verify-runtime`).
 > The recipe `login:` form (sections "Declared in the recipe" to "Limits") is implemented and unit-tested, not run live,
 > and still reads its values in the worker.
 
@@ -77,7 +81,7 @@ sequenceDiagram
 | --- | --- |
 | Email | product Postgres, `runtime_environment_auth_accounts` (the screen shows it to org members), and a second OpenBao entry the API writes with the account under a random id kept in the row (`email_secret_ref`; an edit makes a new entry and retires the old one, a change that fails removes what it wrote). An account saved before that column has no entry: the cell answers `credential_unavailable`, the script stays in use, and the screen asks to save the account again. The cell reads it with the claim's token (the hub grants `emailRef-v1` beside the password); the Run path never carries it |
 | Password | OpenBao, written by the API, read only by the cell with the claim's token (as today) |
-| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began); the product reads it to show the account's status |
+| Login script (steps with placeholders, signed-in selector, recipe digest, verified time, last failure code) | Runtime Postgres, new table `runtime_login_scripts` (migration 88), written by the worker (a learning never overwrites a script verified after it began, and a failure of an attempt that began before a newer script was verified never takes that script out of use; "began" is read from the database's clock, `databaseTime()`, the clock `verified_at` is written with, never the worker's); the product reads it to show the account's status |
 | Session | the cell's memory, per claim and role, gone at release |
 
 The security hardening branch also needs a migration number above 87; whichever lands second renumbers.
@@ -164,9 +168,22 @@ check (`checkPlanSubmission`) and by `prepareRole`, and neither message repeats 
 | Hub | Sees `spec.login` in the probe frame, as it sees a role's header (see probe-roles.md "Limits"). |
 | Runner result (console, step values, network URLs) | Masked by `maskerOf(login)` (raw, URL-encoded, base64 forms) as `[redacted:login]`. |
 | Cell | `Capture.Run` adds both values to the round's redactor (`withLogin`), so the console, step values, network URLs, HAR and trace are read through it as well as through the claim's redactor. |
-| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike, and it replaces the email (case-insensitive, in its URL-encoded forms too) and its local part (from 4 characters) with `••••••` in text nodes, `document.title` and every attribute (the structural ones aside), and in open and a closed shadow root made by declarative shadow DOM (`<template shadowrootmode="closed">`), which never calls `attachShadow`. An input or textarea whose value holds one keeps its real value and is hidden by style (the dots of a password field), so a form that submits it still works; values set by property are caught by the setters and a per-frame check. It keeps doing so through a `MutationObserver` that runs before paint. The list comes from the cell (`job.privacyMask`: the claim's known `login` values, which are the email and its local part in the case as saved, lower and upper; up to 32 values; plus the login's own email), on browser probes and on explorations alike; it is never logged. The cell's redactor reads the same values in any letter case. See "Residual risk" below. |
+| Screenshots, video | A password field renders as dots. The email is masked in the page before it paints: the runner injects `privacy-mask.mjs` into every frame of the recorded context (`addInitScript`), on base and PR alike. The rules, by what the value is: |
+
+**Mask rules.** `job.privacyMask` holds, for each account the claim opened, its email as saved and its local part (the part before `@`, from 3 characters), each once; the runner reads them in any letter case and the list is capped at 32 values (16 accounts; a longer list fails the round closed, it is never cut). Every opened account is in every round, whatever the round's role: a page may show any account's email. The list is never logged.
+
+- A value with an `@` (the email, also in its URL-encoded forms) is replaced with `••••••` everywhere it shows: text nodes, `document.title` and every attribute (the structural ones aside), in open shadow roots and in closed ones made by declarative shadow DOM (`<template shadowrootmode="closed">`, which never calls `attachShadow`).
+- A value with no `@` (the local part, which an app greets a user with) is replaced only as a whole token: not inside a longer word ("Administrator"), not next to `/` or `_` ("/admin/users", `admin_panel`), and only where a person reads it: text nodes, `title`, `alt`, `placeholder`, `label`, and the `aria-label`, `aria-description`, `aria-valuetext` and `aria-placeholder` attributes. `href`, `action`, `formaction`, `class`, `id`, `data-*`, `meta` and a button's `value` keep their value, so a link, a form or a script keeps working and the page does what it does on an unmasked run.
+- An input or textarea whose value holds a masked value (an email, or a local part that is the whole value) keeps its real value and is hidden by style (the dots of a password field), so a form that submits it still works. The style is re-applied if the page resets it (`removeAttribute`, `setAttribute`, `cssText`), so the field shows the same pixels as the masked one.
+- Values set by property are caught by the setters and a per-frame check; a `MutationObserver` runs before paint.
+- The cell's redactor holds the same values and masks every text that leaves the cell (command output, exploration snapshots, results, logs): the email in any letter case and its URL-encoded forms, and the local part as a whole token in any letter case (`Known.Token`), both as `[redacted:login]`. It reads the emails of every login binding at the start of each step (`registerLoginIdentities`), so an exploration or a command of the planner or the learner that comes before the first `session.open` is already masked.
+- The list covers browser probes and explorations alike. See "Residual risk" below.
 
 ### Residual risk
+
+- Masking is a test a page can run. The mask hides an account's email by replacing it, and it replaces only what is on its list; a page that holds a guess at an account's email (typed into its own script) can compare it with what it reads back and learn whether that account is one of the claim's. The list cannot be narrowed to fix this: leaving an opened account out of a round would leave its email readable in that round's recording, and hiding it is the stronger property. The value of learning "this email is an account of the environment" is low for a test account that is not a real person's, and the guess must be right.
+- A local part that is also an ordinary word ("admin", "test") is masked only as a whole token in text people read, so a page that writes it inside a longer word, a URL path or a data attribute shows it. That is the cost of leaving links and forms working.
+- A local part shorter than 3 characters is not masked on its own (it would blank ordinary words); its full email is.
 
 The mask works on the DOM. What it cannot see can still show the email in a recording:
 
@@ -208,7 +225,7 @@ A token the app rotates during a signed-in round (a `Set-Cookie`, a header such 
 
 ### Browser probes on a login claim
 
-A claim with login bindings plays browser probes (the runner gets the session and the mask, never a binding) and keeps their evidence when every binding is a login; a claim that also holds `probe` bindings plays them without uploaded evidence, and one with an `app` binding refuses them (`credential_scope`).
+A claim with login bindings plays browser probes (the runner gets the session and the mask, never a binding) and keeps their uploaded evidence, also when the claim holds `probe` bindings beside the logins: the runner holds no binding and the claim's redactor holds every binding value. One with an `app` binding refuses them (`credential_scope`): the app's own credential could show in a page. Explorations stay refused on any claim that holds a binding other than a login.
 
 ### Learner budget
 
