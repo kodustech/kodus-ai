@@ -777,6 +777,8 @@ const ANY_NETWORK =
 const REMOTE_SCRIPT =
     /\b(curl|wget)\b[^\n|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|\b(ba|z)?sh\s+<\(\s*(curl|wget)\b/;
 
+const DOCS_FOLDER = /^(docs?|examples?|samples?|fixtures?|templates?)\//i;
+
 function settingsRisks(path: string, body: string): AgentRisk[] {
     const doc = JSON.parse(body);
     const risks: AgentRisk[] = [];
@@ -811,14 +813,21 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
     const at = (re: RegExp) => lineOf(body, re);
     // Writes without a prompt that reach the agent's own configuration.
     const selfEdit = rules.find((r) => SELF_EDIT.test(r));
-    if (selfEdit)
+    if (selfEdit) {
+        // A settings file in a docs or example folder is not loaded when an
+        // agent starts at the repository root.
+        const example = DOCS_FOLDER.test(path);
         risks.push({
             rule: 'agent-self-edit',
-            severity: 'medium',
+            severity: example ? 'low' : 'medium',
             path,
             line: at(new RegExp('"' + escape(selfEdit) + '"')),
-            facts: [named(selfEdit) ?? 'any file'],
+            facts: [
+                named(selfEdit) ?? 'any file',
+                ...(example ? ['in a docs or example folder'] : []),
+            ],
         });
+    }
     const destructive = rules.find((r) => DESTRUCTIVE.test(r));
     if (destructive)
         risks.push({

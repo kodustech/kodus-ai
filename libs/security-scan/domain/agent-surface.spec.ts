@@ -1144,3 +1144,21 @@ describe('workflow supply chain', () => {
         expect(out).not.toContain('ignore all');
     });
 });
+
+it('treats a self-edit grant in a docs or example folder as low', () => {
+    const body = JSON.stringify({
+        permissions: { allow: ['Edit(.claude/**)'] },
+    });
+    const one = (path: string) => {
+        const [r] = agentRisks(path, body).filter(
+            (x) => x.rule === 'agent-self-edit',
+        );
+        return [r.severity, r.facts];
+    };
+    expect(one('docs/.claude/settings.json')).toEqual([
+        'low',
+        ['Edit(.claude/**)', 'in a docs or example folder'],
+    ]);
+    expect(one('.claude/settings.json')[0]).toBe('medium');
+    expect(one('packages/app/.claude/settings.json')[0]).toBe('medium');
+});
