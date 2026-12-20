@@ -67,7 +67,7 @@ export type RuleCopy = Record<
  */
 export const SAMPLE_PATH = new RegExp(
     [
-        String.raw`(^|/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)/`,
+        String.raw`(^|/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?)/`,
         String.raw`\.(spec|test|e2e|integration)\.`,
         String.raw`_test\.\w+$`,
         String.raw`(^|/)test_[^/]+\.py$`,
@@ -75,14 +75,9 @@ export const SAMPLE_PATH = new RegExp(
         String.raw`\.sample$`,
         String.raw`(^|/)[\w-]*benchmarks?/`,
         String.raw`[-_.](samples?|fixtures?)\.\w+$`,
-        // Env templates and schemas.
+        // Env templates only: a README, a doc page or a Compose file can hold
+        // a real key, so they are never a sample by their path.
         String.raw`(^|/)\.env\.(template|example|sample|schema|dist|defaults?)$`,
-        String.raw`\.(template|schema)$`,
-        // Compose files: service names and local passwords.
-        String.raw`(^|/)(docker-)?compose(\.[\w-]+)?\.ya?ml$`,
-        // Docs.
-        String.raw`\.(md|mdx|rst)$`,
-        String.raw`(^|/)(readme|changelog|contributing)[^/]*$`,
     ].join('|'),
     'i',
 );
@@ -95,10 +90,10 @@ export const SAMPLE_PATH = new RegExp(
  */
 export const DEV_PATH = new RegExp(
     [
-        String.raw`(^|/)(fixtures?|testdata|tests?|__tests__|e2e|[\w-]*e2e|benchmarks?|bench|examples?|samples?|\.devcontainer|dev)/`,
+        String.raw`(^|/)(fixtures?|testdata|tests?|__tests__|e2e|[\w-]*e2e|benchmarks?|bench|examples?|samples?|\.devcontainer)/`,
         String.raw`(^|/)Dockerfile(\.[\w-]+)*\.(dev|test|e2e|bench|local)$`,
         String.raw`(^|/)(docker-)?compose\.(dev|test|e2e|bench|local)\.ya?ml$`,
-        String.raw`[.-](dev|test|e2e|bench)\.ya?ml$`,
+        String.raw`[.-](test|e2e|bench)\.ya?ml$`,
     ].join('|'),
     'i',
 );
@@ -530,7 +525,7 @@ export const SECRET_RULES: RuleCopy = {
     },
     'repository-secret-sample': {
         title: 'Looks like a development or sample value',
-        source: 'Found in a template, example, docs or compose file, as a code comment, or with a service name as its host. Usually a placeholder or a local development password.',
+        source: 'Found in a test, example or env template file, or a database URL with a common password such as postgres or admin on a service-name host or in a comment. It still may be real: check before you dismiss it.',
         fix: 'Check that it is a placeholder or only works in local development. If it is real, move it out of the repository and rotate it. Otherwise replace it with an obviously fake value (changeme, ghp_xxxx).',
     },
     'repository-secret-live': {

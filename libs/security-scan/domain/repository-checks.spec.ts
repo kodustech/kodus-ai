@@ -5,6 +5,7 @@ import {
     isBuildContextIssue,
     secretIssues,
     SAMPLE_PATH,
+    isDevPlace,
     placeKey,
     visiblePlaces,
     isBroadKey,
@@ -27,20 +28,25 @@ const issues = (risks: any[]) =>
         { repository: { fullName: 'o/r' }, resources: [], secretRisks: risks },
     ]);
 
-it('lists docs, compose, env schema and benchmark places as development or sample, never dropped', () => {
+it('lists env template, example and benchmark places as development or sample, never dropped, and keeps README and Compose files real', () => {
     const out = issues([
         risk('README.md'),
         risk('docker-compose.runtime.yml'),
+        risk('docs/setup.md'),
         risk('.env.schema'),
         risk('.env.template'),
         risk('scripts/security-benchmark/secret-samples.mjs'),
     ]);
-    expect(out).toHaveLength(1);
-    expect(out[0].key).toBe('secret:repository-secret-sample');
-    expect(out[0].severity).toBe('low');
-    expect(out[0].title).toBe('Looks like a development or sample value');
-    expect(out[0].resources).toHaveLength(5);
-    expect(out[0].resources[0].note).toContain('development or sample');
+    expect(out.map((i) => i.key)).toEqual([
+        'secret:repository-secret',
+        'secret:repository-secret-sample',
+    ]);
+    expect(out[0].resources).toHaveLength(3);
+    const sample = out[1];
+    expect(sample.severity).toBe('low');
+    expect(sample.title).toBe('Looks like a development or sample value');
+    expect(sample.resources).toHaveLength(3);
+    expect(sample.resources[0].note).toContain('development or sample');
 });
 
 it('keeps real code paths real', () => {
@@ -76,16 +82,40 @@ it('never tells a sample to be revoked at the provider', () => {
     );
 });
 
-it('matches the sample paths the spec names and not look-alikes', () => {
+it('matches the sample paths the spec names and not look-alikes or places that ship', () => {
     for (const p of [
-        'docs/a.ts',
-        'CHANGELOG.md',
-        'a/compose.dev.yaml',
-        'x.schema',
+        'test/a.ts',
+        'a/examples/b.ts',
+        '.env.template',
+        '.env.schema',
+        'a.example',
     ])
         expect(SAMPLE_PATH.test(p)).toBe(true);
-    for (const p of ['src/composer.ts', 'src/schema.ts', 'src/config.ts'])
+    for (const p of [
+        'src/composer.ts',
+        'src/schema.ts',
+        'src/config.ts',
+        'docs/a.ts',
+        'CHANGELOG.md',
+        'README.md',
+        'docker-compose.yml',
+        'Dockerfile.template',
+        'x.schema',
+    ])
         expect(SAMPLE_PATH.test(p)).toBe(false);
+});
+
+it('does not treat a shipped Dockerfile, template, dev folder or values file as a development place', () => {
+    for (const p of [
+        'Dockerfile.template',
+        'deploy/dev/Dockerfile',
+        'deploy/values-dev.yaml',
+        'README.md',
+        'docs/a.md',
+    ])
+        expect(isDevPlace(p)).toBe(false);
+    for (const p of ['Dockerfile.dev', 'test/Dockerfile', 'compose.dev.yml'])
+        expect(isDevPlace(p)).toBe(true);
 });
 
 describe('accepting a risk per place', () => {

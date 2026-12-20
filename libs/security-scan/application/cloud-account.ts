@@ -121,6 +121,8 @@ export type AccountReport = {
 export const MAX_BUCKETS = 100;
 const POSTURE_CONCURRENCY = 8;
 const MAX_THREATS = 100;
+/** An answer that says the service is busy or the call was cut, not that it is off. */
+const TRANSIENT = /Throttl|TooManyRequests|Abort|Timeout|TimedOut|ServiceUnavailable|InternalFailure|InternalServer|RequestLimit/i;
 /** Pages of Security Hub findings per group: 500 findings each, at most. */
 export const MAX_HUB_PAGES = 5;
 export const HUB_FILTER =
@@ -270,10 +272,11 @@ async function posture(
                 );
                 report.findings.push(...findings);
                 if (missing.length < 4) answered++;
-                // After the time limit a call fails because it was cut, not refused.
-                if (missing.length && !signal.aborted)
+                // After the time limit a call fails because it was cut, not
+                // refused: such a bucket is neither read in full nor denied.
+                if (!missing.length) checked++;
+                else if (!signal.aborted)
                     for (const m of missing) denied.add(m);
-                else checked++;
             }
         };
         await Promise.all(
@@ -418,6 +421,8 @@ async function threats(
 ) {
     const region = profile.region;
     const hub = new SecurityHubClient({ region, credentials, maxAttempts: 2 });
+    // Set when Security Hub failed for a reason that is not "off or refused".
+    let hubTransient = false;
     try {
         const severities = ['CRITICAL', 'HIGH', 'MEDIUM'].map((Value) => ({
             Value,
@@ -453,6 +458,7 @@ async function threats(
                     pages: 0,
                     capped: false,
                     failed: false,
+                    transient: false,
                 };
                 let NextToken: string | undefined;
                 try {
@@ -476,15 +482,21 @@ async function threats(
                         NextToken = page.NextToken || undefined;
                     } while (NextToken && read.pages < MAX_HUB_PAGES);
                     read.capped = !!NextToken;
-                } catch {
+                } catch (error) {
                     read.failed = true;
+                    read.transient = TRANSIENT.test(
+                        (error as { name?: string })?.name ?? '',
+                    );
                 }
                 return read;
             }),
         );
         const pages = groups.reduce((n, g) => n + g.pages, 0);
         // Nothing came back from either group: Security Hub is off or refused.
-        if (!pages) throw new Error('Security Hub did not answer');
+        if (!pages) {
+            hubTransient = groups.some((g) => g.transient);
+            throw new Error('Security Hub did not answer');
+        }
         for (const g of groups)
             for (const f of g.findings) report.findings.push(hubFinding(f));
         const incomplete = groups.some((g) => g.failed);
@@ -510,7 +522,9 @@ async function threats(
         );
         const DetectorId = DetectorIds[0];
         if (!DetectorId) {
-            report.threats = { source: 'none', hub: 'not-available' };
+            report.threats = hubTransient
+                ? { source: 'none', incomplete: 'error' }
+                : { source: 'none', hub: 'not-available' };
             report.modules.threats = 'read';
             return;
         }
@@ -557,7 +571,10 @@ async function threats(
         report.threats = {
             source: 'GuardDuty',
             filter: GUARDDUTY_FILTER,
-            hub: 'not-available',
+            // A busy or cut Security Hub is not a Security Hub that is off.
+            ...(hubTransient
+                ? { incomplete: 'error' as const }
+                : { hub: 'not-available' as const }),
             ...(FindingIds.length >= 50 && { capped: true as const }),
         };
         report.modules.threats = 'read';

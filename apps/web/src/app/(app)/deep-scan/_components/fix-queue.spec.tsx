@@ -170,3 +170,47 @@ it("does not count a retitled cloud priority as fixed plus new", async () => {
     ).toBeTruthy();
     expect(screen.getByText(/Still open since/)).toBeTruthy();
 });
+
+it("does not say a cloud item is fixed when its account name moved to another connection", async () => {
+    const cloud = (connectionId: string, withFinding: boolean) => {
+        const finding = {
+            severity: "high",
+            kind: "exposure",
+            title: "Public bucket",
+            resource: "b1",
+        };
+        return {
+            applicationReport: {
+                ...report(false).applicationReport,
+                accounts: [
+                    {
+                        connectionId,
+                        name: "prod",
+                        status: "read",
+                        total: withFinding ? 1 : 0,
+                        findings: withFinding ? [finding] : [],
+                    },
+                ],
+                cloudPriorities: withFinding
+                    ? [
+                          {
+                              title: "Make buckets private",
+                              why: "",
+                              impact: "",
+                              fix: "",
+                              findings: [{ account: "prod", ...finding }],
+                          },
+                      ]
+                    : [],
+            },
+        };
+    };
+    jest.mocked(getSecurityScan)
+        .mockResolvedValueOnce(cloud("c2", false) as never)
+        .mockResolvedValueOnce(cloud("c1", true) as never);
+    render(<FixQueue scans={two} findings={[]} />);
+    expect(
+        await screen.findByText(/Not compared with the scan of/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/[1-9]\d* fixed since/)).toBeNull();
+});

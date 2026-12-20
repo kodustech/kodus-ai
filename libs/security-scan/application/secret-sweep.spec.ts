@@ -315,7 +315,7 @@ describe('development or sample tier', () => {
     const sweep = (rows: string[]) =>
         sweepSecrets(sandboxWith(rows.join('\n')) as any);
 
-    it('puts a database URL with a bare service host in a template at medium, the same value on a dotted host in code at high', async () => {
+    it('puts a database URL in an env template at medium, the same value on a dotted host in code at high', async () => {
         const risks = await sweep([
             `/repo/.env.template:1:DATABASE_URL=${url('postgres')}`,
             `/repo/src/config.ts:4:DATABASE_URL=${url('db.acme-corp.io')}`,
@@ -326,26 +326,32 @@ describe('development or sample tier', () => {
         ]);
     });
 
-    it('reads a bare service host as a sample even in code, a dotted host or an IP as real', async () => {
+    it('reads a bare service host with a common password as a sample even in code, a dotted host, an IP or a real password as real', async () => {
+        const weak = (host: string) =>
+            `postgres://app:postgres@${host}:5432/app`;
         const risks = await sweep([
-            `/repo/src/a.ts:1:${url('postgres')}`,
+            `/repo/src/a.ts:1:${weak('postgres')}`,
             `/repo/src/b.ts:1:${url('10.0.0.5')}`,
             `/repo/src/c.ts:1:${url('db.internal')}`,
+            `/repo/deploy/d.yaml:1:${url('prod-db')}`,
         ]);
         expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['deploy/d.yaml', 'high'],
             ['src/b.ts', 'high'],
             ['src/c.ts', 'high'],
             ['src/a.ts', 'medium'],
         ]);
     });
 
-    it('reads a database URL in a comment as an example, but a provider key in a comment stays high', async () => {
+    it('reads a commented database URL with a common password as an example, but a real password or a provider key in a comment stays high', async () => {
         const risks = await sweep([
-            `/repo/libs/core/log/logger.ts:640: * ${url('db.acme-corp.io')}`,
+            `/repo/libs/core/log/logger.ts:640: * postgres://u:123456@db.acme-corp.io/x`,
+            `/repo/libs/core/log/real.ts:2:# ${url('prod.x.rds.amazonaws.com')}`,
             `/repo/libs/core/log/other.ts:9:// ${GH}`,
         ]);
         expect(risks.map((r) => [r.path, r.facts[0], r.severity])).toEqual([
             ['libs/core/log/other.ts', 'GitHub token', 'high'],
+            ['libs/core/log/real.ts', 'database URL with a password', 'high'],
             [
                 'libs/core/log/logger.ts',
                 'database URL with a password',
@@ -354,14 +360,20 @@ describe('development or sample tier', () => {
         ]);
     });
 
-    it('does not demote a provider key by its value shape, only by its path', async () => {
+    it('keeps a provider key high in a README, a docs page and a Compose file: only tests, examples and env templates demote it', async () => {
         const risks = await sweep([
             `/repo/src/x.ts:1:${GH}`,
             `/repo/README.md:2:${GH}`,
+            `/repo/docs/setup.md:2:${GH}`,
+            `/repo/docker-compose.yml:2:${GH}`,
+            `/repo/.env.example:1:${GH}`,
         ]);
         expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['README.md', 'high'],
+            ['docker-compose.yml', 'high'],
+            ['docs/setup.md', 'high'],
             ['src/x.ts', 'high'],
-            ['README.md', 'medium'],
+            ['.env.example', 'medium'],
         ]);
     });
 

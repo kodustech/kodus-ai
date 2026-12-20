@@ -122,6 +122,21 @@ export function bareServiceHost(url: string): boolean {
     return !!host && /^[a-z][a-z0-9_-]*$/i.test(host);
 }
 
+/**
+ * A database URL whose password is one everybody guesses (postgres, admin,
+ * test, dev, 123456): a development stack's, not a real secret. Read from
+ * the text that matched; the value is never kept.
+ */
+export function weakPassword(url: string): boolean {
+    const pw = /^[a-z][a-z0-9+.-]*:\/\/[^\s:@/]*:([^\s@]+)@/i.exec(url)?.[1];
+    return (
+        !!pw &&
+        /^(postgres(ql)?|mysql|mariadb|mongo(db)?|redis|rabbit(mq)?|guest|admin|root|user|app|test(ing)?|dev|local|demo|sample|default|secret|pass(w0rd|word)?\d*|1234\d*|qwerty|letmein)$/i.test(
+            pw,
+        )
+    );
+}
+
 /** The line is a code comment: `*`, `//`, `/*` or `#` first. */
 export function commentExample(line: string): boolean {
     return /^\s*(\*|\/\/|\/\*|#)/.test(line);

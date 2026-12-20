@@ -259,5 +259,10 @@ describe('readAccountForScan failures', () => {
         expect(
             sets.some((x) => x.includes('"report"') && !x.includes('$ifNull')),
         ).toBe(false);
+        // A good report kept on cancel also clears a failure left by an earlier read.
+        const pipeline = updateOne.mock.calls
+            .map((c) => c[1])
+            .find((u) => Array.isArray(u));
+        expect(JSON.stringify(pipeline)).toContain('$$REMOVE');
     });
 });

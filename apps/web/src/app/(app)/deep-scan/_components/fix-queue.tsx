@@ -114,7 +114,19 @@ export function compareQueues(
             ? a
             : undefined;
     };
+    // Items are keyed by account name, so a name that two connections share, or
+    // that moved to another connection, is not the same account on both scans.
+    const sameAccount = (name: string) => {
+        const was = earlier.report.accounts?.filter((x) => x.name === name);
+        const now = latest.report.accounts?.filter((x) => x.name === name);
+        return (
+            was?.length === 1 &&
+            now?.length === 1 &&
+            was[0].connectionId === now[0].connectionId
+        );
+    };
     const cloudOk = (name: string) =>
+        sameAccount(name) &&
         !!read(earlier.report.accounts, name) &&
         !!read(latest.report.accounts, name);
     const accountOf = (id: string) =>

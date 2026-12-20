@@ -6,6 +6,7 @@ import {
     commentExample,
     credentialMatches,
     KNOWN_KEY_FORMAT,
+    weakPassword,
 } from '../domain/credential-shapes';
 import { SAMPLE_PATH } from '../domain/repository-checks';
 
@@ -51,15 +52,19 @@ const byPlace = (a: SecretRisk, b: SecretRisk) =>
             (a.facts[0] < b.facts[0] ? -1 : a.facts[0] > b.facts[0] ? 1 : 0);
 
 /**
- * Looks like a development or sample value, from where it is and what it
- * looks like, never from the value: a sample path; a database URL whose
- * host is a bare service name; or a database URL in a code comment. A
- * provider key is demoted only by its path.
+ * Looks like a development or sample value: a test, example or env template
+ * path; or a database URL whose password everybody guesses and whose host is
+ * a bare service name or that sits in a code comment. A real-looking
+ * password or a provider key is never demoted by its host, its comment or a
+ * README, Compose file or docs path: those are the usual places a real key
+ * leaks. Documentation placeholders were dropped before this.
  */
 function isSample(path: string, kind: string, match: string, line: string) {
     if (SAMPLE_PATH.test(path)) return true;
     if (kind !== 'database URL with a password') return false;
-    return bareServiceHost(match) || commentExample(line);
+    return (
+        weakPassword(match) && (bareServiceHost(match) || commentExample(line))
+    );
 }
 
 /** ripgrep's own exit code, echoed as the last line; never a match row. */

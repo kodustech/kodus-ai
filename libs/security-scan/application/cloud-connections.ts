@@ -193,6 +193,15 @@ export class CloudConnections {
                                     'failed',
                                 ],
                             },
+                            // A kept good report ends the old failure: the
+                            // status says done, so no cause may stay beside it.
+                            failure: {
+                                $cond: [
+                                    { $ifNull: ['$report', false] },
+                                    '$$REMOVE',
+                                    '$failure',
+                                ],
+                            },
                         },
                     },
                 ]);

@@ -393,6 +393,36 @@ it('counts buckets never started after the time limit as not read, and the accou
     });
 });
 
+it('does not count a bucket whose calls were cut by the time limit while it was in flight', async () => {
+    const abort = new AbortController();
+    mockAws({
+        'S3Client.ListBuckets': () => ({
+            Buckets: Array.from({ length: 3 }, (_, i) => ({ Name: 'b' + i })),
+        }),
+        'S3Client.GetBucketPolicyStatus': () => {
+            abort.abort();
+            throw named('AbortError');
+        },
+        'S3Client.GetBucketEncryption': () => {
+            throw named('AbortError');
+        },
+        'S3Client.GetBucketVersioning': () => {
+            throw named('AbortError');
+        },
+        'S3Client.GetBucketLogging': () => {
+            throw named('AbortError');
+        },
+    });
+    const report = await readAccount(aws({}), { signal: abort.signal });
+    expect(report.posture).toMatchObject({
+        buckets: 3,
+        checked: 0,
+        notRead: 3,
+        timedOut: true,
+    });
+    expect(report.posture?.deniedChecks).toBeUndefined();
+});
+
 it('follows Security Hub pages, reads only, and says when the page cap was hit', async () => {
     const calls = mockAws({
         'S3Client.ListBuckets': () => ({ Buckets: [] }),
@@ -468,6 +498,19 @@ it('keeps what Security Hub answered when it fails partway, and says GuardDuty w
     });
     const off = await readAccount(aws({ threats: true }));
     expect(off.threats).toEqual({ source: 'none', hub: 'not-available' });
+});
+
+it('does not say Security Hub is off when it was throttled on the first page', async () => {
+    mockAws({
+        'S3Client.ListBuckets': () => ({ Buckets: [] }),
+        'SecurityHubClient.GetFindings': () => {
+            throw named('ThrottlingException');
+        },
+        'GuardDutyClient.ListDetectors': () => ({ DetectorIds: [] }),
+    });
+    const report = await readAccount(aws({ threats: true }));
+    expect(report.threats).toEqual({ source: 'none', incomplete: 'error' });
+    expect(report.threats?.hub).toBeUndefined();
 });
 
 it('calls an account whose every module was refused not read, with its cause, never partly read', () => {
