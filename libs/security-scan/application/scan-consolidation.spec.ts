@@ -129,3 +129,45 @@ describe('consolidateOpenIssues', () => {
         expect(compared).toEqual(['b']);
     });
 });
+
+describe('consolidateOpenIssues by evidence', () => {
+    const step = (file: string, line: number) => ({ file, line, note: 'n' });
+    const path = (last: number) => [
+        step('cmd/main.go', 197),
+        step('oci.go', 146),
+        step('policy.go', 118),
+        step('cache.go', last),
+    ];
+    const cache = (fp: string, last: number, over = {}) =>
+        issue(fp, {
+            vulnerabilityClass: 'resource_exhaustion',
+            cwe: 'CWE-770',
+            filePath: 'cache.go',
+            symbol: undefined,
+            attackPath: path(last),
+            ...over,
+        });
+
+    it('folds two issues with the same path without a model call and still asks for the rest', async () => {
+        const call = jest.fn(async () => ({ sameAs: '', reason: '' }));
+        const open = [
+            cache('a', 58, { severity: 'high' }),
+            cache('b', 75, { severity: 'medium' }),
+            issue('c', { filePath: 'z.ts', symbol: 'h' }),
+            issue('d', { filePath: 'z.ts', symbol: 'h', title: 'other' }),
+        ];
+        const got = await consolidateOpenIssues(
+            call as any,
+            open,
+            new Set(['a', 'b', 'c', 'd']),
+        );
+        expect(
+            got.absorbed.map((x) => [x.issue.fingerprint, x.into.fingerprint]),
+        ).toContainEqual(['b', 'a']);
+        // Only the z.ts pair reached the model.
+        expect(call).toHaveBeenCalled();
+        for (const [req] of call.mock.calls as any[]) {
+            expect(req.user).not.toContain('cache.go');
+        }
+    });
+});

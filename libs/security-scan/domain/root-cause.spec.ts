@@ -1,4 +1,8 @@
-import { rootCauseCandidates, titleSimilarity } from './root-cause';
+import {
+    rootCauseCandidates,
+    sameCauseByEvidence,
+    titleSimilarity,
+} from './root-cause';
 
 const base = {
     vulnerabilityClass: 'authz' as const,
@@ -234,5 +238,67 @@ describe('titleSimilarity', () => {
             ),
         ).toBe(1);
         expect(titleSimilarity('SQL injection', 'Open redirect')).toBe(0);
+    });
+});
+
+describe('sameCauseByEvidence', () => {
+    const step = (file: string, line: number) => ({ file, line, note: 'n' });
+    const shared = [
+        step('cmd/egress/main.go', 197),
+        step('internal/mirror/oci.go', 146),
+        step('internal/mirror/policy.go', 118),
+    ];
+    const a = {
+        ...base,
+        vulnerabilityClass: 'resource_exhaustion' as const,
+        title: 'Unbounded cache',
+        cwe: 'CWE-770',
+        filePath: 'apps/runtime-cell/internal/mirror/cache.go',
+        startLine: 176,
+        endLine: 187,
+        attackPath: [
+            step('apps/runtime-cell/cmd/egress/main.go', 197),
+            step('apps/runtime-cell/internal/mirror/oci.go', 146),
+            step('apps/runtime-cell/internal/mirror/policy.go', 118),
+            step('apps/runtime-cell/internal/mirror/cache.go', 58),
+        ],
+    };
+    const b = {
+        ...a,
+        title: 'Cache grows without a cap',
+        startLine: 75,
+        endLine: 79,
+        filePath: 'internal/mirror/cache.go',
+        attackPath: [...shared, step('internal/mirror/cache.go', 75)],
+    };
+
+    it('joins the two reports of one cause: same file, CWE, entry and three steps', () => {
+        expect(sameCauseByEvidence(a, b)).toBe(true);
+    });
+
+    it('keeps apart two weaknesses that share only the entry', () => {
+        expect(
+            sameCauseByEvidence(a, {
+                ...b,
+                attackPath: [
+                    step('cmd/egress/main.go', 197),
+                    step('internal/mirror/other.go', 10),
+                    step('internal/mirror/cache.go', 75),
+                ],
+            }),
+        ).toBe(false);
+    });
+
+    it('keeps apart another CWE, another class and another file', () => {
+        expect(sameCauseByEvidence(a, { ...b, cwe: 'CWE-400' })).toBe(false);
+        expect(
+            sameCauseByEvidence(a, {
+                ...b,
+                vulnerabilityClass: 'authz' as const,
+            }),
+        ).toBe(false);
+        expect(
+            sameCauseByEvidence(a, { ...b, filePath: 'internal/other.go' }),
+        ).toBe(false);
     });
 });

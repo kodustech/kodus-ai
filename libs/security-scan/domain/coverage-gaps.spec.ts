@@ -47,6 +47,25 @@ describe('notExaminedAreas', () => {
         ]);
     });
 
+    it('says how many findings a unit stopped at the limit kept, and omits none', () => {
+        const { areas } = notExaminedAreas(
+            [
+                unit('a', 3, ['resource_exhaustion']),
+                unit('b', 2, ['ssrf']),
+                unit('c', 1, ['authz']),
+            ],
+            [
+                { unitId: 'a', state: 'skipped_budget', findings: 1 },
+                { unitId: 'b', state: 'skipped_budget', findings: 0 },
+                { unitId: 'c', state: 'failed', findings: 2 },
+            ] as any,
+        );
+        const by = Object.fromEntries(areas.map((a) => [a.file, a]));
+        expect(by['src/a.ts'].findings).toBe(1);
+        expect('findings' in by['src/b.ts']).toBe(false);
+        expect('findings' in by['src/c.ts']).toBe(false);
+    });
+
     it('does not list classes an unreached area already read or inherited', () => {
         const { total } = notExaminedAreas([unit('a', 1, ['authz', 'ssrf'])], [
             {

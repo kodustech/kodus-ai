@@ -128,3 +128,38 @@ describe('CWE mapping', () => {
         expect(DEFAULT_CWE.misconfiguration).toBeUndefined();
     });
 });
+
+describe('the fix must keep the callers it names', () => {
+    it('asks the lens to name every reader of a changed attribute', () => {
+        const lens = buildLensSystemPrompt('authz');
+        expect(lens).toContain('name each one as file:line');
+        expect(lens).toContain('do not offer it as the minimum');
+    });
+
+    it('asks the finalize step to keep the callers the finding names', () => {
+        const finding =
+            'Cookie set without httpOnly; apps/web/src/app/(auth)/sso-callback/page.tsx:17 reads it with getCookie in client JS.';
+        const prompt = buildFinalizeUserPrompt({
+            vulnClass: 'authz',
+            filePath: 'auth.controller.ts',
+            startLine: 295,
+            endLine: 302,
+            finding,
+            code: 'res.cookie("t", token)',
+        });
+        expect(prompt).toContain(
+            'Keep the callers and readers the finding names',
+        );
+        // The model sees the reader the lens named, unchanged.
+        expect(prompt).toContain(fenced(finding));
+    });
+
+    it('stays out of the code review prompts', () => {
+        const { execSync } = require('child_process');
+        const hits = execSync(
+            "grep -rlE 'Keep the callers and readers|name each one as file:line' libs/code-review || true",
+            { cwd: process.cwd() },
+        ).toString();
+        expect(hits.trim()).toBe('');
+    });
+});

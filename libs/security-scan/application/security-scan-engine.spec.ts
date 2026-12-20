@@ -22,6 +22,7 @@ jest.mock('@libs/common/utils/document', () => {
 });
 
 import { ScanBudgetMeter } from '../domain/budget-meter';
+import { notExaminedAreas } from '../domain/coverage-gaps';
 import type { SurfaceMap } from '../domain/surface/surface.types';
 import { admitRequest, reportUsage } from '@libs/llm/usage-meter';
 import { buildPlatformEmbedder } from '@libs/common/utils/document';
@@ -4176,5 +4177,135 @@ describe("the team's threat model", () => {
         } as any);
         expect(result.finished).toBe(true);
         expect(result.units.map((u) => u.file)).toContain('src/admin/exec.ts');
+    });
+});
+
+describe('SecurityScanEngine: a unit stopped at the limit', () => {
+    const unit = {
+        id: 'u-cut',
+        file: 'src/admin/exec.ts',
+        relatedFiles: [],
+        language: 'typescript',
+        classes: ['injection', 'ssrf'],
+        priority: 90,
+        reasons: [],
+    };
+    const execSurface: SurfaceMap = {
+        ...SURFACE,
+        hits: SURFACE.hits.filter((h) => h.file === 'src/admin/exec.ts'),
+        files: { 'src/admin/exec.ts': SURFACE.files['src/admin/exec.ts'] },
+    };
+    const atLine = (line: number) => ({
+        ...IDOR,
+        relevantFile: 'src/admin/exec.ts',
+        relevantLinesStart: line,
+        relevantLinesEnd: line,
+    });
+    const step = (line: number) => ({
+        file: 'src/admin/exec.ts',
+        line,
+        note: 'n',
+    });
+    const lens = () =>
+        jest.fn(async () => ({
+            findings: {
+                reasoning: '',
+                suggestions: [atLine(1), atLine(2), atLine(3)],
+            },
+            finishReason: 'completed',
+        })) as any;
+    // The map and each finalize bill 1,100 tokens and are admitted at 1,350:
+    // room for the map and two finalizes, the third is refused.
+    const run = (verify: jest.Mock, llm: any, extra = {}) =>
+        new SecurityScanEngine({
+            runLens: lens(),
+            llm,
+            collectSurface: jest.fn(async () => execSurface),
+            verify,
+        }).run({
+            ...baseParams(),
+            sandbox: fakeSandbox(),
+            meter: new ScanBudgetMeter({ maxTokens: 4300 }, null),
+            units: [unit],
+            ...extra,
+        } as any);
+
+    it('stores only the finding the independent check judged, and the coverage says it kept one', async () => {
+        let n = 0;
+        const verify = jest.fn(async () => ({
+            keep: true,
+            rationale: '',
+            judged: ++n === 1,
+        }));
+        const result = await run(verify, fakeLlm());
+
+        expect(result.stoppedByBudget).toBe(true);
+        expect(result.progress[0]).toEqual(
+            expect.objectContaining({ state: 'skipped_budget', findings: 1 }),
+        );
+        expect(result.findings).toHaveLength(1);
+        expect(result.findings.every((f: any) => f.verified === true)).toBe(
+            true,
+        );
+        // Coverage and findings agree: the cut class is listed, with the one kept.
+        const { areas } = notExaminedAreas([unit] as any, result.progress);
+        expect(areas).toEqual([
+            expect.objectContaining({
+                file: 'src/admin/exec.ts',
+                state: 'not_reached',
+                findings: 1,
+            }),
+        ]);
+    });
+
+    it('merges two findings with one attack path without asking the model', async () => {
+        const verify = jest.fn(async () => ({
+            keep: true,
+            rationale: '',
+            judged: true,
+        }));
+        let finalized = 0;
+        const base = fakeLlm();
+        const llm = jest.fn(async (req: any) => {
+            if (req.runName.endsWith('-root-cause')) {
+                throw new Error('the meter is spent');
+            }
+            const out = await base(req);
+            if (req.runName.endsWith('-finalize')) {
+                finalized++;
+                return {
+                    ...out,
+                    cwe: 'CWE-770',
+                    attackPath: [step(10), step(50), step(90), step(finalized)],
+                };
+            }
+            return out;
+        }) as any;
+        const prior = {
+            vulnerabilityClass: 'injection',
+            cwe: 'CWE-770',
+            title: 'Earlier report',
+            description: 'd',
+            severity: 'high',
+            filePath: 'src/admin/exec.ts',
+            startLine: 500,
+            endLine: 505,
+            attackPath: [step(10), step(50), step(90), step(500)],
+            fingerprint: 'fp-prior',
+        };
+        const result = await run(verify, llm, {
+            identify,
+            reported: [prior],
+        });
+
+        expect(
+            llm.mock.calls.filter(([r]: any) =>
+                r.runName.endsWith('-root-cause'),
+            ),
+        ).toHaveLength(0);
+        expect(result.findings.length).toBeGreaterThan(0);
+        for (const f of result.findings) {
+            expect(f.occurrenceOf).toBe('fp-prior');
+        }
     });
 });

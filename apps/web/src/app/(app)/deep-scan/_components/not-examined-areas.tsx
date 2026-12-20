@@ -38,7 +38,9 @@ export function NotExaminedAreas({ scan }: { scan: SecurityScan }) {
                                 {" · "}
                                 {area.state === "failed"
                                     ? "did not finish"
-                                    : "not reached before the limit"}
+                                    : area.findings
+                                      ? `stopped part way; ${area.findings} ${area.findings === 1 ? "finding" : "findings"} kept`
+                                      : "not read"}
                             </span>
                         </li>
                     ))}

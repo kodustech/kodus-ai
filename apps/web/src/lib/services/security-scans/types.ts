@@ -77,6 +77,8 @@ export type SecurityScan = {
             file: string;
             classes: SecurityVulnerabilityClass[];
             state: "failed" | "not_reached";
+            /** Findings kept by a unit stopped at the limit. */
+            findings?: number;
         }[];
         notExaminedTotal?: number;
         /** How far the scan read each class it planned. */

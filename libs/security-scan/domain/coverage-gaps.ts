@@ -10,6 +10,8 @@ export interface ScanNotExamined {
     classes: VulnClass[];
     /** failed: a check ran and did not finish; not_reached: the limit came first. */
     state: 'failed' | 'not_reached';
+    /** Findings a unit stopped at the limit kept; omitted when none. */
+    findings?: number;
 }
 
 /**
@@ -41,6 +43,9 @@ export function notExaminedAreas(
             file: unit.file,
             classes,
             state: p.state === 'failed' ? 'failed' : 'not_reached',
+            ...(p.state === 'skipped_budget' && p.findings > 0
+                ? { findings: p.findings }
+                : {}),
         });
     }
     const failedFirst = [

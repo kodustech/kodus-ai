@@ -11,6 +11,7 @@ import {
     type StackId,
 } from '../domain/stack-skills';
 import { cloudRevisits, factsFor } from '../domain/cloud-facts';
+import { sameCauseByEvidence } from '../domain/root-cause';
 import {
     seenAreas,
     teamFacts,
@@ -779,6 +780,30 @@ export class SecurityScanEngine {
                     ...findings,
                 ];
                 result.sighted = [...(result.sighted ?? [])];
+                // Only what the independent check judged survives a stop: a
+                // finding it never reached (the limit came first) would ship
+                // unjudged, which a finished unit never does.
+                // A slice that ended on its deadline runs the unit again and
+                // keeps what it has; only a stop at the limit is final.
+                const stoppedAtLimit =
+                    budgetSignal.aborted || params.meter.isExhausted();
+                result.findings = result.findings.filter((f) => {
+                    if (!stoppedAtLimit || f.verified === true) return true;
+                    logger.log({
+                        message:
+                            'Security finding dropped: its unit stopped before the independent check judged it',
+                        context: SecurityScanEngine.name,
+                        metadata: {
+                            organizationId: params.organizationId,
+                            teamId: params.teamId,
+                            repositoryId: params.repositoryId,
+                            unit: unit.id,
+                            vulnerabilityClass: f.vulnerabilityClass,
+                            filePath: f.filePath,
+                        },
+                    });
+                    return false;
+                });
                 result.findings = result.findings.filter((f) => {
                     const repeats = duplicatesOf(reportedSoFar, f);
                     if (repeats.length) {
@@ -790,8 +815,9 @@ export class SecurityScanEngine {
                     result.sighted!.push(...repeats);
                     return !repeats.length;
                 });
+                this.mergeByEvidence(params, result.findings, reportedSoFar);
                 findings.push(...result.findings);
-                if (budgetSignal.aborted || params.meter.isExhausted()) {
+                if (stoppedAtLimit) {
                     stoppedByBudget = true;
                     // The lenses that ended stay ended: a scan that carries
                     // the plan on runs only the rest of the unit.
@@ -1395,6 +1421,42 @@ export class SecurityScanEngine {
             pool.push({ ...finding, fingerprint: own });
         }
         return fresh;
+    }
+
+    /**
+     * The same-cause merge that needs no model, for a unit a stop cut short
+     * (the model's comparison may no longer be allowed): a finding whose file,
+     * CWE, entry and path steps match an earlier one becomes one more place
+     * of it.
+     */
+    private mergeByEvidence(
+        params: SecurityScanEngineParams,
+        fresh: ScanFinding[],
+        earlier: ScanReportedFinding[],
+    ): void {
+        const identify = params.identify;
+        if (!identify || !fresh.length) return;
+        const pool: ScanReportedFinding[] = earlier.map((f) => ({
+            ...f,
+            fingerprint:
+                f.fingerprint ??
+                (f as ScanFinding).occurrenceOf ??
+                (f as ScanFinding).storedAs ??
+                identify(f as ScanFinding),
+        }));
+        for (const finding of fresh) {
+            if (finding.storedAs) {
+                pool.push({ ...finding, fingerprint: finding.storedAs });
+                continue;
+            }
+            const own = identify(finding);
+            const match = pool.find((p) => sameCauseByEvidence(finding, p));
+            if (match?.fingerprint && match.fingerprint !== own) {
+                finding.occurrenceOf = match.fingerprint;
+                continue;
+            }
+            pool.push({ ...finding, fingerprint: own });
+        }
     }
 
     /**

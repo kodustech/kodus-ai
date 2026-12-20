@@ -37,7 +37,36 @@ describe("NotExaminedAreas", () => {
         expect(screen.getByText(/Not read to the end · 30 areas/)).toBeTruthy();
         expect(screen.getByText("src/orders.ts")).toBeTruthy();
         expect(screen.getByText(/Authorization, Injection/)).toBeTruthy();
-        expect(screen.getByText(/not reached before the limit/)).toBeTruthy();
+        expect(screen.getByText(/not read/)).toBeTruthy();
         expect(screen.getByText("And 28 more.")).toBeTruthy();
+    });
+
+    it("says a unit stopped at the limit kept findings", () => {
+        render(
+            <NotExaminedAreas
+                scan={scan({
+                    notExamined: [
+                        {
+                            file: "src/cache.go",
+                            classes: ["resource_exhaustion"],
+                            state: "not_reached",
+                            findings: 1,
+                        },
+                        {
+                            file: "src/two.go",
+                            classes: ["ssrf"],
+                            state: "not_reached",
+                            findings: 2,
+                        },
+                    ],
+                })}
+            />,
+        );
+        expect(
+            screen.getByText(/stopped part way; 1 finding kept/),
+        ).toBeTruthy();
+        expect(
+            screen.getByText(/stopped part way; 2 findings kept/),
+        ).toBeTruthy();
     });
 });

@@ -36,6 +36,42 @@ export function rootCauseCandidates(
 
 export const ROOT_CAUSE_CANDIDATE_LIMIT = 8;
 
+/** Lines apart that still read as one step of a path. */
+const SAME_STEP_LINES = 2;
+/** Steps two paths must share before they are one cause. */
+const SHARED_STEPS = 3;
+
+/**
+ * Two findings are one cause with no model asked: same kind of weakness,
+ * same exact CWE, same file, the same entry, and at least three steps of the
+ * path in common. Strict on purpose: a wrong merge hides a bug, a miss only
+ * leaves a duplicate for the model to judge.
+ */
+export function sameCauseByEvidence(
+    a: ScanReportedFinding,
+    b: ScanReportedFinding,
+): boolean {
+    if (a.vulnerabilityClass !== b.vulnerabilityClass) return false;
+    if (!a.cwe || a.cwe !== b.cwe) return false;
+    if (!sameFilePath(a.filePath, b.filePath)) return false;
+    const pa = a.attackPath ?? [];
+    const pb = b.attackPath ?? [];
+    const sameStep = (x: (typeof pa)[number], y: (typeof pb)[number]) =>
+        sameFilePath(x.file, y.file) &&
+        Math.abs(x.line - y.line) <= SAME_STEP_LINES;
+    if (!pa.length || !pb.length || !sameStep(pa[0], pb[0])) return false;
+    const taken = new Set<number>();
+    let shared = 0;
+    for (const step of pa) {
+        const at = pb.findIndex((o, i) => !taken.has(i) && sameStep(step, o));
+        if (at >= 0) {
+            taken.add(at);
+            shared++;
+        }
+    }
+    return shared >= SHARED_STEPS;
+}
+
 /** Lines apart that still read as one place in a file with no named function. */
 const NEARBY_LINES = 15;
 
