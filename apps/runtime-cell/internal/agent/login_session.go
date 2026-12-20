@@ -184,8 +184,8 @@ func (a *Agent) openSession(ctx context.Context, c *claims.Claim, req protocol.S
 		return failed(protocol.SessionFailureCodeCredentialUnavailable, nil)
 	}
 	rememberLoginIdentity(c, email)
-	c.SetLoginIdentityKnown(req.Role)
 	c.SetRedactor(a.claimRedactor(c))
+	c.SetLoginIdentityKnown(req.Role) // after the swap: a parallel step that sees the flag must find the email masked
 	steps := make([]protocol.LoginStep, len(req.Script.Steps))
 	var fills []browser.SecretFill
 	for i, s := range req.Script.Steps {
@@ -288,8 +288,8 @@ func (a *Agent) registerLoginIdentities(ctx context.Context, c *claims.Claim) {
 			continue
 		}
 		rememberLoginIdentity(c, email)
-		c.SetLoginIdentityKnown(b.Name)
 		c.SetRedactor(a.claimRedactor(c))
+		c.SetLoginIdentityKnown(b.Name) // after the swap: a parallel step that sees the flag must find the email masked
 	}
 }
 
