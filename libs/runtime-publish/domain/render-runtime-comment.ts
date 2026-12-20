@@ -14,7 +14,8 @@ import {
 } from '@libs/runtime/run';
 import { type BrowserRefusal, exposeNeedSentence, VISUAL_CHANGE_ONLY_REASON } from '@libs/runtime/contracts/enums';
 import { REPOSITORY_ALIAS_PATTERN } from '@libs/runtime/contracts/workspace';
-import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, NO_PROBE_CAUSE_WORDS } from '@libs/runtime/run/run-report';
+import { BROWSER_REFUSAL_WORDS, type BootBlockerCause, type NoProbeCause, noProbeWordsOf } from '@libs/runtime/run/run-report';
+import type { CannotProveCause } from '@libs/runtime/contracts/run-plan';
 import { isProvedRegression } from '@libs/runtime/run/side-outcome';
 import { exercisedFact, exercisedShortfall, exercisedThresholdPercent } from '@libs/runtime/run/exercised-lines';
 import { NOTHING_TESTED_LABEL, testedEntryPointCount } from '@libs/runtime/run/tested-entry-points';
@@ -352,7 +353,7 @@ const uncoveredLabelOf = (u: RuntimeRunReport['uncovered'][number]): string =>
         : u.reason === 'no_probe' && u.noProbeCause === 'service_not_booted' && u.notBootedService
         ? `it belongs to the \`${u.notBootedService}\` service, which this environment does not boot`
         : u.reason === 'no_probe' && u.noProbeCause
-        ? NO_PROBE_CAUSE_WORDS[u.noProbeCause]
+        ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause })
         : u.reason === 'inconclusive' && u.inconclusiveCause === 'not_authenticated'
           ? u.refusedRole
             ? `the app refused the \`${u.refusedRole}\` test account with 401 or 403. Check that account under Test Accounts & Auth on the environment page`
@@ -391,6 +392,12 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
     service_not_booted: SERVICE_NOT_BOOTED_FIX,
 };
 
+/** What would make an entry the planner declined testable, for the causes whose fix is not the generic one. */
+const DECLINED_FIX: Partial<Record<CannotProveCause, string>> = {
+    needs_login: "Add a Header / Token test account for the route, then run again",
+    port_not_target: "Add a target for that port to the environment's recipe, then run again",
+};
+
 /** What would make an entry testable, per group; absent when its why already says it. */
 const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
     service_not_booted: SERVICE_NOT_BOOTED_FIX,
@@ -409,7 +416,9 @@ const NOT_TESTED_FIX: Partial<Record<UncoveredGroup, string>> = {
 const notTestedLabel = (u: RuntimeRunReport['uncovered'][number]): string => {
     const why = notTestedWhy(u);
     const group = uncoveredGroupOf(u);
-    const fix = group === 'no_probe' && u.noProbeCause ? NO_PROBE_FIX[u.noProbeCause] : group ? NOT_TESTED_FIX[group] : undefined;
+    // A login is what is missing: the file-level "nothing to do" line would send the developer the wrong way.
+    const declinedFix = u.reason === 'no_probe' && u.noProbeCause === 'planner_declined' && u.declinedCause ? DECLINED_FIX[u.declinedCause] : undefined;
+    const fix = declinedFix ?? (group === 'no_probe' && u.noProbeCause ? NO_PROBE_FIX[u.noProbeCause] : group ? NOT_TESTED_FIX[group] : undefined);
     return fix ? `${why}. ${fix}.` : why;
 };
 
@@ -1233,10 +1242,11 @@ function notAuthenticatedReasons(report: RuntimeRunReport): string[] {
 }
 
 /** The cause of a group of entry points without a probe, when they all share one (target_not_exposed has its own sentence). */
-function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): NoProbeCause | undefined {
-    const causes = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => u.noProbeCause));
-    const [only] = causes;
-    return causes.size === 1 && only && only !== 'target_not_exposed' ? only : undefined;
+function sharedNoProbeCause(report: RuntimeRunReport, entryPoints: string[]): string | undefined {
+    // The words, not the cause: planner_declined entries share a line only when the planner gave them the same closed cause.
+    const words = new Set(report.uncovered.filter((u) => entryPoints.includes(u.entryPoint) && u.reason === 'no_probe').map((u) => (u.noProbeCause && u.noProbeCause !== 'target_not_exposed' ? noProbeWordsOf({ noProbeCause: u.noProbeCause, declinedCause: u.declinedCause }) : undefined)));
+    const [only] = words;
+    return words.size === 1 ? only : undefined;
 }
 
 /**
@@ -1262,7 +1272,7 @@ export function partlyTestedReasons(report: RuntimeRunReport, links: RuntimeLink
         // The planner's own cause (a closed set) when every entry point of the group has the same one.
         if (cause) {
             const many = entryPoints.length > 1;
-            const unknown = `${listOf(entryPoints)}: ${NO_PROBE_CAUSE_WORDS[cause]}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
+            const unknown = `${listOf(entryPoints)}: ${cause}, so ${many ? 'their' : 'its'} behavior on this pull request is unknown.`;
             return [g === 'unmapped_file' ? `${unknown} Nothing to do if ${many ? 'they change' : 'it changes'} no behavior (a comment, a log line, a rename); otherwise check ${many ? 'them' : 'it'} by hand.` : unknown];
         }
         return [GROUP_REASON[g](listOf(entryPoints), entryPoints.length > 1, links)];

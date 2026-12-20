@@ -569,7 +569,7 @@ describe('renderReportComment (screen 7)', () => {
             report({
                 uncovered: [
                     { entryPoint: 'GET /a', reason: 'no_probe', noProbeCause: 'explored_no_probe' },
-                    { entryPoint: 'GET /b', reason: 'no_probe', noProbeCause: 'planner_declined' },
+                    { entryPoint: 'GET /b', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'no_request_reaches' },
                     { entryPoint: 'GET /c', reason: 'no_probe', noProbeCause: 'plan_failed' },
                     { entryPoint: 'GET /d', reason: 'no_probe', noProbeCause: 'no_probe_submitted' },
                 ],
@@ -580,6 +580,30 @@ describe('renderReportComment (screen 7)', () => {
         expect(body).toContain('- `GET /b`: Kody judged that no request can reach it');
         expect(body).toContain('- `GET /c`: Kody could not make a test plan for this Run');
         expect(body).toContain('- `GET /d`: the test plan had no test for it');
+    });
+
+    describe('says why the planner declined a change, by its closed cause (never its text)', () => {
+        const declined = (file: string, declinedCause?: 'no_request_reaches' | 'could_not_trace' | 'needs_login' | 'port_not_target' | 'other') => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, ...(declinedCause ? { declinedCause } : {}) });
+        const bodyOf = (uncovered: RuntimeRunReport['uncovered']) => renderReportComment(report({ uncovered }), links);
+
+        it('Not tested: one fixed sentence per cause, and a fix that fits it', () => {
+            const body = bodyOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace'), declined('c.ts', 'port_not_target'), declined('d.ts', 'other'), declined('e.ts')]);
+            expect(body).toContain('- `a.ts`: the request that reaches it needs a login and this environment has no test account for it (add one under Test Accounts & Auth on the environment page)');
+            expect(body).toContain('Add a Header / Token test account for the route, then run again');
+            expect(body).toContain('- `b.ts`: Kody could not find the request that reaches it');
+            expect(body).toContain('- `c.ts`: it is served on a port no target covers');
+            expect(body).toContain('- `d.ts`: Kody could not test it');
+            expect(body).toContain('- `e.ts`: Kody could not test it');
+            expect(body).not.toContain('no request can reach it');
+        });
+
+        it('Why partly tested: files with one cause share a line with its words, files with different causes do not', () => {
+            const reasonsOf = (uncovered: RuntimeRunReport['uncovered']) => partlyTestedReasons(report({ state: 'partly_tested', uncovered }), links).join('\n');
+            expect(reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'needs_login')])).toContain('`a.ts` and `b.ts`: the request that reaches it needs a login');
+            const mixed = reasonsOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace')]);
+            expect(mixed).not.toContain('`a.ts` and `b.ts`:');
+            expect(reasonsOf([declined('a.ts', 'could_not_trace')])).toContain('`a.ts`: Kody could not find the request that reaches it');
+        });
     });
 
     it('says a first try set aside as cold was ignored, on the side it happened', () => {
@@ -1582,7 +1606,7 @@ describe('what a partly tested check concludes on the PR (owner decisions of 202
     });
 
     describe('a Run whose only untested changes no request reaches (owner decision of 2026-12-17)', () => {
-        const declined = (file: string) => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const });
+        const declined = (file: string) => ({ entryPoint: `unmapped:${file}`, reason: 'no_probe' as const, noProbeCause: 'planner_declined' as const, declinedCause: 'no_request_reaches' as const });
         const files = ['db/migrations/002_roles.sql', 'db/seeds/002_roles.sql', 'scripts/grants.sql', 'db/migrate/003_roles.sql', 'apps/api/scripts/backfill.sql'];
         // Every file unreachable, and the org on the blocking fallback.
         // The worker's decision rides on the report (unreachableOnly); the product reads the report again before it agrees.
