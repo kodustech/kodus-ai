@@ -27,7 +27,7 @@ import { READ_LIMITS, type RepoReader, RepoPathError, repoPath } from './repo-re
 import { SEARCH_LIMITS, searchCode } from './code-search';
 import { changedLinesByFile, mergeRanges, type Range, WINDOW_LIMITS, windowedView } from './file-window';
 import type { EntryCandidate } from './import-graph/entry-finder';
-import { entriesReaching, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
+import { entriesReaching, GRAPH_BUDGET_STOPS, type GraphOutcome, type ImportGraphBudget, type ReachedRoute } from './import-graph/reach';
 import type { RunFileTexts } from './run-file-texts';
 
 export const TEST_PLANNER_AGENT_ID = 'runtime-test-planner';
@@ -76,9 +76,6 @@ export const TEST_PLANNER_LIMITS = {
      */
     stepGrowth: 8_000,
 } as const;
-
-/** Why the import graph stopped, when it stopped at a budget rather than at the routes or the end of the repository (reach.ts GraphOutcome). */
-const GRAPH_CUT_STOPS: ReadonlySet<string> = new Set(['reads', 'time', 'calls', 'scan']);
 
 /** The tokens a round of the plan may use: the first reads the repository, the later ones start from notes. */
 export const plannerRoundTokens = (round: number): number => (round === 0 ? TEST_PLANNER_LIMITS.maxTokens : TEST_PLANNER_LIMITS.laterRoundTokens);
@@ -798,7 +795,7 @@ export async function planTests(
     };
     const environmentNotes = await readEnvironmentNotes(deps.base);
     state.routesFound = Object.keys(reachedBy).length > 0 || Object.keys(entries).length > 0;
-    state.graphCut = !!graph && GRAPH_CUT_STOPS.has(graph.stopped);
+    state.graphCut = !!graph && GRAPH_BUDGET_STOPS.has(graph.stopped);
     state.firstCandidate = firstCandidateOf(entries, unmapped);
     state.reach = reachOf(entries, unmapped);
     state.candidates = candidatesShown(entries, unmapped);
