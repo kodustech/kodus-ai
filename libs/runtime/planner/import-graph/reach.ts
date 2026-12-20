@@ -339,15 +339,17 @@ async function treeOf(reader: RepoReader, changed: string[], deadline: number, s
     return out;
 }
 
-async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, changed: readonly string[] = [], known?: FileTexts): Promise<ResolveContext> {
+async function contextOf(reader: RepoReader, paths: string[], files: Set<string>, spend: Spend, deadline: number, changed: readonly string[] = [], known?: FileTexts): Promise<ResolveContext> {
+    // Past the call's deadline no config is read: an unread config resolves no alias, as an unreadable one.
+    const late = () => Date.now() > deadline;
     const found = paths.filter((p) => CONFIG_FILE.test(p) && !SKIPPED_DIR.test(p)).sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
     // The declaration of the workspaces (root package.json, pnpm-workspace.yaml) is read first: it says which manifests are packages.
     // A reader of many files at once gets the first configs in one call (the root ones sort first); a config one of them
     // extends is read on its own.
-    const prefetched = reader.readMany ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend, known) : new Map<string, string | null>();
+    const prefetched = reader.readMany && !late() ? await readAll(reader, found.slice(0, IMPORT_GRAPH_LIMITS.configReads), spend, known) : new Map<string, string | null>();
     const readFirst = async (p: string) => {
         if (prefetched.has(p)) return prefetched.get(p)!;
-        if (!found.includes(p) || spend.callsLeft <= 0) return null;
+        if (!found.includes(p) || spend.callsLeft <= 0 || late()) return null;
         spend.calls++;
         const t = await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null);
         prefetched.set(p, t);
@@ -367,7 +369,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
     const workspaceFirst = [...manifests.filter(holdsChange), ...manifests.filter((p) => !holdsChange(p))].slice(0, WORKSPACE_MANIFEST_READS);
     if (reader.readMany) {
         const missing = workspaceFirst.filter((p) => !prefetched.has(p));
-        if (missing.length) for (const [p, t] of await readAll(reader, missing, spend, known)) prefetched.set(p, t);
+        if (missing.length && !late()) for (const [p, t] of await readAll(reader, missing, spend, known)) prefetched.set(p, t);
     }
     const first = new Set(workspaceFirst);
     const configs = [...workspaceFirst, ...found.filter((p) => !first.has(p) && p !== 'pnpm-workspace.yaml')];
@@ -377,7 +379,7 @@ async function contextOf(reader: RepoReader, paths: string[], files: Set<string>
         if (texts.size >= IMPORT_GRAPH_LIMITS.configReads) return null;
         texts.set(p, null);
         // An unreadable config resolves no alias: imports through it stay unresolved, never invented.
-        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null)) : null;
+        const t = prefetched.has(p) ? prefetched.get(p)! : spend.callsLeft > 0 && !late() ? (spend.calls++, await reader.read(p, IMPORT_GRAPH_LIMITS.fileBytes).catch(() => null)) : null;
         texts.set(p, t);
         return t;
     };
@@ -401,7 +403,7 @@ async function commitGraph(reader: RepoReader, changed: string[], spend: Spend, 
     const paths = await treeOf(reader, changed, deadline, spend);
     if (!paths.length) return undefined;
     const files = new Set(paths);
-    return { paths, files, ctx: await contextOf(reader, paths, files, spend, changed, known), nodes: new Map() };
+    return { paths, files, ctx: await contextOf(reader, paths, files, spend, deadline, changed, known), nodes: new Map() };
 }
 
 /** The node of a file read, scanned for imports and routes; the scan's bytes are counted, and the event loop gets a turn between files. */

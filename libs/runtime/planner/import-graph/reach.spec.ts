@@ -204,7 +204,7 @@ export default [
         expect(single.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.singleCallReads + IMPORT_GRAPH_LIMITS.configReads + IMPORT_GRAPH_LIMITS.batch);
     });
 
-    it('stops every phase at one deadline the caller gives', async () => {
+    it('stops the walk at one deadline the caller gives', async () => {
         let now = 1_000_000;
         const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
         try {
@@ -217,6 +217,29 @@ export default [
             const { graph } = await entriesReaching({ base, deadline: now + 10_000 }, ['src/target.ts'], ['src/target.ts']);
             expect(graph?.stopped).toBe('time');
             expect(base.reads.length).toBeLessThan(60);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('reads no configuration and no file once the deadline passed while the tree was listed', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = {
+                'package.json': '{"workspaces":["packages/*"]}',
+                'tsconfig.json': '{"compilerOptions":{"paths":{"@a/*":["src/*"]}}}',
+                'packages/a/package.json': '{"name":"a"}',
+                'src/target.ts': 'export const t = 1;',
+                'src/server.ts': "import { t } from './target';\napp.get('/t', t);",
+            };
+            for (const batch of [false, true]) {
+                const base = treeOf(files, { batch });
+                const paths = base.paths!;
+                base.paths = async () => ((now += 20_000), paths());
+                expect(await routesReaching({ base, deadline: now + 10_000 }, ['src/target.ts'])).toEqual({});
+                expect(base.reads).toEqual([]);
+            }
         } finally {
             clock.mockRestore();
         }
