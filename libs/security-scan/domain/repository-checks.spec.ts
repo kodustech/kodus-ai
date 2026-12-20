@@ -6,7 +6,6 @@ import {
     imageIssues,
     digestCommand,
     liveCheckOf,
-    secretIssues,
     isBuildContextIssue,
     secretIssues,
     SAMPLE_PATH,
