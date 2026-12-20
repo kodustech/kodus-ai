@@ -36,7 +36,8 @@ import {
 } from '@libs/issues/domain/scan-fingerprint';
 
 import { validateBudget } from '../domain/budget-meter';
-import { boundedEnvInt } from '../domain/env-limits';
+import { boundedEnvInt, LENS_PASSES } from '../domain/env-limits';
+import { lensRunsOf } from '../domain/plan-forecast';
 import type { SecurityScanMode } from '../domain/coverage-ledger';
 import type { VulnClass } from '../domain/surface/surface.types';
 import { resolveScanModel, SCAN_NEEDS_BYOK_MESSAGE } from './scan-model';
@@ -582,16 +583,22 @@ export class StartSecurityScanUseCase {
                     lensesInherited: read,
                 };
             });
+        const carriedProgress = [
+            ...progress.map(
+                ({ examinedByClass: _carried, ...carried }) => carried,
+            ),
+            ...halfway,
+        ];
+        // The plan's forecast goes with it, without what the earlier scan did:
+        // the lens runs it finished are not this scan's, and the forecast of
+        // the next scan must not take them for work this one paid for.
+        const { actual: _earlier, ...forecast } =
+            last.coverage?.forecast ?? ({} as never);
         return {
             units: last.units,
             // Done, but not read by this scan: what they examined is
             // inherited below, never a miss of this scan's own.
-            progress: [
-                ...progress.map(
-                    ({ examinedByClass: _carried, ...carried }) => carried,
-                ),
-                ...halfway,
-            ],
+            progress: carriedProgress,
             planCommitSha,
             reported,
             coverage: {
@@ -611,6 +618,16 @@ export class StartSecurityScanUseCase {
                 // The same plan, with the same holes.
                 mapFailedLanguages: last.coverage?.mapFailedLanguages ?? [],
                 filesBeyondPlan: last.coverage?.filesBeyondPlan ?? 0,
+                ...(last.coverage?.forecast && {
+                    forecast: {
+                        ...forecast,
+                        inheritedLensRuns: lensRunsOf(
+                            last.units,
+                            carriedProgress,
+                            LENS_PASSES,
+                        ),
+                    },
+                }),
             },
         };
     }

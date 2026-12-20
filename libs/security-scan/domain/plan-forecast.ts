@@ -48,8 +48,14 @@ export interface PlanForecast {
     basis: ForecastBasis;
     /** Lenses the running mean was taken over, when basis is running_mean. */
     refinedAfter?: number;
-    /** Written when the scan ends: what it did, to set against the forecast. */
+    /**
+     * Written when the scan ends: what it did, to set against the forecast.
+     * Only what this scan ran and spent: a scan that carries a plan on does
+     * not count the lenses the earlier one finished.
+     */
     actual?: { lensRuns: number; usd: number };
+    /** Lens runs a carried-on plan arrived with already run (not this scan's). */
+    inheritedLensRuns?: number;
 }
 
 /**
@@ -323,6 +329,12 @@ export function coverageSummaryLines(
         forecast?: PlanForecast;
     },
     budgetUsd?: number,
+    /**
+     * The scan's status: only one the limit stopped says where the next run
+     * picks up. Of a scan with failed areas, those run again wherever they
+     * sit in the plan.
+     */
+    status?: string,
 ): string[] {
     const total = coverage.unitsTotal ?? 0;
     const read = Math.min(total, coverage.unitsDone ?? 0);
@@ -330,7 +342,13 @@ export function coverageSummaryLines(
     const lines: string[] = [];
     if (total > 0 && read < total) {
         lines.push(
-            `${n(read)} of ${n(total)} files read, ${n(total - read)} not examined; the next incremental run starts at file ${n(read + 1)}.`,
+            `${n(read)} of ${n(total)} files read, ${n(total - read)} not examined` +
+                // A run that is not a full scan carries the plan on, on the
+                // same model, while the branch has not moved (the start use
+                // case and the job decide it): said as the condition it is.
+                (status === 'stopped_by_budget'
+                    ? `; a next run that is not a full scan carries on at file ${n(read + 1)} if the branch has not moved.`
+                    : '.'),
         );
     }
     if (beyond > 0) {

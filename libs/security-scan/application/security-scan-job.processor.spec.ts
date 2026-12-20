@@ -2540,6 +2540,40 @@ describe('SecurityScanJobProcessor forecast and lens trace', () => {
         expect(coverage.lensTrace.stepsByClass.authz[8]).toBe(4);
     });
 
+    it('counts only the lens runs of this scan as what it did, not those a carried-on plan arrived with', async () => {
+        const { processor, scans } = setup(
+            {
+                result: finishedResult({
+                    units,
+                    progress: units.map((u) => ({
+                        unitId: u.id,
+                        state: 'done',
+                        findings: 0,
+                    })),
+                    forecast: { ...forecast, inheritedLensRuns: 3 },
+                }),
+            },
+            scanRecord({
+                commitSha: 'abc123',
+                units: units as any,
+                coverage: {
+                    examinedFiles: [],
+                    unitsTotal: 2,
+                    unitsDone: 1,
+                    unitsFailed: 0,
+                    unitsSkippedByBudget: 0,
+                    languages: ['typescript'],
+                    forecast: { ...forecast, inheritedLensRuns: 3 } as any,
+                },
+            }),
+        );
+
+        await processor.process('job-1');
+
+        // Both units are done (6 lens runs); the first one's 3 came with the plan.
+        expect(lastUpdate(scans).coverage.forecast.actual.lensRuns).toBe(3);
+    });
+
     it('gives the engine the median cost per lens run of the repository last scans, on the same model', async () => {
         const { processor, scans } = setup({ result: finishedResult() });
         const earlier = (lensRuns: number, usd: number) => ({

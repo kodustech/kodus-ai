@@ -117,7 +117,11 @@ export const ScanStatusBanner = ({
     // the files the plan never held are shown beside it.
     const coverageLines =
         last.status === "stopped_by_budget" && last.coverage
-            ? coverageSummaryLines(last.coverage, last.budget?.maxUsd)
+            ? coverageSummaryLines(
+                  last.coverage,
+                  last.budget?.maxUsd,
+                  last.status,
+              )
             : [];
     const partial = failedAreas > 0 || planGaps.length > 0;
     const tone =

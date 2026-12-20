@@ -33,7 +33,11 @@ export function ClassCoverage({ scan }: { scan: SecurityScan }) {
     );
     const summary =
         ended && scan.coverage
-            ? coverageSummaryLines(scan.coverage, scan.budget?.maxUsd)
+            ? coverageSummaryLines(
+                  scan.coverage,
+                  scan.budget?.maxUsd,
+                  scan.status,
+              )
             : [];
     if (!rows.length && !summary.length) return null;
     const gaps = rows.filter((r) => r.state !== "read").length;

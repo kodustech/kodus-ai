@@ -1235,10 +1235,15 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                         forecast: {
                             ...forecast,
                             actual: {
-                                lensRuns: lensRunsOf(
-                                    result.units,
-                                    result.progress,
-                                    LENS_PASSES,
+                                // This scan's own: a carried-on plan arrives
+                                // with lenses the earlier scan ran.
+                                lensRuns: Math.max(
+                                    0,
+                                    lensRunsOf(
+                                        result.units,
+                                        result.progress,
+                                        LENS_PASSES,
+                                    ) - (forecast.inheritedLensRuns ?? 0),
                                 ),
                                 usd: meter.snapshot().usd,
                             },

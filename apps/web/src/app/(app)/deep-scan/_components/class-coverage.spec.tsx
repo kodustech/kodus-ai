@@ -72,7 +72,7 @@ it("puts how many files were read first, outside the collapsed details", () => {
     );
 
     const first = screen.getByText(
-        "8 of 1,764 files read, 1,756 not examined; the next incremental run starts at file 9.",
+        "8 of 1,764 files read, 1,756 not examined; a next run that is not a full scan carries on at file 9 if the branch has not moved.",
     );
     expect(first.closest("details")).toBeNull();
     expect(container.firstElementChild).toBe(first.parentElement);
@@ -95,4 +95,22 @@ it("does not say what a running scan has not examined", () => {
         />,
     );
     expect(screen.queryByText(/not examined/)).toBeNull();
+});
+
+it("does not say where the next run starts for a completed scan with failed areas", () => {
+    render(
+        <ClassCoverage
+            scan={
+                {
+                    status: "completed",
+                    coverage: { unitsTotal: 10, unitsDone: 8, byClass: [] },
+                } as any
+            }
+        />,
+    );
+
+    expect(
+        screen.getByText("8 of 10 files read, 2 not examined."),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/carries on at file/);
 });

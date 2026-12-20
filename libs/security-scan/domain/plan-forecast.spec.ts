@@ -363,12 +363,25 @@ describe('coverageSummaryLines', () => {
                     forecast,
                 },
                 3,
+                'stopped_by_budget',
             ),
         ).toEqual([
-            '6 of 2,028 files read, 2,022 not examined; the next incremental run starts at file 7.',
+            '6 of 2,028 files read, 2,022 not examined; a next run that is not a full scan carries on at file 7 if the branch has not moved.',
             '3,896 more files fall past the plan limit and are not planned.',
             'Forecast at this limit: about 7-10 files. Read: 6.',
         ]);
+    });
+
+    it('does not say where the next run starts for a scan with failed areas: they run again wherever they sit', () => {
+        for (const status of ['completed', 'failed', undefined]) {
+            expect(
+                coverageSummaryLines(
+                    { unitsTotal: 10, unitsDone: 8 },
+                    3,
+                    status,
+                ),
+            ).toEqual(['8 of 10 files read, 2 not examined.']);
+        }
     });
 
     it('is empty when the plan was read in full and nothing fell past it', () => {
@@ -396,6 +409,7 @@ describe('coverageSummaryLines', () => {
         const text = coverageSummaryLines(
             { unitsTotal: 10, unitsDone: 4, forecast },
             3,
+            'stopped_by_budget',
         ).join(' ');
         expect(text).not.toMatch(/run it again/i);
     });
