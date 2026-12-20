@@ -270,7 +270,7 @@ it('lists a credential in a test or example file apart and low, unless the accou
     ).toEqual([
         ['Active AWS key written in the repository', 'critical', 1],
         ['Credential written in the repository', 'high', 1],
-        ['Credential-shaped value in a test or example file', 'low', 4],
+        ['Looks like a development or sample value', 'low', 4],
     ]);
 });
 
@@ -307,4 +307,96 @@ it('ranks a key in a benchmark or a samples file below one in real code', async 
         ['scripts/security-benchmark/secret-samples.mjs', 'medium'],
         ['benchmarks/run.ts', 'medium'],
     ]);
+});
+
+describe('development or sample tier', () => {
+    const PW = 'Tr0ub4dor-9x';
+    const url = (host: string) => `postgres://app:${PW}@${host}:5432/app`;
+    const sweep = (rows: string[]) =>
+        sweepSecrets(sandboxWith(rows.join('\n')) as any);
+
+    it('puts a database URL with a bare service host in a template at medium, the same value on a dotted host in code at high', async () => {
+        const risks = await sweep([
+            `/repo/.env.template:1:DATABASE_URL=${url('postgres')}`,
+            `/repo/src/config.ts:4:DATABASE_URL=${url('db.acme-corp.io')}`,
+        ]);
+        expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['src/config.ts', 'high'],
+            ['.env.template', 'medium'],
+        ]);
+    });
+
+    it('reads a bare service host as a sample even in code, a dotted host or an IP as real', async () => {
+        const risks = await sweep([
+            `/repo/src/a.ts:1:${url('postgres')}`,
+            `/repo/src/b.ts:1:${url('10.0.0.5')}`,
+            `/repo/src/c.ts:1:${url('db.internal')}`,
+        ]);
+        expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['src/b.ts', 'high'],
+            ['src/c.ts', 'high'],
+            ['src/a.ts', 'medium'],
+        ]);
+    });
+
+    it('reads a database URL in a comment as an example, but a provider key in a comment stays high', async () => {
+        const risks = await sweep([
+            `/repo/libs/core/log/logger.ts:640: * ${url('db.acme-corp.io')}`,
+            `/repo/libs/core/log/other.ts:9:// ${GH}`,
+        ]);
+        expect(risks.map((r) => [r.path, r.facts[0], r.severity])).toEqual([
+            ['libs/core/log/other.ts', 'GitHub token', 'high'],
+            [
+                'libs/core/log/logger.ts',
+                'database URL with a password',
+                'medium',
+            ],
+        ]);
+    });
+
+    it('does not demote a provider key by its value shape, only by its path', async () => {
+        const risks = await sweep([
+            `/repo/src/x.ts:1:${GH}`,
+            `/repo/README.md:2:${GH}`,
+        ]);
+        expect(risks.map((r) => [r.path, r.severity])).toEqual([
+            ['src/x.ts', 'high'],
+            ['README.md', 'medium'],
+        ]);
+    });
+
+    it('gives the same places in the same order whatever order ripgrep printed them', async () => {
+        const rows = [
+            `/repo/src/b.ts:2:${GH}`,
+            `/repo/src/a.ts:9:${GH}`,
+            `/repo/src/a.ts:3:${AWS}`,
+            `/repo/README.md:1:${GH}`,
+            `/repo/src/c.ts:1:${url('postgres')}`,
+            `/repo/src/d.ts:1:${DB}`,
+        ];
+        const one = await sweep(rows);
+        const two = await sweep([...rows].reverse());
+        const three = await sweep([
+            rows[3],
+            rows[0],
+            rows[5],
+            rows[1],
+            rows[4],
+            rows[2],
+        ]);
+        expect(two).toEqual(one);
+        expect(three).toEqual(one);
+    });
+
+    it('keeps the same 30 places of 40 whatever the order', async () => {
+        const rows = Array.from(
+            { length: 40 },
+            (_, i) => `/repo/src/f${String(i).padStart(2, '0')}.ts:1:${GH}`,
+        );
+        const one = await sweep(rows);
+        const two = await sweep([...rows].reverse());
+        expect(one).toHaveLength(SWEEP_PLACES);
+        expect(two).toEqual(one);
+        expect(one[0].path).toBe('src/f00.ts');
+    });
 });

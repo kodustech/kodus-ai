@@ -58,8 +58,27 @@ export type RuleCopy = Record<
  * where a credential-shaped value is most often made up on purpose. One
  * list for the sweep, which keeps real places first, and for the report.
  */
-export const SAMPLE_PATH =
-    /(^|\/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)\/|\.(spec|test|e2e|integration)\.|_test\.\w+$|(^|\/)test_[^/]+\.py$|\.example$|\.sample$|(^|\/)benchmarks?\/|[-_.](samples?|fixtures?)\.\w+$/i;
+export const SAMPLE_PATH = new RegExp(
+    [
+        String.raw`(^|/)(tests?|__tests__|__mocks__|mocks?|specs?|e2e|testdata|fixtures?|examples?|samples?|docs?)/`,
+        String.raw`\.(spec|test|e2e|integration)\.`,
+        String.raw`_test\.\w+$`,
+        String.raw`(^|/)test_[^/]+\.py$`,
+        String.raw`\.example$`,
+        String.raw`\.sample$`,
+        String.raw`(^|/)[\w-]*benchmarks?/`,
+        String.raw`[-_.](samples?|fixtures?)\.\w+$`,
+        // Env templates and schemas.
+        String.raw`(^|/)\.env\.(template|example|sample|schema|dist|defaults?)$`,
+        String.raw`\.(template|schema)$`,
+        // Compose files: service names and local passwords.
+        String.raw`(^|/)(docker-)?compose(\.[\w-]+)?\.ya?ml$`,
+        // Docs.
+        String.raw`\.(md|mdx|rst)$`,
+        String.raw`(^|/)(readme|changelog|contributing)[^/]*$`,
+    ].join('|'),
+    'i',
+);
 
 const rank: Record<Severity, number> = {
     critical: 0,
@@ -355,9 +374,9 @@ export const SECRET_RULES: RuleCopy = {
         fix: 'Revoke or rotate it at the provider first, then read it from the environment or a secret manager. Removing it from the file does not remove it from Git history.',
     },
     'repository-secret-sample': {
-        title: 'Credential-shaped value in a test or example file',
-        source: 'Usually made up for the test. If it is real, everyone who can read the repository has it',
-        fix: 'Check that the value is made up. If it works anywhere, revoke it at the provider and replace it with an obviously fake one (ghp_xxxx…, AKIA…EXAMPLE). Removing it from the file does not remove it from Git history.',
+        title: 'Looks like a development or sample value',
+        source: 'Found in a template, example, docs or compose file, as a code comment, or with a service name as its host. Usually a placeholder or a local development password.',
+        fix: 'Check that it is a placeholder or only works in local development. If it is real, move it out of the repository and rotate it. Otherwise replace it with an obviously fake value (changeme, ghp_xxxx).',
     },
     'repository-secret-live': {
         title: 'Active AWS key written in the repository',
@@ -414,13 +433,22 @@ function withKey<R extends Risk & { hint?: string; key?: KeyCheck }>(
 }
 
 /**
- * A credential in a test or example file, unless the account says it works:
- * its own issue, low, so made-up values never lead the list. Not hidden: a
- * test file can hold a real key.
+ * A credential that looks like a development or sample value, unless the
+ * account says it works: its own issue, low, so made-up values never lead
+ * the list. Not hidden: a template or a README can hold a real key. The
+ * sweep marks a value it read as one (a service-name host, a comment) with
+ * severity medium; the path rule is applied here too, so scans stored
+ * before it still show the new tier.
  */
 function asSample<R extends Risk>(risk: R): R {
-    return risk.rule === 'repository-secret' && SAMPLE_PATH.test(risk.path)
-        ? { ...risk, rule: 'repository-secret-sample', severity: 'low' }
+    return risk.rule === 'repository-secret' &&
+        (SAMPLE_PATH.test(risk.path) || risk.severity === 'medium')
+        ? {
+              ...risk,
+              rule: 'repository-secret-sample',
+              severity: 'low',
+              facts: [...(risk.facts ?? []), 'development or sample'],
+          }
         : risk;
 }
 

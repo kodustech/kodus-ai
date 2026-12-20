@@ -165,13 +165,17 @@ it("says when the repository has more credential places than the list, and keeps
             ]}
         />,
     );
-    expect(screen.getByText("2+ places")).toBeTruthy();
+    expect(
+        screen.getByText(
+            "1 to fix, 1 looks like a development or sample value (more not listed)",
+        ),
+    ).toBeTruthy();
     expect(screen.getByText(/more than the 2 places listed/)).toBeTruthy();
     const fixFirst = screen.getByRole("region", { name: "Fix first" });
     expect(fixFirst.textContent).toContain(
         "Credential written in the repository",
     );
-    expect(fixFirst.textContent).not.toContain("test or example file");
+    expect(fixFirst.textContent).not.toContain("development or sample");
 });
 
 it("keeps accepted checks apart until their review date, and accepts one with a date", async () => {

@@ -277,6 +277,9 @@ export function SecretChecks({ sources }: { sources: Sources }) {
     const unread = sources.some((s) => s.secretsUnread);
     if (!issues.length && !unread) return null;
     const places = issues.reduce((n, i) => n + i.resources.length, 0);
+    const samples =
+        issues.find((i) => i.key === "secret:repository-secret-sample")
+            ?.resources.length ?? 0;
     const more = sources.some((s) => s.secretsMore);
     return (
         <ChecksSection
@@ -288,9 +291,11 @@ export function SecretChecks({ sources }: { sources: Sources }) {
                     : "")
             }
             count={
-                places +
-                (more ? "+" : "") +
-                (places === 1 && !more ? " place" : " places")
+                samples
+                    ? `${places - samples} to fix, ${samples} ${samples === 1 ? "looks like a development or sample value" : "look like development or sample values"}${more ? " (more not listed)" : ""}`
+                    : places +
+                      (more ? "+" : "") +
+                      (places === 1 && !more ? " place" : " places")
             }
             clean={unread ? "Not fully read" : ""}
             issues={issues}

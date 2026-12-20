@@ -5,6 +5,10 @@
  * that looks issued counts. Each source is valid in JavaScript and in
  * ripgrep, and none is told what the value was: the value is the secret.
  */
+/** A database URL with a password, in every shape the scan reads. */
+const DATABASE_URL =
+    /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):[/][/][^\s:@'"/]{1,64}:[^\s:@'"/$<{]{6,128}@(\[[0-9a-fA-F:]{2,39}\]|[^\s:@'"/?#\[]{1,253})/;
+
 export const CREDENTIAL_SHAPES: ReadonlyArray<readonly [string, RegExp]> = [
     ['AWS access key', /\b(AKIA|ASIA)[0-9A-Z]{16}\b/],
     ['GitHub token', /\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,})\b/],
@@ -18,10 +22,7 @@ export const CREDENTIAL_SHAPES: ReadonlyArray<readonly [string, RegExp]> = [
     ['SendGrid key', /\bSG\.[\w-]{22}\.[\w-]{43}\b/],
     ['Google service account key', /"private_key_id"\s*:\s*"[a-f0-9]{40}"/],
     ['Azure storage key', /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/],
-    [
-        'database URL with a password',
-        /\b(postgres(ql)?|mysql|mongodb(\+srv)?|redis|rediss|amqps?):[/][/][^\s:@'"/]{1,64}:[^\s:@'"/$<{]{6,128}@(\[[0-9a-fA-F:]{2,39}\]|[^\s:@'"/?#\[]{1,253})/,
-    ],
+    ['database URL with a password', DATABASE_URL],
     ['private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
 ];
 
@@ -82,4 +83,46 @@ export function maskCredentials(text: string): string {
             isPlaceholder(m) ? m : `[${kind} removed]`,
         );
     return out;
+}
+
+/**
+ * A comment line that holds a database URL, matched whole by the sweep so
+ * the comment mark reaches the code: ripgrep prints only the match. Only
+ * this kind is read as an example when commented; a commented-out key of a
+ * provider is still a real key.
+ */
+export const COMMENTED_DATABASE_URL =
+    '^[ \\t]*(\\*|//|/\\*|#)[^\\n]{0,300}?' + DATABASE_URL.source;
+
+/** Every credential in a line, by kind, with the text that matched. */
+export function credentialMatches(
+    line: string,
+): { kind: string; match: string }[] {
+    const out: { kind: string; match: string }[] = [];
+    for (const [kind, re] of CREDENTIAL_SHAPES) {
+        const all = new RegExp(re.source, 'g');
+        let m: RegExpExecArray | null;
+        while ((m = all.exec(line)))
+            if (!notReported(m[0])) {
+                out.push({ kind, match: m[0] });
+                break;
+            }
+    }
+    return out;
+}
+
+/**
+ * A database URL whose host is a bare service name (postgres, db, redis):
+ * a name that only resolves inside a compose network or a cluster, so the
+ * password guards a development stack. Not a dotted name, an IP address or
+ * a ${} interpolation.
+ */
+export function bareServiceHost(url: string): boolean {
+    const host = /@([^\s:@'"/?#]+)(?::\d+)?(?:[/?#]|$)/.exec(url)?.[1];
+    return !!host && /^[a-z][a-z0-9_-]*$/i.test(host);
+}
+
+/** The line is a code comment: `*`, `//`, `/*` or `#` first. */
+export function commentExample(line: string): boolean {
+    return /^\s*(\*|\/\/|\/\*|#)/.test(line);
 }

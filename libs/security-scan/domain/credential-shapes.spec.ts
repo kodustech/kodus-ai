@@ -3,6 +3,8 @@ import {
     credentialKind,
     firstCredential,
     KNOWN_KEY_FORMAT,
+    bareServiceHost,
+    commentExample,
 } from './credential-shapes';
 
 const key = (...parts: string[]) => parts.join('');
@@ -77,9 +79,28 @@ it('masks a quoted credential by its kind, leaving placeholders and prose alone'
 });
 
 it('still masks a local database password wherever text is shown, though it is not reported', () => {
-    const local = key('postgres://runtime:', 'Rt7kq2Lm9w', '@localhost:5442/db');
+    const local = key(
+        'postgres://runtime:',
+        'Rt7kq2Lm9w',
+        '@localhost:5442/db',
+    );
     expect(credentialKind(local)).toBeUndefined();
     expect(maskCredentials(`url = "${local}"`)).toBe(
         'url = "[database URL with a password removed]:5442/db"',
     );
+});
+
+it('tells a bare service host from a dotted name, an IP and a placeholder', () => {
+    const u = (h: string) => `postgres://app:Tr0ub4dor-9x@${h}/db`;
+    expect(bareServiceHost(u('postgres:5432'))).toBe(true);
+    expect(bareServiceHost(u('mongo-db'))).toBe(true);
+    expect(bareServiceHost(u('db.internal:5432'))).toBe(false);
+    expect(bareServiceHost(u('10.0.0.5:5432'))).toBe(false);
+    expect(bareServiceHost(u('${DB_HOST}:5432'))).toBe(false);
+});
+
+it('reads a comment line by its first mark', () => {
+    for (const l of [' * x', '// x', '  /* x', '# x'])
+        expect(commentExample(l)).toBe(true);
+    expect(commentExample('const a = 1; // x')).toBe(false);
 });
