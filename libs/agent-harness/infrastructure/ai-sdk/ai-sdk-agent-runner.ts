@@ -148,9 +148,6 @@ export class AiSdkAgentRunner implements AgentRunner {
         // prepareStep: merge directives from all policies. Model switching is NOT
         // applied — every consumer runs a single model and LLM.run owns it, so a
         // policy's modelId stays trace-only (mergeDirectives records the conflict).
-        // appendOnlyHistory: each note sent so far, at the index it took in the
-        // conversation, put back on every later step (see AgentSpec).
-        const stickyNotes: { at: number; message: ModelMessage }[] = [];
         const policyPrepareStep = async ({
             stepNumber,
             messages: msgs,
@@ -179,31 +176,18 @@ export class AiSdkAgentRunner implements AgentRunner {
             // from the uncompressed original (msgs ?? messages), so a
             // concurrent compression was discarded and the hard per-request
             // context clamp was bypassed (#1808).
-            // A compressed window already rewrote the history, so the notes'
-            // indexes no longer apply to it.
-            const sticky = !!spec.appendOnlyHistory && !merged.messages;
-            let baseMessages = merged.messages
+            const baseMessages = merged.messages
                 ? merged.messages.map(toModelMessage)
                 : ((msgs ?? messages) as ModelMessage[]);
-            if (sticky && stickyNotes.length) {
-                baseMessages = [...baseMessages];
-                for (const n of stickyNotes) {
-                    baseMessages.splice(n.at, 0, n.message);
-                }
-            }
             if (merged.injectNote) {
-                const note = {
-                    role: merged.injectNote.role,
-                    content: merged.injectNote.content,
-                } as ModelMessage;
-                if (sticky) {
-                    stickyNotes.push({
-                        at: baseMessages.length,
-                        message: note,
-                    });
-                }
-                out.messages = [...baseMessages, note];
-            } else if (merged.messages || (sticky && stickyNotes.length)) {
+                out.messages = [
+                    ...baseMessages,
+                    {
+                        role: merged.injectNote.role,
+                        content: merged.injectNote.content,
+                    },
+                ];
+            } else if (merged.messages) {
                 out.messages = baseMessages;
             }
             // HARD invariant: the conversation array must NEVER contain a

@@ -52,8 +52,8 @@ export interface AgentSpec {
     /** The model rejects a history that is not append-only (Claude Fable 5.2:
      *  thinking blocks are bound to the request that made them). The runner
      *  then ignores `activeTools` directives, so every step sends the same
-     *  tools, and keeps each injected note in the conversation on the steps
-     *  after it instead of sending it once. */
+     *  tools. (Injected notes already stay in the history: the messages a
+     *  step is sent carry on to the next.) */
     readonly appendOnlyHistory?: boolean;
 }
 
