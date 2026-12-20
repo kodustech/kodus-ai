@@ -288,7 +288,7 @@ export type SecurityScan = {
                 facts?: string[];
                 /** The same row in other languages of the docs. */
                 alsoIn?: string[];
-                alsoInMore?: boolean;
+                alsoInMore?: true;
                 /** An AWS key ID's first and last four characters. */
                 hint?: string;
                 /** What a connected account said about that key (plugin managers only). */
