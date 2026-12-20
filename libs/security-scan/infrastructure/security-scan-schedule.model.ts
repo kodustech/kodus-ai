@@ -58,6 +58,9 @@ export class SecurityScanScheduleModel extends CoreDocument {
     @Prop({ type: String })
     public lastError?: string;
 
+    @Prop({ type: String })
+    public lastErrorCode?: string;
+
     @Prop({ type: Object })
     public createdBy?: { userId?: string; email?: string };
 }

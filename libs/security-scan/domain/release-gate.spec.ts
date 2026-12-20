@@ -4,6 +4,10 @@ import {
     releaseGate,
     scanIsPartial,
     storedGateGaps,
+    gateStaleness,
+    parseCommit,
+    parseMaxAge,
+    partialCause,
 } from './release-gate';
 
 const scan = { id: 's1', status: 'completed', partial: false };
@@ -224,5 +228,103 @@ describe('gateConcerns', () => {
                 sources: [{ packages: [{}], advisoriesChecked: true }],
             }),
         ).toEqual([]);
+    });
+});
+
+describe('partialCause', () => {
+    const base = {
+        unitsTotal: 10,
+        unitsDone: 10,
+        unitsFailed: 0,
+        unitsSkippedByBudget: 0,
+    };
+    it('names the first cause in priority order', () => {
+        expect(partialCause({ status: 'completed', coverage: base })).toBe(
+            undefined,
+        );
+        expect(
+            partialCause({ status: 'stopped_by_budget', coverage: base }),
+        ).toBe('stopped-by-budget');
+        expect(partialCause({ status: 'failed' })).toBe('failed');
+        expect(
+            partialCause({
+                status: 'completed',
+                coverage: { ...base, unitsFailed: 1, filesBeyondPlan: 3 },
+            }),
+        ).toBe('unit-failures');
+        expect(
+            partialCause({
+                status: 'completed',
+                coverage: { ...base, filesBeyondPlan: 3, notExaminedTotal: 1 },
+            }),
+        ).toBe('files-beyond-plan');
+        expect(
+            partialCause({
+                status: 'completed',
+                coverage: { ...base, notExaminedTotal: 1 },
+            }),
+        ).toBe('not-examined');
+        expect(
+            partialCause({
+                status: 'completed',
+                coverage: { ...base, mapFailedLanguages: ['go'] },
+            }),
+        ).toBe('map-failed');
+        expect(
+            partialCause({
+                status: 'completed',
+                coverage: { ...base, unitsDone: 4 },
+            }),
+        ).toBe('unfinished-plan');
+        expect(partialCause({ status: 'completed' })).toBe('no-coverage');
+    });
+});
+
+describe('parseMaxAge and parseCommit', () => {
+    it('reads seconds and s, m, h, d within 60 s to 90 d', () => {
+        expect(parseMaxAge('90')).toBe(90);
+        expect(parseMaxAge('24h')).toBe(86400);
+        expect(parseMaxAge('2D')).toBe(172800);
+        expect(parseMaxAge('90d')).toBe(7776000);
+        for (const bad of ['59', '91d', '1.5h', '-1', 'h', '', '1w', 5 as any])
+            expect(parseMaxAge(bad)).toBeNull();
+    });
+    it('needs 7 to 40 hex characters', () => {
+        expect(parseCommit('ABC1234')).toBe('abc1234');
+        expect(parseCommit('abc123')).toBeNull();
+        expect(parseCommit('g'.repeat(8))).toBeNull();
+        expect(parseCommit('a'.repeat(41))).toBeNull();
+    });
+});
+
+describe('stale-scan', () => {
+    const scan = (staleness?: object) => ({
+        id: 's',
+        status: 'completed',
+        partial: true,
+        ...(staleness ? { staleness } : {}),
+    });
+    it('comes after never-scanned and before partial-scan', () => {
+        expect(
+            releaseGate({
+                issues: [],
+                scan: scan({ olderThanMaxAge: true }),
+            }),
+        ).toMatchObject({ result: 'unknown', reason: 'stale-scan' });
+        expect(releaseGate({ issues: [], scan: scan() }).reason).toBe(
+            'partial-scan',
+        );
+        expect(
+            releaseGate({
+                issues: [],
+                scan: scan({ olderThanMaxAge: false, commitMatches: true }),
+            }).reason,
+        ).toBe('partial-scan');
+    });
+    it('gateStaleness is undefined when nothing was asked', () => {
+        expect(gateStaleness({ ageSeconds: 5 }, {})).toBeUndefined();
+        expect(gateStaleness({ ageSeconds: 5 }, { maxAgeSeconds: 60 })).toEqual(
+            { olderThanMaxAge: false, ageSeconds: 5 },
+        );
     });
 });

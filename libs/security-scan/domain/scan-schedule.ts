@@ -30,6 +30,11 @@ export interface SecurityScanSchedule {
     lastScanId?: string;
     /** Why the last due run did not start, said to the person who set it. */
     lastError?: string;
+    /**
+     * Set when a due run failed to start (not when it waited for room): what
+     * the release gate reads. A started run or a wait clears it.
+     */
+    lastErrorCode?: 'start-failed';
     createdBy?: { userId?: string; email?: string };
 }
 

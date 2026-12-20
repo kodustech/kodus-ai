@@ -5,9 +5,9 @@ const key = { id: '123', platform: 'GITHUB', host: 'github.com' };
 describe('ReleaseGateUseCase', () => {
     afterEach(() => jest.useRealTimers());
 
-    const build = (evidence: unknown) => {
+    const build = (evidence: unknown, schedule: unknown = null) => {
         const scans = {
-            findRecent: jest.fn().mockResolvedValue([]),
+            findLatestCodeScan: jest.fn().mockResolvedValue(null),
             findLatestContextEvidence: jest.fn().mockResolvedValue(evidence),
         };
         const issues = {
@@ -24,6 +24,7 @@ describe('ReleaseGateUseCase', () => {
             scans as any,
             issues as any,
             getScans as any,
+            { find: jest.fn().mockResolvedValue(schedule) } as any,
         );
     };
     const check = (uc: ReleaseGateUseCase) =>
@@ -59,18 +60,58 @@ describe('ReleaseGateUseCase', () => {
     it('computes scan.ageSeconds from finishedAt', async () => {
         jest.useFakeTimers().setSystemTime(new Date('2026-01-01T00:10:00Z'));
         const uc = build(null);
-        (uc as any).scans.findRecent.mockResolvedValue([
-            {
-                uuid: 's1',
-                status: 'completed',
-                repository: key,
-                finishedAt: '2026-01-01T00:00:00Z',
-                coverage: {},
-            },
-        ]);
+        (uc as any).scans.findLatestCodeScan.mockResolvedValue({
+            uuid: 's1',
+            status: 'completed',
+            repository: key,
+            finishedAt: '2026-01-01T00:00:00Z',
+            coverage: {},
+        });
         const answer = await check(uc);
         expect(answer.scan?.ageSeconds).toBe(600);
         expect(answer.result).toBe('pass');
         expect(answer.concerns).toEqual([]);
+    });
+
+    describe('schedule-failing concern', () => {
+        const codeScan = {
+            uuid: 's1',
+            status: 'completed',
+            repository: key,
+            finishedAt: '2026-01-01T00:00:00Z',
+            coverage: {},
+        };
+        const run = async (schedule: unknown) => {
+            const uc = build(null, schedule);
+            (uc as any).scans.findLatestCodeScan.mockResolvedValue(codeScan);
+            return check(uc);
+        };
+
+        it('turns a pass into unknown when the enabled schedule failed to start', async () => {
+            const answer = await run({
+                enabled: true,
+                lastErrorCode: 'start-failed',
+                lastError: 'x',
+            });
+            expect(answer).toMatchObject({
+                result: 'unknown',
+                reason: 'report-not-clean',
+            });
+            expect(answer.concerns).toEqual([
+                {
+                    code: 'schedule-failing',
+                    note: 'The scheduled deep scan did not start its last run. Open Schedules in Deep Scan.',
+                },
+            ]);
+        });
+
+        it('ignores a wait for room, a disabled schedule and none', async () => {
+            for (const schedule of [
+                { enabled: true, lastError: 'busy, tries again at 04:00 UTC.' },
+                { enabled: false, lastErrorCode: 'start-failed' },
+                null,
+            ])
+                expect((await run(schedule)).result).toBe('pass');
+        });
     });
 });

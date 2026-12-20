@@ -392,7 +392,11 @@ export class SecurityScanSchedulesUseCase {
                         ? error.message
                         : 'The scheduled scan could not start. It runs again at its next time.';
                 await this.schedules
-                    .recordRun(schedule.uuid, { lastRunAt, lastError: message })
+                    .recordRun(schedule.uuid, {
+                        lastRunAt,
+                        lastError: message,
+                        lastErrorCode: 'start-failed',
+                    })
                     .catch(() => undefined);
                 logger.warn({
                     message: 'Scheduled deep scan did not start',

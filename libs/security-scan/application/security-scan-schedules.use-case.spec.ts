@@ -221,6 +221,7 @@ describe('SecurityScanSchedulesUseCase', () => {
             lastRunAt: now.toISOString(),
             lastError:
                 'The model picked for this scan is not in your AI providers any more.',
+            lastErrorCode: 'start-failed',
         });
     });
 

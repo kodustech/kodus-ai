@@ -1,0 +1,92 @@
+---
+title: "Deep Scan: security and data"
+description: "Where Deep Scan data goes, what Kodus stores, and the exact read access it asks for in AWS."
+---
+
+This page says what a Deep Scan sends out, what Kodus keeps, and what its cloud read access can and cannot do.
+
+## Where data goes
+
+**Model provider.** The scan reads files of the repository with tools and sends the model what it needs to judge them: tool reads, quoted snippets, and facts derived from the files it reads. The provider is the one you set up under [BYOK](/en/how_to_use/byok), so its terms are the ones in your contract with it. Credential files are never sent to the model. Every scan records which files it sent, as paths and byte counts, in its data manifest.
+
+**Kodus storage.** Kodus keeps:
+
+- the scan record: status, spend, the commit, and the plan;
+- findings, with file paths, line numbers, quoted lines and attack paths;
+- coverage: how much of the plan was read, and what was not;
+- the report: packages, agent files and, for cloud, metadata of resources;
+- the data manifest: the paths and byte counts of what was sent to the model;
+- the decision log: who accepted or dismissed something, with their user and email, the reason and the date.
+
+## What is not stored
+
+- File contents beyond the quoted lines of a finding.
+- Secret values. A finding names where an exposed value is, not the value.
+- Error text from your model provider.
+
+## Cloud read access
+
+Cloud access is read-only. Kodus signs in with a short-lived token, with no stored access key. The signing key is created in a vault, cannot be exported, and is destroyed when you remove the connection. The role grants configuration and metadata, never the contents of your storage.
+
+The actions below are the ones the AWS role grants and denies. They are generated from the role template, and a test fails if this page and the template differ.
+
+{/* iam-actions:start (generated) */}
+**Storage settings (always).** Bucket configuration, never objects. With a bucket list, the grant names only those buckets and nothing is listed.
+
+| Action | Resource |
+| --- | --- |
+| `s3:GetBucketVersioning` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketPublicAccessBlock` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketPolicyStatus` | `arn:aws:s3:::<bucket>` |
+| `s3:GetEncryptionConfiguration` | `arn:aws:s3:::<bucket>` |
+| `s3:GetBucketLogging` | `arn:aws:s3:::<bucket>` |
+
+**Bucket listing (only when no bucket list is given).**
+
+| Action | Resource |
+| --- | --- |
+| `s3:ListAllMyBuckets` | `*` |
+| `s3:GetAccountPublicAccessBlock` | `*` |
+
+**Threats module (optional).** Findings of the account's security services.
+
+| Action | Resource |
+| --- | --- |
+| `securityhub:GetFindings` | `*` |
+| `guardduty:ListDetectors` | `*` |
+| `guardduty:ListFindings` | `*` |
+| `guardduty:GetFindings` | `*` |
+
+**Governance module (optional).** Account summary and who holds the AdministratorAccess policy.
+
+| Action | Resource |
+| --- | --- |
+| `iam:GetAccountSummary` | `*` |
+| `iam:GetAccountPasswordPolicy` | `*` |
+| `iam:ListEntitiesForPolicy` | `arn:aws:iam::aws:policy/AdministratorAccess` |
+
+**Keys module (optional).** Which account owns an access key, and when a key was last used. Metadata only.
+
+| Action | Resource |
+| --- | --- |
+| `iam:GetAccessKeyLastUsed` | `arn:aws:iam::<account-id>:user/*` |
+| `iam:ListAccessKeys` | `arn:aws:iam::<account-id>:user/*` |
+| `sts:GetAccessKeyInfo` | `*` |
+
+**Always denied.** A Deny policy named `NoData` is attached to the role, so a broader grant added later cannot read or change data.
+
+| Denied action |
+| --- |
+| `s3:GetObject*` |
+| `s3:PutObject*` |
+| `s3:DeleteObject*` |
+| `s3:ListBucket` |
+| `s3:ListBucketVersions` |
+| `s3:ListMultipartUploadParts` |
+| `s3:PutBucket*` |
+| `s3:DeleteBucket*` |
+{/* iam-actions:end */}
+
+## Retention
+
+There is no retention or purge setting for scan records today.

@@ -50,6 +50,39 @@ export type GateScan = {
     commitSha?: string;
     /** It did not read every unit of its plan (budget, failures, gaps). */
     partial: boolean;
+    /** Why it is partial; set only when `partial` is true. */
+    partialCause?: PartialCause;
+    /** How much of the plan it read; absent when the scan stored none. */
+    coverage?: GateCoverage;
+    /** Set only when the caller asked for `commit` or `maxAge`. */
+    staleness?: GateStaleness;
+};
+
+/** Why a code scan is partial: the first match, in this order. */
+export const PARTIAL_CAUSES = [
+    'stopped-by-budget',
+    'failed',
+    'unit-failures',
+    'files-beyond-plan',
+    'not-examined',
+    'map-failed',
+    'unfinished-plan',
+    'no-coverage',
+] as const;
+export type PartialCause = (typeof PARTIAL_CAUSES)[number];
+
+/** Files read of files planned: `read` of `total`. */
+export type GateCoverage = {
+    read: number;
+    total: number;
+    filesBeyondPlan?: number;
+};
+
+/** How the latest code scan compares with what the caller asked for. */
+export type GateStaleness = {
+    olderThanMaxAge?: boolean;
+    commitMatches?: boolean;
+    ageSeconds?: number;
 };
 
 export type GateResult = 'fail' | 'pass' | 'unknown';
@@ -57,6 +90,7 @@ export type GateReason =
     | 'verified-findings'
     | 'clean'
     | 'never-scanned'
+    | 'stale-scan'
     | 'partial-scan'
     | 'report-not-clean';
 
@@ -64,7 +98,8 @@ export type GateConcernCode =
     | 'live-aws-key'
     | 'agent-risk'
     | 'cloud-account-failed'
-    | 'dependencies-unchecked';
+    | 'dependencies-unchecked'
+    | 'schedule-failing';
 
 /** Something the latest report knows of that the code verdict does not judge. */
 export type GateConcern = {
@@ -98,6 +133,8 @@ const CONCERN_NOTES: Record<GateConcernCode, string> = {
         'A connected cloud account was not read. Open the Cloud tab for the cause.',
     'dependencies-unchecked':
         'Dependencies were not checked for vulnerabilities. Turn on Dependency alerts or run the scan again.',
+    'schedule-failing':
+        'The scheduled deep scan did not start its last run. Open Schedules in Deep Scan.',
 };
 
 /**
@@ -106,9 +143,17 @@ const CONCERN_NOTES: Record<GateConcernCode, string> = {
  * the `secrets` and `agents` gaps, and partly read cloud accounts. Accepted
  * risk marks are ignored: a live key is never muted by a mark.
  */
-export function gateConcerns(evidence?: GateEvidence): GateConcern[] {
-    if (!evidence) return [];
+export function gateConcerns(
+    evidence?: GateEvidence,
+    options: { scheduleFailing?: boolean } = {},
+): GateConcern[] {
     const out: GateConcern[] = [];
+    if (options.scheduleFailing)
+        out.push({
+            code: 'schedule-failing',
+            note: CONCERN_NOTES['schedule-failing'],
+        });
+    if (!evidence) return out;
     if (evidence.liveKeys > 0)
         out.push({
             code: 'live-aws-key',
@@ -225,6 +270,108 @@ export function scanIsPartial(scan: {
     );
 }
 
+/** The scan's coverage as the gate states it; undefined when none is stored. */
+export function gateCoverage(scan: {
+    coverage?: CodeCoverage;
+}): GateCoverage | undefined {
+    const c = scan.coverage;
+    if (!c || typeof c.unitsTotal !== 'number') return undefined;
+    return {
+        read: c.unitsDone ?? 0,
+        total: c.unitsTotal,
+        ...(c.filesBeyondPlan ? { filesBeyondPlan: c.filesBeyondPlan } : {}),
+    };
+}
+
+/** Why a partial scan is partial: the first match of PARTIAL_CAUSES. */
+export function partialCause(scan: {
+    status: string;
+    coverage?: CodeCoverage;
+}): PartialCause | undefined {
+    if (!scanIsPartial(scan)) return undefined;
+    const c = scan.coverage;
+    if (scan.status === 'stopped_by_budget') return 'stopped-by-budget';
+    if (scan.status === 'failed') return 'failed';
+    if (c) {
+        if ((c.unitsFailed ?? 0) > 0) return 'unit-failures';
+        if ((c.filesBeyondPlan ?? 0) > 0) return 'files-beyond-plan';
+        if ((c.notExaminedTotal ?? 0) > 0) return 'not-examined';
+        if ((c.mapFailedLanguages?.length ?? 0) > 0) return 'map-failed';
+        return 'unfinished-plan';
+    }
+    return 'no-coverage';
+}
+
+export const MIN_MAX_AGE_SECONDS = 60;
+export const MAX_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
+const AGE_UNITS: Record<string, number> = {
+    s: 1,
+    m: 60,
+    h: 3600,
+    d: 86400,
+};
+
+/**
+ * `maxAge` as seconds: an integer, or a number with s, m, h or d. Null when
+ * it is not that, or outside 60 seconds to 90 days.
+ */
+export function parseMaxAge(value: unknown): number | null {
+    if (typeof value !== 'string') return null;
+    const m = /^(\d{1,9})([smhd])?$/i.exec(value.trim());
+    if (!m) return null;
+    const seconds = Number(m[1]) * AGE_UNITS[(m[2] ?? 's').toLowerCase()];
+    return seconds >= MIN_MAX_AGE_SECONDS && seconds <= MAX_MAX_AGE_SECONDS
+        ? seconds
+        : null;
+}
+
+/** A commit to compare: 7 to 40 hex characters, lower case. Null otherwise. */
+export function parseCommit(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const v = value.trim();
+    return /^[0-9a-f]{7,40}$/i.test(v) ? v.toLowerCase() : null;
+}
+
+/** Either sha starts with the other, case-insensitive. */
+export function commitMatches(scanSha: string, asked: string): boolean {
+    const a = scanSha.toLowerCase();
+    const b = asked.toLowerCase();
+    return a.startsWith(b) || b.startsWith(a);
+}
+
+/**
+ * What the caller asked of the scan against what it is. Equality, not
+ * ancestry: a scan of a later commit than the one asked also reads as not
+ * matching, the gate has no git history.
+ */
+export function gateStaleness(
+    scan: { commitSha?: string; ageSeconds?: number },
+    asked: { commit?: string; maxAgeSeconds?: number },
+): GateStaleness | undefined {
+    if (asked.commit === undefined && asked.maxAgeSeconds === undefined)
+        return undefined;
+    return {
+        ...(asked.maxAgeSeconds !== undefined
+            ? {
+                  // An unknown age cannot be shown recent.
+                  olderThanMaxAge:
+                      scan.ageSeconds === undefined ||
+                      scan.ageSeconds > asked.maxAgeSeconds,
+              }
+            : {}),
+        ...(asked.commit !== undefined
+            ? {
+                  commitMatches: scan.commitSha
+                      ? commitMatches(scan.commitSha, asked.commit)
+                      : false,
+              }
+            : {}),
+        ...(scan.ageSeconds !== undefined
+            ? { ageSeconds: scan.ageSeconds }
+            : {}),
+    };
+}
+
 export function releaseGate(input: {
     issues: GateIssue[];
     scan?: GateScan;
@@ -288,6 +435,14 @@ export function releaseGate(input: {
             ...base,
             result: 'unknown',
             reason: 'never-scanned',
+            blocking: [],
+        };
+    const st = input.scan.staleness;
+    if (st && (st.olderThanMaxAge === true || st.commitMatches === false))
+        return {
+            ...base,
+            result: 'unknown',
+            reason: 'stale-scan',
             blocking: [],
         };
     if (input.scan.partial)

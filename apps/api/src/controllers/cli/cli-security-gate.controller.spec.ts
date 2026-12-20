@@ -25,6 +25,11 @@ describe('CliSecurityGateController', () => {
             } as any,
             releaseGate as any,
             { isEnabledFor: jest.fn().mockResolvedValue(true) } as any,
+            {
+                checkRateLimit: jest
+                    .fn()
+                    .mockResolvedValue({ allowed: true, remaining: 9 }),
+            } as any,
         );
         const out = await controller.gate('kodus_abc', undefined, 'a/b');
         expect(out).toBe(answer);

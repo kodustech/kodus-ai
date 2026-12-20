@@ -223,6 +223,18 @@ export const awsPostureActions = [
     's3:GetEncryptionConfiguration',
     's3:GetBucketLogging',
 ];
+/** Added when no bucket list is given: the account's buckets and its block setting. */
+export const awsPostureListActions = [
+    's3:ListAllMyBuckets',
+    's3:GetAccountPublicAccessBlock',
+];
+/** The threats module: findings of the account's security services. */
+export const awsThreatActions = [
+    'securityhub:GetFindings',
+    'guardduty:ListDetectors',
+    'guardduty:ListFindings',
+    'guardduty:GetFindings',
+];
 /** Never granted, and denied outright so a later broad grant cannot add them. */
 export const awsDeniedActions = [
     's3:GetObject*',
@@ -261,10 +273,7 @@ export function awsPolicies(p: AwsConfig) {
                     : [
                           {
                               Effect: 'Allow',
-                              Action: [
-                                  's3:ListAllMyBuckets',
-                                  's3:GetAccountPublicAccessBlock',
-                              ],
+                              Action: awsPostureListActions,
                               Resource: '*',
                           },
                       ]),
@@ -283,12 +292,7 @@ export function awsPolicies(p: AwsConfig) {
             PolicyDocument: doc([
                 {
                     Effect: 'Allow',
-                    Action: [
-                        'securityhub:GetFindings',
-                        'guardduty:ListDetectors',
-                        'guardduty:ListFindings',
-                        'guardduty:GetFindings',
-                    ],
+                    Action: awsThreatActions,
                     Resource: '*',
                 },
             ]),

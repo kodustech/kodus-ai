@@ -94,6 +94,15 @@ export interface ISecurityScanRepository {
         limit: number,
     ): Promise<SecurityScanRecord[]>;
     /**
+     * The repository's latest scan that finished reading code (completed or
+     * stopped at the budget, with the code analysis or none named), newest
+     * finish first, with findRecent's projection. Null when none.
+     */
+    findLatestCodeScan(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+    ): Promise<SecurityScanRecord | null>;
+    /**
      * The latest completed scan of the repository with an application
      * report, reduced to what the release gate counts (projection: the
      * report itself is not loaded). Null when none.
@@ -592,6 +601,39 @@ export class SecurityScanRepository implements ISecurityScanRepository {
                 ? { hasReport: true as const }
                 : {}),
         }));
+    }
+
+    async findLatestCodeScan(
+        organizationId: string,
+        repository: ScanRepositoryKey,
+    ): Promise<SecurityScanRecord | null> {
+        const doc = await this.model
+            .findOne({
+                organizationId,
+                ...sameRepository(repository),
+                status: {
+                    $in: [
+                        SecurityScanStatus.COMPLETED,
+                        SecurityScanStatus.STOPPED_BY_BUDGET,
+                    ],
+                },
+                $or: [
+                    { analyses: { $exists: false } },
+                    { analyses: null },
+                    { analyses: 'code' },
+                ],
+            })
+            .select({
+                units: 0,
+                progress: 0,
+                reported: 0,
+                applicationReport: 0,
+                dataManifest: 0,
+                refutedFindings: 0,
+            })
+            .sort({ finishedAt: -1, createdAt: -1 })
+            .exec();
+        return doc ? toRecord(doc) : null;
     }
 
     async findActive(

@@ -8,20 +8,25 @@ import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 
 import {
     gateConcerns,
+    gateCoverage,
+    gateStaleness,
+    partialCause,
     releaseGate,
     scanIsPartial,
+    type GateScan,
     type GateSeverity,
     type GateVerdict,
 } from '../domain/release-gate';
-import { SecurityScanStatus } from '../domain/security-scan.types';
+import type { SecurityScanRecord } from '../domain/security-scan.types';
 import {
     ISecurityScanRepository,
     SECURITY_SCAN_REPOSITORY_TOKEN,
 } from '../infrastructure/security-scan.repository';
+import {
+    ISecurityScanScheduleRepository,
+    SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN,
+} from '../infrastructure/security-scan-schedule.repository';
 import { GetSecurityScansUseCase } from './get-security-scans.use-case';
-
-/** Scans looked through for the repository's latest finished code read. */
-const RECENT_SCANS = 100;
 
 export type ReleaseGateAnswer = GateVerdict & {
     repository: { id: string; name: string; fullName: string };
@@ -35,6 +40,8 @@ export class ReleaseGateUseCase {
         @Inject(ISSUES_SERVICE_TOKEN)
         private readonly issues: IIssuesService,
         private readonly getScans: GetSecurityScansUseCase,
+        @Inject(SECURITY_SCAN_SCHEDULE_REPOSITORY_TOKEN)
+        private readonly schedules: ISecurityScanScheduleRepository,
     ) {}
 
     /**
@@ -47,6 +54,10 @@ export class ReleaseGateUseCase {
         reach: string[];
         repository: string;
         failOn?: GateSeverity;
+        /** A validated commit (7 to 40 hex): the scan must be of it. */
+        commit?: string;
+        /** The scan must have finished within this many seconds. */
+        maxAgeSeconds?: number;
     }): Promise<ReleaseGateAnswer> {
         const wanted = params.repository.trim().toLowerCase();
         const notFound = new NotFoundException('Repository not found');
@@ -62,25 +73,15 @@ export class ReleaseGateUseCase {
         );
         if (!named) throw notFound;
         const { key } = named;
-        const recent = await this.scans.findRecent(
+        // Asked of the repository directly: a window of recent scans of the
+        // organization loses the code scan under newer ones of other kinds.
+        const latest = await this.scans.findLatestCodeScan(
             params.organizationId,
-            [key],
-            RECENT_SCANS,
+            key,
         );
-        const ofKey = recent.filter(
-            ({ repository: r }) =>
-                r.id === key.id &&
-                r.platform === key.platform &&
-                (r.host ?? '') === key.host,
-        );
-        // The latest scan that finished reading code: one without the code
-        // analysis says nothing of code findings.
-        const latest = ofKey.find(
-            (s) =>
-                (s.status === SecurityScanStatus.COMPLETED ||
-                    s.status === SecurityScanStatus.STOPPED_BY_BUDGET) &&
-                (!s.analyses || s.analyses.includes('code')),
-        );
+        const schedule = await this.schedules.find(params.organizationId, key);
+        const scheduleFailing =
+            !!schedule?.enabled && schedule.lastErrorCode === 'start-failed';
         const issues = await this.issues.findOpenScanFindingVerdicts({
             organizationId: params.organizationId,
             repositoryPlatform: key.platform as PlatformType,
@@ -103,7 +104,7 @@ export class ReleaseGateUseCase {
         const verdict = releaseGate({
             issues,
             failOn: params.failOn,
-            concerns: gateConcerns(evidence ?? undefined),
+            concerns: gateConcerns(evidence ?? undefined, { scheduleFailing }),
             ...(evidence
                 ? {
                       report: {
@@ -118,22 +119,7 @@ export class ReleaseGateUseCase {
                       },
                   }
                 : {}),
-            ...(latest
-                ? {
-                      scan: {
-                          id: latest.uuid,
-                          status: latest.status,
-                          ...(latest.finishedAt
-                              ? { finishedAt: latest.finishedAt }
-                              : {}),
-                          ...ageOf(latest.finishedAt),
-                          ...(latest.commitSha
-                              ? { commitSha: latest.commitSha }
-                              : {}),
-                          partial: scanIsPartial(latest),
-                      },
-                  }
-                : {}),
+            ...(latest ? { scan: this.gateScan(latest, ageOf, params) } : {}),
         });
         return {
             repository: {
@@ -142,6 +128,32 @@ export class ReleaseGateUseCase {
                 fullName: named.fullName,
             },
             ...verdict,
+        };
+    }
+
+    private gateScan(
+        latest: SecurityScanRecord,
+        ageOf: (finishedAt?: string) => { ageSeconds?: number },
+        asked: { commit?: string; maxAgeSeconds?: number },
+    ): GateScan {
+        const age = ageOf(latest.finishedAt);
+        const partial = scanIsPartial(latest);
+        const cause = partialCause(latest);
+        const coverage = gateCoverage(latest);
+        const staleness = gateStaleness(
+            { commitSha: latest.commitSha, ...age },
+            asked,
+        );
+        return {
+            id: latest.uuid,
+            status: latest.status,
+            ...(latest.finishedAt ? { finishedAt: latest.finishedAt } : {}),
+            ...age,
+            ...(latest.commitSha ? { commitSha: latest.commitSha } : {}),
+            partial,
+            ...(cause ? { partialCause: cause } : {}),
+            ...(coverage ? { coverage } : {}),
+            ...(staleness ? { staleness } : {}),
         };
     }
 }
