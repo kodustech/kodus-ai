@@ -1,6 +1,12 @@
 import * as yaml from 'js-yaml';
 import { firstCredential } from './credential-shapes';
 import { instructionDirectiveRisks } from './agent-directive';
+import {
+    lookalikeRisk,
+    lookalikeRisksIn,
+    packagesIn,
+    skillLookalikeRisks,
+} from './mcp-lookalike';
 
 /**
  * What a repository tells the AI agents that run on it: which tools they
@@ -32,7 +38,8 @@ export type AgentRule =
     | 'agent-install-allowed'
     | 'remote-instructions'
     | 'skill-source-unpinned'
-    | 'agent-instruction-directive';
+    | 'agent-instruction-directive'
+    | 'mcp-lookalike-package';
 
 export type AgentRisk = {
     rule: AgentRule;
@@ -526,6 +533,13 @@ function mcpRisks(path: string, body: string): AgentRisk[] {
             typeof server?.command === 'string'
                 ? unpinned(server.command, args)
                 : undefined;
+        // The package the server starts, whatever its spelling.
+        const started = [server?.command, ...args]
+            .filter((a) => typeof a === 'string')
+            .join(' ');
+        const first = packagesIn(started)[0];
+        const lookalike = first && lookalikeRisk(path, line, first);
+        if (lookalike) risks.push({ ...lookalike, name: at.name });
         if (pkg)
             risks.push({
                 rule: 'mcp-unpinned',
@@ -611,6 +625,12 @@ function settingsRisks(path: string, body: string): AgentRisk[] {
             path,
             line: lineOf(body, /"command"\s*:\s*"[^"]*\b(curl|wget)\b/),
         });
+    for (const command of commands.slice(0, 50))
+        risks.push(
+            ...lookalikeRisksIn(path, [
+                [lineOf(body, /"command"\s*:/), command],
+            ]),
+        );
     const allow: unknown[] = Array.isArray(doc?.permissions?.allow)
         ? doc.permissions.allow
         : [];
@@ -811,6 +831,7 @@ function skillRisks(path: string, body: string): AgentRisk[] {
     risks.push(
         ...remoteInstructionRisks(path, body),
         ...instructionDirectiveRisks(path, body),
+        ...skillLookalikeRisks(path, body),
     );
     return risks;
 }

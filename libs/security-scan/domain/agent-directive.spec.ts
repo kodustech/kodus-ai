@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentRisks } from './agent-surface';
 import { instructionDirectiveRisks } from './agent-directive';
+import { skillLookalikeRisks } from './mcp-lookalike';
 
 const RULE = 'agent-instruction-directive';
 const hits = (path: string, body: string) =>
@@ -195,7 +196,7 @@ describe('zero-noise snapshot over this repository', () => {
         }
     })();
 
-    it('reads no directive in any tracked markdown file', () => {
+    it('reads no directive and no look-alike name in any tracked markdown file', () => {
         // Skipped outside a git checkout (for example a source tarball).
         if (!files.length) return;
         const noisy: string[] = [];
@@ -209,6 +210,8 @@ describe('zero-noise snapshot over this repository', () => {
             if (body.length > 2_000_000) continue;
             const found = instructionDirectiveRisks(file, body);
             if (found.length) noisy.push(file + ':' + found[0].line);
+            const names = skillLookalikeRisks(file, body);
+            if (names.length) noisy.push(file + ':' + names[0].line);
         }
         expect(noisy).toEqual([]);
     });
