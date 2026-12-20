@@ -2730,6 +2730,45 @@ describe('what a scan sent to the model', () => {
         expect(changes.dataManifest.provider).toEqual(expect.any(String));
     });
 
+    it('never writes a smaller record after a larger one when units finish together', async () => {
+        const { processor, scans } = setup({ result: finishedResult() });
+        const landed: number[] = [];
+        let first = true;
+        scans.recordUnit.mockImplementation(async (...args: any[]) => {
+            // The first write is slow: the second one would overtake it.
+            if (first) {
+                first = false;
+                await new Promise((r) => setTimeout(r, 30));
+            }
+            landed.push(args[2].dataManifest.totals.bytesSent);
+            return true;
+        });
+        (SecurityScanEngine as unknown as jest.Mock).mockImplementation(() => ({
+            run: jest.fn(async (params: any) => {
+                const done = (unitId: string, bytes: number) => {
+                    params.dataManifest.record(
+                        `src/${unitId}.ts`,
+                        bytes,
+                        'tool',
+                    );
+                    return params.onUnitDone(
+                        { unitId, state: 'done', findings: 0 },
+                        [],
+                        [],
+                        undefined,
+                    );
+                };
+                const a = done('a', 100);
+                await new Promise((r) => setTimeout(r, 10));
+                await Promise.all([a, done('b', 30)]);
+                return finishedResult();
+            }),
+        }));
+        await processor.process('job-1');
+        expect(landed.length).toBeGreaterThanOrEqual(2);
+        expect(landed).toEqual([...landed].sort((x, y) => x - y));
+    });
+
     it('keeps the record when the scan stops at its limit or fails', async () => {
         const stopped = setup({ result: finishedResult() });
         readsInEngine(true)();

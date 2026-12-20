@@ -501,26 +501,51 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
         }
     }
 
+    /** The writes of one running scan, one after another. */
+    private readonly writes = new WeakMap<
+        SecurityScanRecord,
+        Promise<unknown>
+    >();
+
+    /**
+     * Units write at the same time. The data record is read inside the turn
+     * of each write, so a later write never carries a smaller record than an
+     * earlier one.
+     */
+    private inTurn<T>(
+        scan: SecurityScanRecord,
+        write: () => Promise<T>,
+    ): Promise<T> {
+        const turn = (this.writes.get(scan) ?? Promise.resolve()).catch(
+            () => undefined,
+        );
+        const run = turn.then(write);
+        this.writes.set(scan, run);
+        return run;
+    }
+
     private async ownedUpdate(
         scan: SecurityScanRecord,
         jobId: string,
         changes: Parameters<ISecurityScanRepository['update']>[1],
     ): Promise<void> {
-        const written = await this.scans.update(
-            scan.uuid,
-            // Every write of the scan carries what it has sent so far, so a
-            // stopped or failed scan keeps its record.
-            changes.dataManifest
-                ? changes
-                : { ...changes, ...this.manifestOf(scan, changes.spend) },
-            undefined,
-            {
-                statuses: [
-                    SecurityScanStatus.QUEUED,
-                    SecurityScanStatus.RUNNING,
-                ],
-                ownedBy: jobId,
-            },
+        const written = await this.inTurn(scan, () =>
+            this.scans.update(
+                scan.uuid,
+                // Every write of the scan carries what it has sent so far, so
+                // a stopped or failed scan keeps its record.
+                this.manifests.has(scan)
+                    ? { ...changes, ...this.manifestOf(scan, changes.spend) }
+                    : changes,
+                undefined,
+                {
+                    statuses: [
+                        SecurityScanStatus.QUEUED,
+                        SecurityScanStatus.RUNNING,
+                    ],
+                    ownedBy: jobId,
+                },
+            ),
         );
         if (!written) {
             throw new Error(
@@ -1227,18 +1252,20 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     }),
                 ];
                 jobReported.push(...reported);
-                const recorded = await this.scans.recordUnit(
-                    scan.uuid,
-                    progress,
-                    {
-                        spend: meter.snapshot(),
-                        outcome: counts,
-                        // Once per unit, with the unit's own write.
-                        ...this.manifestOf(scan, meter.snapshot()),
-                        ...(liveCoverage && { coverage: liveCoverage }),
-                    },
-                    reported,
-                    jobId,
+                const recorded = await this.inTurn(scan, () =>
+                    this.scans.recordUnit(
+                        scan.uuid,
+                        progress,
+                        {
+                            spend: meter.snapshot(),
+                            outcome: counts,
+                            // Once per unit, with the unit's own write.
+                            ...this.manifestOf(scan, meter.snapshot()),
+                            ...(liveCoverage && { coverage: liveCoverage }),
+                        },
+                        reported,
+                        jobId,
+                    ),
                 );
                 // Cancelled, or lost to another job, since the unit began.
                 if (!recorded) {
