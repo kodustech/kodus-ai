@@ -165,16 +165,6 @@ function splitHunks(patch: string): string[][] {
     return blocks;
 }
 
-/**
- * A line inside a PR hunk's context can still have changed since the last
- * review because the base branch changed it: GitHub shows it as context in
- * the PR diff. Such an addition becomes context, and a deletion is dropped
- * unless the PR diff deletes the same text in an overlapping block, or it
- * deletes a line the PR had added at the reviewed commit while the block
- * still keeps a PR addition or overlaps a PR deletion (a reworked or
- * removed PR line; a plain revert to base is neither). New-file numbering is
- * unchanged; old-file numbering shifts by `oldShift` onward.
- */
 const overlaps = ([a, b]: LineRange, [c, d]: LineRange) => a <= d && c <= b;
 
 /** Whether a span overlaps one of `spans`, sorted and disjoint. */
@@ -192,6 +182,16 @@ function overlapsAny(span: LineRange, spans: LineRange[]): boolean {
     return low < spans.length && overlaps(span, spans[low]);
 }
 
+/**
+ * A line inside a PR hunk's context can still have changed since the last
+ * review because the base branch changed it: GitHub shows it as context in
+ * the PR diff. Such an addition becomes context, and a deletion is dropped
+ * unless the PR diff deletes the same text in an overlapping block, or it
+ * deletes a line the PR had added at the reviewed commit while the block
+ * still keeps a PR addition or overlaps a PR deletion (a reworked or
+ * removed PR line; a plain revert to base is neither). New-file numbering is
+ * unchanged; old-file numbering shifts by `oldShift` onward.
+ */
 function keepOwnChanges(
     entries: HunkEntry[],
     owned: PrOwnedLines,
@@ -208,8 +208,9 @@ function keepOwnChanges(
                 continue;
             }
             const text = textOf(entry.line);
-            const deletedByPr = (owned.deleted.get(text) ?? []).some((prSpan) =>
-                overlaps(span, prSpan),
+            const deletedByPr = overlapsAny(
+                span,
+                owned.deleted.get(text) ?? [],
             );
             const reworked =
                 prChangesHere && owned.addedAtReview.has(entry.oldLine);
