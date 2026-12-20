@@ -1,8 +1,10 @@
 import {
+    agentClassOf,
     agentRisks as allAgentRisks,
     isAgentFile,
     type AgentRisk,
 } from './agent-surface';
+import { agentEntries } from './agent-inventory';
 
 // The older cases below are about the other rules; the supply-chain rules
 // have their own block at the end.
@@ -196,7 +198,43 @@ describe('skills and commands', () => {
         expect(isAgentFile('.claude/commands/review.md')).toBe(true);
         expect(isAgentFile('.claude/agents/tester.md')).toBe(true);
         expect(isAgentFile('.claude/skills/deploy/scripts/run.sh')).toBe(false);
-        expect(isAgentFile('docs/skills/x/SKILL.md')).toBe(false);
+        expect(isAgentFile('docs/skills/x.md')).toBe(false);
+        expect(isAgentFile('docs/x/SKILL.md')).toBe(false);
+    });
+
+    it('reaches skills outside dot directories, and those of a plugin', () => {
+        const paths = [
+            'apps/cli/skills/hunk-review/SKILL.md',
+            'apps/cli/skills/kodus-business-rules-validation/SKILL.md',
+            'apps/cli/skills/kodus-centralized-config/SKILL.md',
+            'apps/cli/skills/kodus-cockpit-usage/SKILL.md',
+            'apps/cli/skills/kodus-custom-agents/SKILL.md',
+            'apps/cli/skills/kodus-kody-rules/SKILL.md',
+            'apps/cli/skills/kodus-pr-suggestions-resolver/SKILL.md',
+            'apps/cli/skills/kodus-review-dev/SKILL.md',
+            'apps/cli/skills/kodus-review-settings/SKILL.md',
+            'apps/cli/skills/kodus-review/SKILL.md',
+            'apps/cli/skills/kodus-runtime-setup/SKILL.md',
+            'apps/cli/skills/kodus-trace/SKILL.md',
+            'skills/x/SKILL.md',
+            'libs/agents/skills/business-rules-validation/SKILL.md',
+            'plugins/p/skills/y/SKILL.md',
+            'plugins/p/commands/z.md',
+            'plugins/p/agents/t.md',
+        ];
+        for (const path of paths) {
+            expect(isAgentFile(path)).toBe(true);
+            expect(agentClassOf(path)).toBe('skills');
+        }
+        expect(isAgentFile('plugins/p/skills/y/scripts/run.sh')).toBe(false);
+        expect(isAgentFile('plugins/p/other/z.md')).toBe(false);
+    });
+
+    it('names a skill from a root path in the inventory', () => {
+        const [entry] = agentEntries('skills/x/SKILL.md', '# x')!;
+        expect([entry.kind, entry.name]).toEqual(['skill', 'x']);
+        const [cmd] = agentEntries('plugins/p/commands/z.md', '# z')!;
+        expect([cmd.kind, cmd.name]).toEqual(['command', 'z']);
     });
 
     it('flags a piped download, a shell allowed outright and a credential', () => {

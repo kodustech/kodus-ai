@@ -55,8 +55,10 @@ export const MARKETPLACE = /(^|\/)\.claude-plugin\/marketplace\.json$/;
 export const SKILLS_LOCK = /(^|\/)skills-lock\.json$/;
 // Skills, commands and subagents: instructions an agent follows, often with
 // tools, loaded by name. Only the markdown; scripts a skill ships are code.
+// A skill folder counts wherever it sits (a CLI that ships its skills, a
+// plugin's own), not only under a dot directory.
 export const SKILL =
-    /(^|\/)\.(claude|agents|codex|cursor|gemini|opencode)\/(skills\/[^/]+\/SKILL\.md|commands\/[^/]+\.md|agents\/[^/]+\.md)$/;
+    /(^|\/)(\.(claude|agents|codex|cursor|gemini|opencode)\/(commands|agents)\/[^/]+\.md|(\.(claude|agents|codex|cursor|gemini|opencode)\/|plugins\/[^/]+\/)?(skills\/[^/]+\/SKILL\.md)|plugins\/[^/]+\/(commands|agents)\/[^/]+\.md)$/;
 
 export const isAgentFile = (path: string) =>
     MCP.test(path) ||

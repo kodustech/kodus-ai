@@ -190,8 +190,8 @@ function workflowEntry(path: string, body: string): AgentEntry | undefined {
 
 function skillEntry(path: string, body: string): AgentEntry {
     const grants = skillGrants(body);
-    const skill = /\/skills\/([^/]+)\/SKILL\.md$/.exec(path);
-    const other = /\/(commands|agents)\/([^/]+)\.md$/.exec(path);
+    const skill = /(?:^|\/)skills\/([^/]+)\/SKILL\.md$/.exec(path);
+    const other = /(?:^|\/)(commands|agents)\/([^/]+)\.md$/.exec(path);
     return {
         kind: skill
             ? 'skill'
