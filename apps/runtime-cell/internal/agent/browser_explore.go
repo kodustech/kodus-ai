@@ -57,7 +57,7 @@ func (a *Agent) runBrowserExplore(ctx context.Context, c *claims.Claim, b *proto
 		diagnostic.reason = browserExploreRefused
 	} else if ok {
 		diagnostic.reason = ""
-		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Redactions: &redactions, StorageState: state, PrivacyMask: c.KnownOf("login")}).Run(ctx, browserSpec(c, m.Workload.MachineID, target), b.Request)
+		value, err := (browser.Explorer{Runner: a.cfg.BrowserExplore, Services: a.cfg.BrowserServices, Redactor: redactorOf(c), Redactions: &redactions, StorageState: state, PrivacyMask: c.PrivacyMask()}).Run(ctx, browserSpec(c, m.Workload.MachineID, target), b.Request)
 		if a.stepCancelled(ctx, c, "browser.explore", b.StepID, ctx.Err()) {
 			return
 		}

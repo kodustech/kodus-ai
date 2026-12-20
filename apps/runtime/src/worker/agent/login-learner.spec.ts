@@ -157,4 +157,21 @@ describe('login learner', () => {
         await learnLogin({ env, loop: async (_p, handle) => void (await handle('save_login', script)), store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t) => t });
         expect(since!.getTime()).toBeGreaterThanOrEqual(before);
     });
+    it('takes the learning start from the database clock when the store has one, and passes it to the save and to the failure', async () => {
+        const dbNow = new Date('2030-01-01T00:00:00Z');
+        const seen: { saved?: Date; failedAt?: Date } = {};
+        const store: LoginScripts = {
+            get: async () => undefined,
+            databaseTime: async () => dbNow,
+            saveLearned: async (_s, _d, _sc, at) => void (seen.saved = at),
+            markUnavailable: async () => undefined,
+            clearUnavailable: async () => undefined,
+            markFailed: async (_s, _d, _f, at) => void (seen.failedAt = at),
+        };
+        const args = (open: boolean) => ({ env: { exploreBrowser: async () => ({}), openSession: async () => (open ? { status: 'open', durationMs: 1 } : { status: 'failed', code: 'not_signed_in', step: 1, durationMs: 1 }) } as never, loop: async (_p: string, handle: (t: string, i: unknown) => Promise<string>) => void (await handle('save_login', script)), store, scope: { organizationId: 'o', environmentId: 'e', role: 'admin' }, recipeDigest: 'd', baseClaimId: 'c', runId: 'r', attempt: 1, loginPath: '/login', guard: (t: string) => t });
+        await learnLogin(args(true) as never);
+        expect(seen.saved).toBe(dbNow);
+        await learnLogin(args(false) as never);
+        expect(seen.failedAt).toBe(dbNow);
+    });
 });

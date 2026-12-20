@@ -200,4 +200,14 @@ describe('a test account keeps its email in the vault beside its password', () =
         expect(bindings.accounts[0].emailSecretRef).toBe(retried);
         expect(before).not.toBe(retried);
     });
+    it('refuses to change an account to another method, and neither writes nor destroys a vault entry for it', async () => {
+        const { useCase, caller, writeEnvironment, deleteEnvironment, bindings } = rig();
+        const created = await useCase.change(caller, 'accounts', 'create', undefined, body);
+        const email = bindings.accounts[0].emailSecretRef!;
+        writeEnvironment.mockClear();
+        await expect(useCase.change(caller, 'accounts', 'edit', created.id, { version: 1, method: 'header_token', header: 'X-Key', service: 'api' })).rejects.toThrow('Create a new binding to change its kind or method');
+        expect(writeEnvironment).not.toHaveBeenCalled();
+        expect(deleteEnvironment).not.toHaveBeenCalled();
+        expect(bindings.accounts[0]).toMatchObject({ method: 'email_password', emailSecretRef: email });
+    });
 });

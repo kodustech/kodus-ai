@@ -11,11 +11,14 @@ const script = {
 const logins = { admin: { reference: 'sealed', emailReference: 'sealed-email' } } as never;
 const probe = { id: 'p1', spec: { kind: 'http', target: { service: 'web', port: 3000 }, method: 'GET', path: '/me', role: 'admin' } } as never;
 
+const dbNow = new Date('2030-01-01T00:00:00Z');
+
 function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in') {
     const calls: string[] = [];
     const marked: unknown[] = [];
     const notes: string[] = [];
-    const scripts: LoginScripts = { get: async () => script as never, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async () => void notes.push('cleared'), markFailed: async (_s, _d, f) => void marked.push(f) };
+    const failedSince: Array<Date | undefined> = [];
+    const scripts: LoginScripts = { get: async () => script as never, databaseTime: async () => dbNow, saveLearned: async () => undefined, markUnavailable: async () => void notes.push('unavailable'), clearUnavailable: async () => void notes.push('cleared'), markFailed: async (_s, _d, f, at) => void (marked.push(f), failedSince.push(at)) };
     const env = {
         openSession: async (claimId: string) => {
             calls.push(claimId);
@@ -24,7 +27,7 @@ function setup(results: Record<string, 'open' | 'fail'>, code = 'not_signed_in')
     } as never;
     const roles = new RunRoles({}, {}, undefined, logins);
     attachLoginSessions({ roles, scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: '0f7f0d9e-0000-4000-8000-000000000000', attempt: 1, claims: { base: 'base', pr: 'pr' } });
-    return { roles, env, calls, marked, scripts, notes };
+    return { roles, env, calls, marked, scripts, notes, failedSince };
 }
 const common = (s: ReturnType<typeof setup>) => ({ env: s.env, roles: s.roles, used: ['admin'], claims: { base: 'base', pr: 'pr' }, scripts: s.scripts, scope: { organizationId: 'o', environmentId: 'e' }, recipeDigest: 'd', runId: 'r', attempt: 1 });
 
@@ -82,6 +85,7 @@ describe('login sessions in a Run', () => {
         const s = setup({ base: 'fail', pr: 'open' });
         await precheckLogins(common(s));
         expect(s.marked).toEqual([{ code: 'not_signed_in', step: 3 }]);
+        expect(s.failedSince).toEqual([dbNow]);
     });
     it('both sides open: the probe goes as planned, the session reopens after a machine.reset', async () => {
         const s = setup({ base: 'open', pr: 'open' });

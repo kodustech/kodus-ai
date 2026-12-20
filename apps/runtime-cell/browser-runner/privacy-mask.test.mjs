@@ -134,7 +134,7 @@ test('a closed shadow root is masked as well', async (t) => {
 
 test('every attribute, document.title and URL-encoded forms are masked', async (t) => {
     const enc = encodeURIComponent(EMAIL);
-    const h = await open(t, `<style>#c::before{content:attr(data-who)}</style><div id=c data-who="${EMAIL}" data-x="${EMAIL.split('@')[0]}" aria-description="${EMAIL}"></div>
+    const h = await open(t, `<style>#c::before{content:attr(data-who)}</style><div id=c data-who="${EMAIL}" data-x="${EMAIL}" aria-description="${EMAIL}"></div>
 <a id=a href="/u?email=${enc}&e2=${EMAIL.replace('@', '%40').toLowerCase()}">l</a><img id=m src="/p?e=${EMAIL.replace('@', '%40')}"><svg><use id=u href="#x${EMAIL}"/></svg>
 <button id=b onclick="/* ${EMAIL} */">b</button>`);
     if (!h) return;
@@ -201,9 +201,10 @@ test('without the init script the same page shows the email (the test would fail
     } finally { await browser.close(); }
 });
 
-test('the values: the email, plus its local part from 4 characters', () => {
+test('the values: the email, plus its local part from 3 characters', () => {
     assert.deepEqual(maskValuesOf('jane@x.test'), ['jane@x.test', 'jane']);
-    assert.deepEqual(maskValuesOf('abc@x.test'), ['abc@x.test']);
+    assert.deepEqual(maskValuesOf('abc@x.test'), ['abc@x.test', 'abc']);
+    assert.deepEqual(maskValuesOf('qa@x.test'), ['qa@x.test']);
     assert.deepEqual(maskValuesOf(undefined), []);
     assert.equal(maskInit([]), undefined);
     assert.equal(typeof installMask, 'function');
@@ -227,3 +228,73 @@ test('a job takes up to 32 mask values (8 accounts x email + local part + the re
     assert.equal(checkJob({ ...base, privacyMask: many(32) }).privacyMask.length, 32);
     assert.throws(() => checkJob({ ...base, privacyMask: many(33) }), /privacy mask/);
 });
+
+// The local part is a common word and a URL segment: masked as a whole token where a person reads it, never in what the page's
+// behavior reads (href, action, class, data-*, a button's value, meta content).
+const ADMIN = 'admin@acme.test';
+test('a local part that is a common word keeps links, classes and forms working; the text and the email are masked', async (t) => {
+    const requests = [];
+    const h = await open(t, `<!doctype html><title>Administrator console</title><meta name=who content="admin">
+<a id=a class="admin-link" data-role="admin" href="/admin/users" title="open admin" aria-label="admin menu">Hello admin</a>
+<p id=t>Administrator at ${ADMIN} (ADMIN@ACME.TEST), see /admin/users, latest, admin.</p>
+<form id=f method=post action="/admin/save"><input name=u value="plain"><button id=s name=who value="admin" formaction="/admin/save2" style="--k:admin">go admin</button></form>`, { email: ADMIN });
+    if (!h) return;
+    try {
+        await h.page.route('http://app.test/admin/**', (r) => { requests.push(`${r.request().method()} ${new URL(r.request().url()).pathname} ${r.request().postData() ?? ''}`); return r.fulfill({ contentType: 'text/html', body: '<p id=arrived>ok</p>' }); });
+        await h.page.goto('http://app.test/');
+        await h.page.waitForTimeout(100);
+        const dom = await h.page.evaluate(() => {
+            const a = document.getElementById('a'); const b = document.getElementById('s');
+            return { href: a.getAttribute('href'), cls: a.className, data: a.dataset.role, meta: document.querySelector('meta').content, action: document.getElementById('f').getAttribute('action'), formaction: b.getAttribute('formaction'), bvalue: b.getAttribute('value'), style: b.getAttribute('style'),
+                aText: a.textContent, title: a.title, label: a.getAttribute('aria-label'), p: document.getElementById('t').textContent, docTitle: document.title };
+        });
+        assert.deepEqual([dom.href, dom.cls, dom.data, dom.meta, dom.action, dom.formaction, dom.bvalue, dom.style], ['/admin/users', 'admin-link', 'admin', 'admin', '/admin/save', '/admin/save2', 'admin', '--k:admin']);
+        assert.equal(dom.aText, `Hello ${MASK_TEXT}`);
+        assert.equal(dom.title, `open ${MASK_TEXT}`);
+        assert.equal(dom.label, `${MASK_TEXT} menu`);
+        assert.equal(dom.docTitle, 'Administrator console', 'a longer word is not touched');
+        assert.equal(dom.p, `Administrator at ${MASK_TEXT} (${MASK_TEXT}), see /admin/users, latest, ${MASK_TEXT}.`);
+        await h.page.click('#a');
+        await h.page.waitForSelector('#arrived');
+        await h.page.goBack();
+        await h.page.click('#s');
+        await h.page.waitForSelector('#arrived');
+        assert.deepEqual(requests, ['GET /admin/users ', 'POST /admin/save2 u=plain&who=admin']);
+    } finally { await h.browser.close(); }
+});
+
+test('the local part is not masked inside an input whose value is only a longer word, and a field holding it is hidden by style', async (t) => {
+    const h = await open(t, '<input id=a value="Administrator"><input id=b value="admin"><input id=c value="administrator admin">', { email: ADMIN });
+    if (!h) return;
+    try {
+        await h.page.goto('http://app.test/');
+        assert.equal(await SECURITY(h.page, '#a'), 'none');
+        assert.equal(await SECURITY(h.page, '#b'), 'disc');
+        assert.equal(await SECURITY(h.page, '#c'), 'disc');
+        assert.equal(await h.page.inputValue('#b'), 'admin', 'the value itself is intact');
+    } finally { await h.browser.close(); }
+});
+
+// The page replaces the style: the field is hidden again before the next paint, in pixels (not only by the property).
+for (const [name, reset] of [
+    ['removeAttribute', (el) => el.removeAttribute('style')],
+    ['setAttribute', (el) => el.setAttribute('style', 'opacity:1')],
+    ['cssText', (el) => { el.style.cssText = ''; }],
+]) {
+    test(`a page that resets the field's style (${name}) shows the same pixels as the masked field`, async (t) => {
+        const html = `<style>body{margin:8px}#i{width:260px}</style><input id=i value="${EMAIL}">`;
+        const h = await open(t, html);
+        const plain = await open(t, html, { withMask: false });
+        if (!h) return;
+        try {
+            await h.page.goto('http://app.test/'); await plain.page.goto('http://app.test/');
+            const masked = await h.page.locator('#i').screenshot();
+            const unmasked = await plain.page.locator('#i').screenshot();
+            assert.notDeepEqual(masked, unmasked, 'the mask paints differently');
+            await h.page.evaluate(`(${reset.toString()})(document.getElementById('i'))`);
+            await h.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+            assert.equal(await SECURITY(h.page, '#i'), 'disc');
+            assert.deepEqual(await h.page.locator('#i').screenshot(), masked, 'pixels equal the masked state');
+        } finally { await h.browser.close(); await plain.browser.close(); }
+    });
+}

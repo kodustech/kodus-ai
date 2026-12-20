@@ -119,11 +119,13 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
     const job = checkJob(raw);
     const full = job.evidence === 'full';
     // The test user's login (login.mjs): its values are masked in everything returned, and it keeps no trace.
-    // The privacy mask's values (the open session's email, its case variants, its local part) are masked there too.
+    // The privacy mask's values (the open accounts' emails and local parts) are masked there too.
     const hidden = [...new Set([...(job.privacyMask ?? []), ...maskValuesOf(job.login?.email)])];
-    // The page mask ignores case; the text masker does not, so it gets each value in the three cases.
-    const textHidden = [...new Set(hidden.flatMap((v) => [v, v.toLowerCase(), v.toUpperCase()]))];
-    const mask = maskerOf(job.login, textHidden);
+    // The page mask ignores case; the text masker does not, so it gets each email in the three cases. A local part (no
+    // "@") is masked as a whole token only, as plain substring it would rewrite "/admin/users" in the round's URLs.
+    const textHidden = [...new Set(hidden.filter((v) => v.includes('@')).flatMap((v) => [v, v.toLowerCase(), v.toUpperCase()]))];
+    const localHidden = hidden.filter((v) => !v.includes('@'));
+    const mask = maskerOf(job.login, textHidden, localHidden);
     const signed = Boolean(job.login || job.storageState);
     const t0Epoch = Date.now();
     const t0 = clock();
@@ -248,7 +250,7 @@ export async function runJob(raw, { chromium, now: clock = () => performance.now
                 if (!data) continue;
                 if (!signed && !hidden.length) { files.push([name, data]); continue; }
                 // After a login the HAR keeps no session cookie or credential; one this cannot read is dropped.
-                const kept = name === 'har.json' ? scrubHar(data, job.login, textHidden) : null;
+                const kept = name === 'har.json' ? scrubHar(data, job.login, textHidden, localHidden) : null;
                 if (kept) files.push([name, kept]);
             }
         }

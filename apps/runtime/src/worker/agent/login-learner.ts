@@ -69,7 +69,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
         a.log?.info({ msg: 'login.learn.skipped', runId: a.runId, role: scope.role, reason: 'no_browser_or_session' });
         return { status: 'skipped', reason: 'no_browser_or_session' };
     }
-    const startedAt = new Date();
+    const startedAt = (await a.store.databaseTime?.()) ?? new Date();
     let explores = 0;
     let saves = 0;
     let last: LoginLearned = { status: 'failed', code: 'not_signed_in' };
@@ -122,7 +122,7 @@ export async function learnLogin(a: LoginLearnerArgs): Promise<LoginLearned> {
     if (last.status === 'failed') {
         // Only a failure of the sign-in itself says the script is wrong; an unreadable credential is the account's to fix, and a timeout or an unavailable runner says nothing.
         if (last.code === 'credential_unavailable') await a.store.markUnavailable(scope, a.recipeDigest);
-        else if (isLoginPathFailure(last.code)) await a.store.markFailed(scope, a.recipeDigest, { code: last.code, ...(last.step !== undefined ? { step: last.step } : {}) });
+        else if (isLoginPathFailure(last.code)) await a.store.markFailed(scope, a.recipeDigest, { code: last.code, ...(last.step !== undefined ? { step: last.step } : {}) }, startedAt);
     }
     a.log?.info({ msg: 'login.learn.done', runId: a.runId, role: scope.role, status: last.status, ...(last.status === 'failed' ? { code: last.code } : {}) });
     return last;

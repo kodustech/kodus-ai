@@ -6,9 +6,13 @@
 export const MASK_TEXT = '••••••';
 // Product max: 8 accounts x (email + local part) + 1 recipe login email = 18 values; 32 leaves room, still bounded.
 export const MASK_MAX_VALUES = 32;
-export const LOCAL_PART_MIN = 4;
+export const LOCAL_PART_MIN = 3;
 
-/** The strings to hide for one account: the email, and its local part when long enough to not hit ordinary words. */
+/**
+ * The strings to hide for one account: the email (an entry with an "@": masked everywhere), and its local part when long
+ * enough (an entry with none: masked only as a whole token, in text and display attributes, never in a URL or an
+ * attribute the page's behavior reads).
+ */
 export function maskValuesOf(email) {
     if (typeof email !== 'string' || !email) return [];
     const at = email.indexOf('@');
@@ -29,8 +33,10 @@ export function checkPrivacyMask(values) {
  */
 export function installMask(cfg) {
     const { values, text } = cfg;
-    const base = [...new Set(values.filter(Boolean))];
-    if (!base.length) return;
+    const all = [...new Set(values.filter(Boolean))];
+    const base = all.filter((v) => v.includes('@'));
+    const locals = all.filter((v) => !v.includes('@'));
+    if (!all.length) return;
     // Each value in the forms a URL or a form body carries it (%40 for @, %2B or + for +, + for a space); the regex is
     // case-insensitive, so %2b and %2B are one.
     const forms = new Set();
@@ -39,10 +45,22 @@ export function installMask(cfg) {
         for (const f of [encodeURIComponent(v), encodeURI(v), v.replace(/@/g, '%40'), v.replace(/ /g, '+'), encodeURIComponent(v).replace(/%20/g, '+'), v.replace(/\+/g, '%2B'), v.replace(/\+/g, ' ')]) if (f) forms.add(f);
     }
     const list = [...forms].sort((a, b) => b.length - a.length);
-    const source = list.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-    const re = new RegExp(source, 'gi');
-    const has = new RegExp(source, 'i');
+    const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const source = list.map(escape).join('|');
+    // An email never matches when there is none to hide (a never-matching class).
+    const re = new RegExp(source || '(?!)', 'gi');
+    const has = new RegExp(source || '(?!)', 'i');
+    // A local part ("admin") is a common word and a URL segment: masked only as a whole token (not inside a longer word,
+    // not next to a "/"), and only where a person reads it.
+    const localSource = [...locals].sort((a, b) => b.length - a.length).map(escape).join('|');
+    const TOKEN = '(?<![\\p{L}\\p{N}_/])(?:' + localSource + ')(?![\\p{L}\\p{N}_/])';
+    const reLocal = localSource ? new RegExp(TOKEN, 'giu') : undefined;
+    const hasLocal = localSource ? new RegExp(TOKEN, 'iu') : undefined;
     const swap = (s) => (typeof s === 'string' && s ? s.replace(re, text) : s);
+    const swapText = (s) => { const out = swap(s); return reLocal && typeof out === 'string' && out ? out.replace(reLocal, text) : out; };
+    // The attributes a person reads on screen: the only attributes a local part is masked in.
+    const DISPLAY_ATTR = /^(title|alt|placeholder|label|aria-label|aria-description|aria-valuetext|aria-placeholder)$/i;
+    const matches = (v) => has.test(v) || (hasLocal ? hasLocal.test(v) : false);
     const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1 };
     // Attributes other code looks elements up by, the handlers' own code and srcdoc (the frame it loads is masked on its own): rewriting them would break the page, not hide anything.
     const KEEP_ATTR = /^(on|id$|name$|for$|form$|list$|headers$|srcdoc$|aria-(labelledby|describedby|controls|owns|activedescendant)$)/i;
@@ -50,14 +68,17 @@ export function installMask(cfg) {
     const roots = new WeakSet();
     const liveRoots = new Set();
     const framed = new WeakSet();
-    const shown = new WeakSet();
-    // A form control that holds a masked value stays intact (a form may submit it); only what it paints is hidden.
+    // A form control that holds a masked value stays intact (a form may submit it); only what it paints is hidden. The
+    // property is checked every time: a page that resets the style (removeAttribute, setAttribute, cssText) loses it
+    // and gets it back before the next paint (the observer on its style attribute, and the per-frame check).
+    const PROP = '-webkit-text-security';
+    const mine = new WeakSet();
     const hide = (el) => {
         let on;
-        try { on = has.test(el.value); } catch { return; }
-        if (on === shown.has(el)) return;
-        if (on) { el.style.setProperty('-webkit-text-security', 'disc', 'important'); shown.add(el); }
-        else { el.style.removeProperty('-webkit-text-security'); shown.delete(el); }
+        try { on = matches(el.value); } catch { return; }
+        const set = el.style.getPropertyValue(PROP) === 'disc' && el.style.getPropertyPriority(PROP) === 'important';
+        if (on && !set) { el.style.setProperty(PROP, 'disc', 'important'); mine.add(el); }
+        else if (!on && mine.has(el)) { el.style.removeProperty(PROP); mine.delete(el); }
     };
     const fixText = (n) => {
         const p = n.parentNode;
@@ -65,14 +86,14 @@ export function installMask(cfg) {
             if (SKIP[p.nodeName]) return;
             if (p.nodeName === 'TEXTAREA') return hide(p); // its text is its default value
         }
-        const next = swap(n.data);
+        const next = swapText(n.data);
         if (next !== n.data) n.data = next;
     };
     const fixAttrs = (el) => {
         const tag = el.nodeName;
         for (const a of Array.from(el.attributes)) {
             if (KEEP_ATTR.test(a.name) || (a.name === 'value' && KEEP_VALUE[tag])) continue;
-            const next = swap(a.value);
+            const next = DISPLAY_ATTR.test(a.name) ? swapText(a.value) : swap(a.value);
             if (next === a.value) continue;
             if (a.namespaceURI) el.setAttributeNS(a.namespaceURI, a.name, next); else el.setAttribute(a.name, next);
         }

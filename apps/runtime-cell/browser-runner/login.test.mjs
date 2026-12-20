@@ -85,3 +85,11 @@ for (const [failOn, code] of [['goto', 'login_page'], ['#email', 'email_field'],
         assert.equal(f.calls.at(-1)[0], 'close');
     });
 }
+
+test('maskerOf masks an email local part as a whole token only, in any letter case', () => {
+    const mask = maskerOf(undefined, [], ['admin']);
+    assert.deepEqual(mask({ console: ['Hello ADMIN, GET /admin/users 200, Administrator, user=admin&x=1', 'badmin admin_panel'], url: 'http://app/admin/users?who=admin' }), {
+        console: ['Hello [redacted:login], GET /admin/users 200, Administrator, user=[redacted:login]&x=1', 'badmin admin_panel'],
+        url: 'http://app/admin/users?who=[redacted:login]',
+    });
+});
