@@ -26,8 +26,9 @@ export type CheckIssue = {
     /**
      * 'dev': the places are development or test files. Listed, never above
      * low, and out of Fix first.
+     * 'context': names a Dockerfile passes in as build contexts, not images.
      */
-    group?: 'dev';
+    group?: 'dev' | 'context';
     /** Unpinned actions: one row per action (see unpinnedActionTable). */
     actionTable?: UnpinnedActionTable;
     /**
@@ -1172,8 +1173,11 @@ export function normalizeImageRef(ref: string): string {
  */
 export const isBuildContextIssue = (issue: {
     key: string;
+    group?: string;
     fix?: { command?: string };
-}) => issue.key.startsWith('image:') && !issue.fix?.command;
+}) =>
+    issue.group === 'context' ||
+    (issue.key.startsWith('image:') && !issue.fix?.command);
 
 /**
  * One issue per image reference that is not pinned to a digest, with each
@@ -1186,6 +1190,8 @@ export function imageIssues(
     sources: Pick<CheckSource, 'repository' | 'resources' | 'ownerOf'>[],
 ): CheckIssue[] {
     const byKey = new Map<string, CheckIssue>();
+    // Build-context names, one line per Dockerfile.
+    const contexts = new Map<string, CheckIssue>();
     for (const source of sources)
         for (const r of source.resources) {
             if (r.kind !== 'image') continue;
@@ -1194,13 +1200,36 @@ export function imageIssues(
             const ref = normalizeImageRef(r.name);
             // A name with a registry in front is an image, not a context.
             const unresolved = bareStage(r.name, r.path);
+            if (unresolved) {
+                const where = place(
+                    sources as CheckSource[],
+                    source as CheckSource,
+                    r.path,
+                );
+                const ckey = 'build-context-name:' + where;
+                let c = contexts.get(ckey);
+                if (!c) {
+                    c = {
+                        key: ckey,
+                        kind: 'hygiene',
+                        title: 'Build contexts, not images',
+                        severity: 'low',
+                        group: 'context',
+                        source: '',
+                        fix: { text: BUILD_CONTEXT_FIX },
+                        standards: STANDARDS.image,
+                        resources: [],
+                    };
+                    contexts.set(ckey, c);
+                }
+                const id = where + (r.line ? ':' + r.line : '');
+                if (!c.resources.some((x) => x.id === id))
+                    c.resources.push({ id, title: ref });
+                continue;
+            }
             const dev = isDevPlace(r.path);
             const key = 'image:' + ref + (dev ? '#dev' : '');
-            const here: Severity = dev
-                ? 'low'
-                : unresolved
-                  ? 'medium'
-                  : imageSeverity(risk, r.path);
+            const here: Severity = dev ? 'low' : imageSeverity(risk, r.path);
             let issue = byKey.get(key);
             if (!issue) {
                 issue = {
@@ -1209,24 +1238,19 @@ export function imageIssues(
                     title: ref,
                     severity: here,
                     ...(dev ? { group: 'dev' as const } : {}),
-                    source: unresolved
-                        ? 'Not a stage of this Dockerfile: a build context passed in by the build, or an image from Docker Hub. Pin it only if it comes from a registry'
-                        : risk === 'moving'
-                          ? 'No version: a different image on most pushes'
-                          : 'Version tag: the publisher can push it again',
-                    fix: unresolved
-                        ? { text: BUILD_CONTEXT_FIX }
-                        : {
-                              text:
-                                  'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
-                                  ref +
-                                  '@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change. ' +
-                                  KEEP_FRESH,
-                              command: digestCommand(ref),
-                          },
-                    ...(unresolved
-                        ? {}
-                        : { commandLabel: 'Copy digest command' }),
+                    source:
+                        risk === 'moving'
+                            ? 'No version: a different image on most pushes'
+                            : 'Version tag: the publisher can push it again',
+                    fix: {
+                        text:
+                            'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
+                            ref +
+                            '@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change. ' +
+                            KEEP_FRESH,
+                        command: digestCommand(ref),
+                    },
+                    commandLabel: 'Copy digest command',
                     standards: STANDARDS.image,
                     resources: [],
                 };
@@ -1251,6 +1275,17 @@ export function imageIssues(
                         : {}),
                 });
         }
+    for (const c of contexts.values()) {
+        const names = [...new Set(c.resources.map((r) => r.title))].sort();
+        const file = c.key.slice('build-context-name:'.length);
+        c.source =
+            'FROM ' +
+            names.join(', ') +
+            ' in ' +
+            file +
+            ': names a build context passed to the build, not an image. Nothing to pin.';
+        byKey.set(c.key, c);
+    }
     return [...byKey.values()].sort(
         (a, b) =>
             rank[a.severity] - rank[b.severity] ||

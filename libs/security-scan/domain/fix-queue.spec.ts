@@ -73,6 +73,21 @@ it('puts every area in one order: severity, then how sure, then area', () => {
     expect(queue[4].key).toBe('package:PyPI:django@4.2.1');
 });
 
+it('keeps build-context lines out of Fix first', () => {
+    const queue = fixQueue({
+        checks: [
+            {
+                key: 'build-context-name:Dockerfile',
+                title: 'Build contexts, not images',
+                severity: 'low',
+                group: 'context',
+                resources: [{ id: 'Dockerfile:1' }],
+            },
+        ],
+    });
+    expect(queue).toEqual([]);
+});
+
 it('says what the latest scan no longer lists', () => {
     expect(fixedSince(['a', 'b', 'b'], ['b', 'c'])).toEqual(['a']);
 });

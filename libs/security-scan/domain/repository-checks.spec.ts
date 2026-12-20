@@ -288,16 +288,34 @@ describe('development and test places of containers and images', () => {
         expect(found[0].fix.command).toContain("'pgvector/pgvector:pg16'");
     });
 
-    it('offers no pin command for a build-context name', () => {
-        const [i] = imageIssues(
-            images(['sandbox', 'docker/Dockerfile.runtime', 1]),
+    it('lists build-context names as one low line per Dockerfile, not as images', () => {
+        const found = imageIssues(
+            images(
+                ['sandbox', 'docker/Dockerfile.runtime', 97],
+                ['environment', 'docker/Dockerfile.runtime', 98],
+                ['nginx', 'Dockerfile', 1],
+                ['registry.example.com/sandbox', 'Dockerfile', 2],
+            ),
+        );
+        const ctx = found.filter(isBuildContextIssue);
+        expect(ctx).toHaveLength(1);
+        const [i] = ctx;
+        expect(i.key).toBe('build-context-name:docker/Dockerfile.runtime');
+        expect(i.title).toBe('Build contexts, not images');
+        expect(i.severity).toBe('low');
+        expect(i.group).toBe('context');
+        expect(i.source).toBe(
+            'FROM environment, sandbox in docker/Dockerfile.runtime: names a build context passed to the build, not an image. Nothing to pin.',
         );
         expect(i.fix.command).toBeUndefined();
-        expect(i.commandLabel).toBeUndefined();
-        expect(i.resources[0].command).toBeUndefined();
-        expect(i.fix.text).toContain('nothing to pin');
-        expect(i.severity).toBe('medium');
-        expect(isBuildContextIssue(i)).toBe(true);
+        expect(i.resources.map((r) => r.id)).toEqual([
+            'docker/Dockerfile.runtime:97',
+            'docker/Dockerfile.runtime:98',
+        ]);
+        // Images still listed: an official image and a registry-qualified name.
+        expect(
+            found.filter((x) => !isBuildContextIssue(x)).map((x) => x.title),
+        ).toEqual(['nginx', 'registry.example.com/sandbox']);
     });
 
     it('ends the pin text with the keep-pins-fresh line', () => {

@@ -248,7 +248,7 @@ export function fixQueue(input: {
                 link: { view: 'findings', peek: f.uuid },
             })),
         ...(input.checks ?? [])
-            .filter((c) => c.group !== 'dev')
+            .filter((c) => c.group !== 'dev' && c.group !== 'context')
             .map((c): QueueItem => ({
                 key: c.key,
                 area: 'repository',
