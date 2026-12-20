@@ -588,8 +588,8 @@ describe('renderReportComment (screen 7)', () => {
 
         it('Not tested: one fixed sentence per cause, and a fix that fits it', () => {
             const body = bodyOf([declined('a.ts', 'needs_login'), declined('b.ts', 'could_not_trace'), declined('c.ts', 'port_not_target'), declined('d.ts', 'other'), declined('e.ts')]);
-            expect(body).toContain('- `a.ts`: the request that reaches it needs a login and this environment has no test account for it (add one under Test Accounts & Auth on the environment page)');
-            expect(body).toContain('Add a Header / Token test account for the route, then run again');
+            expect(body).toContain('- `a.ts`: the request that reaches it needs a login and Kody had no test account it could use for it (add or check one under Test Accounts & Auth on the environment page)');
+            expect(body).toContain('Add or check the Header / Token test account for the route, then run again');
             expect(body).toContain('- `b.ts`: Kody could not find the request that reaches it');
             expect(body).toContain('- `c.ts`: it is served on a port no target covers');
             expect(body).toContain('- `d.ts`: Kody could not test it');

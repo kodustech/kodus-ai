@@ -73,7 +73,7 @@ const DECLINED_CAUSE_REASON: Record<
     no_request_reaches: "No test for this file: Kody judged that no request can reach it.",
     could_not_trace: "No test for this file: Kody could not find the request that reaches it.",
     needs_login:
-        "No test for this file: the request that reaches it needs a login and this environment has no test account for it. Add one under Test Accounts & Auth on the environment page.",
+        "No test for this file: the request that reaches it needs a login and Kody had no test account it could use for it. Add or check one under Test Accounts & Auth on the environment page.",
     port_not_target: "No test for this file: it is served on a port no target covers.",
     other: "No test for this file: Kody could not test it.",
 };

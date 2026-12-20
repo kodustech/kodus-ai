@@ -394,7 +394,7 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
 
 /** What would make an entry the planner declined testable, for the causes whose fix is not the generic one. */
 const DECLINED_FIX: Partial<Record<CannotProveCause, string>> = {
-    needs_login: "Add a Header / Token test account for the route, then run again",
+    needs_login: "Add or check the Header / Token test account for the route, then run again",
     port_not_target: "Add a target for that port to the environment's recipe, then run again",
 };
 
