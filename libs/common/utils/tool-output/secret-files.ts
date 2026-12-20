@@ -56,6 +56,9 @@ export const SECRET_FILE_GLOBS = [...KEY_FILE_GLOBS, ...CREDENTIAL_FILE_GLOBS];
 const ENV_TEMPLATE = /(^|\/)\.env\.(example|sample|template|dist)$/i;
 /** Templates of the tool credential files: `.npmrc.example`, `x.tfvars.sample`. */
 const TEMPLATE_SUFFIX = /\.(example|sample|template|dist)$/i;
+/** Code named after the tool (`kubeconfig.go`, `kubeconfig.ts`): read it. */
+const SOURCE_FILE =
+    /\.(?:[cm]?[jt]sx?|go|py|rb|java|kts?|rs|cs|php|swift|scala|c|cc|cpp|h|hpp|sh|md)$/i;
 
 export function isSecretFilePath(filePath: string): boolean {
     // The sandbox resolves `a/./b` and `a/../b`: every spelling is one file.
@@ -64,11 +67,10 @@ export function isSecretFilePath(filePath: string): boolean {
     if (isFileMatchingGlobCaseInsensitive(normalized, KEY_FILE_GLOBS)) {
         return true;
     }
-    if (TEMPLATE_SUFFIX.test(normalized)) return false;
-    return isFileMatchingGlobCaseInsensitive(
-        normalized,
-        CREDENTIAL_FILE_GLOBS,
-    );
+    if (TEMPLATE_SUFFIX.test(normalized) || SOURCE_FILE.test(normalized)) {
+        return false;
+    }
+    return isFileMatchingGlobCaseInsensitive(normalized, CREDENTIAL_FILE_GLOBS);
 }
 
 export function secretFileRefusal(filePath: string): string {
@@ -119,7 +121,15 @@ const SECRET_NAME_END =
     /(?:\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfvars|tfvars\.json)|\.tfstate(?:\.[^./]*)?)$/i;
 /** Whole names: tested only when the name is this short. */
 const CREDENTIAL_NAME =
-    /^(?:\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.htpasswd|\.vault-token|config|config\.json|credentials|application_default_credentials\.json)$/i;
+    /^(?:\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|\.pgpass|\.htpasswd|\.vault-token|application_default_credentials\.json)$/i;
+/**
+ * Names too common to pass the screen alone (`config`, `credentials`): only
+ * under the folder that makes them a credential file.
+ */
+const NESTED_CREDENTIAL_TAIL =
+    /(?:^|[\\/])\.(?:kube[\\/]config|aws[\\/]credentials|docker[\\/]config\.json)$/i;
+/** Longer than any tail the pattern above tests. */
+const NESTED_EDGE = 32;
 const SERVICE_ACCOUNT_NAME = /service-?account.*\.json$/i;
 /** Longer than any name start or extension the patterns above test. */
 const NAME_EDGE = 32;
@@ -257,9 +267,12 @@ function lineFromSecretFile(tagged: string): boolean {
         }
         const end = match.index;
         if (
-            mightBeSecretPrefix(line, lastSep, end, () =>
+            (mightBeSecretPrefix(line, lastSep, end, () =>
                 segments.lastWith(line.slice(segmentStart, end)),
-            ) &&
+            ) ||
+                NESTED_CREDENTIAL_TAIL.test(
+                    line.slice(Math.max(0, end - NESTED_EDGE), end),
+                )) &&
             isSecretFilePath(line.slice(0, end))
         )
             return true;

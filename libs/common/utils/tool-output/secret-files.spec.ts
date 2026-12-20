@@ -69,6 +69,9 @@ describe('isSecretFilePath — tool credential files', () => {
         'docs/credentials.md',
         'infra/main.tf',
         '.env.example',
+        'pkg/k8s/kubeconfig.go',
+        'src/kubeconfig.ts',
+        'tools/kubeconfig.py',
     ])('reads %s', (p) => {
         expect(isSecretFilePath(p)).toBe(false);
     });
@@ -91,7 +94,8 @@ describe('isSecretFilePath — tool credential files', () => {
     });
 
     it('keeps grep lines from ordinary config files', () => {
-        const out = 'src/config.ts:3:export const x = 1\napps/web/config.json:2:{}';
+        const out =
+            'src/config.ts:3:export const x = 1\napps/web/config.json:2:{}';
         expect(withoutSecretFileLines(out)).toBe(out);
     });
 });
