@@ -123,7 +123,7 @@ func New(known ...Known) *Redactor {
 			key := "token(?i)" + strings.ToLower(k.Value)
 			if k.Value != "" && !strings.Contains(k.Value, "\x00") && !seen[key] {
 				seen[key] = true
-				r.variants = append(r.variants, variant{text: k.Value, label: k.Label, fold: regexp.MustCompile("(?i)" + regexp.QuoteMeta(k.Value)), token: true})
+				r.variants = append(r.variants, variant{text: k.Value, label: k.Label, fold: tokenRegexp(k.Value), token: true})
 			}
 			continue
 		}
@@ -203,6 +203,32 @@ func (r *Redactor) String(s string) (string, int) {
 		s = strings.NewReplacer(pairs...).Replace(s)
 	}
 	return s, n
+}
+
+// TokenForms are the spellings of a Known.Token value a URL or a form body carries: as is, percent-encoded (the regexp
+// reads %2b and %2B alike), and with "+" decoded as a space (a form body), itself plain or percent-encoded. A local
+// part such as "qa+kody" is "qa%2Bkody" in a query and "qa kody" once a form is decoded.
+func TokenForms(v string) []string {
+	spaced := strings.ReplaceAll(v, "+", " ")
+	var out []string
+	seen := map[string]bool{}
+	for _, f := range []string{v, EncodeURIComponent(v), spaced, EncodeURIComponent(spaced), strings.ReplaceAll(EncodeURIComponent(spaced), "%20", "+")} {
+		if f != "" && !seen[strings.ToLower(f)] {
+			seen[strings.ToLower(f)] = true
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func tokenRegexp(v string) *regexp.Regexp {
+	forms := TokenForms(v)
+	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	quoted := make([]string, len(forms))
+	for i, f := range forms {
+		quoted[i] = regexp.QuoteMeta(f)
+	}
+	return regexp.MustCompile("(?i)" + strings.Join(quoted, "|"))
 }
 
 // replaceTokens swaps the matches of re that stand alone for with: the rune before and after is not a letter, a digit,

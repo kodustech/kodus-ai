@@ -20,6 +20,16 @@ export function maskValuesOf(email) {
     return local.length >= LOCAL_PART_MIN ? [email, local] : [email];
 }
 
+/**
+ * The spellings of a local part a URL or a form body carries: as is, percent-encoded (the regex is case-insensitive, so
+ * %2b is %2B), and with "+" decoded as a space ("qa+kody" is "qa%2Bkody" in a query and "qa kody" once a form is
+ * decoded). Mirrored inline in installMask (it runs in the page) and by the cell's redact.TokenForms.
+ */
+export function tokenForms(v) {
+    const spaced = v.replace(/\+/g, ' ');
+    return [...new Set([v, encodeURIComponent(v), spaced, encodeURIComponent(spaced), encodeURIComponent(spaced).replace(/%20/g, '+')].filter(Boolean))];
+}
+
 /** Checked values of a job: 0 to MASK_MAX_VALUES one-line strings; never logged. */
 export function checkPrivacyMask(values) {
     if (values === undefined) return [];
@@ -52,7 +62,12 @@ export function installMask(cfg) {
     const has = new RegExp(source || '(?!)', 'i');
     // A local part ("admin") is a common word and a URL segment: masked only as a whole token (not inside a longer word,
     // not next to a "/"), and only where a person reads it.
-    const localSource = [...locals].sort((a, b) => b.length - a.length).map(escape).join('|');
+    const localForms = new Set();
+    for (const v of locals) {
+        const spaced = v.replace(/\+/g, ' ');
+        for (const f of [v, encodeURIComponent(v), spaced, encodeURIComponent(spaced), encodeURIComponent(spaced).replace(/%20/g, '+')]) if (f) localForms.add(f);
+    }
+    const localSource = [...localForms].sort((a, b) => b.length - a.length).map(escape).join('|');
     const TOKEN = '(?<![\\p{L}\\p{N}_/])(?:' + localSource + ')(?![\\p{L}\\p{N}_/])';
     const reLocal = localSource ? new RegExp(TOKEN, 'giu') : undefined;
     const hasLocal = localSource ? new RegExp(TOKEN, 'iu') : undefined;

@@ -10,6 +10,7 @@
 // by Playwright's message.
 
 import { installNetworkGuard } from './network-guard.mjs';
+import { tokenForms } from './privacy-mask.mjs';
 import { checkLogin, LOGIN_KEYS, LOGIN_VALUE_MIN } from './login-check.mjs';
 
 export { checkLogin, LOGIN_KEYS, LOGIN_VALUE_MIN };
@@ -34,7 +35,7 @@ export function maskerOf(login, extra = [], tokens = []) {
     // An email's local part ("admin"): masked as a whole token only, in any letter case, never inside a longer word or
     // next to a "/" (a URL path is not text a person reads). The same rule as the cell's redactor (Known.Token).
     const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const tokenSource = [...new Set(tokens.filter(Boolean))].sort((a, b) => b.length - a.length).map(escape).join('|');
+    const tokenSource = [...new Set(tokens.filter(Boolean).flatMap(tokenForms))].sort((a, b) => b.length - a.length).map(escape).join('|');
     const tokenRe = tokenSource ? new RegExp('(?<![\\p{L}\\p{N}_/])(?:' + tokenSource + ')(?![\\p{L}\\p{N}_/])', 'giu') : undefined;
     const text = (s) => {
         let out = s;
