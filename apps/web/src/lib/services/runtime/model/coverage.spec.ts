@@ -173,6 +173,20 @@ describe("report facts in plain words", () => {
         );
     });
 
+    it("says why the planner declined a file by its closed cause, and points a login to the environment", () => {
+        const say = (declinedCause?: any) =>
+            untestedReason({ entryPoint: "pkg/main.go", reason: "no_probe", noProbeCause: "planner_declined", ...(declinedCause ? { declinedCause } : {}) }, "env-1");
+        expect(plainText(say("no_request_reaches").detail)).toBe("No test for this file: Kody judged that no request can reach it.");
+        expect(plainText(say("could_not_trace").detail)).toContain("could not find the request that reaches it");
+        expect(plainText(say("port_not_target").detail)).toContain("a port no target covers");
+        expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
+        expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");
+        const login = say("needs_login");
+        expect(plainText(login.detail)).toContain("needs a login");
+        expect(plainText(login.detail)).toContain("Test Accounts & Auth");
+        expect(login.action?.href).toContain("env-1");
+    });
+
     it("says the probe could not authenticate without claiming both versions refused it", () => {
         const text = plainText(untestedReason({ entryPoint: "POST /things", reason: "inconclusive", inconclusiveCause: "not_authenticated" }, "env-1").detail);
         expect(text).toContain("could not authenticate");

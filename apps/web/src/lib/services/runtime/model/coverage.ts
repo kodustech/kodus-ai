@@ -50,7 +50,8 @@ const NO_PROBE_CAUSE_REASON: Record<
     string
 > = {
     plan_failed: "No test for this file: Kody could not make a test plan for this Run.",
-    planner_declined: "No test for this file: Kody judged that no request can reach it.",
+    // A report that carries the planner's closed cause says it (DECLINED_CAUSE_REASON); this is the line of one that does not.
+    planner_declined: "No test for this file: Kody could not test it.",
     explored_no_probe:
         "No test for this file: Kody explored the app but found no request that reaches it.",
     no_probe_submitted: "No test for this file: the test plan had no test for it.",
@@ -62,6 +63,19 @@ const NO_PROBE_CAUSE_REASON: Record<
     // Read only when the entry has no checked service name; with it untestedReason names the service.
     service_not_booted:
         "Not tested: this file belongs to a service this environment does not boot. Turn it on in the setup file (the compose profile that switches it off) to test it.",
+};
+
+/** Why the planner declined a file, by its closed cause (the report's declinedCause): fixed words, never the planner's text. */
+const DECLINED_CAUSE_REASON: Record<
+    NonNullable<RunUncovered["declinedCause"]>,
+    string
+> = {
+    no_request_reaches: "No test for this file: Kody judged that no request can reach it.",
+    could_not_trace: "No test for this file: Kody could not find the request that reaches it.",
+    needs_login:
+        "No test for this file: the request that reaches it needs a login and this environment has no test account for it. Add one under Test Accounts & Auth on the environment page.",
+    port_not_target: "No test for this file: it is served on a port no target covers.",
+    other: "No test for this file: Kody could not test it.",
 };
 
 /** The first try after a reset that hit a cold app, said on the side it happened. */
@@ -195,6 +209,13 @@ export const untestedReason = (
                 href: environmentHref(environmentId),
                 label: "Open the environment",
             },
+        };
+    if (uncovered.reason === "no_probe" && uncovered.noProbeCause === "planner_declined" && uncovered.declinedCause)
+        return {
+            detail: [DECLINED_CAUSE_REASON[uncovered.declinedCause]],
+            ...(uncovered.declinedCause === "needs_login"
+                ? { action: { href: environmentHref(environmentId), label: "Open the environment" } }
+                : {}),
         };
     if (uncovered.reason === "no_probe" && uncovered.noProbeCause)
         return { detail: [NO_PROBE_CAUSE_REASON[uncovered.noProbeCause]] };

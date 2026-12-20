@@ -36,6 +36,8 @@ export interface RunTally {
     keptChecksPlanned?: number;
     keptChecksDecided?: number;
     findings?: number;
+    /** How many entry points the planner declined, per closed cause (`declinedCountsOf`); absent when none was declined with one. */
+    declined?: Record<string, number>;
     explored?: number;
     exploreFailed?: number;
     inputTokens: number;
@@ -75,6 +77,13 @@ export function tallyProbeCounts(
     t.keptChecksDecided = decided('kept_check');
     t.probesPlanned = planned.planner + planned.intent + planned.kept;
     t.probesDecided = verdicts.filter((v) => v.verdict !== 'inconclusive').length;
+}
+
+/** The planner's declined entry points of a Run's report, counted per closed cause: numbers and fixed words only. */
+export function declinedCountsOf(uncovered: ReadonlyArray<{ declinedCause?: string }>): Record<string, number> | undefined {
+    const counts: Record<string, number> = {};
+    for (const u of uncovered) if (u.declinedCause) counts[u.declinedCause] = (counts[u.declinedCause] ?? 0) + 1;
+    return Object.keys(counts).length ? counts : undefined;
 }
 
 type RunIds = Pick<RuntimeRunRequested, 'runId' | 'attempt' | 'organizationId' | 'correlationId'>;
@@ -117,6 +126,7 @@ export function finishedLine(
             keptChecksPlanned: t.keptChecksPlanned,
             keptChecksDecided: t.keptChecksDecided,
             findings: t.findings,
+            declined: t.declined,
             explored: t.explored,
             exploreFailed: t.exploreFailed,
             tokenMeasurement: t.tokenMeasurement,
