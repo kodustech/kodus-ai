@@ -4,6 +4,7 @@ import {
     SECRET_RULES,
     containerIssues,
     imageIssues,
+    digestCommand,
     isBuildContextIssue,
     secretIssues,
     SAMPLE_PATH,
@@ -912,5 +913,18 @@ describe('sensitiveIssues', () => {
             },
         ]);
         expect(out[0].resources[0].owner).toBe('@app');
+    });
+});
+
+describe('digestCommand', () => {
+    it('prints the bare digest, not a JSON string', () => {
+        const c = digestCommand('nginx:1.27');
+        expect(c).toContain("--format '{{.Manifest.Digest}}'");
+        expect(c).not.toContain('json');
+    });
+
+    it('returns no command for a reference with a space or a shell character', () => {
+        for (const ref of ['a b', 'a;b', "a'; rm -rf / #", 'a$(x)', 'a|b'])
+            expect(digestCommand(ref)).toBeUndefined();
     });
 });

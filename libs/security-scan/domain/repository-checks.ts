@@ -1037,10 +1037,19 @@ export function imageRisk(ref: string): 'moving' | 'tag' | undefined {
  * Kodus never calls the registry itself: references come from the
  * repository, and a call would reach whatever host they name.
  */
-export const digestCommand = (ref: string) =>
-    "docker buildx imagetools inspect '" +
-    ref.replace(/'/g, '') +
-    "' --format '{{json .Manifest.Digest}}'";
+export const digestCommand = (ref: string): string | undefined => {
+    const clean = ref.replace(/['"]/g, '');
+    // Only what an image reference is made of: a space or a shell
+    // character would turn the copied line into something else.
+    if (!/^[\w@./:+-]{1,300}$/.test(clean)) return undefined;
+    // Prints the bare digest: the json form wraps it in quotes, and a pasted
+    // ref@sha256:<digest> would keep them.
+    return (
+        "docker buildx imagetools inspect '" +
+        clean +
+        "' --format '{{.Manifest.Digest}}'"
+    );
+};
 
 // Docker Hub official images a Dockerfile names bare (FROM nginx).
 const OFFICIAL = new Set(
@@ -1175,9 +1184,7 @@ export const isBuildContextIssue = (issue: {
     key: string;
     group?: string;
     fix?: { command?: string };
-}) =>
-    issue.group === 'context' ||
-    (issue.key.startsWith('image:') && !issue.fix?.command);
+}) => issue.group === 'context';
 
 /**
  * One issue per image reference that is not pinned to a digest, with each
@@ -1246,11 +1253,16 @@ export function imageIssues(
                         text:
                             'Pin the digest where the image is named (the FROM line, or image: in Compose and Kubernetes): ' +
                             ref +
-                            '@sha256:<digest>. Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change. ' +
+                            '@sha256:<digest>. ' +
+                            (digestCommand(ref)
+                                ? 'Read the digest the tag points to today with the command below, check it is the image you expect, and commit the change. '
+                                : 'Look up the digest the tag points to today, check it is the image you expect, and commit the change. ') +
                             KEEP_FRESH,
                         command: digestCommand(ref),
                     },
-                    commandLabel: 'Copy digest command',
+                    ...(digestCommand(ref)
+                        ? { commandLabel: 'Copy digest command' }
+                        : {}),
                     standards: STANDARDS.image,
                     resources: [],
                 };

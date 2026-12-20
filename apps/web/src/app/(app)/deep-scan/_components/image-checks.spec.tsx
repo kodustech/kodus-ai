@@ -74,7 +74,7 @@ it("puts moving base images first, with the line and the digest command", () => 
         screen.getAllByRole("button", { name: "Copy digest command" })[0],
     );
     expect(mockCopy).toHaveBeenCalledWith(
-        "docker buildx imagetools inspect 'nginx' --format '{{json .Manifest.Digest}}'",
+        "docker buildx imagetools inspect 'nginx' --format '{{.Manifest.Digest}}'",
     );
     // Nothing is recorded to ignore an image by.
     expect(screen.queryByText("Don’t act on this")).toBeNull();

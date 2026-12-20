@@ -69,10 +69,15 @@ it("names the repository when the scan read more than one", () => {
     ]);
 });
 
-it("keeps a quote in a reference out of the shell command", () => {
-    expect(digestCommand("a'; rm -rf / #")).toBe(
-        "docker buildx imagetools inspect 'a; rm -rf / #' --format '{{json .Manifest.Digest}}'",
+it("prints the bare digest and refuses a reference that could change the command", () => {
+    expect(digestCommand("nginx:1.27")).toBe(
+        "docker buildx imagetools inspect 'nginx:1.27' --format '{{.Manifest.Digest}}'",
     );
+    expect(digestCommand("nginx:1.27")).not.toContain("json");
+    expect(digestCommand("a'; rm -rf / #")).toBeUndefined();
+    expect(digestCommand("a b")).toBeUndefined();
+    expect(digestCommand("a;b")).toBeUndefined();
+    expect(digestCommand("a$(x)")).toBeUndefined();
 });
 
 it("puts images only Compose runs one step lower, and a manifest one back up", () => {
@@ -122,7 +127,7 @@ it("keeps a bare name that is no stage and no official image out of Fix first", 
     ]);
     expect(issues.map((i) => [i.title, i.severity])).toEqual([
         ["nginx", "high"],
-        ["sandbox", "medium"],
+        ["Build contexts, not images", "low"],
     ]);
     expect(issues[1].source).toContain("build context");
 });
