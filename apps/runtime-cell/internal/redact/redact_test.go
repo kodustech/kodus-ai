@@ -284,3 +284,27 @@ func TestKnownTokenMasksAWholeTokenOnly(t *testing.T) {
 		}
 	}
 }
+
+// A local part with URL-reserved characters is masked in the spellings a URL or a form body carries it, still as a
+// whole token only.
+func TestKnownTokenMasksItsEncodedSpellings(t *testing.T) {
+	r := New(Known{Label: "login", Value: "qa+kody", Token: true})
+	for text, want := range map[string]string{
+		"hi qa+kody":         "hi [redacted:login]",
+		"?u=qa%2Bkody&x=1":   "?u=[redacted:login]&x=1",
+		"?u=qa%2bkody&x=1":   "?u=[redacted:login]&x=1",
+		"u=QA%2BKODY":        "u=[redacted:login]",
+		"form: qa kody":      "form: [redacted:login]",
+		"form: qa%20kody ok": "form: [redacted:login] ok",
+		"Hello, Qa Kody!":    "Hello, [redacted:login]!",
+	} {
+		if out, n := r.String(text); out != want || n != 1 {
+			t.Errorf("%q became %q (%d), want %q", text, out, n, want)
+		}
+	}
+	for _, kept := range []string{"/qa%2Bkody/x", "xqa%2Bkody", "qa%2Bkody1", "qa kodys"} {
+		if out, n := r.String(kept); out != kept || n != 0 {
+			t.Errorf("%q became %q", kept, out)
+		}
+	}
+}

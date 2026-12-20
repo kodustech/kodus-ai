@@ -263,6 +263,20 @@ test('a local part that is a common word keeps links, classes and forms working;
     } finally { await h.browser.close(); }
 });
 
+test('a local part with a plus is masked in its %2B and form-decoded spellings, as a whole token', async (t) => {
+    const h = await open(t, `<p id=a>Hello qa+kody, qa%2Bkody, qa%2bkody and Qa Kody</p><p id=b>qa kodys, xqa%2Bkody</p><a id=c title="qa%2Bkody" href="/x?u=qa%2Bkody">go</a>`, { email: 'qa+kody@acme.test' });
+    if (!h) return;
+    try {
+        await h.page.goto('http://app.test/');
+        await h.page.waitForTimeout(100);
+        const dom = await h.page.evaluate(() => ({ a: document.getElementById('a').textContent, b: document.getElementById('b').textContent, title: document.getElementById('c').title, href: document.getElementById('c').getAttribute('href') }));
+        assert.equal(dom.a, `Hello ${MASK_TEXT}, ${MASK_TEXT}, ${MASK_TEXT} and ${MASK_TEXT}`);
+        assert.equal(dom.b, 'qa kodys, xqa%2Bkody');
+        assert.equal(dom.title, MASK_TEXT);
+        assert.equal(dom.href, '/x?u=qa%2Bkody', 'a URL a page reads is left alone');
+    } finally { await h.browser.close(); }
+});
+
 test('the local part is not masked inside an input whose value is only a longer word, and a field holding it is hidden by style', async (t) => {
     const h = await open(t, '<input id=a value="Administrator"><input id=b value="admin"><input id=c value="administrator admin">', { email: ADMIN });
     if (!h) return;
