@@ -127,6 +127,8 @@ export type IssueSecurityDetails = {
         startLine: number;
         endLine: number;
         symbol?: string;
+        /** This place's own rating; the issue's severity is the worst of its places. */
+        severity?: string;
     }[];
     /** Set when this issue was folded into another as a duplicate. */
     duplicateOf?: string;

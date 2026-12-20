@@ -1,4 +1,7 @@
-import type { PackageAlert } from "@libs/security-scan/domain/advisory-details";
+import type {
+    PackageAlert,
+    PackageReach,
+} from "@libs/security-scan/domain/advisory-details";
 import type { Ecosystem } from "@libs/security-scan/domain/lockfiles";
 import type { RuntimeAlert } from "@libs/security-scan/domain/node-releases";
 import type { PlanForecast } from "@libs/security-scan/domain/plan-forecast";
@@ -282,6 +285,10 @@ export type SecurityScan = {
             containerFiles?: number;
             /** Looked up on OSV during the scan: Dependency alerts were on. */
             advisoriesChecked?: true;
+            /** Lockfiles the read did not open; absent on older scans. */
+            lockfilesNotRead?: string[];
+            /** .github/dependabot.yml lists github-actions. */
+            githubActionsUpdates?: true;
             packages: {
                 name: string;
                 version: string;
@@ -290,6 +297,9 @@ export type SecurityScan = {
                 advisories: string[];
                 /** Absent: npm. */
                 ecosystem?: Ecosystem;
+                dev?: true;
+                /** Where the code uses it, for a package with advisories. */
+                reach?: PackageReach;
             }[];
             resources: {
                 kind: string;

@@ -55,6 +55,8 @@ export type CheckSource = {
     agentRisks?: Risk[];
     containerRisks?: Risk[];
     terraformRisks?: Risk[];
+    /** .github/dependabot.yml was read and lists github-actions. */
+    githubActionsUpdates?: true;
     secretRisks?: (Risk & { hint?: string; key?: KeyCheck })[];
     secretsMore?: true;
     secretsUnread?: true;
@@ -126,6 +128,14 @@ const rank: Record<Severity, number> = {
  * Our words for each rule: the report carries a rule id, a place and facts
  * we wrote, never text from the repository's files.
  */
+const ACTIONS_PIN_FIX =
+    'Pin each third-party action to its full 40-character commit SHA and keep the tag as a comment, for example uses: owner/action@<sha> # v1.2.3.';
+/** A ready block in our words; the sentence before it says where it goes. */
+const ACTIONS_DEPENDABOT_FIX =
+    'Add this to .github/dependabot.yml (merge it into updates: if the file exists), so Dependabot opens a pull request when an action releases:\nversion: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly';
+const ACTIONS_DEPENDABOT_SET =
+    'Dependabot is set up for github-actions: pin the actions it does not update.';
+
 export const AGENT_RULES: RuleCopy = {
     'workflow-untrusted-input': {
         title: 'AI agent runs on text anyone can write',
@@ -145,7 +155,7 @@ export const AGENT_RULES: RuleCopy = {
     'workflow-unpinned-action': {
         title: 'CI workflow uses an action that is not pinned to a commit',
         source: "A tag or branch can be moved by whoever controls that action, so the next run executes different code with your repository's token and secrets",
-        fix: 'Pin each third-party action to its full 40-character commit SHA and keep the tag as a comment, for example uses: owner/action@<sha> # v1.2.3. Keep the pins fresh with Dependabot (package-ecosystem: github-actions) or Renovate, which open a pull request when the action releases.',
+        fix: ACTIONS_PIN_FIX + ' ' + ACTIONS_DEPENDABOT_FIX,
     },
     'workflow-default-permissions': {
         title: 'CI workflow does not limit its token permissions',
@@ -536,7 +546,28 @@ export function ruleIssues(
 }
 
 export const agentIssues = (sources: CheckSource[]) =>
-    ruleIssues(sources, (s) => s.agentRisks, AGENT_RULES, 'agent');
+    ruleIssues(sources, (s) => s.agentRisks, AGENT_RULES, 'agent').map(
+        (issue) => {
+            // Dependabot already updates actions in every repository that has
+            // one of these places: say so instead of handing the block again.
+            const withRisk = sources.filter((s) =>
+                s.agentRisks?.some(
+                    (r) => r.rule === 'workflow-unpinned-action',
+                ),
+            );
+            return issue.key.startsWith('agent:workflow-unpinned-action') &&
+                withRisk.length &&
+                withRisk.every((s) => s.githubActionsUpdates)
+                ? {
+                      ...issue,
+                      fix: {
+                          ...issue.fix,
+                          text: ACTIONS_PIN_FIX + ' ' + ACTIONS_DEPENDABOT_SET,
+                      },
+                  }
+                : issue;
+        },
+    );
 
 /** Our words for a credential the sweep found; the value is never kept. */
 export const SECRET_RULES: RuleCopy = {
@@ -741,16 +772,91 @@ const bareStage = (ref: string, path: string) =>
     /^[a-z0-9][a-z0-9_.-]*$/.test(ref) &&
     !OFFICIAL.has(ref);
 
-// Compose files mostly run on developer machines: one step less urgent.
+/**
+ * Which machine a Compose file is for, told by its name and path only (the
+ * file is never run). Documented in docs/en/how_to_use/security/container_checks.mdx;
+ * a spec compares that page to this constant.
+ * - prod: the file name has .prod, .production, .prd, -prod or -production,
+ *   or a directory is prod, production, deploy, deployment or release.
+ * - dev: the name has .dev, .local, .test, .ci, .debug, .override or
+ *   .example, or a directory is dev, local, test, e2e, example, examples,
+ *   samples or docs.
+ * - prod wins when both match (a prod override is still prod).
+ * - unknown: neither. It keeps the Compose scale (dev-like, one step less
+ *   urgent), so a project that names its production file docker-compose.yml
+ *   ranks as before.
+ */
+export const COMPOSE_USE_RULES = {
+    prod: {
+        names: ['.prod', '.production', '.prd', '-prod', '-production'],
+        directories: ['prod', 'production', 'deploy', 'deployment', 'release'],
+    },
+    dev: {
+        names: [
+            '.dev',
+            '.local',
+            '.test',
+            '.ci',
+            '.debug',
+            '.override',
+            '.example',
+        ],
+        directories: [
+            'dev',
+            'local',
+            'test',
+            'e2e',
+            'example',
+            'examples',
+            'samples',
+            'docs',
+        ],
+    },
+} as const;
+
+const composeMatches = (
+    use: (typeof COMPOSE_USE_RULES)['prod' | 'dev'],
+    base: string,
+    directories: string[],
+) =>
+    use.names.some((n) => {
+        const at = base.indexOf(n);
+        if (at < 0) return false;
+        // A whole word: .prod is not .production, -prod is not -products.
+        const after = base[at + n.length];
+        return after === undefined || after === '.' || after === '-';
+    }) || use.directories.some((d) => directories.includes(d));
+
+export function composeUse(path: string): 'prod' | 'dev' | 'unknown' {
+    const parts = path.toLowerCase().split('/');
+    // The name without its extension, so a trailing .prod is a whole word.
+    const base = (parts.pop() ?? '').replace(/\.ya?ml$/, '');
+    if (composeMatches(COMPOSE_USE_RULES.prod, base, parts)) return 'prod';
+    if (composeMatches(COMPOSE_USE_RULES.dev, base, parts)) return 'dev';
+    return 'unknown';
+}
+
+// Compose files mostly run on developer machines: one step less urgent,
+// unless the path says it is the production one (see composeUse).
 const COMPOSE = /(^|\/)(docker-)?compose(\.[\w-]+)?\.ya?ml$/;
 const imageSeverity = (risk: 'moving' | 'tag', path: string): Severity =>
-    COMPOSE.test(path)
+    COMPOSE.test(path) && composeUse(path) !== 'prod'
         ? risk === 'moving'
             ? 'medium'
             : 'low'
         : risk === 'moving'
           ? 'high'
           : 'medium';
+
+/** What the row says about a Compose place; other files say nothing. */
+const composeNote = (path: string) =>
+    COMPOSE.test(path)
+        ? composeUse(path) === 'prod'
+            ? 'Production compose file'
+            : composeUse(path) === 'dev'
+              ? 'Development or sample compose file'
+              : undefined
+        : undefined;
 
 const BUILD_CONTEXT_FIX =
     'This name is passed in by the build (a named build context), not pulled from a registry, so there is nothing to pin. If it is a registry image, name it in full (registry/name:tag) and pin it.';
@@ -841,6 +947,9 @@ export function imageIssues(
                 issue.resources.push({
                     id,
                     title: ref,
+                    ...(composeNote(r.path)
+                        ? { note: composeNote(r.path) }
+                        : {}),
                     ...(issue.fix.command
                         ? { command: digestCommand(ref) }
                         : {}),

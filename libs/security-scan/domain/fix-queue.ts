@@ -26,7 +26,15 @@ export type QueueItem = {
     link?: {
         view: 'findings' | 'dependencies' | 'infrastructure';
         peek?: string;
+        /** The item's own key: the screen opens at that row, not only the tab. */
+        item?: string;
     };
+    /** The whole fix text, when `fix` is its first sentence (see the row's Show full fix). */
+    fullFix?: string;
+    /** What is wrong, in our words, for the copied prompt. Not for code. */
+    what?: string;
+    /** Paths or ids of the places (up to 5), for the copied prompt. */
+    places?: string[];
     /** Code only: the finding's id, what the copy-fix prompt takes. */
     issueId?: string;
 };
@@ -34,6 +42,18 @@ export type QueueItem = {
 /** The first sentence of a text: a queue row stays short. */
 export const firstSentence = (text: string) =>
     (text.trim().match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text).trim();
+
+/**
+ * The short fix of a check. The unpinned-actions rule keeps its Dependabot
+ * sentence (the line before the ready block) beside the first one: that is
+ * the part a developer acts on.
+ */
+function checkFix(key: string, text: string): string {
+    if (!key.startsWith('agent:workflow-unpinned-action'))
+        return firstSentence(text);
+    const line = text.split('\n')[0].replace(/:$/, '.');
+    return line;
+}
 
 const NO_FIXED_VERSION =
     'No fixed version is published: remove it, pin another, or accept the risk.';
@@ -146,6 +166,8 @@ export function fixQueue(input: {
         fix?: string;
         findings: { severity: string; id?: string }[];
     }[];
+    /** Accounts whose sign-in or read failed; `cause` is the sentence to show. */
+    unreadAccounts?: { name: string; connectionId?: string; cause: string }[];
 }): QueueItem[] {
     const items: QueueItem[] = [
         ...(input.findings ?? [])
@@ -180,8 +202,17 @@ export function fixQueue(input: {
                       }
                     : {}),
                 sure: 'checked',
-                ...(c.fix?.text ? { fix: firstSentence(c.fix.text) } : {}),
-                link: { view: 'infrastructure' },
+                ...(c.fix?.text
+                    ? {
+                          fix: checkFix(c.key, c.fix.text),
+                          ...(checkFix(c.key, c.fix.text) !== c.fix.text
+                              ? { fullFix: c.fix.text }
+                              : {}),
+                      }
+                    : {}),
+                ...(c.source ? { what: c.source } : {}),
+                places: c.resources.slice(0, 5).map((r) => r.id),
+                link: { view: 'infrastructure', item: c.key },
             })),
         ...(input.packages ?? [])
             .filter((p) => p.urgency !== 'later')
@@ -213,13 +244,25 @@ export function fixQueue(input: {
                       : {}),
                 sure: 'reported',
                 ...packageFix(p),
-                link: { view: 'dependencies' },
+                what:
+                    p.advisories.length +
+                    (p.advisories.length === 1 ? ' advisory' : ' advisories') +
+                    ' listed for ' +
+                    p.name +
+                    '@' +
+                    p.version,
+                link: {
+                    view: 'dependencies',
+                    item: p.name + '@' + p.version,
+                },
             })),
         ...(input.cloud ?? []).map((c): QueueItem => {
             const members = c.findings.flatMap((f) => (f.id ? [f.id] : []));
+            const key =
+                'cloud:' + (members.length ? memberKey(members) : c.title);
             return {
                 // By the findings it covers: the title is written by the ranking.
-                key: 'cloud:' + (members.length ? memberKey(members) : c.title),
+                key,
                 ...(members.length ? { members } : {}),
                 area: 'cloud',
                 severity: c.findings
@@ -230,10 +273,33 @@ export function fixQueue(input: {
                     ),
                 title: c.title,
                 sure: 'checked',
-                ...(c.fix ? { fix: c.fix } : {}),
-                link: { view: 'infrastructure' },
+                ...(c.fix
+                    ? {
+                          fix: firstSentence(c.fix),
+                          ...(firstSentence(c.fix) !== c.fix
+                              ? { fullFix: c.fix }
+                              : {}),
+                      }
+                    : {}),
+                link: { view: 'infrastructure', item: key },
             };
         }),
+        // A connected account the scan could not sign in to or read: nothing
+        // was read from it, so it is high whatever the rest says.
+        ...(input.unreadAccounts ?? []).map((a): QueueItem => ({
+            key: 'cloud-unread:' + (a.connectionId ?? a.name),
+            area: 'cloud',
+            severity: 'high',
+            title: 'Cloud account ' + a.name + ' was not read',
+            sure: 'checked',
+            fix: firstSentence(a.cause),
+            ...(firstSentence(a.cause) !== a.cause ? { fullFix: a.cause } : {}),
+            what: 'The scan could not read this connected account, so nothing in it was checked',
+            link: {
+                view: 'infrastructure',
+                item: 'cloud-unread:' + (a.connectionId ?? a.name),
+            },
+        })),
     ];
     return items.sort(
         (a, b) =>

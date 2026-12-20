@@ -85,8 +85,17 @@ export default function DeepScanPage() {
         defaultValue: "overview",
         clearOnDefault: true,
     });
+    // The row a link opened, by its key: the tab scrolls to it or searches it.
+    const [item, setItem] = useQueryState("item", {
+        defaultValue: "",
+        clearOnDefault: true,
+    });
     const view = securityTab(viewParam);
-    const setView = (value: string) => setViewParam(value);
+    const setView = (value: string) => {
+        setViewParam(value);
+        // A row link belongs to the tab it opened.
+        setItem(null);
+    };
     const [status, setStatus] = useState<FindingsStatusFilter>("open");
     const [severity, setSeverity] = useState<SeverityLevel | null>(null);
 
@@ -163,10 +172,15 @@ export default function DeepScanPage() {
                 ["completed", "stopped_by_budget"].includes(s.status),
         ) ?? {},
     );
-    function navigate(value: string, tier: SeverityLevel | null = null) {
+    function navigate(
+        value: string,
+        tier: SeverityLevel | null = null,
+        row: string | null = null,
+    ) {
         setStatus("open");
         setSeverity(tier);
         setView(value);
+        setItem(row ?? "");
     }
     const repositoryPicker = repositories.length > 0 && (
         <RepositoryCombobox
@@ -332,6 +346,7 @@ export default function DeepScanPage() {
                                 <ApplicationResults
                                     scans={scans}
                                     view="supply"
+                                    focus={item}
                                 />
                             )}
                         {view === "infrastructure" && (
@@ -357,6 +372,7 @@ export default function DeepScanPage() {
                                 {isFetched && !scansError && (
                                     <ApplicationResults
                                         key={viewParam}
+                                        focus={item}
                                         scans={scans}
                                         view={
                                             viewParam === "cloud"

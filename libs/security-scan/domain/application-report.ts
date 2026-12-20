@@ -52,6 +52,8 @@ export type Source = {
     resources: Declaration[];
     partial: boolean;
     terraformIncomplete?: boolean;
+    /** Lockfiles the read did not open (up to 20); absent on scans before it. */
+    lockfilesNotRead?: string[];
     /** Terraform files read and parsed; absent on scans before it. */
     terraformFiles?: number;
     /** Dockerfiles and compose files read; absent on scans before it. */
@@ -80,6 +82,8 @@ export type Source = {
     agentChanges?: AgentChange[];
     /** That scan's id, so the change list says what it compares against. */
     agentsSince?: { scanId: string; at: string; incomplete?: true };
+    /** .github/dependabot.yml was read and lists github-actions. */
+    githubActionsUpdates?: true;
     /** How the repository runs its containers; see container-surface.ts. */
     containerRisks?: ContainerRisk[];
     /** How the repository's Terraform sets up its cloud. */
@@ -355,6 +359,11 @@ export function inventory(
     let remaining = 10000;
     let yamlEntries = 10000;
     for (const [path, body] of files) {
+        if (
+            /^\.github\/dependabot\.ya?ml$/.test(path) &&
+            /package-ecosystem\s*:\s*['"]?github-actions\b/.test(body)
+        )
+            source.githubActionsUpdates = true;
         if (isAgentFile(path)) {
             source.agents ??= [];
             const entries = agentEntries(path, body);

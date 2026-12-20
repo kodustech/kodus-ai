@@ -1,0 +1,27 @@
+---
+title: "Deep Scan container checks"
+description: "How Deep Scan ranks a Compose file as production or development, and what stays unknown."
+---
+
+Deep Scan reads Dockerfiles, Compose files and Kubernetes manifests as text. It never builds, pulls or runs them.
+
+## Production or development Compose file
+
+A Compose file that runs in production ranks above one that runs on a developer machine. Deep Scan decides from the file name and its folders only. Matching is on whole words, in lower case.
+
+<!-- compose-use:start -->
+- Production name: `.prod`, `.production`, `.prd`, `-prod`, `-production`
+- Production folder: `prod`, `production`, `deploy`, `deployment`, `release`
+- Development name: `.dev`, `.local`, `.test`, `.ci`, `.debug`, `.override`, `.example`
+- Development folder: `dev`, `local`, `test`, `e2e`, `example`, `examples`, `samples`, `docs`
+<!-- compose-use:end -->
+
+When both match, production wins, so `compose.dev.prod.yml` is production. A file that matches neither is unknown.
+
+| File | Moving tag (no tag or `latest`) | Version tag |
+| --- | --- | --- |
+| Production | High | Medium |
+| Development | Medium | Low |
+| Unknown | Medium | Low |
+
+Rows say "Production compose file" or "Development or sample compose file". A project that names its production file `docker-compose.yml` stays unknown and keeps the lower rank: rename it, or read the row as production yourself. Files in test, example and fixture folders are listed apart as development or sample, and are not in Fix first.

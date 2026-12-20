@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Input } from "@components/ui/input";
 import {
     AGENT_KIND_LABEL,
     agentCoverageText,
@@ -8,6 +9,14 @@ import {
 } from "@services/security-scans/agent-inventory";
 import { providers, useCloudConnections } from "@services/security-scans/cloud";
 import { getSecurityScan } from "@services/security-scans/fetch";
+import {
+    isDirect,
+    packageAnswer,
+    packageId,
+    packageMatches,
+    reachText,
+    unreadLockfilesText,
+} from "@services/security-scans/package-answer";
 import {
     codeReadGap,
     READ_GAP_TEXT,
@@ -360,12 +369,22 @@ export function ScanReport({
     scan,
     view,
     compact,
+    focus,
 }: {
     scan: SecurityScan;
     view: ReportView;
     compact?: boolean;
+    /** A row a link opened: a package (name@version) or a check key. */
+    focus?: string;
 }) {
     const [report, set] = useState<Report>();
+    // Packages: the search box, opened on the package a link named.
+    const [query, setQuery] = useState(
+        view === "supply" && focus?.includes("@") ? focus : "",
+    );
+    useEffect(() => {
+        if (view === "supply" && focus?.includes("@")) setQuery(focus);
+    }, [view, focus]);
     // The scan's data record, once its detail is loaded (the list leaves it out).
     const [record, setRecord] = useState<{
         manifest?: SecurityScan["dataManifest"];
@@ -627,12 +646,34 @@ export function ScanReport({
                         <AcceptedChecksProvider
                             teamId={scan.teamId}
                             repositoryId={scan.repository?.id}>
-                            <SecretChecks sources={report.sources} />
-                            <AgentChecks sources={report.sources} />
-                            <ContainerChecks sources={report.sources} />
-                            <TerraformChecks sources={report.sources} />
-                            <ImageChecks sources={report.sources} />
+                            <SecretChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <AgentChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <ContainerChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <TerraformChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
+                            <ImageChecks
+                                sources={report.sources}
+                                focus={focus}
+                            />
                         </AcceptedChecksProvider>
+                    )}
+                    {supply && (
+                        <PackageSearch
+                            report={report}
+                            query={query}
+                            onQuery={setQuery}
+                        />
                     )}
                     {view !== "cloud" &&
                         report.sources.map((s) => (
@@ -740,6 +781,13 @@ export function ScanReport({
                                         />
                                     </>
                                 )}
+                                {supply && !!s.lockfilesNotRead?.length && (
+                                    <p className="text-warning text-xs">
+                                        {unreadLockfilesText(
+                                            s.lockfilesNotRead,
+                                        )}
+                                    </p>
+                                )}
                                 {supply && (
                                     <EvidenceTable
                                         title={
@@ -748,11 +796,15 @@ export function ScanReport({
                                         }
                                         headers={[
                                             "Dependency",
-                                            "Parent",
-                                            "Lockfile",
+                                            "Kind",
+                                            "Manifest",
+                                            "Reach",
                                             "Advisories",
                                         ]}
                                         rows={[...s.packages]
+                                            .filter((p) =>
+                                                packageMatches(query, p),
+                                            )
                                             .sort(
                                                 (a, b) =>
                                                     b.advisories.length -
@@ -762,19 +814,20 @@ export function ScanReport({
                                                 (p.ecosystem &&
                                                 p.ecosystem !== "npm"
                                                     ? p.ecosystem + " · "
-                                                    : "") +
-                                                    p.name +
-                                                    "@" +
-                                                    p.version,
-                                                p.parent === "lockfile"
-                                                    ? "—"
-                                                    : p.parent,
+                                                    : "") + packageId(p),
+                                                isDirect(p)
+                                                    ? "Direct"
+                                                    : p.parent === "lockfile"
+                                                      ? "Transitive"
+                                                      : "Transitive via " +
+                                                        p.parent,
                                                 p.path,
+                                                reachText(p.reach),
                                                 p.advisories.join(", ") ||
                                                     (report.catalog ||
                                                     s.advisoriesChecked
                                                         ? "—"
-                                                        : "Not checked"),
+                                                        : "Advisories not checked"),
                                             ])}
                                         advisories={
                                             report.catalog ||
@@ -805,9 +858,12 @@ export function ApplicationResults({
     scans,
     view = "overview",
     hideEmpty = false,
+    focus,
 }: {
     scans: SecurityScan[];
     view?: ReportView;
+    /** A row a link opened; see ScanReport. */
+    focus?: string;
     /** Render nothing, not the empty state, when there are no reports. */
     hideEmpty?: boolean;
 }) {
@@ -859,13 +915,100 @@ export function ApplicationResults({
             </h3>
             <div className="divide-y">
                 {reports.map((scan) => (
-                    <ScanReport view={view} key={scan.uuid} scan={scan} />
+                    <ScanReport
+                        view={view}
+                        key={scan.uuid}
+                        scan={scan}
+                        focus={focus}
+                    />
                 ))}
             </div>
         </section>
     );
 }
 
+/**
+ * Is lodash@4.17.20 here? One answer per package across every source: the
+ * manifest, direct or transitive, whether the code imports it, and the
+ * fixed version. Reach is a literal search, never a proof of safety.
+ */
+function PackageSearch({
+    report,
+    query,
+    onQuery,
+}: {
+    report: Report;
+    query: string;
+    onQuery: (value: string) => void;
+}) {
+    const fixedIn = new Map(
+        (report.monitoring?.packages ?? []).flatMap((p) =>
+            p.upgradeTo
+                ? [[(p.ecosystem ?? "npm") + ":" + packageId(p), p.upgradeTo]]
+                : [],
+        ),
+    );
+    const found = query.trim()
+        ? report.sources.flatMap((s) =>
+              s.packages
+                  .filter((p) => packageMatches(query, p))
+                  .map((p) => ({ s, p })),
+          )
+        : [];
+    return (
+        <div className="space-y-2">
+            <Input
+                size="md"
+                type="search"
+                value={query}
+                aria-label="Search packages or name@version"
+                placeholder="Search packages or name@version"
+                onChange={(e) => onQuery(e.target.value)}
+            />
+            {query.trim() !== "" && (
+                <div role="status" className="space-y-1 text-xs">
+                    {found.length === 0 ? (
+                        <p>
+                            Not in the{" "}
+                            {report.sources.length === 1
+                                ? "lockfile"
+                                : "lockfiles"}{" "}
+                            the scan read.
+                        </p>
+                    ) : (
+                        found.slice(0, 20).map(({ s, p }) => (
+                            <p
+                                key={
+                                    sourceKey(s.repository) +
+                                    p.path +
+                                    packageId(p)
+                                }
+                                className="break-all">
+                                {report.sources.length > 1
+                                    ? s.repository.fullName + " · "
+                                    : ""}
+                                {packageAnswer(p, {
+                                    advisoriesChecked:
+                                        report.catalog || !!s.advisoriesChecked,
+                                    fixedIn: fixedIn.get(
+                                        (p.ecosystem ?? "npm") +
+                                            ":" +
+                                            packageId(p),
+                                    ),
+                                })}
+                            </p>
+                        ))
+                    )}
+                    {found.length > 20 && (
+                        <p className="text-text-secondary">
+                            And {found.length - 20} more: narrow the search.
+                        </p>
+                    )}
+                </div>
+            )}
+        </div>
+    );
+}
 function EvidenceTable({
     title,
     headers,

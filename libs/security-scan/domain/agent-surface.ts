@@ -350,6 +350,20 @@ function ciRisks(
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 const VERSION_TAG = /^v?\d+(\.\d+){0,2}([-+][\w.]+)?$/;
 
+/** The workflow or the job can write an identity token (OIDC). */
+const writesIdToken = (permissions: unknown) =>
+    !!permissions &&
+    typeof permissions === 'object' &&
+    (permissions as Record<string, unknown>)['id-token'] === 'write';
+
+/** A with: or env: block that passes a secrets.* value. */
+const passesSecret = (block: unknown) =>
+    !!block &&
+    typeof block === 'object' &&
+    Object.values(block as object).some(
+        (v) => typeof v === 'string' && /\bsecrets\./.test(v),
+    );
+
 /**
  * Supply-chain hygiene on any workflow, whatever its triggers: third-party
  * actions that a tag or branch can move, and jobs that run with the
@@ -358,6 +372,12 @@ const VERSION_TAG = /^v?\d+(\.\d+){0,2}([-+][\w.]+)?$/;
  * GitHub's own actions (actions/*, github/*) on a version tag are not
  * flagged: the platform vendor maintains them and flagging them would only
  * add noise; on a branch they are.
+ *
+ * Rank by reach: an unpinned action is high when the same workflow can
+ * write an identity token (id-token: write, at workflow or job level) or an
+ * unpinned step is handed a secrets.* value in with: or env:, because a
+ * moved tag then runs with something worth stealing; medium otherwise.
+ * The facts count distinct actions, not uses.
  */
 function workflowSupplyRisks(
     path: string,
@@ -369,11 +389,15 @@ function workflowSupplyRisks(
     const unpinned: string[] = [];
     const lines: number[] = [];
     const refs = new Set<string>();
+    let reach = writesIdToken(doc.permissions);
     for (const [, job] of jobs) {
-        const uses: unknown[] = [job?.uses];
-        if (Array.isArray(job?.steps))
-            for (const s of job.steps.slice(0, 100)) uses.push(s?.uses);
-        for (const u of uses) {
+        const jobIdToken = writesIdToken(job?.permissions);
+        const steps: any[] = Array.isArray(job?.steps)
+            ? job.steps.slice(0, 100)
+            : [];
+        const uses: [unknown, any][] = [[job?.uses, job]];
+        for (const s of steps) uses.push([s?.uses, s]);
+        for (const [u, owner] of uses) {
             if (typeof u !== 'string') continue;
             const ref = u.trim();
             if (ref.startsWith('./') || ref.startsWith('docker://')) continue;
@@ -381,14 +405,20 @@ function workflowSupplyRisks(
             const target = at < 0 ? ref : ref.slice(0, at);
             const version = at < 0 ? '' : ref.slice(at + 1);
             if (COMMIT_SHA.test(version)) continue;
-            const owner = target.split('/')[0].toLowerCase();
+            const name = target.split('/')[0].toLowerCase();
             if (
-                (owner === 'actions' || owner === 'github') &&
+                (name === 'actions' || name === 'github') &&
                 VERSION_TAG.test(version)
             )
                 continue;
             unpinned.push(target);
             refs.add(ref);
+            if (
+                jobIdToken ||
+                passesSecret(owner?.with) ||
+                passesSecret(owner?.env)
+            )
+                reach = true;
         }
     }
     // One pass over the lines, whatever the number of uses: only the first
@@ -404,21 +434,30 @@ function workflowSupplyRisks(
         }
     }
     if (unpinned.length) {
-        const names = [...new Set(unpinned)]
+        const distinct = [...new Set(unpinned)];
+        const names = distinct
             .map(named)
             .filter((n): n is string => !!n)
-            .slice(0, 3);
+            .slice(0, 5);
         risks.push({
             rule: 'workflow-unpinned-action',
-            severity: 'medium',
+            severity: reach ? 'high' : 'medium',
             path,
             line: lines.length ? Math.min(...lines) : undefined,
             facts: [
-                unpinned.length +
-                    (unpinned.length === 1
-                        ? ' third-party action not pinned to a commit'
-                        : ' third-party actions not pinned to a commit'),
+                distinct.length +
+                    (distinct.length === 1
+                        ? ' distinct third-party action not pinned to a commit'
+                        : ' distinct third-party actions not pinned to a commit') +
+                    ' (' +
+                    unpinned.length +
+                    (unpinned.length === 1 ? ' use)' : ' uses)'),
                 ...(names.length ? [names.join(', ')] : []),
+                ...(reach
+                    ? [
+                          'This workflow can write an identity token or passes secrets to an unpinned action.',
+                      ]
+                    : []),
             ],
         });
     }

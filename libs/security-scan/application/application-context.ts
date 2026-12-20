@@ -56,6 +56,8 @@ function catalog(): Catalog {
 // A repository can have hundreds of unrelated CI workflows before its first lockfile.
 const SUPPLY_FILE =
     /(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|requirements[\w.-]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|go\.mod|Cargo\.lock|Gemfile\.lock|composer\.lock|\.nvmrc|\.node-version|\.tool-versions)$/;
+const LOCKFILE =
+    /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|Cargo\.lock|Gemfile\.lock|composer\.lock|packages\.lock\.json|gradle\.lockfile)$/;
 function priority(path: string) {
     if (SUPPLY_FILE.test(path) && !path.includes('/')) return 0;
     if (SUPPLY_FILE.test(path)) return 1;
@@ -86,6 +88,17 @@ export async function readContext(
     let terraformIncomplete = false;
     let revision = '',
         partial = false;
+    // Lockfiles the read did not open (cap, size, unsupported, failed), so
+    // the gap names them instead of saying only "partial".
+    const lockfilesNotRead: string[] = [];
+    const unread = (path: string) => {
+        if (
+            LOCKFILE.test(path) &&
+            lockfilesNotRead.length < 20 &&
+            !lockfilesNotRead.includes(path)
+        )
+            lockfilesNotRead.push(path);
+    };
     // Agent files in scope, and whether any of them went unread: an unread
     // file must never look like a removed agent.
     const agentsInScope = !analyses || analyses.includes('infrastructure');
@@ -151,8 +164,10 @@ export async function readContext(
                 /(^|\/)(bun\.lockb?|npm-shrinkwrap\.json|packages\.lock\.json|gradle\.lockfile|pom\.xml)$/.test(
                     path,
                 )
-            )
+            ) {
                 partial = true;
+                unread(path);
+            }
             if (
                 (!analyses || analyses.includes('infrastructure')) &&
                 /(^|\/)templates\/.*\.(tpl|ya?ml)$/.test(path)
@@ -193,6 +208,7 @@ export async function readContext(
             ) {
                 if (path.endsWith('.tf')) terraformIncomplete = true;
                 partial = true;
+                unread(path);
                 continue;
             }
             remaining -= size;
@@ -271,7 +287,10 @@ export async function readContext(
                     } catch {
                         readSignal.throwIfAborted();
                         if (isAgentFile(file.path)) agentsUnread = true;
-                        else partial = true;
+                        else {
+                            partial = true;
+                            unread(file.path);
+                        }
                         if (file.path.endsWith('.tf'))
                             terraformIncomplete = true;
                     }
@@ -305,6 +324,7 @@ export async function readContext(
             source.agentsIncomplete = true;
     }
     if (terraformIncomplete) source.terraformIncomplete = true;
+    if (lockfilesNotRead.length) source.lockfilesNotRead = lockfilesNotRead;
     source.partial ||= partial;
     return source;
 }

@@ -1,6 +1,12 @@
 "use client";
 
-import { createContext, useContext, useState, type ReactNode } from "react";
+import {
+    createContext,
+    useContext,
+    useEffect,
+    useState,
+    type ReactNode,
+} from "react";
 import { Button } from "@components/ui/button";
 import {
     useAcceptedRisks,
@@ -70,6 +76,7 @@ function ChecksSection({
     clean,
     issues: found,
     notes = [],
+    focus,
 }: {
     title: string;
     why: string;
@@ -78,6 +85,8 @@ function ChecksSection({
     issues: Issue[];
     /** Lines under the explanation: what was read, and what was not. */
     notes?: string[];
+    /** A check key a link opened: its row opens and scrolls into view. */
+    focus?: string;
 }) {
     const { marks, decide, decideMany, revoke, history, historyKey } =
         useContext(Accepted);
@@ -141,6 +150,10 @@ function ChecksSection({
                 ?.scrollIntoView?.({ behavior: "smooth", block: "start" }),
         );
     };
+    useEffect(() => {
+        if (focus && found.some((i) => i.key === focus)) show(focus);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [focus]);
     return (
         <section aria-label={title} className="space-y-3">
             <header>
@@ -295,7 +308,13 @@ function ChecksSection({
  * the lines that use it and how to pin it. Read from the inventory only; no
  * registry is called.
  */
-export function ImageChecks({ sources }: { sources: Sources }) {
+export function ImageChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
     const images = sources.reduce(
         (n, s) => n + s.resources.filter((r) => r.kind === "image").length,
         0,
@@ -312,6 +331,7 @@ export function ImageChecks({ sources }: { sources: Sources }) {
             count={real + " not pinned to a digest"}
             clean="All pinned to a digest"
             issues={issues}
+            focus={focus}
         />
     );
 }
@@ -322,7 +342,13 @@ export function ImageChecks({ sources }: { sources: Sources }) {
  * shown, with how many agent files were read, so no risks found is never
  * said without the numbers it holds for.
  */
-export function AgentChecks({ sources }: { sources: Sources }) {
+export function AgentChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
     const issues = agentIssues(sources);
     const coverage = agentCoverageText(sources);
     const notes = [coverage.line, ...coverage.notes];
@@ -338,6 +364,7 @@ export function AgentChecks({ sources }: { sources: Sources }) {
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
             clean={coverage.none ? "No agent files" : "None found"}
             issues={issues}
+            focus={focus}
             notes={notes}
         />
     );
@@ -348,7 +375,13 @@ export function AgentChecks({ sources }: { sources: Sources }) {
  * shapes. Only the kind and the line are kept, never the value. Shown only
  * when the scan found something.
  */
-export function SecretChecks({ sources }: { sources: Sources }) {
+export function SecretChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
     const issues = secretIssues(sources);
     const unread = sources.some((s) => s.secretsUnread);
     if (!issues.length && !unread) return null;
@@ -378,6 +411,7 @@ export function SecretChecks({ sources }: { sources: Sources }) {
             }
             clean={unread ? "Not fully read" : ""}
             issues={issues}
+            focus={focus}
             notes={
                 unread
                     ? [
@@ -396,7 +430,13 @@ export function SecretChecks({ sources }: { sources: Sources }) {
  * host mounts and namespaces, capabilities, missing limits, and builds that
  * fetch code without checking it. Shown only when the scan found something.
  */
-export function ContainerChecks({ sources }: { sources: Sources }) {
+export function ContainerChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
     const issues = containerIssues(sources);
     if (!issues.length) return null;
     const real = issues.filter((i) => i.group !== "dev").length;
@@ -407,11 +447,18 @@ export function ContainerChecks({ sources }: { sources: Sources }) {
             count={real + (real === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}
+            focus={focus}
         />
     );
 }
 
-export function TerraformChecks({ sources }: { sources: Sources }) {
+export function TerraformChecks({
+    sources,
+    focus,
+}: {
+    sources: Sources;
+    focus?: string;
+}) {
     const issues = terraformIssues(sources);
     if (!issues.length) return null;
     return (
@@ -421,6 +468,7 @@ export function TerraformChecks({ sources }: { sources: Sources }) {
             count={issues.length + (issues.length === 1 ? " issue" : " issues")}
             clean=""
             issues={issues}
+            focus={focus}
         />
     );
 }

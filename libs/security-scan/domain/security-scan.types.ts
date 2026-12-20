@@ -342,6 +342,11 @@ export type ScanReportedFinding = Pick<
         /** The issue it was stored as: a scan carrying it on sights it too. */
         fingerprint?: string;
         /**
+         * This place's own rating, when the issue's severity (the worst of
+         * its places) is higher. Absent on rows stored before it.
+         */
+        ownSeverity?: ScanFinding['severity'];
+        /**
          * The identities of the places folded into this issue as occurrences:
          * a finding found again at one of them is that occurrence again.
          */

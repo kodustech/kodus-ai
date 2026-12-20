@@ -331,6 +331,69 @@ it("opens the tab of a package, check or cloud row", async () => {
         "infrastructure",
         "infrastructure",
     ]);
+    // The row's own key goes with the view, so the tab opens at that row.
+    expect(navigate.mock.calls.map((c) => c[2])).toEqual(
+        expect.arrayContaining(["lodash@4.17.0", "secret:repository-secret"]),
+    );
+});
+
+it("gives a check, a package and a cloud row a short fix, the full fix, and a prompt; a failed account is a row", async () => {
+    const copy = jest.fn().mockReturnValue(true);
+    const { ClipboardHelpers } = jest.requireActual("src/core/utils/clipboard");
+    ClipboardHelpers.copyTextToClipboard = copy;
+    jest.mocked(getSecurityScan)
+        .mockReset()
+        .mockResolvedValueOnce(
+            full({
+                ...cloudReport,
+                ...packageReport,
+                accounts: [
+                    {
+                        connectionId: "c9",
+                        name: "staging",
+                        status: "failed",
+                        cause: "expired",
+                        total: 0,
+                        findings: [],
+                    },
+                ],
+                sources: [
+                    {
+                        ...(report(false).applicationReport
+                            .sources[0] as object),
+                        agentRisks: [
+                            {
+                                rule: "workflow-unpinned-action",
+                                severity: "high",
+                                path: ".github/workflows/deploy.yml",
+                                line: 3,
+                            },
+                        ],
+                    },
+                ],
+            }) as never,
+        )
+        .mockResolvedValueOnce(undefined as never);
+    render(<FixQueue scans={[stopped]} findings={[]} navigate={jest.fn()} />);
+    await screen.findByText("lodash@4.17.0");
+    expect(screen.getByText("Cloud account staging was not read")).toBeTruthy();
+    const prompts = screen.getAllByRole("button", { name: "Copy prompt" });
+    // check, package, cloud priority, failed account
+    expect(prompts).toHaveLength(4);
+    expect(screen.getAllByRole("button", { name: "Open" })).toHaveLength(4);
+    // The check's fix opens in full, with the ready block.
+    screen
+        .getAllByRole("button", { name: "Show full fix" })
+        .forEach((b) => fireEvent.click(b));
+    expect(screen.getByText(/package-ecosystem: github-actions/)).toBeTruthy();
+    prompts.forEach((b) => fireEvent.click(b));
+    const text = copy.mock.calls
+        .map((c) => c[0] as string)
+        .find((t) => t.includes("workflow"))!;
+    expect(text).toContain("repository: ");
+    expect(text).toContain(".github/workflows/deploy.yml:3");
+    expect(text).toContain("how to fix:");
+    expect(text).toContain("Re-run Deep Scan to verify.");
 });
 
 it("gives a code row the Open button and the copy prompt for its finding", async () => {

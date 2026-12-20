@@ -144,7 +144,9 @@ export const IssueSecurityEvidence = ({
     issueId,
 }: {
     issue: Pick<IssueItem, "security" | "language"> &
-        Partial<Pick<IssueItem, "fileLink" | "status" | "repository">>;
+        Partial<
+            Pick<IssueItem, "fileLink" | "status" | "repository" | "severity">
+        >;
     /** Set where the issue can be reopened. */
     issueId?: string;
 }) => {
@@ -226,6 +228,17 @@ export const IssueSecurityEvidence = ({
                                         `-${place.endLine}`}
                                 </code>
                                 {place.title && <> — {place.title}</>}
+                                {place.severity &&
+                                    place.severity.toLowerCase() !==
+                                        issue.severity?.toLowerCase() && (
+                                        <span className="ml-2 text-xs">
+                                            This place alone:{" "}
+                                            {place.severity
+                                                .charAt(0)
+                                                .toUpperCase() +
+                                                place.severity.slice(1)}
+                                        </span>
+                                    )}
                             </li>
                         ))}
                     </ul>

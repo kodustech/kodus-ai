@@ -1978,6 +1978,45 @@ describe('SecurityScanJobProcessor: one issue per root cause', () => {
         expect(lastUpdate(scans).outcome.created).toBe(0);
     });
 
+    it("gives every place of one issue the issue's severity and keeps the place's own", async () => {
+        const { processor, scans } = setup({
+            unitEvents: [
+                [
+                    { unitId: 'u1', state: 'done', findings: 2 },
+                    [
+                        {
+                            ...finding,
+                            filePath: 'src/a.go',
+                            startLine: 465,
+                            severity: 'medium',
+                            occurrenceOf: 'fp-holder',
+                        },
+                        {
+                            ...finding,
+                            filePath: 'src/b.go',
+                            startLine: 62,
+                            severity: 'high',
+                            occurrenceOf: 'fp-holder',
+                        },
+                    ],
+                ],
+            ],
+            result: finishedResult(),
+        });
+
+        await processor.process('job-1');
+
+        const [, , , reported] = scans.recordUnit.mock.calls[0] as unknown as [
+            unknown,
+            unknown,
+            unknown,
+            any[],
+        ];
+        expect(reported.map((r) => r.severity)).toEqual(['high', 'high']);
+        expect(reported[0].ownSeverity).toBe('medium');
+        expect(reported[1].ownSeverity).toBeUndefined();
+    });
+
     it('records the areas the scan did not read to the end', async () => {
         const { processor, scans } = setup({
             unitEvents: [],

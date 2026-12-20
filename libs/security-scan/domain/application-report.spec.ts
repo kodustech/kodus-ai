@@ -291,3 +291,16 @@ it('counts the Terraform, Dockerfile and compose files it read', () => {
         inventory(repo, new Map(), new Map()).terraformFiles,
     ).toBeUndefined();
 });
+
+it('notes when .github/dependabot.yml lists github-actions', () => {
+    const body = (eco: string) =>
+        `version: 2\nupdates:\n  - package-ecosystem: ${eco}\n    directory: /\n`;
+    const has = (eco: string) =>
+        inventory(
+            repo,
+            new Map([['.github/dependabot.yml', body(eco)]]),
+            new Map(),
+        ).githubActionsUpdates;
+    expect(has('github-actions')).toBe(true);
+    expect(has('npm')).toBeUndefined();
+});

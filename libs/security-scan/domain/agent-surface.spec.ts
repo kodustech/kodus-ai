@@ -797,7 +797,7 @@ describe('workflow supply chain', () => {
                 path: P,
                 line: 7,
                 facts: [
-                    '2 third-party actions not pinned to a commit',
+                    '2 distinct third-party actions not pinned to a commit (2 uses)',
                     'some-org/deploy, other/thing',
                 ],
             },
@@ -848,9 +848,80 @@ describe('workflow supply chain', () => {
         const risks = pin(body);
         expect(risks).toHaveLength(1);
         expect(risks[0].facts?.[0]).toBe(
-            '12 third-party actions not pinned to a commit',
+            '12 distinct third-party actions not pinned to a commit (12 uses)',
         );
-        expect(risks[0].facts?.[1].split(', ')).toHaveLength(3);
+        expect(risks[0].facts?.[1].split(', ')).toHaveLength(5);
+    });
+
+    it('counts distinct actions, not uses', () => {
+        const risks = pin(
+            wf([
+                'some-org/deploy@v2',
+                'some-org/deploy@v2',
+                'some-org/deploy@v2',
+                'some-org/deploy@v2',
+            ]),
+        );
+        expect(risks[0].facts?.[0]).toBe(
+            '1 distinct third-party action not pinned to a commit (4 uses)',
+        );
+    });
+
+    describe('rank by reach', () => {
+        const withTop = (top: string) =>
+            pin(wf(['aws-actions/configure@v4'], top))[0];
+        it('is high when the workflow can write an identity token, medium without', () => {
+            expect(withTop('permissions: {}').severity).toBe('medium');
+            expect(withTop('permissions:\n  id-token: write').severity).toBe(
+                'high',
+            );
+        });
+        it('is high when only the job holds id-token: write', () => {
+            const body = [
+                'on: push',
+                'permissions: {}',
+                'jobs:',
+                '  deploy:',
+                '    permissions:',
+                '      id-token: write',
+                '    steps:',
+                '      - uses: aws-actions/configure@v4',
+            ].join('\n');
+            expect(pin(body)[0].severity).toBe('high');
+        });
+        it('is high when an unpinned step is handed a secret in with: or env:', () => {
+            const withSecret = [
+                'on: push',
+                'permissions: {}',
+                'jobs:',
+                '  b:',
+                '    steps:',
+                '      - uses: some-org/deploy@v2',
+                '        with:',
+                '          token: ${{ secrets.DEPLOY_TOKEN }}',
+            ].join('\n');
+            expect(pin(withSecret)[0].severity).toBe('high');
+            expect(pin(withSecret)[0].facts).toContain(
+                'This workflow can write an identity token or passes secrets to an unpinned action.',
+            );
+            expect(pin(withSecret.replace('with:', 'env:'))[0].severity).toBe(
+                'high',
+            );
+        });
+        it('stays medium when a secret goes to a pinned step only', () => {
+            const body = [
+                'on: push',
+                'permissions: {}',
+                'jobs:',
+                '  b:',
+                '    steps:',
+                '      - uses: some-org/ok@' + sha,
+                '        with:',
+                '          token: ${{ secrets.T }}',
+                '      - uses: other/thing@v1',
+            ].join('\n');
+            expect(pin(body)[0].severity).toBe('medium');
+        });
     });
 
     const perm = (body: string) =>

@@ -335,3 +335,71 @@ describe('the confidence of a code finding', () => {
         ]);
     });
 });
+
+describe('rows for checks, packages and cloud', () => {
+    it('gives a check a short fix, the full one, its places and a link with its key', () => {
+        const [item] = fixQueue({
+            checks: [
+                {
+                    key: 'agent:workflow-unpinned-action',
+                    title: 'CI workflow uses an action that is not pinned',
+                    severity: 'high',
+                    source: 'A tag can move',
+                    resources: [{ id: 'a.yml:3' }, { id: 'b.yml' }],
+                    fix: {
+                        text: 'Pin each action to a SHA. Add this to .github/dependabot.yml (merge it into updates: if the file exists), so Dependabot opens a pull request when an action releases:\nversion: 2',
+                    },
+                },
+            ],
+        });
+        expect(item.fix).toBe(
+            'Pin each action to a SHA. Add this to .github/dependabot.yml (merge it into updates: if the file exists), so Dependabot opens a pull request when an action releases.',
+        );
+        expect(item.fullFix).toContain('version: 2');
+        expect(item.places).toEqual(['a.yml:3', 'b.yml']);
+        expect(item.link).toEqual({
+            view: 'infrastructure',
+            item: 'agent:workflow-unpinned-action',
+        });
+    });
+
+    it('links a package by name@version', () => {
+        const [item] = fixQueue({
+            packages: [
+                {
+                    name: 'lodash',
+                    version: '4.17.20',
+                    urgency: 'now',
+                    upgradeTo: '4.17.21',
+                    advisories: [{ severity: 'high' }],
+                },
+            ],
+        });
+        expect(item.link).toEqual({
+            view: 'dependencies',
+            item: 'lodash@4.17.20',
+        });
+        expect(item.fix).toBe('Upgrade to 4.17.21.');
+    });
+
+    it('lists an account that was not read, high, with its cause', () => {
+        const queue = fixQueue({
+            unreadAccounts: [
+                {
+                    name: 'prod',
+                    connectionId: 'c1',
+                    cause: 'The sign-in expired before AWS answered. Run the scan again.',
+                },
+            ],
+        });
+        expect(queue).toHaveLength(1);
+        expect(queue[0]).toMatchObject({
+            area: 'cloud',
+            severity: 'high',
+            title: 'Cloud account prod was not read',
+            fix: 'The sign-in expired before AWS answered.',
+            link: { view: 'infrastructure', item: 'cloud-unread:c1' },
+        });
+        expect(queue[0].fullFix).toContain('Run the scan again.');
+    });
+});

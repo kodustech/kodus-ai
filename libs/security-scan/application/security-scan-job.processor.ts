@@ -21,7 +21,11 @@ import { buildReport, readContext } from './application-context';
 import { packageReach } from './package-reach';
 import { DecisionLog } from './decision-log';
 import { ThreatModels } from './threat-models';
-import { fingerprintOf, ownFingerprintOf } from '../domain/finding-fingerprint';
+import {
+    calibrateSeverity,
+    fingerprintOf,
+    ownFingerprintOf,
+} from '../domain/finding-fingerprint';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
@@ -1205,8 +1209,13 @@ export class SecurityScanJobProcessor implements IJobProcessorService {
                     };
                 }
                 const reported = [
-                    ...findings.map((f) =>
-                        toReported(f, fingerprintOf(scan, f)),
+                    // One severity per fingerprint: the places of one issue
+                    // all show the issue's, and keep their own as ownSeverity.
+                    ...calibrateSeverity(
+                        findings.map((f) =>
+                            toReported(f, fingerprintOf(scan, f)),
+                        ),
+                        [...(scan.reported ?? []), ...jobReported],
                     ),
                     // Seen by this scan as much as what it stored: a scan
                     // that carries on this one's plan holds them too,

@@ -18,9 +18,13 @@ import {
 } from "@libs/security-scan/domain/report-changes";
 import { repositoryChecks } from "@libs/security-scan/domain/repository-checks";
 import type { IssueListItem } from "@services/issues/types";
+import { signInText } from "@services/security-scans/cloud-sign-in";
 import { getSecurityScan } from "@services/security-scans/fetch";
+import { queueItemPrompt } from "@services/security-scans/queue-prompt";
 import type { SecurityScan } from "@services/security-scans/types";
+import { Copy } from "lucide-react";
 import { useQueryState } from "nuqs";
+import { ClipboardHelpers } from "src/core/utils/clipboard";
 
 import { CopyFixPromptButton } from "../../issues/_components/copy-fix-prompt-button";
 import { formatOwner } from "../../issues/_components/security-scan/format";
@@ -50,6 +54,22 @@ const cloudOf = (report: Report) =>
         })),
     }));
 
+/** Connected accounts whose sign-in or read failed: nothing was read from them. */
+const unreadOf = (report: Report) =>
+    (report.accounts ?? [])
+        .filter((a) => a.status === "failed")
+        .map((a) => ({
+            name: a.name,
+            connectionId: a.connectionId,
+            cause: signInText(
+                a.cause ?? "unknown",
+                a.error,
+                a.stage,
+                a.detail,
+                a.signedWith?.issuer,
+            ),
+        }));
+
 const queueOf = (report?: Report): QueueItem[] =>
     report
         ? fixQueue({
@@ -72,6 +92,73 @@ function PeekButton({ uuid }: { uuid: string }) {
             onClick={() => setPeek(uuid)}>
             Open
         </Button>
+    );
+}
+
+/**
+ * One row of a check, a package or a cloud item: a short fix that opens in
+ * full, a link to the item, and a prompt for the developer's coding agent.
+ */
+function ItemActions({
+    item,
+    repository,
+    navigate,
+}: {
+    item: QueueItem;
+    repository: string;
+    navigate?: (view: string, tier?: null, item?: string) => void;
+}) {
+    const [full, setFull] = useState(false);
+    const [copied, setCopied] = useState(false);
+    return (
+        <>
+            {item.fix && (
+                <div className="w-full pl-8 text-xs">
+                    <p
+                        className={
+                            "text-text-secondary whitespace-pre-wrap" +
+                            (full ? "" : " line-clamp-2")
+                        }>
+                        {full ? (item.fullFix ?? item.fix) : item.fix}
+                    </p>
+                    {item.fullFix && (
+                        <button
+                            type="button"
+                            aria-expanded={full}
+                            className="text-primary-light mt-1"
+                            onClick={() => setFull(!full)}>
+                            {full ? "Hide full fix" : "Show full fix"}
+                        </button>
+                    )}
+                </div>
+            )}
+            <div className="flex w-full flex-wrap items-center gap-2 pl-8">
+                {item.link && navigate && (
+                    <Button
+                        type="button"
+                        variant="helper"
+                        size="xs"
+                        onClick={() =>
+                            navigate(item.link!.view, null, item.link!.item)
+                        }>
+                        Open
+                    </Button>
+                )}
+                <Button
+                    type="button"
+                    variant="helper"
+                    size="xs"
+                    leftIcon={<Copy />}
+                    onClick={() => {
+                        ClipboardHelpers.copyTextToClipboard(
+                            queueItemPrompt(item, repository),
+                        );
+                        setCopied(true);
+                    }}>
+                    {copied ? "Copied" : "Copy prompt"}
+                </Button>
+            </div>
+        </>
     );
 }
 
@@ -206,7 +293,7 @@ export function FixQueue({
 }: {
     scans: SecurityScan[];
     findings: IssueListItem[];
-    navigate?: (view: string) => void;
+    navigate?: (view: string, tier?: null, item?: string) => void;
 }) {
     // The newest scan that has a report, even one that stopped: its code
     // findings are a floor, the rest it read on its own.
@@ -282,6 +369,7 @@ export function FixQueue({
                   checks: repositoryChecks(latest.sources as never),
                   packages: latest.monitoring?.packages,
                   cloud: cloudOf(latest),
+                  unreadAccounts: unreadOf(latest),
               }
             : {}),
     });
@@ -361,35 +449,38 @@ export function FixQueue({
                                     .join(" · ")}
                             </span>
                         )}
-                        {item.fix && (
-                            <p
-                                title={item.fix}
-                                className="text-text-secondary line-clamp-2 w-full pl-8 text-xs">
-                                {item.fix}
-                            </p>
-                        )}
-                        {(item.issueId || (item.link && navigate)) && (
-                            <div className="flex w-full flex-wrap items-center gap-2 pl-8">
-                                {item.issueId ? (
-                                    <PeekButton uuid={item.issueId} />
-                                ) : (
-                                    <Button
-                                        type="button"
-                                        variant="helper"
-                                        size="xs"
-                                        onClick={() =>
-                                            navigate?.(item.link!.view)
-                                        }>
-                                        Open
-                                    </Button>
-                                )}
-                                {item.issueId && (
-                                    <CopyFixPromptButton
-                                        ids={[item.issueId]}
-                                        label="Copy fix prompt"
-                                    />
-                                )}
-                            </div>
+                        {item.area === "code" ? (
+                            (item.issueId || (item.link && navigate)) && (
+                                <div className="flex w-full flex-wrap items-center gap-2 pl-8">
+                                    {item.issueId ? (
+                                        <PeekButton uuid={item.issueId} />
+                                    ) : (
+                                        <Button
+                                            type="button"
+                                            variant="helper"
+                                            size="xs"
+                                            onClick={() =>
+                                                navigate?.(item.link!.view)
+                                            }>
+                                            Open
+                                        </Button>
+                                    )}
+                                    {item.issueId && (
+                                        <CopyFixPromptButton
+                                            ids={[item.issueId]}
+                                            label="Copy fix prompt"
+                                        />
+                                    )}
+                                </div>
+                            )
+                        ) : (
+                            <ItemActions
+                                item={item}
+                                repository={
+                                    latestScan?.repository.fullName ?? ""
+                                }
+                                navigate={navigate}
+                            />
                         )}
                     </li>
                 ))}

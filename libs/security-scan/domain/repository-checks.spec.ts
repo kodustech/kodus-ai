@@ -1,4 +1,6 @@
 import {
+    agentIssues,
+    composeUse,
     SECRET_RULES,
     containerIssues,
     imageIssues,
@@ -350,7 +352,10 @@ describe('workflow supply-chain copy', () => {
             'Dependabot',
         );
         expect(AGENT_RULES['workflow-unpinned-action'].fix).toContain(
-            'github-actions',
+            'package-ecosystem: github-actions',
+        );
+        expect(AGENT_RULES['workflow-unpinned-action'].fix).toContain(
+            'interval: weekly',
         );
         expect(AGENT_RULES['workflow-default-permissions'].title).toBeTruthy();
         expect(STANDARDS['workflow-unpinned-action']).toEqual(['CWE-829']);
@@ -435,5 +440,136 @@ describe('secret rows from the sweep', () => {
             'docs/en/a.mdx:131',
             'docs/ja/a.mdx:131',
         ]);
+    });
+});
+
+describe('unpinned actions: the Dependabot sentence', () => {
+    const risk = {
+        rule: 'workflow-unpinned-action',
+        severity: 'medium' as const,
+        path: '.github/workflows/ci.yml',
+        facts: [],
+    };
+    it('hands the ready block when the file is unknown or lacks github-actions', () => {
+        const [i] = agentIssues([
+            {
+                repository: { fullName: 'o/r' },
+                resources: [],
+                agentRisks: [risk],
+            },
+        ]);
+        expect(i.fix.text).toContain(
+            'merge it into updates: if the file exists',
+        );
+        expect(i.fix.text).toContain('package-ecosystem: github-actions');
+    });
+    it('says Dependabot is set up when the file lists github-actions', () => {
+        const [i] = agentIssues([
+            {
+                repository: { fullName: 'o/r' },
+                resources: [],
+                agentRisks: [risk],
+                githubActionsUpdates: true,
+            },
+        ]);
+        expect(i.fix.text).toContain(
+            'Dependabot is set up for github-actions: pin the actions it does not update.',
+        );
+        expect(i.fix.text).not.toContain('version: 2');
+    });
+    it('keeps the block when only some repositories have it', () => {
+        const [i] = agentIssues([
+            {
+                repository: { fullName: 'o/a' },
+                resources: [],
+                agentRisks: [risk],
+                githubActionsUpdates: true,
+            },
+            {
+                repository: { fullName: 'o/b' },
+                resources: [],
+                agentRisks: [risk],
+            },
+        ]);
+        expect(i.fix.text).toContain('version: 2');
+    });
+});
+
+describe('composeUse', () => {
+    it.each([
+        'docker-compose.prod.yml',
+        'docker-compose.production.yml',
+        'compose.prd.yaml',
+        'docker-compose-prod.yml',
+        'docker-compose-production.yml',
+        'deploy/compose.yml',
+        'ops/production/docker-compose.yml',
+        'release/compose.yml',
+        // both match: prod wins
+        'compose.dev.prod.yml',
+        'docker-compose.prod.override.yml',
+    ])('%s is prod', (path) => expect(composeUse(path)).toBe('prod'));
+
+    it.each([
+        'docker-compose.dev.yml',
+        'compose.override.yml',
+        'examples/compose.yml',
+        'docker-compose.local.yml',
+        'docker-compose.test.yml',
+        'docker-compose.ci.yml',
+        'docker-compose.debug.yml',
+        'docker-compose.example.yml',
+        'docs/compose.yml',
+        'e2e/docker-compose.yml',
+    ])('%s is dev', (path) => expect(composeUse(path)).toBe('dev'));
+
+    it.each(['docker-compose.yml', 'compose.yaml', 'app/docker-compose.yml'])(
+        '%s is unknown',
+        (path) => expect(composeUse(path)).toBe('unknown'),
+    );
+
+    it('does not read .prod inside .production or -prod inside -products', () => {
+        expect(composeUse('compose-products.yml')).toBe('unknown');
+    });
+
+    it('ranks a moving tag in the prod file high and in a dev file medium', () => {
+        const found = imageIssues([
+            {
+                repository: { fullName: 'o/r' },
+                resources: [
+                    {
+                        kind: 'image',
+                        name: 'sandbox:latest',
+                        path: 'docker-compose.prod.yml',
+                        line: 142,
+                    },
+                    {
+                        kind: 'image',
+                        name: 'redis:latest',
+                        path: 'compose.override.yml',
+                        line: 4,
+                    },
+                    {
+                        kind: 'image',
+                        name: 'pg:16',
+                        path: 'docker-compose.yml',
+                        line: 9,
+                    },
+                ],
+            },
+        ]);
+        const by = Object.fromEntries(found.map((i) => [i.title, i]));
+        expect(by['sandbox:latest'].severity).toBe('high');
+        expect(by['sandbox:latest'].resources[0].note).toBe(
+            'Production compose file',
+        );
+        expect(by['redis:latest'].severity).toBe('medium');
+        expect(by['redis:latest'].resources[0].note).toBe(
+            'Development or sample compose file',
+        );
+        // unknown behaves as before: one step less urgent, no label
+        expect(by['pg:16'].severity).toBe('low');
+        expect(by['pg:16'].resources[0].note).toBeUndefined();
+        expect(found[0].title).toBe('sandbox:latest');
     });
 });
