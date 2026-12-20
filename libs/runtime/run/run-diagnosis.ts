@@ -195,9 +195,9 @@ const coreOf = (i: RunDiagnosisInput): Core => {
                 return { verdict: partly, cause: 'probe_not_sent', causeText: `Kody could not prepare a check, so it never sent it: ${notSent.probeNotSent}`.slice(0, 400), fix: "Fix what it names in the environment's recipe (its login or roles) or in that service's variables, then run again." };
             if (i.uncovered?.some((u) => u.inconclusiveCause === 'route_not_served'))
                 return { verdict: partly, cause: 'route_not_served', causeText: 'main and this pull request both answered 404 or 405 to a route the changed code declares: the app Kody booted does not serve it', fix: "Set the environment up again; if it still answers 404 or 405, check that the recipe's start command boots this app at its current main." };
-            // Nothing compared and all the planner declined needs a login: the fix is a test account, not a rerun.
+            // Nothing compared and every untested entry point is one the planner declined for a login: the fix is a test account, not a rerun.
             const declined = (i.uncovered ?? []).filter((u) => u.reason === 'no_probe' && u.noProbeCause === 'planner_declined');
-            if (nothing && allNeedLogin(declined))
+            if (nothing && declined.length === (i.uncovered ?? []).length && allNeedLogin(declined))
                 return { verdict: partly, cause: 'not_authenticated', causeText: 'the requests that reach the changed code need a login and Kody had no test account it could use for them, so nothing could be tested', fix: 'Add or check a Header / Token test account under Test Accounts & Auth on the environment page (an email and password account signs in Flows, not probes), or a `roles:` block in the setup file (docs/runtime/probe-roles.md), then run again.' };
             const oomPartly = outOfMemoryOf(i.bootFailure);
             if (oomPartly) return { verdict: partly, ...oomPartly };
