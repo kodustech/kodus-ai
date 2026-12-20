@@ -799,8 +799,10 @@ describe('a changed helper in a large monorepo (exploring, not giving up)', () =
         );
         expect(r.finder.graph?.stopped).toBe('reads');
         expect(r.finder.filesWithRoutes).toBe(0);
+        expect(r.finder.candidates).toBe(0);
         expect(prompts).toHaveLength(2);
-        expect(prompts[1]).toContain('Call exec_on_base first');
+        expect(prompts[1]).toContain('stopped at its budget before it found a route');
+        expect(prompts[1]).not.toContain('a route reaches the changed code');
         expect(r).toMatchObject({ status: 'explore', commands: ['ls /app'] });
     });
 

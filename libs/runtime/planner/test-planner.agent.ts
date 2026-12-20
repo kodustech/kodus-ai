@@ -610,6 +610,13 @@ export function testPlannerTools(deps: { base: RepoReader; head: RepoReader }, r
                 // commands were left. A round that follows commands says what to do with a 4xx they answered.
                 if (!problems.length && !checked.probes.length && !state.exploreNudged && canExec && (scope.mapped.length > 0 || state.routesFound || state.graphCut)) {
                     state.exploreNudged = true;
+                    // Only the cut graph sent it back: no route is known, so the planner is told the search stopped, not that a route reaches the code.
+                    if (!scope.mapped.length && !state.routesFound) {
+                        return {
+                            output: `Not accepted yet: this plan has no probe, and Kody's import graph stopped at its budget before it found a route for the changed files, so "no route reaches it" is not known yet. ${request.execLeft} command(s) are left on the base machine: call ${EXEC_ON_BASE_TOOL} to list what it serves and try a route that could call the changed code (search_code for the changed function's callers first), then plan the request in the next round. If the changed code is only run by a job, a script or a migration, submit with no probe and list it in cannotProve with that cause.`,
+                            isError: true,
+                        };
+                    }
                     if (request.round > 0) {
                         return {
                             output: `Not accepted yet: this plan has no probe, ${request.execLeft} command(s) are still left and a route reaches the changed code. A 404 or 405 from a command means the method or the path was wrong, not that the route is out of reach: ${state.firstCandidate ? `the best candidate is ${state.firstCandidate}; ` : ''}use the method of the route's declaration and its mounted prefix. A 401 or 403 means the credential was missing: send the header of the route's authentication through the shell variable, never a value. A 422 or 400 on a bare request shows the route is reached and validates: read the handler and its validator (a command can cat the source on the machine, or search_code) and probe a VALID request that reaches the changed code. Submit a validation-only probe only as a last resort and never claim it covers the change: the same refusal on both sides is not counted as tested, and list the changed file in cannotProve. Call ${EXEC_ON_BASE_TOOL} again, or submit a probe; submit with no probe only for code no request reaches.`,

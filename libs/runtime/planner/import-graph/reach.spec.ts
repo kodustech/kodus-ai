@@ -190,6 +190,38 @@ export default [
         expect(base.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.reads + IMPORT_GRAPH_LIMITS.configReads);
     });
 
+    it('reads up to the read budget with a batched reader, and keeps the lower one when most reads were single platform calls', async () => {
+        const files: Record<string, string> = { 'src/target.ts': 'export const t = 1;' };
+        for (let i = 0; i < IMPORT_GRAPH_LIMITS.reads + 50; i++) files[`src/f${i}.ts`] = 'export const x = 1;';
+        const batched = treeOf(files, { batch: true });
+        await routesReaching({ base: batched, budget: { calls: 10_000 } }, ['src/target.ts']);
+        expect(batched.reads.length).toBeGreaterThan(IMPORT_GRAPH_LIMITS.singleCallReads + 50);
+        expect(batched.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.reads + IMPORT_GRAPH_LIMITS.configReads);
+        // A platform with no batch read: the reader says every file was a call of its own.
+        const single = treeOf(files, { batch: true });
+        single.singleReads = () => single.reads.length;
+        await routesReaching({ base: single, budget: { calls: 10_000 } }, ['src/target.ts']);
+        expect(single.reads.length).toBeLessThanOrEqual(IMPORT_GRAPH_LIMITS.singleCallReads + IMPORT_GRAPH_LIMITS.configReads + IMPORT_GRAPH_LIMITS.batch);
+    });
+
+    it('stops every phase at one deadline the caller gives', async () => {
+        let now = 1_000_000;
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const files: Record<string, string> = { 'src/target.ts': 'export const t = 1;' };
+            for (let i = 0; i < 700; i++) files[`src/f${i}.ts`] = 'export const x = 1;';
+            const base = treeOf(files);
+            const read = base.read;
+            base.read = async (path, max) => ((now += 400), read(path, max));
+            // 10 s at 400 ms a read: about 25 reads, far below what the default time cap allows.
+            const { graph } = await entriesReaching({ base, deadline: now + 10_000 }, ['src/target.ts'], ['src/target.ts']);
+            expect(graph?.stopped).toBe('time');
+            expect(base.reads.length).toBeLessThan(60);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     /** A target, 700 files that rank before its importer, and the importer that declares the route. */
     const farImporter = () => {
         const files: Record<string, string> = { 'src/a/target.ts': 'export const t = 1;' };

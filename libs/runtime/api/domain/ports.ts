@@ -403,7 +403,15 @@ export interface RuntimeGitPort {
      * failure or a file larger than maxBytes.
      */
     readFilesAtCommit?(
-        input: OrgTeam & { repositoryId: string; repositoryName: string; paths: string[]; sha: string; maxBytes: number },
+        input: OrgTeam & {
+            repositoryId: string;
+            repositoryName: string;
+            paths: string[];
+            sha: string;
+            maxBytes: number;
+            /** Counts the files read one call each because the batch did not settle them (a platform with no batch read): the caller bounds its reads by it. */
+            singleReads?: { count: number };
+        },
     ): Promise<Map<string, string | null> | 'unsupported_platform'>;
     /**
      * Every file path of the repository at an exact commit, from the
