@@ -121,7 +121,13 @@ export class ScanIssueDecisions {
             by: actor,
             at: new Date().toISOString(),
         };
-        await this.log.insert({
+        // The issue first: a failed write then leaves no history that says
+        // more than the issue does. The entry is retried once.
+        const updated = await this.issues.dismissScanIssue(
+            issue.uuid,
+            dismissal,
+        );
+        await this.write({
             ...this.subjectOf(issue),
             action: state.active ? 'renewed' : 'accepted',
             category: dismissal.category,
@@ -132,7 +138,15 @@ export class ScanIssueDecisions {
                 : {}),
             by: actor,
         });
-        return this.issues.dismissScanIssue(issue.uuid, dismissal);
+        return updated;
+    }
+
+    private async write(entry: Parameters<DecisionLog['insert']>[0]) {
+        try {
+            await this.log.insert(entry);
+        } catch {
+            await this.log.insert(entry);
+        }
     }
 
     /** Back to open: a revoked entry, and the dismissal is cleared. */
@@ -142,13 +156,14 @@ export class ScanIssueDecisions {
     ) {
         if (issue.status !== IssueStatus.DISMISSED) return issue;
         const state = deriveState(await this.historyOf(issue));
+        const updated = await this.issues.reopenScanIssue(issue.uuid);
         if (state.last?.action !== 'revoked')
-            await this.log.insert({
+            await this.write({
                 ...this.subjectOf(issue),
                 action: 'revoked',
                 reason: 'Reopened.',
                 by: actorOf(by),
             });
-        return this.issues.reopenScanIssue(issue.uuid);
+        return updated;
     }
 }

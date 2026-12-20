@@ -360,6 +360,12 @@ export class KodyIssuesTools {
                 ) {
                     return { success: false, data: null };
                 }
+                if (
+                    args.status === IssueStatus.DISMISSED &&
+                    (await this.isScanIssue(args.issueId, args.organizationId))
+                ) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     args.status,
@@ -441,6 +447,9 @@ export class KodyIssuesTools {
                 ) {
                     return { success: false, data: null };
                 }
+                if (await this.isScanIssue(args.issueId, args.organizationId)) {
+                    return { success: false, data: null };
+                }
                 const updated = await this.issuesService.updateStatus(
                     args.issueId,
                     IssueStatus.DISMISSED,
@@ -471,6 +480,18 @@ export class KodyIssuesTools {
             return null; // malformed id
         }
         return issue?.organizationId === organizationId ? issue : null;
+    }
+
+    /**
+     * A deep scan finding is dismissed in the app, with a category, a reason
+     * and an entry in the decision log: this tool leaves none of those.
+     */
+    private async isScanIssue(
+        issueId: string,
+        organizationId: string,
+    ): Promise<boolean> {
+        const issue = await this.findOwnIssue(issueId, organizationId);
+        return issue?.source === IssueSource.SECURITY_SCAN;
     }
 
     private async ownsIssue(

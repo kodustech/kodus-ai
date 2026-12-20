@@ -118,6 +118,21 @@ describe('ScanIssueDecisions', () => {
         expect(stored.until).toBe(fake.decisions()[0].until.toISOString());
     });
 
+    it('writes no history for a dismissal the issue did not take', async () => {
+        const { decisions, issues, fake } = build();
+        issues.dismissScanIssue.mockRejectedValueOnce(
+            new Error('write failed'),
+        );
+        await expect(
+            decisions.dismiss(
+                issue as never,
+                { category: 'accepted-risk', reason: 'Accepted for now' },
+                who,
+            ),
+        ).rejects.toThrow('write failed');
+        expect(fake.decisions()).toHaveLength(0);
+    });
+
     it('reopens: a revoked entry, then open; a finding that is not dismissed is left alone', async () => {
         const { decisions, issues, fake } = build();
         await decisions.dismiss(

@@ -793,9 +793,23 @@ export class IssuesRepository implements IIssuesRepository {
     ): Promise<OpenScanFindingVerdict[]> {
         const docs = await this.issuesModel
             .find(
-                { ...scanScope(params), status: IssueStatus.OPEN },
+                {
+                    ...scanScope(params),
+                    // A dismissal whose review date has passed counts as
+                    // open here, so a release is not cleared by a decision
+                    // that has run out.
+                    $or: [
+                        { status: IssueStatus.OPEN },
+                        {
+                            'status': IssueStatus.DISMISSED,
+                            'dismissal.until': { $exists: true },
+                        },
+                    ],
+                },
                 {
                     '_id': 1,
+                    'status': 1,
+                    'dismissal.until': 1,
                     'title': 1,
                     'severity': 1,
                     'filePath': 1,
@@ -808,9 +822,14 @@ export class IssuesRepository implements IIssuesRepository {
             .lean()
             .exec();
         // The issue's id is its document id, as findById reads it.
+        const now = Date.now();
+        const stillOpen = (d: Partial<IIssue>) =>
+            d.status !== IssueStatus.DISMISSED ||
+            (d.dismissal?.until !== undefined &&
+                new Date(d.dismissal.until).getTime() < now);
         return (docs as Array<Partial<IIssue> & { _id?: unknown }>).flatMap(
             (d) =>
-                d._id
+                d._id && stillOpen(d)
                     ? [
                           {
                               uuid: String(d._id),

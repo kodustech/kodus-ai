@@ -8,6 +8,11 @@ describe('KodyIssuesTools organization scope', () => {
     const issues = [
         { uuid: 'own-issue', organizationId: 'org-1' },
         { uuid: 'foreign-issue', organizationId: 'victim-org' },
+        {
+            uuid: 'scan-issue',
+            organizationId: 'org-1',
+            source: 'security_scan',
+        },
     ];
     const issuesService = {
         // Real repository: lookup by Mongo _id, no organization filter.
@@ -44,6 +49,18 @@ describe('KodyIssuesTools organization scope', () => {
     };
 
     beforeEach(() => jest.clearAllMocks());
+
+    it('leaves the dismissal of a deep scan finding to the app', async () => {
+        const dismissed: any = await tools.updateKodyIssueStatus().execute({
+            issueId: 'scan-issue',
+            organizationId: 'org-1',
+            status: IssueStatus.DISMISSED,
+        });
+        const closed: any = await calls.dismiss('scan-issue', 'org-1');
+        expect(dismissed.structuredContent.success).toBe(false);
+        expect(closed.structuredContent.success).toBe(false);
+        expect(issuesService.updateStatus).not.toHaveBeenCalled();
+    });
 
     it.each(Object.keys(calls))(
         '%s does not touch an issue of another organization',

@@ -61,6 +61,34 @@ function modelWith(existing: Record<string, unknown> | null) {
 }
 
 describe('IssuesRepository — security-scan findings', () => {
+    it('counts a dismissal past its review date as open for the gate', async () => {
+        const row = (id: string, status: IssueStatus, until?: string) => ({
+            _id: id,
+            title: id,
+            severity: 'high',
+            status,
+            ...(until ? { dismissal: { until } } : {}),
+        });
+        const model = {
+            find: jest.fn(() => ({
+                lean: () =>
+                    exec([
+                        row('open', IssueStatus.OPEN),
+                        row('lapsed', IssueStatus.DISMISSED, '2020-01-01'),
+                        row('future', IssueStatus.DISMISSED, '2999-01-01'),
+                    ]),
+            })),
+        };
+        const repository = new IssuesRepository(model as any);
+        const out = await repository.findOpenScanFindingVerdicts({
+            organizationId: 'org-1',
+            repositoryPlatform: PlatformType.GITHUB,
+            repositoryHost: 'github.com',
+            repositoryId: 'repo-1',
+        } as any);
+        expect(out.map((o) => o.uuid)).toEqual(['open', 'lapsed']);
+    });
+
     it('points a sighted issue at the commit the sighting scan read', async () => {
         const model = modelWith({
             _id: 'i-1',
