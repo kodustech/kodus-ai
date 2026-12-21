@@ -66,6 +66,32 @@ const skip = !database.url || process.env.SKIP_INTEGRATION === 'true';
         expect(await reader.getRevision(active.environmentId,active.organizationId,'failed')).toBeNull();
     });
 
+    // A setup whose workflow will never end it (cancelled, errored, of a release no worker runs): the worker's sweep
+    // finds it and ends it blocked, only while the row still holds that setup running, and never as a serving revision.
+    it('lists the setups still running and ends one only while the row still holds it running', async () => {
+        const stranded = setup({ updatedAt: '2026-11-12T09:00:00.000Z' });
+        await setups.save(stranded);
+        await setups.save(setup({ state: 'active', updatedAt: '2026-11-12T08:00:00.000Z' }));
+        const running = await setups.running(1_000);
+        expect(running.map((r) => r.key)).toContain(stranded.key);
+        expect(running.every((r) => r.state === 'setting_up')).toBe(true);
+
+        const ended: EnvironmentSetupRecord = { ...stranded, state: 'blocked', finishedAt: '2026-11-12T11:00:00.000Z', updatedAt: '2026-11-12T11:00:00.000Z', blockers: [{ kind: 'platform', signature: 'setup:cancelled', message: 'cancelled', at: '2026-11-12T11:00:00.000Z' }] };
+        expect(await setups.endRunning(ended)).toBe(true);
+        expect(await setups.get(stranded.environmentId)).toEqual(ended);
+        expect(await setups.getRevision(stranded.environmentId, stranded.organizationId, stranded.key)).toBeNull();
+        // Already ended: a second sweep writes nothing.
+        expect(await setups.endRunning({ ...ended, updatedAt: '2026-11-12T12:00:00.000Z' })).toBe(false);
+        expect((await setups.get(stranded.environmentId))?.updatedAt).toBe('2026-11-12T11:00:00.000Z');
+
+        // A newer setup of the environment now runs: the old one's end never lands over it.
+        const newer = setup({ environmentId: stranded.environmentId, key: 'newer', requestedAt: '2026-11-12T12:00:00.000Z', updatedAt: '2026-11-12T12:00:00.000Z' });
+        await setups.save(newer);
+        expect(await setups.endRunning({ ...ended, updatedAt: '2026-11-12T13:00:00.000Z' })).toBe(false);
+        expect(await setups.get(stranded.environmentId)).toEqual(newer);
+        await expect(setups.endRunning({ ...newer, state: 'active' })).rejects.toThrow();
+    });
+
     it('drops the late save of a setup requested before the one the environment already holds', async () => {
         const older = setup({ requestedAt: '2026-11-12T10:00:00.000Z', key: 'older' });
         const newer = setup({ environmentId: older.environmentId, requestedAt: '2026-11-12T10:03:00.000Z', key: 'newer', state: 'active', finishedAt: '2026-11-12T10:08:00.000Z' });

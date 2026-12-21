@@ -1,0 +1,77 @@
+import { DBOS } from '@dbos-inc/dbos-sdk';
+
+import type { EnvironmentSetupRecord } from '@libs/runtime/run';
+
+import { ExecutorLiveness } from '../../shared/persistence/executor-registry';
+import { RunEngineService, SETUP_STRANDED_GRACE_MS, SETUP_WORKFLOW, setupWorkflowId, strandedSetupCause } from './run-engine.service';
+
+// A setup's record says `setting_up` until its workflow saves its end. A workflow that was cancelled runs no further
+// step, one that errored stopped before it, and one of a release no live worker runs (a deploy replaced the worker
+// mid-setup) is never resumed: none of them ends the record, and the environment read as setting up for ever.
+
+const now = new Date('2026-12-20T12:00:00Z');
+const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+const MIN = 60_000;
+const liveness = ExecutorLiveness.releaseOnly('v2');
+const wf = (status: string, version = 'v2', executorId = 'w-1') => ({ workflowName: SETUP_WORKFLOW, status, applicationVersion: version, executorId });
+
+describe('strandedSetupCause: which open setup records no workflow will end', () => {
+    it('ends a cancelled, errored or vanished setup once its record went quiet', () => {
+        expect(strandedSetupCause(wf('CANCELLED'), { updatedAt: ago(5 * MIN) }, liveness, now)).toBe('cancelled');
+        expect(strandedSetupCause(wf('ERROR'), { updatedAt: ago(5 * MIN) }, liveness, now)).toBe('failed');
+        expect(strandedSetupCause(wf('MAX_RECOVERY_ATTEMPTS_EXCEEDED'), { updatedAt: ago(5 * MIN) }, liveness, now)).toBe('failed');
+        expect(strandedSetupCause(null, { updatedAt: ago(5 * MIN) }, liveness, now)).toBe('lost');
+    });
+
+    it('leaves a just-cancelled setup a moment: a step still running reads the signal first', () => {
+        expect(strandedSetupCause(wf('CANCELLED'), { updatedAt: ago(SETUP_STRANDED_GRACE_MS - 1_000) }, liveness, now)).toBeUndefined();
+    });
+
+    it('ends at once a setup of a release no live worker runs, running or queued', () => {
+        expect(strandedSetupCause(wf('PENDING', 'v1', 'w-old'), { updatedAt: ago(1_000) }, liveness, now)).toBe('orphaned');
+        expect(strandedSetupCause(wf('ENQUEUED', 'v1'), { updatedAt: ago(1_000) }, liveness, now)).toBe('orphaned');
+    });
+
+    it('never ends a setup a live worker runs, or one whose dead executor a live worker of its release recovers', () => {
+        expect(strandedSetupCause(wf('PENDING'), { updatedAt: ago(60 * MIN) }, liveness, now)).toBeUndefined();
+        const live = ExecutorLiveness.of([{ executorId: 'w-2', release: 'v2' }], { executorId: 'w-3', release: 'v2' });
+        expect(strandedSetupCause(wf('PENDING', 'v2', 'w-dead'), { updatedAt: ago(60 * MIN) }, live, now)).toBeUndefined();
+    });
+});
+
+describe('sweep: setups no workflow will end', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    const record = (key: string, updatedAt: string): EnvironmentSetupRecord =>
+        ({ environmentId: `env-${key}`, organizationId: 'org-a', key, state: 'setting_up', requestedAt: ago(90 * MIN), updatedAt, steps: [], blockers: [] }) as unknown as EnvironmentSetupRecord;
+
+    it('ends the cancelled and the orphaned ones blocked, cancels the orphans, and leaves the live ones', async () => {
+        const records = [record('cancelled', ago(5 * MIN)), record('orphan', ago(1_000)), record('queued-orphan', ago(1_000)), record('live', ago(60 * MIN)), record('just-cancelled', ago(30_000))];
+        const statuses: Record<string, ReturnType<typeof wf>> = {
+            [setupWorkflowId('cancelled')]: wf('CANCELLED'),
+            [setupWorkflowId('orphan')]: wf('PENDING', 'v1', 'w-old'),
+            [setupWorkflowId('queued-orphan')]: wf('ENQUEUED', 'v1'),
+            [setupWorkflowId('live')]: wf('PENDING'),
+            [setupWorkflowId('just-cancelled')]: wf('CANCELLED'),
+        };
+        jest.spyOn(DBOS, 'listWorkflows').mockResolvedValue([]);
+        jest.spyOn(DBOS, 'getWorkflowStatus').mockImplementation(async (id: string) => ({ workflowID: id, ...statuses[id] }) as any);
+        const cancel = jest.spyOn(DBOS, 'cancelWorkflow').mockResolvedValue(undefined as any);
+        const ended: Array<[string, string]> = [];
+        const setup = {
+            run: jest.fn(),
+            runningSetups: jest.fn(async () => records),
+            endStranded: jest.fn(async (r: EnvironmentSetupRecord, cause: string) => {
+                ended.push([r.key, cause]);
+                return true;
+            }),
+        };
+        const projection = { listLive: async () => [], get: async () => null };
+        const engine = new RunEngineService({ sweeper: false, releaseVersion: 'v2' } as any, {} as any, projection as any, {} as any, {} as any, {} as any, setup as any);
+
+        await engine.sweep(now);
+
+        expect(ended.sort()).toEqual([['cancelled', 'cancelled'], ['orphan', 'orphaned'], ['queued-orphan', 'orphaned']]);
+        expect(cancel.mock.calls.map(([id]) => id).sort()).toEqual([setupWorkflowId('orphan'), setupWorkflowId('queued-orphan')]);
+    });
+});

@@ -8,7 +8,7 @@ import { RuntimeMetrics } from '@libs/runtime/telemetry';
 
 import { devSealKey } from '../../testing/dev-seal-key';
 import { EnvironmentSetupService } from '../setup/environment-setup.service';
-import { RunEngineService, SETUP_WORKFLOW, setupWorkflowId } from './run-engine.service';
+import { RunEngineService, SETUP_STRANDED_GRACE_MS, SETUP_WORKFLOW, setupWorkflowId } from './run-engine.service';
 import { isolatedDatabase } from '../../testing/isolated-database';
 import { InMemoryCommandStore, InMemoryDistributedLocks } from '../../shared/persistence/testing';
 import { InMemoryEnvironmentSetupStore } from '../setup/testing';
@@ -43,8 +43,9 @@ const env: EnvironmentRuntime = {
 };
 const store = new InMemoryEnvironmentSetupStore();
 const setup = new EnvironmentSetupService({ envForSetup: () => env }, store);
+const config: Record<string, unknown> = { databaseUrl: url, globalConcurrency: 4, partitionConcurrency: 2, setupPerOrg: 2, dbosLogLevel: 'warn', sweeper: false };
 const engine = new RunEngineService(
-    { databaseUrl: url, globalConcurrency: 4, partitionConcurrency: 2, setupPerOrg: 2, dbosLogLevel: 'warn', sweeper: false } as any,
+    config as any,
     { forRun: () => ({}) as any, forStop: () => ({}) as any, reap: async () => 0 },
     new InMemoryRunProjectionStore(),
     new RuntimeMetrics(),
@@ -152,5 +153,49 @@ const sameEnvironment = (environmentId: string, requestedAt: string): RuntimeEnv
         const results: any[] = await Promise.all([id1, id2, id3].map((id) => DBOS.retrieveWorkflow(id).getResult()));
         expect(results.map((r) => r.state)).toEqual(['active', 'active', 'active']);
         expect(acquires.indexOf(`setup:${first.key}`)).toBeLessThan(acquires.indexOf(`setup:${second.key}`));
+    }, 60_000);
+
+    it('ends a cancelled setup blocked: its record never stays setting_up', async () => {
+        gate = new Promise<void>((r) => (openGate = r));
+        const c = sameEnvironment(`env-cancel-${Date.now()}`, 'held-cancel');
+        const id = (await engine.startSetup(c)) as string;
+        const deadline = Date.now() + 20_000;
+        while (!acquires.includes(`setup:${c.key}`) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+        expect((await store.get(c.environmentId))?.state).toBe('setting_up');
+
+        await DBOS.cancelWorkflow(id);
+        // The cancelled workflow runs no step after this: its own settle never comes.
+        await engine.sweep(new Date(Date.now() + SETUP_STRANDED_GRACE_MS + 1_000));
+        const ended = await store.get(c.environmentId);
+        expect(ended?.state).toBe('blocked');
+        expect(ended?.blockers.map((b) => b.signature)).toEqual(['setup:cancelled']);
+        expect(ended?.steps.some((s) => s.state === 'running')).toBe(false);
+
+        // The boot that was running when it was cancelled ends later and writes nothing over it.
+        openGate();
+        await new Promise((r) => setTimeout(r, 1_500));
+        expect((await store.get(c.environmentId))?.state).toBe('blocked');
+    }, 60_000);
+
+    it('a setup that waited past its limit for an earlier one of its environment ends blocked and boots nothing', async () => {
+        gate = new Promise<void>((r) => (openGate = r));
+        const environmentId = `env-turn-${Date.now()}`;
+        const first = sameEnvironment(environmentId, 'held-turn-1');
+        const second = sameEnvironment(environmentId, 'held-turn-2');
+        const id1 = (await engine.startSetup(first)) as string;
+        const deadline = Date.now() + 20_000;
+        while (!acquires.includes(`setup:${first.key}`) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+        config.setupTurnMaxWaitMs = 3_000;
+        try {
+            const id2 = (await engine.startSetup(second)) as string;
+            const result: any = await DBOS.retrieveWorkflow(id2).getResult();
+            expect(result.state).toBe('blocked');
+            expect(result.blockers.map((b: { signature: string }) => b.signature)).toEqual(['setup:turn_timeout']);
+            expect(acquires).not.toContain(`setup:${second.key}`);
+        } finally {
+            delete config.setupTurnMaxWaitMs;
+            openGate();
+        }
+        expect(((await DBOS.retrieveWorkflow(id1).getResult()) as any).state).toBe('active');
     }, 60_000);
 });

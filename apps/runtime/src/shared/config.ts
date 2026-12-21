@@ -242,6 +242,11 @@ export interface WorkerConfig extends RuntimeConfig {
      */
     queueTimeoutMs: number;
     /**
+     * How long a setup waits for an earlier setup of its environment (`setup:turn`). Not an env var: unset, the
+     * worker keeps SETUP_TURN_MAX_WAIT_MS (3 h, worker/dbos/setup-turn.ts); the workflow specs shorten it.
+     */
+    setupTurnMaxWaitMs?: number;
+    /**
      * RUNTIME_ISOLATION_MINIMUM (any | kernel | vm): the least isolation every Run and setup claim
      * asks (isolation-architecture.md C1); the hub places a claim only on a cell that satisfies it,
      * never lower. Default kernel in the production image (gVisor, a microVM or a VM: never the

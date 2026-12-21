@@ -705,7 +705,7 @@ Rule: raising any ceiling needs a `CLAIM_CEILING_FEATURE_GATES` entry and a new 
 
 ## Constants on the critical path (change in code)
 
-Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 62 entries (grouped rows list several constants).
+Not configurable at runtime; change in code and release. Where an env var overrides one, it is named. Go constants are the cell. 64 entries (grouped rows list several constants).
 
 | Constant | Where | Value | Effect |
 |---|---|---|---|
@@ -714,6 +714,8 @@ Not configurable at runtime; change in code and release. Where an env var overri
 | `QUEUE_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:109` | 30 min | fallback for a RunDeps without `queueTimeoutMs` (tests); the worker always passes RUNTIME_QUEUE_TIMEOUT_MS (default `DEFAULT_QUEUE_TIMEOUT_MS`, 2 h, `apps/runtime/src/shared/config.ts`) |
 | `QUEUE_LINE_EVERY_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 2 s | how often each replica releases the Runs queue line (also after every enqueue); one replica at a time (lock `runtime-worker/queue-line`). Non-durable path only |
 | `QUEUE_WAIT_REWRITE_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 60 s | a held Run's `queueWait` (the limit that keeps it queued, shown on the Run page) is written when it changes, and again after this long unchanged, since replicas take turns at the line. Non-durable path only |
+| `SETUP_TURN_MAX_WAIT_MS` | `apps/runtime/src/worker/dbos/setup-turn.ts` | 3 h | how long a setup waits (`setup:turn`) for an earlier running setup of its environment, from its own workflow's creation; past it the setup ends blocked `setup:turn_timeout` and boots nothing. Same as the API's `SETUP_IN_FLIGHT_MAX_MS`, past which the product takes a new request |
+| `SETUP_SWEEP_BATCH`, `SETUP_STRANDED_GRACE_MS` | `apps/runtime/src/worker/dbos/run-engine.service.ts` | 50, 2 min | the maintenance sweep reads the workflows of at most 50 `setting_up` setup records per tick (oldest update first) and ends blocked those no workflow will end: `setup:orphaned` at once (PENDING or queued under a release no live worker runs; the workflow is cancelled first), `setup:cancelled`, `setup:failed`, `setup:lost` once the record went 2 min unwritten |
 | `RECIPE_MAX_SUBMODULES`, `MAX_CLAIM_SUBMODULES`, `MAX_REPO_TOKEN_BUNDLE_CHARS` | `libs/runtime/protocol/recipe.ts`, `protocol/messages.ts`, `contracts/repo-token-bundle.ts` | 16, 16, 5,500 chars | the git submodules one recipe lists and one claim fetches; the sealed token that carries their download tokens must stay under a message's 8 KiB, so a recipe whose submodule tokens do not fit fails the mint naming the size |
 | `RUN_TIMEOUT_MS` | `apps/runtime/src/worker/run/run-orchestrator.ts:123` | 45 min | booting/testing budget of a Run |
 | `DRAIN_MAX_MINUTES` | `apps/runtime/src/worker/drain/executor-lifecycle.ts` | 150 min | how long a draining worker (a newer task of another release in its slot is up, `RUNTIME_EXECUTOR_ID=@auto` only) waits for its own PENDING workflows; checked before any other drain step; past it the task fences itself, clears protection, marks its row drained and exits, and its peers recover what it still ran (a live executor of its release) or end it as the deploy's |

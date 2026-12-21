@@ -16,6 +16,10 @@ export interface EnvironmentSetupStore {
     saveProgress?(environmentId: string, key: string, progress: EnvironmentSetupProgress): Promise<void>;
     /** A template build's setup record by its command key (template-routing-setup.store.ts); other stores have none. */
     getTemplate?(key: string): Promise<EnvironmentSetupRecord | null>;
+    /** The environments' setups still running, oldest update first (the setup sweep); template setups are not among them. */
+    running?(limit: number): Promise<EnvironmentSetupRecord[]>;
+    /** Writes a setup that ended only while the row still holds it (its key) running; true when it wrote. */
+    endRunning?(record: EnvironmentSetupRecord): Promise<boolean>;
 }
 
 /** The Runtime Postgres store (runtime.runtime_environment_setups), one row per environment (the latest setup). */

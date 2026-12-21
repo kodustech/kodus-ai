@@ -45,6 +45,15 @@ export class TemplateRoutingSetupStore implements EnvironmentSetupStore {
         return templateSetupKey(record.organizationId, record.key) ? this.templates.save(record) : this.environments.save(record);
     }
 
+    running(limit: number) {
+        return this.environments.running?.(limit) ?? Promise.resolve([]);
+    }
+
+    endRunning(record: EnvironmentSetupRecord) {
+        if (templateSetupKey(record.organizationId, record.key)) return Promise.resolve(false);
+        return this.environments.endRunning?.(record) ?? Promise.resolve(false);
+    }
+
     async saveProgress(environmentId: string, key: string, progress: EnvironmentSetupProgress) {
         if (templateKeyOf(key)) return this.templates.saveProgress(environmentId, key, progress);
         await this.environments.saveProgress?.(environmentId, key, progress);
