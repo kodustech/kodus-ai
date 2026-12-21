@@ -607,6 +607,74 @@ describe('AstGraphRepository — exportFileNodesJsonString', () => {
     });
 });
 
+describe('AstGraphRepository — stored edges', () => {
+    const call: GraphEdgeJson = {
+        kind: 'CALLS',
+        source_qualified: 'src/users.ts::createUser',
+        target_qualified: 'src/mailer.ts::send',
+        file_path: 'src/users.ts',
+        line: 3,
+        confidence: 0.9,
+    };
+    const eventEdge: GraphEdgeJson = {
+        kind: 'CALLS',
+        source_qualified: 'src/users.ts::createUser',
+        target_qualified: 'src/listeners.ts::register',
+        file_path: 'src/users.ts',
+        line: 3,
+        confidence: 0.5,
+        provenance: 'heuristic',
+    };
+
+    function makeWritingRepo() {
+        const query = jest.fn(async (_sql: string, params: unknown[]) => ({
+            affected: params.length,
+        }));
+        const manager = {
+            queryRunner: { query },
+            findOneOrFail: jest.fn().mockResolvedValue({
+                uuid: 'REPO',
+                astGraphNodeCount: 0,
+                astGraphEdgeCount: 0,
+            }),
+        };
+        const dataSource = {
+            transaction: jest.fn(async (cb: any) => cb(manager)),
+        } as any;
+        const repo = new AstGraphRepository({} as any, {} as any, dataSource);
+        const edgeParams = () =>
+            query.mock.calls
+                .filter(([sql]) => sql.startsWith('INSERT INTO ast_edges'))
+                .flatMap(([, params]) => params);
+        return { repo, edgeParams };
+    }
+
+    // ast_edges has no provenance column: a stored heuristic edge would
+    // come back from the export as a plain call.
+    it('does not store heuristic edges on a full rebuild', async () => {
+        const { repo, edgeParams } = makeWritingRepo();
+
+        await repo.fullRebuild('REPO', [], [call, eventEdge]);
+
+        expect(edgeParams()).toContain('src/mailer.ts::send');
+        expect(edgeParams()).not.toContain('src/listeners.ts::register');
+    });
+
+    it('does not store heuristic edges on an incremental update', async () => {
+        const { repo, edgeParams } = makeWritingRepo();
+
+        await repo.incrementalUpdate(
+            'REPO',
+            ['src/users.ts'],
+            [],
+            [call, eventEdge],
+        );
+
+        expect(edgeParams()).toContain('src/mailer.ts::send');
+        expect(edgeParams()).not.toContain('src/listeners.ts::register');
+    });
+});
+
 describe('graphCounts', () => {
     const delta = {
         replacedAll: false,
