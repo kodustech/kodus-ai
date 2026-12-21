@@ -506,6 +506,33 @@ describe('GraphContextService', () => {
         });
     });
 
+    describe('the diff kodus-graph reads', () => {
+        it('is the provider patch as it came, context lines included', async () => {
+            // A decorator or JSDoc edit reaches the function below it only
+            // through these context lines.
+            const patch = [
+                '@@ -7,7 +7,7 @@ export class UsersController {',
+                '     constructor(private readonly service: UsersService) {}',
+                ' ',
+                '     @Get()',
+                '-    @UseGuards(AuthGuard)',
+                '+    @UseGuards(AdminGuard)',
+                '     list() {',
+                '         return this.service.findAll();',
+                '     }',
+            ].join('\n');
+
+            await (service as any).writeDiffToSandbox(mockSandbox, [
+                { filename: 'src/users.controller.ts', patch },
+            ]);
+
+            expect(mockSandbox.writeFile).toHaveBeenCalledWith(
+                '/home/user/repo/.kodus-graph/pr.diff',
+                `--- a/src/users.controller.ts\n+++ b/src/users.controller.ts\n${patch}\n`,
+            );
+        });
+    });
+
     describe('readGraphJson', () => {
         it('reads the nodes and edges left in the sandbox without another CLI run', async () => {
             mockSandbox.readFile.mockResolvedValue(graphJson);
