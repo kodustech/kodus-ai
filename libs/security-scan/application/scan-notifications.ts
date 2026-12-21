@@ -113,6 +113,22 @@ export class ScanNotifications {
             });
         }
         await this.tellOwners(scan, owned?.groups ?? []);
+        if (owned)
+            // Counts only: how far owner routing reaches, per scan.
+            this.logger.log({
+                message: 'Deep Scan owner notices',
+                context: ScanNotifications.name,
+                metadata: {
+                    scanId: scan.uuid,
+                    owners: owned.groups.length,
+                    noticesQueued: Math.min(
+                        owned.groups.length,
+                        MAX_OWNER_NOTICES,
+                    ),
+                    findingsWithoutAddress: owned.unreachable,
+                    findingsWithoutOwner: owned.unowned,
+                },
+            });
     }
 
     /**

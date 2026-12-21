@@ -43,7 +43,7 @@ describe('a notice to the owner of new findings', () => {
     it('emails the counts and the link, and no finding line', () => {
         const notice = scanNotice('owned', owned);
         expect(notice.guidance).toBe(
-            '4 new findings in files that name you as owner (alice): 1 proven, 1 holding under one assumption, 2 open questions. Open them in Kodus to see what can happen and the next step.',
+            '4 new findings in files you own or last changed (as alice): 1 proven, 1 holding under one assumption, 2 open questions. Open them in Kodus to see what can happen and the next step.',
         );
         expect(notice.guidance).not.toContain('src/');
         expect(notice.ctaUrl).toBe('/deep-scan?view=findings&scan=s%201');

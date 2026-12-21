@@ -31,7 +31,7 @@ function ownedNotice(metadata: Record<string, unknown>) {
             plural(n(tiers.questions), 'open question', 'open questions'),
     ].filter(Boolean);
     const guidance =
-        `${plural(total, 'new finding', 'new findings')} in files that name you as owner (${String(owner ?? '').slice(0, 80)})` +
+        `${plural(total, 'new finding', 'new findings')} in files you own or last changed (as ${String(owner ?? '').slice(0, 80)})` +
         (how.length ? `: ${how.join(', ')}` : '') +
         '. Open them in Kodus to see what can happen and the next step.';
     const lines = Array.isArray(metadata.lines)
