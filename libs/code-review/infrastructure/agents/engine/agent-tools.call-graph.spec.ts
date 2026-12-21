@@ -131,4 +131,36 @@ describe('buildAgentTools call graph lookup', () => {
         );
         expect(result).toContain('(+8 more callees not listed; 1 of 9 shown)');
     });
+    it('puts the exact match first and says how many more matched', async () => {
+        const fn = (name: string, caller: string) =>
+            `  <ChangedFunction name="${name}" file="src/user-repo.ts" lines="1-5" tested="false" status="modified">
+    <Callers count="1">
+      <Caller name="${caller}" file="src/${caller}.ts" line="3" confidence="0.90" tier="receiver" />
+    </Callers>
+  </ChangedFunction>`;
+        // The graph's risk order puts the longer names ahead of `get`.
+        const graph = `<CallGraph>
+${fn('UserRepo.getAll', 'listUsers')}
+${fn('UserRepo.getById', 'showUser')}
+${fn('UserRepo.getByEmail', 'login')}
+${fn('UserRepo.get', 'loadSession')}
+</CallGraph>`;
+        const tools = buildAgentTools(
+            makeRemoteCommands(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            graph,
+        );
+
+        for (const functionName of ['get', 'UserRepo.get']) {
+            const result = await tools.getCallers.execute({ functionName });
+            expect(result.indexOf('UserRepo.get (src/user-repo.ts)')).toBe(0);
+            expect(result).toContain('loadSession (src/loadSession.ts:3');
+            expect(result).toContain(
+                '(+1 more matches: UserRepo.getByEmail (src/user-repo.ts); ask for one by its full name)',
+            );
+        }
+    });
 });
