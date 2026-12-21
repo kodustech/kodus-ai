@@ -2,6 +2,7 @@ import {
     hasRuleEvidence,
     hasSourceRefutation,
     EVIDENCE_WALL_MS,
+    grepHits,
     grepHitTargets,
     kodyRuleEvidenceVerifier,
 } from './kody-rule-evidence';
@@ -121,6 +122,29 @@ describe('Kody Rule evidence', () => {
             hasRuleEvidence(violation, false, [
                 { ...read, content: 'Error reading file' },
             ]),
+        ).toBe(false);
+    });
+
+    it("judges only the candidate's file: another file's excerpt is context", () => {
+        const other = {
+            path: 'src/other.ts',
+            content: '18: @route("/other")',
+        };
+        expect(
+            hasRuleEvidence(
+                violation,
+                false,
+                [read, other],
+                'src/controller.ts',
+            ),
+        ).toBe(true);
+        expect(
+            hasRuleEvidence(
+                { ...violation, path: 'src/other.ts' },
+                false,
+                [read, other],
+                './src/controller.ts',
+            ),
         ).toBe(false);
     });
 
@@ -567,25 +591,71 @@ describe('Kody Rule evidence deadline', () => {
 });
 
 describe('Kody Rule evidence grep hits', () => {
-    it('reads match lines, not context lines, merged per file and capped', () => {
+    const call = (output: string, args: object = { pattern: 'X' }) => ({
+        args,
+        output,
+    });
+
+    it('reads every match line, with the path of a one-file grep from its arguments', () => {
         const output = [
             'src/config/env.schema.ts-4-export const envSchema = z.object({',
             'src/config/env.schema.ts:5:  GRADE_CACHE_TTL: z.coerce.number(),',
             'src/config/env.schema.ts:9:  OTHER: z.string(),',
             '--',
             './src/grades/average.ts:3:const ttl = process.env.GRADE_CACHE_TTL;',
-            '../etc/passwd:1:root',
-            '12:no file name',
         ].join('\n');
-        expect(grepHitTargets([output])).toEqual([
+        const single = [
+            '4-  DATABASE_URL: z.string(),',
+            '5:  A: "b:12:c"',
+        ].join('\n');
+        const { hits, incomplete } = grepHits([
+            call(output),
+            call(single, { pattern: 'A', path: './src/config/env.schema.ts' }),
+            call('No matches found.'),
+            call('Error searching for "(": regex parse error'),
+        ]);
+        expect(incomplete).toBeUndefined();
+        expect(hits).toEqual([
+            { path: 'src/config/env.schema.ts', line: 5 },
+            { path: 'src/config/env.schema.ts', line: 9 },
+            { path: 'src/grades/average.ts', line: 3 },
+            { path: 'src/config/env.schema.ts', line: 5 },
+        ]);
+        expect(grepHitTargets(hits)).toEqual([
             { path: 'src/config/env.schema.ts', startLine: 1, endLine: 29 },
             { path: 'src/grades/average.ts', startLine: 1, endLine: 23 },
         ]);
-        const many = Array.from(
-            { length: 10 },
-            (_, i) => `src/f${i}.ts:100:x`,
-        ).join('\n');
-        expect(grepHitTargets([many])).toHaveLength(6);
+    });
+
+    it.each([
+        [
+            'a cut output',
+            'src/a.ts:1:x\n... (12 more matches hidden — narrow with a more specific regex)',
+            {},
+            'grep_output_cut',
+        ],
+        [
+            'matches hidden in secret files',
+            'Matches were found, but the part of the output that was read only had matches in secret files, which are not shown.',
+            {},
+            'unparsed_grep_output',
+        ],
+        [
+            'a path outside the checkout',
+            '../etc/passwd:1:root',
+            {},
+            'path_outside_repo',
+        ],
+        [
+            'a linked repository',
+            '[org/api] src/a.ts:1:x',
+            { repo: 'org/api' },
+            'linked_repo',
+        ],
+    ])('does not know every match after %s', (_name, output, args, reason) => {
+        expect(
+            grepHits([call(output, { pattern: 'X', ...args })]).incomplete,
+        ).toBe(reason);
     });
 });
 
@@ -645,13 +715,36 @@ describe('Kody Rule evidence recovery', () => {
     });
     const keepTrue = { keep: true, confidence: 'low', rationale: 'unsure' };
     // The first run only greps, then submits `verdict`.
-    const grepOnly = (verdict: object = keepTrue, output = grepHit) =>
+    const grepOnly = (
+        verdict: object = keepTrue,
+        output = grepHit,
+        args: object = { pattern: 'GRADE_CACHE_TTL' },
+    ) =>
         jest
             .spyOn(AiSdkAgentRunner.prototype, 'run')
             .mockImplementation(async (_spec: any, _input: any, ctx: any) => {
-                ctx.services.grepOutputs.push(output);
+                ctx.services.grepCalls.push({ args, output });
                 return submitted(verdict) as never;
             });
+    // The sandbox search: `path:line:content`, or `line:content` when the
+    // path is one file, as rg prints them.
+    const search = jest.fn(async (pattern: string, path: string) => {
+        const scope = path.replace(/^\.\//, '');
+        return Object.entries(repo)
+            .filter(([file]) => scope === '.' || file.startsWith(scope))
+            .flatMap(([file, lines]) =>
+                lines.flatMap((text, i) =>
+                    new RegExp(pattern).test(text)
+                        ? [
+                              file === scope
+                                  ? `${i + 1}:${text}`
+                                  : `${file}:${i + 1}:${text}`,
+                          ]
+                        : [],
+                ),
+            )
+            .join('\n');
+    });
     const reader = () =>
         jest.fn(async (path: string, start: number, end: number) => {
             const lines = repo[path];
@@ -666,7 +759,11 @@ describe('Kody Rule evidence recovery', () => {
             {
                 changedFiles: [],
                 prTitle: 'Average grades',
-                remoteCommands: { read, listDir: jest.fn(async () => '') },
+                remoteCommands: {
+                    read,
+                    grep: search,
+                    listDir: jest.fn(async () => ''),
+                },
                 ...extra,
             } as unknown as ReviewAgentInput,
             undefined,
@@ -735,7 +832,7 @@ describe('Kody Rule evidence recovery', () => {
         });
         const judge = jest.spyOn(LLM, 'run');
 
-        await expect(verify(read)).resolves.toBe('no_excerpts');
+        await expect(verify(read)).resolves.toBe('insufficient_evidence');
 
         expect(read).toHaveBeenCalled();
         expect(judge).not.toHaveBeenCalled();
@@ -800,7 +897,7 @@ describe('Kody Rule evidence recovery', () => {
             jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
                 async (_spec: any, _input: any, ctx: any) => {
                     await new Promise((resolve) => setTimeout(resolve, 90_000));
-                    ctx.services.grepOutputs.push(grepHit);
+                    ctx.services.grepCalls.push({ args: {}, output: grepHit });
                     return submitted(keepTrue) as never;
                 },
             );
@@ -855,4 +952,117 @@ describe('Kody Rule evidence recovery', () => {
             expect(judge).not.toHaveBeenCalled();
         },
     );
+
+    // QA FAIL on #3062 after #3179: a file-name list, a one-file grep, or
+    // more matched files than the reads allow left the schema unread, and
+    // the judge took "not in the excerpts" for "not declared".
+    it('reads the files a names-only grep listed, at their matching lines', async () => {
+        const run = grepOnly(
+            keepTrue,
+            'src/config/env.schema.ts\nsrc/grades/average.ts',
+            {
+                pattern: 'GRADE_CACHE_TTL',
+                namesOnly: true,
+            },
+        );
+        const read = reader();
+        const judge = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValue({ ...violation, verdict: 'satisfied' } as never);
+
+        await expect(verify(read)).resolves.toBe('satisfied');
+
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledWith('GRADE_CACHE_TTL', '.', undefined);
+        expect(read).toHaveBeenCalledWith('src/config/env.schema.ts', 1, 25);
+        expect(
+            judged(judge).excerpts.map(({ path }: { path: string }) => path),
+        ).toEqual(['src/grades/average.ts', 'src/config/env.schema.ts']);
+    });
+
+    it('withholds a names-only grep whose listed file no longer matches', async () => {
+        grepOnly(keepTrue, 'src/config/env.schema.ts', {
+            pattern: 'NOT_IN_REPO',
+            namesOnly: true,
+        });
+        const judge = jest.spyOn(LLM, 'run');
+
+        await expect(verify()).resolves.toBe('insufficient_evidence');
+        expect(judge).not.toHaveBeenCalled();
+    });
+
+    it('reads a one-file grep at the path it searched', async () => {
+        grepOnly(keepTrue, '5:  GRADE_CACHE_TTL: z.coerce.number(),', {
+            pattern: 'GRADE_CACHE_TTL',
+            path: 'src/config/env.schema.ts',
+        });
+        const read = reader();
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            ...violation,
+            verdict: 'satisfied',
+        } as never);
+
+        await expect(verify(read)).resolves.toBe('satisfied');
+        expect(read).toHaveBeenCalledWith('src/config/env.schema.ts', 1, 25);
+    });
+
+    it.each([
+        [
+            'more matched files than it reads',
+            Array.from(
+                { length: 7 },
+                (_, i) => `src/f${i}.ts:1:GRADE_CACHE_TTL`,
+            ).join('\n'),
+        ],
+        [
+            'a cut grep output',
+            `${grepHit}\n... (3 more matches hidden — narrow with a more specific regex)`,
+        ],
+        ['a matched file it cannot read', 'src/missing.ts:5:GRADE_CACHE_TTL'],
+    ])('withholds, without judging, after %s', async (_name, output) => {
+        grepOnly(keepTrue, output);
+        const judge = jest.spyOn(LLM, 'run');
+
+        await expect(verify()).resolves.toBe('insufficient_evidence');
+        expect(judge).not.toHaveBeenCalled();
+    });
+
+    it("does not verify a compliant file with another file's violation", async () => {
+        grepOnly(keepTrue, grepHit);
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            ...violation,
+            path: 'src/config/env.schema.ts',
+            line: 5,
+        } as never);
+
+        await expect(verify()).resolves.toBe('unsupported_citation');
+    });
+
+    it('reads what the grep matched when the collector read only the cited file', async () => {
+        jest.spyOn(AiSdkAgentRunner.prototype, 'run').mockImplementation(
+            async (_spec: any, _input: any, ctx: any) => {
+                ctx.services.readEvidence.push({
+                    path: 'src/grades/average.ts',
+                    content:
+                        '3: const ttl = Number(process.env.GRADE_CACHE_TTL);',
+                });
+                ctx.services.grepCalls.push({
+                    args: { pattern: 'GRADE_CACHE_TTL', namesOnly: true },
+                    output: 'src/config/env.schema.ts\nsrc/grades/average.ts',
+                });
+                return submitted(keepTrue) as never;
+            },
+        );
+        const read = reader();
+        const judge = jest
+            .spyOn(LLM, 'run')
+            .mockResolvedValue({ ...violation, verdict: 'satisfied' } as never);
+
+        await expect(verify(read)).resolves.toBe('satisfied');
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledWith('src/config/env.schema.ts', 1, 25);
+        expect(
+            judged(judge).excerpts.map(({ path }: { path: string }) => path),
+        ).toEqual(['src/grades/average.ts', 'src/config/env.schema.ts']);
+    });
 });
