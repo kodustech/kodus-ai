@@ -193,7 +193,7 @@ describe("report facts in plain words", () => {
         expect(plainText(say("no_request_reaches").detail)).toBe("No test for this file: Kody judged that no request can reach it.");
         expect(plainText(say("could_not_trace").detail)).toBe("No test for this file: Kody could not find the request that reaches it.");
         expect(plainText(say("port_not_target").detail)).toBe(
-            "No test for this file: it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
+            "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
         );
         expect(plainText(say("other").detail)).toBe("No test for this file: Kody could not test it.");
         expect(plainText(say().detail)).toBe("No test for this file: Kody could not test it.");

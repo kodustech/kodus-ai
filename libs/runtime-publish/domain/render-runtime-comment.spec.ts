@@ -591,7 +591,7 @@ describe('renderReportComment (screen 7)', () => {
             expect(body).toContain('- `a.ts`: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it (add or check one under Test Accounts & Auth on the environment page)');
             expect(body).toContain('Add or check the Header / Token test account for the route, then run again');
             expect(body).toContain('- `b.ts`: Kody could not find the request that reaches it');
-            expect(body).toContain("- `c.ts`: it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.");
+            expect(body).toContain("- `c.ts`: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.");
             expect(body).not.toContain('target');
             expect(body).toContain('- `d.ts`: Kody could not test it');
             expect(body).toContain('- `e.ts`: Kody could not test it');
@@ -610,16 +610,20 @@ describe('renderReportComment (screen 7)', () => {
                 [`\`a.ts\`: ${login}, so its behavior on this pull request is unknown. ${loginFix}`, `\`b.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`].join('\n'),
             );
             expect(reasonsOf([declined('c.ts', 'port_not_target')])).toBe(
-                "`c.ts`: it is served on a port the environment's recipe does not expose, so its behavior on this pull request is unknown. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.",
+                "`c.ts`: Kody judged it is served on a port the environment's recipe does not expose, so its behavior on this pull request is unknown. Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again.",
             );
             expect(reasonsOf([declined('d.ts', 'no_request_reaches')])).toBe(`\`d.ts\`: Kody judged that no request can reach it, so its behavior on this pull request is unknown. ${byHand(false)}`);
             expect(reasonsOf([declined('a.ts', 'could_not_trace')])).toBe(`\`a.ts\`: Kody could not find the request that reaches it, so its behavior on this pull request is unknown. ${byHand(false)}`);
         });
 
         it('the check summary counts routes with no probe without saying a cause the comment contradicts', () => {
-            const summary = renderCheckOutput(report({ state: 'partly_tested', uncovered: [{ entryPoint: 'GET /orders', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' }] }), links).summary;
-            expect(summary).toContain('1 with no probe');
-            expect(summary).not.toContain('not reached by any request');
+            const declinedRoute = renderCheckOutput(report({ state: 'partly_tested', uncovered: [{ entryPoint: 'GET /orders', reason: 'no_probe', noProbeCause: 'planner_declined', declinedCause: 'needs_login' }] }), links).summary;
+            // Probes were sent here and refused the same way on both sides: the count must not say there was no probe.
+            const refusedRoute = renderCheckOutput(report({ state: 'partly_tested', uncovered: [{ entryPoint: 'POST /orders', reason: 'no_probe', noProbeCause: 'validation_only' }] }), links).summary;
+            for (const summary of [declinedRoute, refusedRoute]) {
+                expect(summary).toContain(': 1 not tested.');
+                expect(summary).not.toMatch(/not reached by any request|with no probe/);
+            }
         });
     });
 
