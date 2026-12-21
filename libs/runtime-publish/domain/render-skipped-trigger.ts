@@ -43,6 +43,7 @@ export const SKIPPED_TRIGGER_REPLIES = {
     // Any other ConflictException of the request builder: a repository of the environment that cannot be pinned.
     workspace_unresolved: `Kody Proof did not run because Kodus could not pin every repository of this environment to a commit. Check the environment's repositories in Kodus, then ${AGAIN}.`,
     environment_not_prepared: `Kody Proof did not run because the environment has no prepared image yet, and its setup may still be preparing one. Wait a few minutes, then ${AGAIN}, or run the environment's setup again in Kodus if it stays this way.`,
+    base_predates_recipe: `Kody Proof did not run because this pull request's base commit predates the environment's recipe (a compose file it names is not there), so the base could not boot. Update the branch with the default branch, then ${AGAIN}.`,
     // Not reachable from a comment today (a comment runs on a draft and on a head that already ran); worded for when it is.
     draft: `Kody Proof did not run because this pull request is a draft. Mark it ready for review, then ${AGAIN}.`,
     already_ran_on_head: 'Kody Proof already ran on this commit. Its result is in the Kody Proof comment on this pull request.',
