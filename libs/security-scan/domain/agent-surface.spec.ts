@@ -1092,7 +1092,10 @@ describe('workflow supply chain', () => {
                         job(
                             'report',
                             ['permissions:', '  id-token: write'],
-                            ['- uses: actions/checkout@v4', '- run: ' + JSON.stringify(cmd)],
+                            [
+                                '- uses: actions/checkout@v4',
+                                '- run: ' + JSON.stringify(cmd),
+                            ],
                         ),
                         job('other', [], ['- uses: o/a@v1']),
                     ]),
@@ -1503,6 +1506,25 @@ describe('static cloud keys in deploy workflows (workflow-static-cloud-key)', ()
             '        with:',
             '          client-secret: ${{ secrets.AZ_SECRET }}',
         ]);
+        // A real AWS sign-in next to an unrelated endpoint is still reported.
+        const withApi = deploy([
+            '      - uses: aws-actions/configure-aws-credentials@' +
+                'a'.repeat(40),
+            '        with:',
+            '          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}',
+            '      - run: ./notify',
+            '        env:',
+            '          API_ENDPOINT: https://x.example',
+            '          SENTRY_ENDPOINT: https://y.example',
+        ]);
+        expect(only('.github/workflows/deploy.yml', withApi)).toHaveLength(1);
+        const doKey = deploy([
+            '      - uses: aws-actions/configure-aws-credentials@' +
+                'a'.repeat(40),
+            '        with:',
+            '          aws-access-key-id: ${{ secrets.AWS_DO_DEPLOY_KEY }}',
+        ]);
+        expect(only('.github/workflows/deploy.yml', doKey)).toHaveLength(1);
         expect(only('.github/workflows/deploy.yml', r2)).toEqual([]);
         expect(only('.github/workflows/deploy.yml', endpoint)).toEqual([]);
         expect(only('.github/workflows/deploy.yml', okta)).toEqual([]);

@@ -867,7 +867,7 @@ const GCP_KEY_NAMES = new Set([
 const AZURE_KEY_NAMES = new Set(['azure_client_secret']);
 /** Secret names of S3-compatible stores that are not AWS. */
 const NOT_AWS_SECRET =
-    /(?:^|[^a-z0-9])(?:r2|minio|spaces|b2|backblaze|wasabi|cloudflare|ceph|do)(?:[^a-z0-9]|$)/i;
+    /(?:^|[^a-z0-9])(?:r2|minio|spaces|digitalocean|b2|backblaze|wasabi|cloudflare|ceph)(?:[^a-z0-9]|$)/i;
 const GCP_SECRET_NAME = /GCP.*(?:SA|SERVICE.?ACCOUNT).*KEY|GOOGLE_CREDENTIALS/i;
 const AWS_SECRET_NAME = /AWS.*(?:ACCESS.?KEY|SECRET.?(?:ACCESS)?.?KEY)/i;
 const SECRET_REF = /\$\{\{\s*secrets\.([\w-]+)/;
@@ -973,29 +973,30 @@ function staticKeysOf(path: string, body: string, doc: any): StaticKey[] {
         const steps: any[] = Array.isArray(job?.steps)
             ? job.steps.slice(0, 100)
             : [];
-        const blocks: [unknown, string, boolean][] = [
-            [topEnv, '', true],
-            [job?.env, '', false],
-            [job?.with, actionOf(job?.uses), false],
-            ...steps.flatMap((s): [unknown, string, boolean][] => [
-                [s?.env, '', false],
-                [s?.with, actionOf(s?.uses), false],
+        // An S3 endpoint override: AWS_ENDPOINT_URL* or endpoint-url.
+        const ENDPOINT_KEY = /^(?:aws_endpoint_url\w*|endpoint[-_]url)$/i;
+        const setsEndpoint = (b: unknown) =>
+            !!b &&
+            typeof b === 'object' &&
+            Object.keys(b as object).some((k) => ENDPOINT_KEY.test(k));
+        // Job-wide when set on the job or the workflow; else per step.
+        const jobEndpoint = setsEndpoint(topEnv) || setsEndpoint(job?.env);
+        const stepEndpoint = (st: any) =>
+            jobEndpoint ||
+            setsEndpoint(st?.env) ||
+            setsEndpoint(st?.with) ||
+            (typeof st?.run === 'string' && /--endpoint-url\b/.test(st.run));
+        const blocks: [unknown, string, boolean, boolean][] = [
+            [topEnv, '', true, jobEndpoint],
+            [job?.env, '', false, jobEndpoint],
+            [job?.with, actionOf(job?.uses), false, jobEndpoint],
+            ...steps.flatMap((st): [unknown, string, boolean, boolean][] => [
+                [st?.env, '', false, stepEndpoint(st)],
+                [st?.with, actionOf(st?.uses), false, stepEndpoint(st)],
             ]),
         ];
         const seen = new Set<CloudProvider>();
-        // An endpoint set anywhere in the job means a store that is not AWS.
-        const customEndpoint =
-            blocks.some(
-                ([b]) =>
-                    !!b &&
-                    typeof b === 'object' &&
-                    Object.keys(b as object).some((k) => /endpoint/i.test(k)),
-            ) ||
-            steps.some(
-                (s) =>
-                    typeof s?.run === 'string' && /--endpoint-url/.test(s.run),
-            );
-        for (const [block, action, top] of blocks) {
+        for (const [block, action, top, endpoint] of blocks) {
             if (!block || typeof block !== 'object') continue;
             // `creds` belongs to the step's action, which is read from its own with: block.
             for (const [k, v] of Object.entries(block as object)) {
@@ -1003,7 +1004,9 @@ function staticKeysOf(path: string, body: string, doc: any): StaticKey[] {
                     k,
                     v,
                     action,
-                    customEndpoint,
+                    // The AWS sign-in action always signs in to AWS.
+                    endpoint &&
+                        action !== 'aws-actions/configure-aws-credentials',
                 );
                 const keyName = named(k);
                 if (!provider || !keyName || seen.has(provider)) continue;
