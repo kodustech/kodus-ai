@@ -293,7 +293,8 @@ describe('call graph evidence audit', () => {
     it.each([
         ['users/models.py', 'test_save_unit', true],
         ['users/models.py', 'UserTests.test_save', true],
-        ['pkg/svc/helpers.go', 'TestSave', true],
+        ['pkg/svc/helpers.go', 'TestSave', false],
+        ['pkg/api/client.go', '(*Client).TestConnection', false],
         ['users/models.py', 'contest_save', false],
         ['pkg/svc/helpers.go', 'Testify', false],
         ['src/save.ts', 'test_save', false],
@@ -311,6 +312,67 @@ describe('call graph evidence audit', () => {
             expect(audit.changedFunctions[0].callers[0].isTest).toBe(isTest);
         },
     );
+
+    it('labels every caller from a Python file that holds a test_ caller as a test', () => {
+        // kodus-graph ranks the whole file in the test bucket, so get_records
+        // after test_connection is not a production caller out of order.
+        const graph = `<CallGraph>
+  <ChangedFunction name="get_conn" file="hooks/base.py">
+    <Callers count="3">
+      <Caller name="SqlOperator.execute" file="operators/sql.py" line="4" />
+      <Caller name="BaseHook.test_connection" file="hooks/base.py" line="7" />
+      <Caller name="BaseHook.get_records" file="hooks/base.py" line="9" />
+    </Callers>
+  </ChangedFunction>
+</CallGraph>`;
+
+        const audit = auditCallGraphEvidence(graph);
+
+        expect(audit.changedFunctions[0].callers.map((c) => c.isTest)).toEqual([
+            false,
+            true,
+            true,
+        ]);
+        expect(audit.orderingViolations).toEqual([]);
+    });
+
+    it('does not take a Go production method named Test* for a test', () => {
+        const graph = `<CallGraph>
+  <ChangedFunction name="(*Client).Do" file="pkg/api/client.go">
+    <Callers count="2">
+      <Caller name="(*Client).TestConnection" file="pkg/api/client.go" line="4" />
+      <Caller name="(*Server).ServeHTTP" file="pkg/api/server.go" line="9" />
+    </Callers>
+  </ChangedFunction>
+</CallGraph>`;
+
+        expect(auditCallGraphEvidence(graph).orderingViolations).toEqual([]);
+    });
+
+    it('still reports a test caller ranked ahead of a production caller', () => {
+        const graph = `<CallGraph>
+  <ChangedFunction name="save" file="users/models.py">
+    <Callers count="2">
+      <Caller name="test_save" file="tests/test_api.py" line="7" />
+      <Caller name="handle" file="users/views.py" line="4" />
+    </Callers>
+  </ChangedFunction>
+</CallGraph>`;
+
+        expect(auditCallGraphEvidence(graph).orderingViolations).toEqual([
+            {
+                changedFunction: { name: 'save', file: 'users/models.py' },
+                firstTestCaller: expect.objectContaining({
+                    name: 'test_save',
+                    file: 'tests/test_api.py',
+                }),
+                firstProductionCaller: expect.objectContaining({
+                    name: 'handle',
+                    file: 'users/views.py',
+                }),
+            },
+        ]);
+    });
 
     it('reports no ordering violation when Django test callers rank last', () => {
         const graph = `<CallGraph>
