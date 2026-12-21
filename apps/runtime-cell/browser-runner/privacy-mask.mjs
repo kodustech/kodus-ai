@@ -126,8 +126,11 @@ export function installMask(cfg) {
         const st = paintOf(doc);
         if (!st || st.attrs.has(name) || st.attrs.size >= 64 || !/^[a-z_:][-a-z0-9_:.]*$/i.test(name)) return;
         st.attrs.add(name);
-        const sel = base.map((v) => `[${name.replace(/:/g, '\\:')}*=${JSON.stringify(v)} i]`).flatMap((a) => [`${a}::before`, `${a}::after`]).join(',');
-        try { st.sheet.insertRule(`${sel}{${RULE}}`, st.sheet.cssRules.length); } catch { /* a name the selector cannot hold */ }
+        try {
+            const attr = st.w.CSS.escape(name);
+            const sel = base.map((v) => `[${attr}*=${JSON.stringify(v)} i]`).flatMap((a) => [`${a}::before`, `${a}::after`]).join(',');
+            st.sheet.insertRule(`${sel}{${RULE}}`, st.sheet.cssRules.length);
+        } catch { /* a name the selector cannot hold, or the frame is gone */ }
     };
     // A form control that holds a masked value stays intact (a form may submit it); only what it paints is hidden. The
     // property is checked every time: a page that resets the style (removeAttribute, setAttribute, cssText) loses it
