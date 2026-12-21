@@ -271,6 +271,40 @@ describe("General settings — organization name", () => {
         expect(updateOrganizationName).not.toHaveBeenCalled();
     });
 
+    it("lets other settings save when the stored name breaks the rename rule", async () => {
+        renderPage(
+            { heavyBlocked: true, ultraBlocked: false },
+            NO_FIXED_IP,
+            true,
+            "123456",
+        );
+        fireEvent.click(
+            screen.getByRole("switch", {
+                name: "Allow Ultra review by command",
+            }),
+        );
+        await submit();
+
+        expect(updateOrganizationName).not.toHaveBeenCalled();
+        expect(createOrUpdateOrganizationParameter).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps an edit made while the save was pending", async () => {
+        let finish!: () => void;
+        (updateOrganizationName as jest.Mock).mockReturnValueOnce(
+            new Promise<void>((resolve) => {
+                finish = resolve;
+            }),
+        );
+        renderPage();
+        await typeName("R10");
+        await submit();
+        await typeName("R10 Labs");
+        await act(async () => finish());
+
+        expect(nameInput()).toHaveValue("R10 Labs");
+    });
+
     it("does not send the name when only another setting changed", async () => {
         renderPage({ heavyBlocked: true, ultraBlocked: false });
         fireEvent.click(

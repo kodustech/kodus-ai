@@ -52,10 +52,9 @@ describe('UpdateOrganizationNameUseCase', () => {
     );
 
     it('lets a failed save reach the caller', async () => {
-        organizationService.update.mockRejectedValue(new Error('db down'));
+        const failure = new Error('db down');
+        organizationService.update.mockRejectedValue(failure);
 
-        await expect(useCase().execute({ name: 'Acme' })).rejects.toThrow(
-            'db down',
-        );
+        await expect(useCase().execute({ name: 'Acme' })).rejects.toBe(failure);
     });
 });

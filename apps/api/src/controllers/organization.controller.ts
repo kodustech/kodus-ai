@@ -74,9 +74,10 @@ export class OrganizationController {
 
     @Patch('/name')
     @UseGuards(PolicyGuard)
+    // The policy every other save on General settings checks.
     @CheckPolicies(
         checkPermissions({
-            action: Action.Update,
+            action: Action.Create,
             resource: ResourceType.OrganizationSettings,
         }),
     )

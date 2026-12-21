@@ -48,7 +48,12 @@ const timezoneOptions = [
     { value: Timezone.SAO_PAULO, title: "São Paulo" },
 ] satisfies Array<{ value: Timezone; title: string }>;
 
-const createSettingsSchema = (userDomain: string, nameLoaded: boolean) =>
+/**
+ * `storedName` is undefined when it could not be read. Only a changed name is
+ * checked: setup accepts names this rule refuses, and one already stored
+ * must not block saving the other settings.
+ */
+const createSettingsSchema = (userDomain: string, storedName?: string) =>
     z
         .object({
             name: z.string(),
@@ -63,9 +68,11 @@ const createSettingsSchema = (userDomain: string, nameLoaded: boolean) =>
             }),
         })
         .superRefine((data, ctx) => {
-            const nameProblem = nameLoaded
-                ? organizationNameProblem(data.name)
-                : null;
+            const nameProblem =
+                storedName !== undefined &&
+                normalizeOrganizationName(data.name) !== storedName
+                    ? organizationNameProblem(data.name)
+                    : null;
             if (nameProblem) {
                 ctx.addIssue({
                     code: "custom",
@@ -175,10 +182,7 @@ export const GeneralOrganizationSettingsPage = (props: {
     const form = useForm<SettingsFormData>({
         mode: "onChange",
         resolver: zodResolver(
-            createSettingsSchema(
-                userDomain,
-                props.organizationName !== undefined,
-            ),
+            createSettingsSchema(userDomain, props.organizationName),
         ),
         defaultValues: {
             name: props.organizationName ?? "",
@@ -260,7 +264,11 @@ export const GeneralOrganizationSettingsPage = (props: {
                     nameChanged ? "/" : "/organization/general",
                     nameChanged ? "layout" : undefined,
                 );
-                form.reset({ ...data, name });
+                // What was saved becomes the baseline; edits made while it
+                // was saving stay in the fields.
+                const current = form.getValues();
+                form.reset({ ...data, name }, { keepValues: true });
+                if (current.name === data.name) form.setValue("name", name);
                 router.refresh();
 
                 toast({ description: "Settings saved", variant: "success" });
