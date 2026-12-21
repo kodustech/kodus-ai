@@ -59,11 +59,19 @@ describe('ValidateSuggestionsStage', () => {
             {
                 id: 's1',
                 relevantFile: 'test.ts',
+                relevantLinesStart: 1,
+                relevantLinesEnd: 1,
                 improvedCode: 'const x = 1;',
                 llmPrompt: 'Use const',
             },
         ],
-        changedFiles: [{ filename: 'test.ts', fileContent: 'var x;' } as any],
+        changedFiles: [
+            {
+                filename: 'test.ts',
+                fileContent: 'var x;',
+                patch: '@@ -0,0 +1 @@\n+var x;',
+            } as any,
+        ],
         ...overrides,
     });
 
