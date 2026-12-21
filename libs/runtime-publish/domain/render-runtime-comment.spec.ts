@@ -877,7 +877,7 @@ describe('renderCheckOutput (screen 9: the check is never mute)', () => {
             { state: 'could_not_boot', verdictState: 'could_not_boot', paths: [], uncovered: [], bootFailure: { failsOnBase: true, kind: 'recipe_outdated' } },
             'neutral',
             'Could not boot',
-            'Fails on main too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.',
+            "Fails on this pull request's base too: the recipe is outdated. This is not a bug in the pull request. The review is not affected.",
         ],
         [
             // kr-shop-billing #3/#4 in QA: a source ticket that expired while the Run waited for a machine read "Fails on main too: the platform failed".
@@ -1939,7 +1939,7 @@ describe('what Kody understood and why it did not fully test', () => {
         });
         expect(RuntimeRunReportSchema.safeParse(noHost).success).toBe(true);
         const body = renderReportComment(noHost, links);
-        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('Fails on');
         expect(body).not.toContain('isolation');
         expect(body).toContain('Kody could not start a machine for this Run');
         expect(body).toContain("Kodus's side");
@@ -1957,7 +1957,7 @@ describe('what Kody understood and why it did not fully test', () => {
             diagnosis: { verdict: 'Could not test: the environment setup failed', cause: 'setup_failed', causeText: words.cause, fix: words.fix, phases: {}, notes: [] },
         });
         const body = renderReportComment(setupFailed, links);
-        expect(body).not.toContain('Fails on main too');
+        expect(body).not.toContain('Fails on');
         expect(body).toContain("The environment's setup failed, so this Run had nothing to start from");
     });
 

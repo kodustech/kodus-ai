@@ -1444,7 +1444,8 @@ function stateLine(report: RuntimeRunReport, links: RuntimeLinks): string | unde
             }
             return report.bootFailure?.failsOnBase === false
                 ? `The environment did not boot${label}. This is not a bug in the pull request. The review is not affected.`
-                : `Fails on main too${label}. This is not a bug in the pull request. The review is not affected.`;
+                : // The base side boots the PR's base commit, which is the default branch's tip only when the branch is up to date.
+                  `Fails on this pull request's base too${label}. This is not a bug in the pull request. The review is not affected.`;
         }
         case 'skipped': {
             const reason = report.skipReason

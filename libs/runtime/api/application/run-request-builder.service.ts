@@ -29,6 +29,7 @@ import {
     type EnvironmentRepository,
     type KeptCheckStore,
     type LinkedTask,
+    type OrgTeam,
     type ProductEnvironment,
     type PullRequestDiff,
     type PullRequestHead,
@@ -44,6 +45,7 @@ import { sealForRuntime } from './secret-sealer';
 import { RuntimeSuiteInputs } from './suite-inputs.service';
 import { RuntimePullRequestDescriptions } from './pr-author-description.service';
 import { isAgentAuthor } from './agent-author';
+import { parseRecipe } from '@libs/runtime/protocol/recipe';
 
 /** A branch name the request may carry (what the report says a repository ran from), or nothing. */
 const branchOf = (branch: string | undefined) => (branch && branch.length <= 256 ? { branch } : {});
@@ -84,6 +86,19 @@ export const botAuthored = (head: { authorLogin?: string; authorIsBot?: boolean 
 export class EnvironmentNotPreparedException extends ConflictException {
     constructor() {
         super('The environment has no image yet; run its setup first');
+    }
+}
+
+/**
+ * The PR's base commit lacks a compose file the environment's recipe names (the recipe comes from the default branch, the
+ * base side boots the PR's base commit): a base from before the recipe cannot boot, and its failure would read as one
+ * on main. The trigger answers it with its own reason (`base_predates_recipe`).
+ */
+const RECIPE_COMPOSE_MAX_BYTES = 262_144;
+
+export class BasePredatesRecipeException extends ConflictException {
+    constructor() {
+        super("This pull request's base predates the environment's recipe; update the branch");
     }
 }
 
@@ -197,6 +212,9 @@ export class RuntimeRunRequestBuilder {
         // The gate pins the image the setup baked; without one there is nothing to pin, so no Run.
         if (!environment?.imageId) {
             throw new EnvironmentNotPreparedException();
+        }
+        if (own.repositoryId === env.repositoryId && (await this.recipeMissingAtBase({ ...orgTeam, ...repo, sha: head.baseSha }, environment.servingRecipe?.recipe?.content))) {
+            throw new BasePredatesRecipeException();
         }
         const members = await this.membersOf(env, own.repositoryId);
         const diff = input.diff ?? (await this.git.getPullRequestDiff({ ...orgTeam, ...repo, prNumber, headSha: head.headSha, baseSha: head.baseSha }));
@@ -490,6 +508,24 @@ export class RuntimeRunRequestBuilder {
     /** A fork's code runs on a smaller LLM budget than the plan's per-Run one (ADR-030). */
     private maxTokensFor(fork: boolean): number {
         return fork ? forkRunMaxTokens(this.config.llmBudget.perRun) : this.config.llmBudget.perRun;
+    }
+
+    /**
+     * Whether a compose file the serving recipe names is absent at the PR's base commit. False whenever it cannot be told
+     * (no recipe, no compose file named, a platform that cannot read it, a Git failure): the Run goes on as before.
+     */
+    private async recipeMissingAtBase(target: OrgTeam & { repositoryId: string; repositoryName: string; sha: string }, recipe: string | undefined): Promise<boolean> {
+        const parsed = recipe ? parseRecipe(recipe) : undefined;
+        if (!parsed?.ok) return false;
+        try {
+            for (const file of parsed.recipe.composeFiles) {
+                const text = await this.git.readFileAtCommit({ ...target, path: file.replace(/^\.\//, ''), maxBytes: RECIPE_COMPOSE_MAX_BYTES });
+                if (text === null) return true;
+            }
+        } catch {
+            return false;
+        }
+        return false;
     }
 
     private ensureTokenConfig(): void {
