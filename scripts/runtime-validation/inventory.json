@@ -191,6 +191,7 @@
             "apps/runtime/src/worker/dbos/run-engine.orphans.spec.ts",
             "apps/runtime/src/worker/dbos/run-engine.publish-retry.spec.ts",
             "apps/runtime/src/worker/dbos/run-engine.queue-line.spec.ts",
+            "apps/runtime/src/worker/dbos/run-engine.setup-sweep.spec.ts",
             "apps/runtime/src/worker/dbos/run-engine.sweep.spec.ts",
             "apps/runtime/src/worker/dbos/setup-turn.spec.ts",
             "apps/runtime/src/worker/drain/executor-lifecycle.spec.ts",
