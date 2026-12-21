@@ -49,7 +49,10 @@ import {
 } from '@libs/code-review/infrastructure/agents/core/convention-check';
 import { buildToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/core/agent-anomalies';
 import { matchingSpecPattern } from '@libs/code-review/infrastructure/agents/knowledge/spec-pattern';
-import { supportsStrictToolsForRun } from '@libs/code-review/infrastructure/agents/core/model-strictness';
+import {
+    requiresAppendOnlyHistoryForRun,
+    supportsStrictToolsForRun,
+} from '@libs/code-review/infrastructure/agents/core/model-strictness';
 import type { ToolEvidenceSummary } from '@libs/code-review/infrastructure/agents/review-agent.contract';
 import type { PrDecisionRecord } from '@libs/code-review/domain/contracts/pr-decision-store.contract';
 import {
@@ -71,7 +74,6 @@ import {
 // Domain helper relocated out of the legacy file (Zod validation of findings).
 import { sanitizeFindingsResult } from '@libs/code-review/infrastructure/agents/core/findings-schema';
 import { LLM } from '@libs/llm/llm';
-import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
 import { AGENT_TIMEOUT_MS, timeoutSignal } from '@libs/llm/llm-call';
 import { extractJsonFromText } from '@libs/llm/structured-output-repair';
 import { createLogger } from '@libs/core/log/logger';
@@ -304,9 +306,10 @@ export function buildFinderAgentSpec(params: BuildFinderSpecParams): AgentSpec {
     ]);
 
     // Preserved thinking: same tools on every step (see AgentSpec).
-    const appendOnly =
-        requiresAppendOnlyHistory(params.modelId) ||
-        requiresAppendOnlyHistory(params.fallbackModelId);
+    const appendOnly = requiresAppendOnlyHistoryForRun(
+        params.modelId,
+        params.fallbackModelId,
+    );
     const policies = [
         new BudgetPolicy(),
         ...(params.compressor

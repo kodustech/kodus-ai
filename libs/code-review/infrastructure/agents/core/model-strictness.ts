@@ -1,3 +1,6 @@
+import { envManagedReasoningDescriptor } from '@libs/llm/managed-slot';
+import { requiresAppendOnlyHistory } from '@libs/llm/providers/anthropic/traits';
+
 /**
  * Which models get provider-native strict/structured tool calling for the
  * done-tool (submitResult / submitVerdict).
@@ -49,4 +52,24 @@ export function supportsStrictToolsForRun(
     if (!supportsStrictTools(primaryModelId)) return false;
     if (fallbackModelId && !supportsStrictTools(fallbackModelId)) return false;
     return true;
+}
+
+/**
+ * Whether a run must keep the same tools on every step (preserved thinking,
+ * see `requiresAppendOnlyHistory`). A run with no slot carries the `'resolved'`
+ * placeholder, and LLM.run serves it on the self-hosted env model, so that is
+ * the model checked.
+ */
+export function requiresAppendOnlyHistoryForRun(
+    primaryModelId: string | undefined,
+    fallbackModelId?: string | undefined,
+): boolean {
+    const primary =
+        !primaryModelId || primaryModelId === 'resolved'
+            ? envManagedReasoningDescriptor()?.model
+            : primaryModelId;
+    return (
+        requiresAppendOnlyHistory(primary) ||
+        requiresAppendOnlyHistory(fallbackModelId)
+    );
 }
