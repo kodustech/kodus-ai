@@ -226,6 +226,7 @@ export const SIGN_IN_TEXT: Record<AccountCause, string> = {
     'cancelled': 'The scan was cancelled before this account was read.',
 };
 
+/** Details with their own sentence; 'other' is built in signInText from what is known. */
 const DETAIL_TEXT: Partial<Record<SignInDetail, (issuer: string) => string>> = {
     'thumbprint-mismatch': (i) =>
         `AWS does not trust the certificate of ${i}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update.`,
@@ -235,8 +236,6 @@ const DETAIL_TEXT: Partial<Record<SignInDetail, (issuer: string) => string>> = {
         'AWS refused a claim in the sign-in token (subject or audience). Deploy the current stack as an update; its role trusts this connection by id.',
     'token-malformed': () =>
         'AWS could not read the sign-in token. This is on the Kodus side; run the scan again, and contact support if it repeats.',
-    'other': (i) =>
-        `AWS refused the sign-in and Kodus could not tell why. Check that ${i} opens from the internet over HTTPS, then use Test connection.`,
 };
 
 /** Causes that happen after AWS accepted the sign-in. */
@@ -274,6 +273,15 @@ function hostOf(issuer: string): string | undefined {
     return URL.canParse(issuer) ? new URL(issuer).hostname : undefined;
 }
 
+const IP_HOST_NOTE =
+    'This address comes from an IP and changes when the host moves. Use a fixed HTTPS address for the dashboard, then deploy the stack as an update.';
+
+/** The note for a dashboard address made from an IP, or ''. */
+export function ipHostNote(issuer?: string): string {
+    const host = issuer && hostOf(issuer);
+    return host && isDerivedDevHost(host) ? IP_HOST_NOTE : '';
+}
+
 /**
  * What to add to a refused sign-in about the address: both issuers when both
  * are known, that it changed when they differ, and that an IP-derived address
@@ -288,17 +296,66 @@ export function addressNotes(issuer?: string, stackIssuer?: string): string {
                 `The stack was set up for ${stackIssuer}. Kodus now signs as ${issuer}. The address changed: edit the connection and deploy the stack as an update.`,
             );
     }
-    const host = issuer && hostOf(issuer);
-    if (host && isDerivedDevHost(host))
-        notes.push(
-            'This address comes from an IP and changes when the host moves. Use a fixed HTTPS address for the dashboard, then deploy the stack as an update.',
-        );
+    const ip = ipHostNote(issuer);
+    if (ip) notes.push(ip);
     return notes.join(' ');
+}
+
+const providerCheck = (i: string) =>
+    `In IAM, Identity providers, check there is a provider whose URL is exactly ${i}. If it differs or is missing, deploy the current stack as an update.`;
+const opensCheck = (i: string) =>
+    `Also check that ${i} opens from the internet over HTTPS.`;
+const LIST_PROVIDERS =
+    'To list the provider URLs yourself, run: aws iam list-open-id-connect-providers';
+const TERRAFORM_NOTE =
+    'If your role comes from Terraform, make sure the CloudFormation stack does not also own it. Kodus did not check this.';
+
+/**
+ * The cause and the one action first, the diagnostics after, for a token
+ * AWS refused. The cause is chosen by what is known about the stack's
+ * address; a stack issuer that was never stored is said, never guessed.
+ */
+function tokenRejectedText(
+    detail: SignInDetail | undefined,
+    issuer: string,
+    stackIssuer: string | null | undefined,
+    stored: boolean,
+    terraformRole: boolean,
+): string {
+    const lines: string[] = [];
+    const differs = !!stackIssuer && stackIssuer !== issuer;
+    if (differs && (detail === 'other' || !detail)) {
+        lines.push(
+            `The stack was set up for ${stackIssuer}. Kodus now signs as ${issuer}. Edit the connection, deploy the stack as an update so the identity provider URL (IssuerUrl) is ${issuer}, then use Test connection.`,
+        );
+    } else if (detail === 'other' && !stored) {
+        lines.push(
+            `AWS refused the sign-in and Kodus could not tell why. Kodus does not have the address the stack was set up for. Most likely cause: your AWS stack trusts the address Kodus had when the stack was created, and this connection did not keep that address. If Kodus's address has changed since, deploy the stack as an update so the identity provider URL is exactly ${issuer}, then use Test connection.`,
+        );
+    } else if (detail === 'other') {
+        lines.push(
+            `AWS refused the sign-in and Kodus could not tell why. Check that ${issuer} opens from the internet over HTTPS, then use Test connection.`,
+        );
+    } else if (detail && DETAIL_TEXT[detail]) {
+        lines.push(DETAIL_TEXT[detail](issuer));
+    }
+    // issuer-mismatch already names the exact provider URL to check.
+    if (detail !== 'issuer-mismatch') lines.push(providerCheck(issuer));
+    if (detail === 'other' || !detail) lines.push(LIST_PROVIDERS);
+    if (
+        (detail === 'other' || !detail) &&
+        !/opens from the internet over HTTPS/.test(lines.join(' '))
+    )
+        lines.push(opensCheck(issuer));
+    if (detail === 'other' && terraformRole) lines.push(TERRAFORM_NOTE);
+    return lines.join(' ');
 }
 
 /**
  * The sentence for a failed account. A record from before the stage was kept
  * has cause 'unknown' and a ServiceUnavailable name: it could be either side.
+ * stackIssuerStored is false for a connection made before the stack issuer
+ * was kept; it defaults to whether a stack issuer was given.
  */
 export function signInText(
     cause: AccountCause,
@@ -306,6 +363,9 @@ export function signInText(
     stage?: 'kodus' | 'aws',
     detail?: SignInDetail,
     issuer?: string,
+    stackIssuer?: string | null,
+    stackIssuerStored?: boolean,
+    terraformRole?: boolean,
 ) {
     if (cause === 'token-rejected') {
         if (detail === 'key-fetch-failed' && issuer)
@@ -313,10 +373,16 @@ export function signInText(
         if (detail === 'audience-mismatch')
             return 'The identity provider in your stack lists a different audience than Kodus signs for. Edit the connection and deploy the stack as an update.';
         if (detail === 'token-expired') return SIGN_IN_TEXT.expired;
-        if (issuer && detail && DETAIL_TEXT[detail])
+        if (detail === 'token-malformed' && issuer && DETAIL_TEXT[detail])
             return DETAIL_TEXT[detail](issuer);
         if (issuer)
-            return `In IAM, Identity providers, check there is a provider whose URL is exactly ${issuer}. If it differs or is missing, deploy the current stack as an update. Also check that ${issuer} opens from the internet over HTTPS.`;
+            return tokenRejectedText(
+                detail,
+                issuer,
+                stackIssuer,
+                stackIssuerStored ?? !!stackIssuer,
+                !!terraformRole,
+            );
     }
     if (
         cause === 'unknown' &&
@@ -325,4 +391,56 @@ export function signInText(
     )
         return `The sign-in failed with ${error}. Either Kodus could not create its sign-in token or AWS was unavailable. Run the scan again; if it repeats, ask whoever runs Kodus to check the public dashboard address and the secret store.`;
     return SIGN_IN_TEXT[cause];
+}
+
+export type SignInReportInput = {
+    cause: AccountCause;
+    error?: string;
+    stage?: 'kodus' | 'aws';
+    detail?: SignInDetail;
+    signedWith?: SignedWith;
+    terraformRole?: boolean;
+};
+
+/**
+ * The whole text of a failed account, one order for the row, the report and
+ * the screens: the lead, the cause and the one action, the diagnostics, the
+ * address note, then the error name.
+ */
+export function signInReport(input: SignInReportInput): string {
+    const { cause, error, stage, signedWith: w } = input;
+    const refused = isRefusedSignIn(cause);
+    const text = signInText(
+        cause,
+        error,
+        stage,
+        input.detail ?? w?.detail,
+        w?.issuer,
+        w?.stackIssuer,
+        !!w?.stackIssuer,
+        input.terraformRole,
+    );
+    // For a refused token the cause line already names a changed address:
+    // only an unchanged pair is shown as two values.
+    const note =
+        cause === 'token-rejected' && w?.issuer
+            ? [
+                  w.stackIssuer === w.issuer &&
+                      `Stack trusts: ${w.stackIssuer}. Kodus signs as: ${w.issuer}.`,
+                  ipHostNote(w.issuer),
+              ]
+                  .filter(Boolean)
+                  .join(' ')
+            : refused
+              ? addressNotes(w?.issuer, w?.stackIssuer)
+              : '';
+    const ours = cause === 'kodus-address' || cause === 'kodus-signer';
+    const errorLine = error
+        ? refused && !ours
+            ? `AWS said: ${error}.`
+            : `Error: ${error}.`
+        : '';
+    return [signInLead(cause, w?.issuer, w?.roleArn), text, note, errorLine]
+        .filter(Boolean)
+        .join(' ');
 }

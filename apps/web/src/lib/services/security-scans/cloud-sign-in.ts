@@ -7,6 +7,7 @@ export {
     isDerivedDevHost,
     isStackIssuer,
     signInText,
+    signInReport,
     type AccountCause,
     type SignInCause,
     type SignInDetail,

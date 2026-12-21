@@ -292,7 +292,7 @@ it("says AWS refused the sign-in instead of blaming each module", async () => {
     renderPanel();
     // One cause and one action, not an error name to look up.
     await screen.findByText(/stack trusts an older Kodus address/);
-    screen.getByText("(InvalidIdentityToken)");
+    screen.getByText(/AWS said: InvalidIdentityToken\./);
     expect(screen.queryByText(/AWS refused the .* read/)).toBeNull();
 });
 
@@ -314,7 +314,7 @@ it("shows one state for a failed read: no stale sign-in notice and no 'Read by t
     renderPanel();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/^Failed 5 min ago: /);
-    expect(alert.textContent).toContain("(ExpiredToken)");
+    expect(alert.textContent).toContain("AWS said: ExpiredToken.");
     expect(screen.queryByText(/Nothing was read:/)).toBeNull();
     expect(screen.queryByText(/Read by the deep scan/)).toBeNull();
     screen.getByText(/Not read by the deep scan\./);
@@ -333,7 +333,7 @@ it("prints the Kodus-side cause and the error name for a failed check", async ()
     renderPanel();
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(/secret store did not answer/);
-    expect(alert.textContent).toContain("(CloudSignerUnavailableError)");
+    expect(alert.textContent).toContain("Error: CloudSignerUnavailableError.");
     expect(alert.textContent).not.toMatch(/AWS refused/);
 });
 

@@ -27,10 +27,8 @@ import {
     type Kind,
 } from "@services/security-scans/cloud-issues";
 import {
-    addressNotes,
-    isRefusedSignIn,
     signInLead,
-    signInText,
+    signInReport,
     type AccountCause,
 } from "@services/security-scans/cloud-sign-in";
 import type { DecisionEntry } from "@services/security-scans/decisions";
@@ -421,51 +419,24 @@ export function AccountCheckPanel({
                     {error ||
                         (check?.status === "failed" && check.failure
                             ? `Failed ${check.finishedAt ? ago(check.finishedAt, now) : "in the last deep scan"}: ` +
-                              signedInLine(
-                                  check.failure.signedWith,
-                                  check.failure.cause,
-                              ) +
-                              signInText(
-                                  check.failure.cause,
-                                  check.failure.error,
-                                  check.failure.stage,
-                                  check.failure.signedWith?.detail,
-                                  check.failure.signedWith?.issuer,
-                              ) +
-                              (check.failure.error
-                                  ? ` (${check.failure.error})`
-                                  : "") +
-                              (isRefusedSignIn(check.failure.cause)
-                                  ? " " +
-                                    addressNotes(
-                                        check.failure.signedWith?.issuer,
-                                        check.failure.signedWith?.stackIssuer,
-                                    )
-                                  : "")
+                              signInReport({
+                                  cause: check.failure.cause,
+                                  error: check.failure.error,
+                                  stage: check.failure.stage,
+                                  signedWith: check.failure.signedWith,
+                              })
                             : "The last read of this account failed. Use Test connection to see why.")}
                 </p>
             )}
             {report?.signIn && !failedRead && (
                 <Notice>
                     Nothing was read:{" "}
-                    {signedInLine(
-                        report.signedWith,
-                        report.signIn.cause ?? "unknown",
-                    )}
-                    {signInText(
-                        report.signIn.cause ?? "unknown",
-                        report.signIn.error,
-                        report.signIn.stage,
-                        report.signedWith?.detail,
-                        report.signedWith?.issuer,
-                    )}{" "}
-                    <span className="text-text-tertiary">
-                        ({report.signIn.error})
-                    </span>{" "}
-                    {addressNotes(
-                        report.signedWith?.issuer,
-                        report.signedWith?.stackIssuer,
-                    )}
+                    {signInReport({
+                        cause: report.signIn.cause ?? "unknown",
+                        error: report.signIn.error,
+                        stage: report.signIn.stage,
+                        signedWith: report.signedWith,
+                    })}
                 </Notice>
             )}
             {denied.length > 0 && (

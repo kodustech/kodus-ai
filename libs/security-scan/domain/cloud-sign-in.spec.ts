@@ -6,6 +6,7 @@ import {
     signInText,
     signInDetail,
     signInLead,
+    signInReport,
     addressNotes,
     isDerivedDevHost,
     isStackIssuer,
@@ -273,19 +274,19 @@ it('words each new detail with the issuer, and falls back without one', () => {
     const text = (detail: Parameters<typeof signInText>[3], issuer?: string) =>
         signInText('token-rejected', undefined, 'aws', detail, issuer);
     expect(text('thumbprint-mismatch', ISSUER)).toBe(
-        `AWS does not trust the certificate of ${ISSUER}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update.`,
+        `AWS does not trust the certificate of ${ISSUER}. In IAM, Identity providers, open the provider for that address and update its thumbprint, or deploy the current stack as an update. In IAM, Identity providers, check there is a provider whose URL is exactly ${ISSUER}. If it differs or is missing, deploy the current stack as an update.`,
     );
     expect(text('issuer-mismatch', ISSUER)).toBe(
         `The token names an address that the provider in your stack does not list. Deploy the current stack as an update so the provider URL is exactly ${ISSUER}.`,
     );
-    expect(text('claim-invalid', ISSUER)).toBe(
-        'AWS refused a claim in the sign-in token (subject or audience). Deploy the current stack as an update; its role trusts this connection by id.',
+    expect(text('claim-invalid', ISSUER)).toMatch(
+        /^AWS refused a claim in the sign-in token \(subject or audience\)\. Deploy the current stack as an update; its role trusts this connection by id\. In IAM, Identity providers/,
     );
     expect(text('token-malformed', ISSUER)).toBe(
         'AWS could not read the sign-in token. This is on the Kodus side; run the scan again, and contact support if it repeats.',
     );
-    expect(text('other', ISSUER)).toBe(
-        `AWS refused the sign-in and Kodus could not tell why. Check that ${ISSUER} opens from the internet over HTTPS, then use Test connection.`,
+    expect(text('other', ISSUER)).toContain(
+        `Most likely cause: your AWS stack trusts the address Kodus had when the stack was created`,
     );
     expect(text(undefined, ISSUER)).toMatch(
         /opens from the internet over HTTPS/,
@@ -370,4 +371,95 @@ it('accepts only the issuer shape Kodus puts in a template', () => {
     ).toBe(false);
     expect(isStackIssuer('https://evil.example/x')).toBe(false);
     expect(isStackIssuer(42)).toBe(false);
+});
+
+describe('the sign-in text puts the cause and one action first', () => {
+    // The stored shape of a failed AWS account: detail other, no stackIssuer.
+    const issuer = 'https://app.example.test/api/proxy/api/cloud-identity/c_1';
+    const role = 'arn:aws:iam::123456789012:role/kodus';
+    const stored = {
+        cause: 'token-rejected' as const,
+        error: 'InvalidIdentityTokenException',
+        stage: 'aws' as const,
+        signedWith: { issuer, roleArn: role, detail: 'other' as const },
+    };
+
+    it('says the provider URL check for detail other, after the cause', () => {
+        const text = signInText(
+            'token-rejected',
+            'InvalidIdentityTokenException',
+            'aws',
+            'other',
+            issuer,
+        );
+        expect(text).toContain('In IAM, Identity providers');
+        expect(text.indexOf('In IAM')).toBeGreaterThan(
+            text.indexOf('then use Test connection'),
+        );
+        expect(text).toContain('aws iam list-open-id-connect-providers');
+    });
+
+    it('names the likely cause when the stack issuer was never stored, and invents no address', () => {
+        const text = signInReport(stored);
+        expect(text.startsWith(`Kodus tried to sign in as ${issuer} to ${role}.`)).toBe(true);
+        expect(text).toContain('Most likely cause');
+        expect(text).toContain('trusts the address Kodus had when the stack was created');
+        expect(text).toContain('Kodus does not have the address the stack was set up for');
+        expect(text).not.toContain('The stack was set up for http');
+        const hosts = text.match(/https:\/\/[^\s/]+/g) ?? [];
+        expect(new Set(hosts)).toEqual(new Set(['https://app.example.test']));
+        expect(text.indexOf('deploy the stack as an update')).toBeLessThan(
+            text.indexOf('In IAM'),
+        );
+    });
+
+    it('names both addresses and the IssuerUrl field when the stack issuer differs', () => {
+        const text = signInReport({
+            ...stored,
+            signedWith: {
+                ...stored.signedWith,
+                issuer: 'https://new.example',
+                stackIssuer: 'https://old.example',
+            },
+        });
+        expect(text).toContain(
+            'The stack was set up for https://old.example. Kodus now signs as https://new.example.',
+        );
+        expect(text).toContain('IssuerUrl');
+        expect(text).not.toContain('Most likely cause');
+    });
+
+    it('keeps the plain check when the stack issuer equals the signing issuer', () => {
+        const text = signInText('token-rejected', undefined, 'aws', 'other', issuer, issuer, true);
+        expect(text).toContain(`Check that ${issuer} opens from the internet over HTTPS, then use Test connection.`);
+        expect(text).not.toContain('Most likely cause');
+    });
+
+    it('orders cause, provider check, internet check, IP note, error line', () => {
+        const ip = 'https://203.0.113.9.sslip.io/api/proxy/api/cloud-identity/c_1';
+        const text = signInReport({
+            ...stored,
+            signedWith: { ...stored.signedWith, issuer: ip },
+        });
+        const order = [
+            text.indexOf('Most likely cause'),
+            text.indexOf('In IAM'),
+            text.indexOf('opens from the internet'),
+            text.indexOf('comes from an IP'),
+            text.indexOf('AWS said: InvalidIdentityTokenException.'),
+        ];
+        expect(order.every((n) => n >= 0)).toBe(true);
+        expect([...order].sort((a, b) => a - b)).toEqual(order);
+    });
+
+    it('shows the Terraform note only for detail other and a Terraform role, as unverified', () => {
+        const base = ['token-rejected', undefined, 'aws', 'other', issuer] as const;
+        expect(signInText(...base, null, false, true)).toContain('Kodus did not check this.');
+        expect(signInText(...base, null, false, false)).not.toContain('Terraform');
+        expect(signInText('token-rejected', undefined, 'aws', 'thumbprint-mismatch', issuer, null, false, true)).not.toContain('Terraform');
+    });
+
+    it('keeps the fixed sentence for a record with no signedWith', () => {
+        expect(signInReport({ cause: 'token-rejected' })).toBe(SIGN_IN_TEXT['token-rejected']);
+    });
 });

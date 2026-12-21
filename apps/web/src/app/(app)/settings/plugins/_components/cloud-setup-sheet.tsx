@@ -608,6 +608,8 @@ export function SetupSheet({
                                                   undefined,
                                                   test.detail,
                                                   test.issuer,
+                                                  test.stackIssuer,
+                                                  !!test.stackIssuer,
                                               )
                                             : ""}
                                         {testLine(test) && ` ${testLine(test)}`}

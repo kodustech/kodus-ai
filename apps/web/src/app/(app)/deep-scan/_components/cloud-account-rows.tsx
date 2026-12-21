@@ -2,11 +2,8 @@
 
 import Link from "next/link";
 import {
-    addressNotes,
-    isRefusedSignIn,
     isTransient,
-    signInLead,
-    signInText,
+    signInReport,
 } from "@services/security-scans/cloud-sign-in";
 import { accountState } from "@services/security-scans/read-gaps";
 import type { SecurityScan } from "@services/security-scans/types";
@@ -80,20 +77,13 @@ export function readText(account: Account) {
 /** One cause and one action; a scan stored before causes were kept says so. */
 export function causeText(account: Account) {
     if (account.cause) {
-        const { issuer, roleArn, stackIssuer } = account.signedWith ?? {};
-        return [
-            signInLead(account.cause, issuer, roleArn),
-            signInText(
-                account.cause,
-                account.error,
-                account.stage,
-                account.detail,
-                issuer,
-            ) + (account.error ? ` (${account.error})` : ""),
-            isRefusedSignIn(account.cause) && addressNotes(issuer, stackIssuer),
-        ]
-            .filter(Boolean)
-            .join(" ");
+        return signInReport({
+            cause: account.cause,
+            error: account.error,
+            stage: account.stage,
+            detail: account.detail,
+            signedWith: account.signedWith,
+        });
     }
     if (accountState(account) === "failed")
         return "The scan did not record why. Use Test connection to see why.";

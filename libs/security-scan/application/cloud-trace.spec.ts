@@ -9,7 +9,7 @@ import { accountSummary } from './application-context';
 import { awsCredentials, roleSessionName } from './cloud-read';
 import { CloudConnections } from './cloud-connections';
 import { reviewInventory } from './inventory-review';
-import { SIGN_IN_TEXT, signInText } from '../domain/cloud-sign-in';
+import { SIGN_IN_TEXT, signInReport, signInText } from '../domain/cloud-sign-in';
 import { fakeCloudSigner } from '../test-support/fake-cloud-signer';
 
 const ID = 'c_' + 'a'.repeat(32);
@@ -294,10 +294,29 @@ describe('the review never asks for credentials', () => {
         expect(call.user).toContain('https://app.example.test/i');
         expect(call.user).toContain(ROLE);
         expect(review.cloud).toContain(
-            'Check that https://app.example.test/i opens from the internet over HTTPS',
+            'Kodus tried to sign in as https://app.example.test/i to',
         );
+        expect(review.cloud).toContain('In IAM, Identity providers');
         expect(review.cloud).not.toMatch(/credential/i);
         expect(SIGN_IN_TEXT['token-rejected']).not.toMatch(/supply/);
+    });
+    it('replaces a model sentence about the sign-in with the row text, verbatim', async () => {
+        jest.spyOn(LLM, 'run').mockResolvedValue({
+            cloud: 'Prod was not read. Redeploy the stack and rotate the role.',
+        } as never);
+        const review = await reviewInventory(report, ['cloud'], slot, 'org');
+        const row = signInReport({
+            cause: 'token-rejected',
+            error: 'InvalidIdentityToken',
+            stage: 'aws',
+            signedWith: {
+                issuer: 'https://app.example.test/i',
+                roleArn: ROLE,
+                detail: 'other',
+            },
+        });
+        expect(review.cloud).toBe('Prod was not read. ' + row);
+        expect(review.cloud).not.toMatch(/rotate/);
     });
     it('keeps a line that does not ask for credentials', async () => {
         jest.spyOn(LLM, 'run').mockResolvedValue({

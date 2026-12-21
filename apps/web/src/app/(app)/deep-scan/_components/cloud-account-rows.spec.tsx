@@ -106,7 +106,7 @@ it("names the region, the error and whose side a failed sign-in is on", () => {
         />,
     );
     screen.getByText("Nothing was read from this account. Region: us-east-1.");
-    expect(container.textContent).toContain("(CloudIssuerAddressError)");
+    expect(container.textContent).toContain("Error: CloudIssuerAddressError.");
     expect(container.textContent).toContain("Do not redeploy the stack");
     // Our side: the customer cannot fix it, so no link to the connection.
     expect(screen.queryByText("Open the connection")).toBeNull();
@@ -147,7 +147,7 @@ it.each([
         "AWS could not fetch Kodus's signing keys from " + issuer,
     ],
     ["audience-mismatch", "lists a different audience than Kodus signs for"],
-    ["other", "Kodus could not tell why. Check that " + issuer],
+    ["other", "Most likely cause: your AWS stack trusts the address Kodus had"],
     ["thumbprint-mismatch", "AWS does not trust the certificate of " + issuer],
     [undefined, "whose URL is exactly " + issuer],
 ])(
@@ -199,11 +199,9 @@ it("says the address changed, with both values, when the stack issuer differs", 
         />,
     );
     expect(container.textContent).toContain(
-        `Stack trusts: ${stackA}. Kodus signs as: ${stackB}.`,
+        `The stack was set up for ${stackA}. Kodus now signs as ${stackB}. Edit the connection, deploy the stack as an update`,
     );
-    expect(container.textContent).toContain(
-        `The stack was set up for ${stackA}. Kodus now signs as ${stackB}. The address changed`,
-    );
+    expect(container.textContent).toContain("IssuerUrl");
 });
 
 it("shows both values but no change when they are equal, and only the issuer without a stack issuer", () => {
@@ -213,7 +211,7 @@ it("shows both values but no change when they are equal, and only the issuer wit
         />,
     );
     expect(same.container.textContent).toContain("Stack trusts:");
-    expect(same.container.textContent).not.toContain("address changed");
+    expect(same.container.textContent).not.toContain("was set up for");
     same.unmount();
     const old = render(
         <CloudAccountRows accounts={[withStack({ issuer: stackB })]} />,

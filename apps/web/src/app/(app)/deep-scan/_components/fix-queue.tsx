@@ -59,6 +59,8 @@ const unreadOf = (report: Report) =>
                 a.stage,
                 a.detail,
                 a.signedWith?.issuer,
+                a.signedWith?.stackIssuer,
+                !!a.signedWith?.stackIssuer,
             ),
         }));
 

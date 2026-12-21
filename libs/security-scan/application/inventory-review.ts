@@ -5,7 +5,7 @@ import type { NormalizedModel } from '@libs/llm/byok-config';
 import { LLM } from '@libs/llm/llm';
 import type { ApplicationReport } from '../domain/application-report';
 import type { Analysis } from '../domain/scan-analyses';
-import { signInText } from '../domain/cloud-sign-in';
+import { signInReport } from '../domain/cloud-sign-in';
 import { guardReviewProse } from '../domain/advice-guard';
 import { idTokenNoteText } from '../domain/repository-checks';
 
@@ -31,13 +31,14 @@ function signInSentences(report: ApplicationReport) {
     >();
     for (const a of report.accounts ?? []) {
         if (a.status !== 'failed' || !a.signIn) continue;
-        const sentence = signInText(
-            a.cause ?? a.signIn,
-            a.error,
-            a.stage,
-            a.detail ?? a.signedWith?.detail,
-            a.signedWith?.issuer,
-        );
+        // The same text as the account row: one builder, one order.
+        const sentence = signInReport({
+            cause: a.cause ?? a.signIn,
+            error: a.error,
+            stage: a.stage,
+            detail: a.detail ?? a.signedWith?.detail,
+            signedWith: a.signedWith,
+        });
         sentences.set(label(a.name), {
             sentence,
             ...(a.signedWith?.issuer && { issuer: a.signedWith.issuer }),
@@ -49,6 +50,33 @@ function signInSentences(report: ApplicationReport) {
 
 /** A review.cloud that tells the reader to hand over credentials: Deep Scan signs in without any. */
 const SUPPLY_CREDENTIALS = /(supply|provide|enter).{0,20}credential/i;
+
+/** A model sentence that explains a refused sign-in on its own. */
+const SIGN_IN_CLAIM =
+    /sign-?in|identity provider|\bIAM\b|trust(s|ed)? (the|an|a|your)|Test connection|\bstack\b/i;
+
+/**
+ * The model's sentences about a refused sign-in are replaced by the recorded
+ * text, verbatim, the same lines the account row shows. A cloud line that
+ * says nothing about the sign-in is kept as it is.
+ */
+export function guardSignInReview(text: string, fixed: string[]): string {
+    const unique = [...new Set(fixed)];
+    const kept: string[] = [];
+    let replaced = false;
+    for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+        if (
+            SUPPLY_CREDENTIALS.test(sentence) ||
+            SIGN_IN_CLAIM.test(sentence)
+        ) {
+            replaced = true;
+            continue;
+        }
+        kept.push(sentence);
+    }
+    if (!replaced) return text;
+    return [...kept, ...unique].filter(Boolean).join(' ');
+}
 
 export type ChecksRun = {
     containerFiles: number;
@@ -400,10 +428,12 @@ export async function reviewInventory(
     if (
         'cloud' in review &&
         typeof review.cloud === 'string' &&
-        sentences.length &&
-        SUPPLY_CREDENTIALS.test(review.cloud)
+        sentences.length
     )
-        review.cloud = [...new Set(sentences.map((s) => s.sentence))].join(' ');
+        review.cloud = guardSignInReview(
+            review.cloud,
+            sentences.map((s) => s.sentence),
+        );
     if ('infrastructure' in review && typeof review.infrastructure === 'string')
         review.infrastructure = guardReviewOrders(
             guardInfrastructureReview(
