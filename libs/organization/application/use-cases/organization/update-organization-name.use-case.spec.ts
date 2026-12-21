@@ -1,4 +1,7 @@
-import { BadRequestException } from '@nestjs/common';
+import {
+    BadRequestException,
+    InternalServerErrorException,
+} from '@nestjs/common';
 
 import { UpdateOrganizationNameUseCase } from './update-organization-name.use-case';
 
@@ -50,6 +53,15 @@ describe('UpdateOrganizationNameUseCase', () => {
             expect(organizationService.update).not.toHaveBeenCalled();
         },
     );
+
+    it('fails, and reports nothing, when the save wrote no organization', async () => {
+        organizationService.update.mockResolvedValue(undefined);
+
+        await expect(
+            useCase().execute({ name: 'Acme' }),
+        ).rejects.toBeInstanceOf(InternalServerErrorException);
+        expect(telemetry.organizationUpdated).not.toHaveBeenCalled();
+    });
 
     it('lets a failed save reach the caller', async () => {
         const failure = new Error('db down');

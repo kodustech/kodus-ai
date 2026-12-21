@@ -1,4 +1,9 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+    BadRequestException,
+    Inject,
+    Injectable,
+    InternalServerErrorException,
+} from '@nestjs/common';
 import { REQUEST } from '@nestjs/core';
 
 import { IUseCase } from '@libs/core/domain/interfaces/use-case.interface';
@@ -48,19 +53,29 @@ export class UpdateOrganizationNameUseCase implements IUseCase {
             { name },
         );
 
+        // The repository answers a failed or empty update with undefined.
+        if (!organization?.uuid) {
+            this.logger.error({
+                message: 'Organization rename was not saved',
+                context: UpdateOrganizationNameUseCase.name,
+                metadata: { organizationId, userId: this.request.user.uuid },
+            });
+            throw new InternalServerErrorException(
+                'Could not rename the organization. Please try again.',
+            );
+        }
+
         this.logger.log({
             message: 'Organization renamed',
             context: UpdateOrganizationNameUseCase.name,
             metadata: { organizationId, userId: this.request.user.uuid },
         });
 
-        if (organization?.uuid) {
-            void this.telemetry.organizationUpdated({
-                organizationId: organization.uuid,
-                name: organization.name,
-                tenantName: organization.tenantName,
-            });
-        }
+        void this.telemetry.organizationUpdated({
+            organizationId: organization.uuid,
+            name: organization.name,
+            tenantName: organization.tenantName,
+        });
 
         return { name };
     }
