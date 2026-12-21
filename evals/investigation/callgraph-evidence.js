@@ -17,11 +17,14 @@ function xmlAttributes(source) {
     return attributes;
 }
 
-// The audit's own test classification, by path and name. kodus-graph does
-// not classify by path (it reads `is_test` from names, annotations and test
-// blocks), so these cover the common layouts: test directories, .NET
-// `X.Tests/` and Xcode `XTests/`, JS/TS `*.test.*`/`*.spec.*`, Go
-// `*_test.go`, Python `test_*.py`/`*_test.py` and Django's `tests.py`.
+// The audit's own test classification. kodus-graph marks a node `is_test`
+// by per-language rules (Go `Test*` in `*_test.go`, Python `test_*`, Swift,
+// Kotlin and Scala `test` anywhere in the path, Java/C#/Rust test
+// annotations) and ranks every caller from a file that holds a test node
+// as a test. The XML carries none of that, so these cover the common
+// layouts: test directories, .NET `X.Tests/` and Xcode `XTests/`, JS/TS
+// `*.test.*`/`*.spec.*`, Go `*_test.go`, Python `test_*.py`/`*_test.py` and
+// Django's `tests.py`.
 const TEST_FILE_PATTERNS = [
     /(?:^|\/)(?:__tests__|test|tests|spec)(?:\/|$)/i,
     /(?:^|\/)[^/]*Tests\//,
@@ -32,26 +35,30 @@ const TEST_FILE_PATTERNS = [
     /(?:^|\/)tests\.py$/,
 ];
 
-// Test functions by name: Python `test_*`, Go `Test*` (`TestMain` too).
-function isTestName(file, name) {
+// A Python `test_*` function. kodus-graph then treats every caller from its
+// file as a test, so the audit labels the whole file (see testFilesByName).
+function isPythonTestName(file, name) {
     const last = String(name || '')
         .split(/[.:]/)
         .pop();
-    if (/\.py$/.test(file)) {
-        return /^test_/.test(last);
-    }
-    if (/\.go$/.test(file)) {
-        return /^Test[A-Z_]/.test(last);
-    }
-    return false;
+    return /\.py$/.test(file) && /^test_/.test(last);
 }
 
 function isTestFile(file) {
     return TEST_FILE_PATTERNS.some((pattern) => pattern.test(file));
 }
 
-function isTestCaller(file, name) {
-    return isTestFile(file) || isTestName(file, name);
+/** Python files that hold a `test_*` caller anywhere in the graph. */
+function testFilesByName(changedFunctions) {
+    const files = new Set();
+    for (const changedFunction of changedFunctions) {
+        for (const caller of changedFunction.callers) {
+            if (isPythonTestName(caller.file, caller.name)) {
+                files.add(caller.file);
+            }
+        }
+    }
+    return files;
 }
 
 function numberAttribute(attributes, name) {
@@ -83,9 +90,6 @@ function relations(body, tag, includesLine) {
         if (confidence !== undefined) {
             relation.confidence = confidence;
         }
-        if (includesLine) {
-            relation.isTest = isTestCaller(attributes.file, attributes.name);
-        }
         items.push(relation);
     }
     return items;
@@ -114,6 +118,14 @@ function auditCallGraphEvidence(xml) {
             callers: relations(match[2], 'Caller', true),
             callees: relations(match[2], 'Callee', false),
         });
+    }
+
+    const namedTestFiles = testFilesByName(changedFunctions);
+    for (const changedFunction of changedFunctions) {
+        for (const caller of changedFunction.callers) {
+            caller.isTest =
+                isTestFile(caller.file) || namedTestFiles.has(caller.file);
+        }
     }
 
     const orderingViolations = [];
