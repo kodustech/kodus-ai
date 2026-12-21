@@ -27,6 +27,16 @@ const unmeasuredRecord = (reason: string) => ({
     reason,
 });
 
+// An unmeasured outcome writes only the fields it owns, so a verdict stored
+// meanwhile is never replaced.
+const unmeasuredFields = (reason: string) =>
+    Object.fromEntries(
+        Object.entries(unmeasuredRecord(reason)).map(([key, value]) => [
+            `implementationCheck.${key}`,
+            value,
+        ]),
+    );
+
 describe('SuggestionService.checkImplementedSuggestions', () => {
     let aiAnalysisService: { checkSuggestionImplementation: jest.Mock };
     let pullRequestService: {
@@ -359,7 +369,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(writesFor('s-1')).toEqual([
             [
                 's-1',
-                { implementationCheck: unmeasuredRecord('invalid_output') },
+                unmeasuredFields('invalid_output'),
                 org,
                 { returnDocument: false },
             ],
@@ -423,10 +433,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             expect(writesFor('s-1')).toEqual([
                 [
                     's-1',
-                    {
-                        implementationCheck:
-                            unmeasuredRecord('diff_unavailable'),
-                    },
+                    unmeasuredFields('diff_unavailable'),
                     org,
                     { returnDocument: false },
                 ],
@@ -732,7 +739,40 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         ).toBe(true);
     });
 
-    it('keeps the last decided verdict when a later check cannot decide', async () => {
+    it('replaces an unmeasured record stored as null whole, since it holds no verdict', async () => {
+        aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
+            verdicts: [],
+            unmeasured: [{ id: 's-1', reason: 'llm_error' }],
+        });
+        pullRequestService.updateSuggestion.mockRejectedValueOnce(
+            Object.assign(new Error('path not viable'), {
+                name: 'MongoServerError',
+                code: 28,
+            }),
+        );
+
+        await check(
+            [sent('s-1', 'app/a.rb', { implementationCheck: null })],
+            [{ filename: 'app/a.rb', patch: '@@ -1 +1 @@' }],
+        );
+
+        expect(writesFor('s-1')).toEqual([
+            [
+                's-1',
+                unmeasuredFields('llm_error'),
+                org,
+                { returnDocument: false },
+            ],
+            [
+                's-1',
+                { implementationCheck: unmeasuredRecord('llm_error') },
+                org,
+                { returnDocument: false },
+            ],
+        ]);
+    });
+
+    it('leaves the stored verdict alone when a later check cannot decide', async () => {
         aiAnalysisService.checkSuggestionImplementation.mockResolvedValue({
             verdicts: [],
             unmeasured: [{ id: 's-1', reason: 'llm_error' }],
@@ -754,12 +794,7 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
         expect(writesFor('s-1')).toEqual([
             [
                 's-1',
-                {
-                    implementationCheck: {
-                        ...unmeasuredRecord('llm_error'),
-                        verdict: ImplementationStatus.NOT_IMPLEMENTED,
-                    },
-                },
+                unmeasuredFields('llm_error'),
                 org,
                 { returnDocument: false },
             ],
@@ -1411,24 +1446,17 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
 
             expect(batchCalls()).toHaveLength(1);
             const [writes, , options] = batchCalls()[0];
-            expect(writes).toEqual(
-                expect.arrayContaining([
-                    {
-                        id: 'kept',
-                        set: {
-                            implementationCheck: decidedRecord(
-                                ImplementationStatus.NOT_IMPLEMENTED,
-                            ),
-                        },
+            expect(writes).toEqual([
+                {
+                    id: 'kept',
+                    set: {
+                        implementationCheck: decidedRecord(
+                            ImplementationStatus.NOT_IMPLEMENTED,
+                        ),
                     },
-                    {
-                        id: 'lost',
-                        set: {
-                            implementationCheck: unmeasuredRecord('llm_error'),
-                        },
-                    },
-                ]),
-            );
+                },
+                { id: 'lost', set: unmeasuredFields('llm_error') },
+            ]);
             expect(options.projection).toEqual([]);
         });
 
@@ -1456,18 +1484,108 @@ describe('SuggestionService.checkImplementedSuggestions', () => {
             expect(pullRequestService.updateSuggestion).not.toHaveBeenCalled();
             expect(batchCalls()).toHaveLength(2);
             const [locations] = batchCalls()[0];
-            expect(locations.map((w: any) => w.id)).toEqual(['g-1', 'g-2']);
-            expect(
-                locations[0].addToSet[
-                    'implementationCheck.implementedLocations'
-                ].length,
-            ).toBeGreaterThan(0);
+            const fixed = ['app/a.rb:1-2', 'app/b.rb:10-12'];
+            expect(locations).toEqual([
+                {
+                    id: 'g-1',
+                    addToSet: {
+                        'implementationCheck.implementedLocations': fixed,
+                    },
+                },
+                {
+                    id: 'g-2',
+                    addToSet: {
+                        'implementationCheck.implementedLocations': fixed,
+                    },
+                },
+            ]);
             const [records] = batchCalls()[1];
-            expect(records.map((w: any) => w.id)).toEqual(['g-1', 'g-2']);
-            expect(records[0].unset).toEqual(['implementationCheck.reason']);
-            expect(records[0].set['implementationCheck.outcome']).toBe(
-                'decided',
+            const record = (id: string) => ({
+                id,
+                // Nothing came back stored: the record is written only while
+                // no location is stored, the state it was decided from.
+                locationsSize: 0,
+                set: {
+                    'implementationCheck.checkedAt': expect.any(String),
+                    'implementationCheck.version': IMPLEMENTATION_CHECK_VERSION,
+                    'implementationCheck.outcome': 'decided',
+                    'implementationCheck.verdict':
+                        ImplementationStatus.IMPLEMENTED,
+                },
+                unset: ['implementationCheck.reason'],
+                raise: {
+                    status: ImplementationStatus.IMPLEMENTED,
+                    notIn: [ImplementationStatus.IMPLEMENTED],
+                    updatedAt: expect.any(String),
+                },
+            });
+            expect(records).toEqual([record('g-1'), record('g-2')]);
+        });
+
+        it('writes each group record only while the locations it was decided from are still what is stored', async () => {
+            answerAll(ImplementationStatus.IMPLEMENTED);
+            const group = sent('g-1', 'app/a.rb', {
+                relevantLinesStart: 1,
+                relevantLinesEnd: 2,
+                suggestionContent:
+                    'Escape the query.\n\n**Also found in:**\n- `app/b.rb:10-12`\n- `app/c.rb:3-4`',
+                existingCode: 'where(raw)',
+                improvedCode: 'where(sanitize(raw))',
+                alsoFoundIn: ['app/b.rb:10-12', 'app/c.rb:3-4'],
+            });
+            // The first write reads back three stored locations: the two this
+            // check fixed and one another check stored before it.
+            pullRequestService.updateSuggestionsOfPullRequest.mockImplementationOnce(
+                async () => ({
+                    files: [
+                        {
+                            suggestions: [
+                                {
+                                    id: 'g-1',
+                                    implementationCheck: {
+                                        implementedLocations: [
+                                            'app/a.rb:1-2',
+                                            'app/b.rb:10-12',
+                                            'app/c.rb:3-4',
+                                        ],
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                }),
             );
+
+            await check(
+                [group],
+                [
+                    { filename: 'app/a.rb', patch: '@@ a @@' },
+                    { filename: 'app/b.rb', patch: '@@ b @@' },
+                ],
+            );
+
+            const [records] = batchCalls()[1];
+            const checkedAt = records[0]?.set['implementationCheck.checkedAt'];
+            expect(records).toEqual([
+                {
+                    id: 'g-1',
+                    locationsSize: 3,
+                    set: {
+                        'implementationCheck.checkedAt': expect.any(String),
+                        'implementationCheck.version':
+                            IMPLEMENTATION_CHECK_VERSION,
+                        'implementationCheck.outcome': 'decided',
+                        'implementationCheck.verdict':
+                            ImplementationStatus.IMPLEMENTED,
+                    },
+                    unset: ['implementationCheck.reason'],
+                    raise: {
+                        status: ImplementationStatus.IMPLEMENTED,
+                        notIn: [ImplementationStatus.IMPLEMENTED],
+                        updatedAt: checkedAt,
+                    },
+                },
+            ]);
         });
 
         it('falls back to one write per suggestion when the single update cannot apply', async () => {

@@ -487,6 +487,15 @@ export class SuggestionService implements ISuggestionService {
                     value,
                 ]),
             ) as Partial<ISuggestion>;
+        const unmeasuredFields = (
+            reason: ImplementationCheckRecord['reason'],
+        ) =>
+            recordFields({
+                checkedAt,
+                version: IMPLEMENTATION_CHECK_VERSION,
+                outcome: 'unmeasured',
+                reason,
+            });
         const LOCATIONS_FIELD = 'implementationCheck.implementedLocations';
         const groupVerdicts: typeof verdicts = [];
         const groupUnmeasured: typeof unmeasured = [];
@@ -563,14 +572,16 @@ export class SuggestionService implements ISuggestionService {
             const decided: typeof verdicts = [];
             const undecided: typeof unmeasured = [];
             for (const group of groupChecks) {
-                const status = decideGroup(
-                    group,
-                    storedLocations.get(group.id) ?? [],
-                );
+                const locations = storedLocations.get(group.id) ?? [];
+                const status = decideGroup(group, locations);
+                // Locations only grow: if another check added some since they
+                // were read, the record is its to write, not this stale one.
+                const locationsSize = locations.length;
                 if (!status) {
                     undecided.push({ id: group.id, reason: group.reason });
                     batch.push({
                         id: group.id,
+                        locationsSize,
                         set: recordFields({
                             checkedAt,
                             version: IMPLEMENTATION_CHECK_VERSION,
@@ -583,6 +594,7 @@ export class SuggestionService implements ISuggestionService {
                 decided.push({ id: group.id, status });
                 batch.push({
                     id: group.id,
+                    locationsSize,
                     set: recordFields({
                         checkedAt,
                         version: IMPLEMENTATION_CHECK_VERSION,
@@ -607,20 +619,10 @@ export class SuggestionService implements ISuggestionService {
                     ...raiseOf(id, status),
                 });
             }
+            // Only the fields this outcome owns: the stored verdict stays
+            // whatever it is now, even if another check wrote it meanwhile.
             for (const { id, reason } of unmeasured) {
-                const last = byId.get(id)?.implementationCheck?.verdict;
-                batch.push({
-                    id,
-                    set: {
-                        implementationCheck: {
-                            checkedAt,
-                            version: IMPLEMENTATION_CHECK_VERSION,
-                            outcome: 'unmeasured',
-                            reason,
-                            ...(last ? { verdict: last } : {}),
-                        },
-                    },
-                });
+                batch.push({ id, set: unmeasuredFields(reason) });
             }
 
             const raising = batch.filter(
@@ -812,17 +814,27 @@ export class SuggestionService implements ISuggestionService {
                     }),
                 ),
                 ...unmeasured.map(({ id, reason }) =>
-                    writes(() => {
-                        const last = byId.get(id)?.implementationCheck?.verdict;
-                        return write(id, {
-                            implementationCheck: {
-                                checkedAt,
-                                version: IMPLEMENTATION_CHECK_VERSION,
-                                outcome: 'unmeasured',
-                                reason,
-                                ...(last ? { verdict: last } : {}),
-                            },
-                        });
+                    writes(async () => {
+                        try {
+                            await write(id, unmeasuredFields(reason));
+                        } catch (error) {
+                            if (
+                                (error as { code?: number })?.code !==
+                                MONGO_PATH_NOT_VIABLE
+                            ) {
+                                throw error;
+                            }
+                            // A record stored as null holds no verdict to
+                            // keep: it is replaced whole.
+                            await write(id, {
+                                implementationCheck: {
+                                    checkedAt,
+                                    version: IMPLEMENTATION_CHECK_VERSION,
+                                    outcome: 'unmeasured',
+                                    reason,
+                                },
+                            });
+                        }
                     }),
                 ),
             ]);

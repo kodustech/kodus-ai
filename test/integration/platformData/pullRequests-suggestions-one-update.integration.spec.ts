@@ -33,6 +33,7 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
         let model: Model<PullRequestsModel>;
         let module: TestingModule;
         const ORG = 'test-org-one-update-' + Date.now();
+        const OTHER_ORG = ORG + '-other';
 
         // Every kind of write the check makes, over K suggestions: whole
         // records, grouped records field by field, raises, a raise the
@@ -85,7 +86,7 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
                 }
             });
 
-        const seed = async (number: number) => {
+        const seed = async (number: number, organizationId = ORG) => {
             const suggestion = (i: number) => ({
                 id: `s-${i}`,
                 implementationStatus:
@@ -107,7 +108,7 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
             // A file with no suggestions array must not fail the update.
             files.push({ path: 'app/empty.rb' } as any);
             const { insertedId } = await model.collection.insertOne({
-                organizationId: ORG,
+                organizationId,
                 number,
                 status: 'open',
                 repository: { id: 'repo-1', name: 'api' },
@@ -139,7 +140,9 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
         });
 
         afterAll(async () => {
-            await model.deleteMany({ organizationId: ORG });
+            await model.deleteMany({
+                organizationId: { $in: [ORG, OTHER_ORG] },
+            });
             await module.close();
         });
 
@@ -180,6 +183,21 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
             }
 
             const batchId = await seed(2);
+            // Same suggestion ids in a sibling PR of the org and in a PR of
+            // another org: the write must reach neither.
+            await seed(4);
+            await seed(2, OTHER_ORG);
+            const untouched = async () => [
+                await model.collection.findOne({
+                    organizationId: ORG,
+                    number: 4,
+                }),
+                await model.collection.findOne({
+                    organizationId: OTHER_ORG,
+                    number: 2,
+                }),
+            ];
+            const untouchedBefore = await untouched();
             const spy = jest.spyOn(model, 'findOneAndUpdate');
             const written = await repository.updateSuggestionsOfPullRequest(
                 writes,
@@ -196,6 +214,7 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
             expect(spy).toHaveBeenCalledTimes(1);
             spy.mockRestore();
 
+            expect(await untouched()).toEqual(untouchedBefore);
             expect(await suggestionsOf(2)).toEqual(await suggestionsOf(1));
             const after = await suggestionsOf(2);
             expect(after[6].implementationStatus).toBe(
@@ -246,13 +265,124 @@ const LOCATIONS = 'implementationCheck.implementedLocations';
 
             expect(spy).not.toHaveBeenCalled();
             spy.mockRestore();
-            expect(read).not.toBeNull();
+            expect(read?.uuid).toBe(id);
+            // Only the projected ids, in the stored order; the file with no
+            // suggestions comes back empty.
+            expect(read?.files).toEqual([
+                ...Array.from({ length: 10 }, (_, f) => ({
+                    suggestions: Array.from({ length: K / 10 }, (_, j) => ({
+                        id: `s-${f * (K / 10) + j}`,
+                    })),
+                })),
+                {},
+            ]);
             expect(
                 await model.collection.findOne({
                     number: 3,
                     organizationId: ORG,
                 }),
             ).toEqual(before);
+        });
+
+        it('writes a grouped record only while the locations it was decided from are what is stored', async () => {
+            const org = { organizationId: ORG, teamId: 'team-1' };
+            const id = await seed(5);
+            // s-2 has no record at all yet.
+            await model.collection.updateOne(
+                { organizationId: ORG, number: 5 },
+                {
+                    $unset: {
+                        'files.$[f].suggestions.$[s].implementationCheck': '',
+                    },
+                },
+                {
+                    arrayFilters: [
+                        { 'f.suggestions.id': 's-2' },
+                        { 's.id': 's-2' },
+                    ],
+                },
+            );
+            // Another check stores a location of s-1 after this one read one.
+            await repository.updateSuggestion('s-1', {}, org, {
+                pullRequestId: id,
+                addToSet: { [LOCATIONS]: ['c.rb:3-4'] },
+            });
+            const record = (i: number, locationsSize: number) => ({
+                id: `s-${i}`,
+                locationsSize,
+                set: {
+                    'implementationCheck.checkedAt': AT,
+                    'implementationCheck.outcome': 'decided',
+                    'implementationCheck.verdict':
+                        ImplementationStatus.PARTIALLY_IMPLEMENTED,
+                },
+            });
+
+            await repository.updateSuggestionsOfPullRequest(
+                [record(0, 1), record(1, 1), record(2, 0)],
+                org,
+                { pullRequestId: id },
+            );
+
+            const after = await suggestionsOf(5);
+            expect(after[0].implementationCheck).toEqual({
+                reason: 'omitted',
+                implementedLocations: ['a.rb:1-2'],
+                checkedAt: AT,
+                outcome: 'decided',
+                verdict: ImplementationStatus.PARTIALLY_IMPLEMENTED,
+            });
+            // Decided from one location while two are stored: left to the
+            // check that stored the second.
+            expect(after[1].implementationCheck).toEqual({
+                reason: 'omitted',
+                implementedLocations: ['a.rb:1-2', 'c.rb:3-4'],
+            });
+            expect(after[2].implementationCheck).toEqual({
+                checkedAt: AT,
+                outcome: 'decided',
+                verdict: ImplementationStatus.PARTIALLY_IMPLEMENTED,
+            });
+        });
+
+        it('keeps a verdict stored meanwhile when it records an unmeasured outcome', async () => {
+            const org = { organizationId: ORG, teamId: 'team-1' };
+            const id = await seed(6);
+            // Another check decides s-0 after this one read it.
+            await repository.updateSuggestion(
+                's-0',
+                {
+                    'implementationCheck.verdict':
+                        ImplementationStatus.IMPLEMENTED,
+                } as any,
+                org,
+                { pullRequestId: id },
+            );
+
+            await repository.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-0',
+                        set: {
+                            'implementationCheck.checkedAt': AT,
+                            'implementationCheck.version': 1,
+                            'implementationCheck.outcome': 'unmeasured',
+                            'implementationCheck.reason': 'llm_error',
+                        },
+                    },
+                ],
+                org,
+                { pullRequestId: id },
+            );
+
+            expect((await suggestionsOf(6))[0].implementationCheck).toEqual({
+                reason: 'llm_error',
+                implementedLocations: ['a.rb:1-2'],
+                verdict: ImplementationStatus.IMPLEMENTED,
+                checkedAt: AT,
+                version: 1,
+                outcome: 'unmeasured',
+            });
         });
     },
 );

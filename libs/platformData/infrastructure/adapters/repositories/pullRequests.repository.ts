@@ -3405,7 +3405,23 @@ export class PullRequestsRepository implements IPullRequestsRepository {
                 $addToSet[own(key)] = { $each: values };
                 used = true;
             }
-            if (used) arrayFilters.push({ [`s${i}.id`]: write.id });
+            if (used) {
+                const locations = `s${i}.implementationCheck.implementedLocations`;
+                const size = write.locationsSize;
+                arrayFilters.push({
+                    [`s${i}.id`]: write.id,
+                    ...(size === undefined
+                        ? {}
+                        : size > 0
+                          ? { [locations]: { $size: size } }
+                          : {
+                                $or: [
+                                    { [locations]: { $size: 0 } },
+                                    { [locations]: { $exists: false } },
+                                ],
+                            }),
+                });
+            }
             if (write.raise) {
                 const raise = at(`r${i}`);
                 $set[raise('implementationStatus')] = write.raise.status;

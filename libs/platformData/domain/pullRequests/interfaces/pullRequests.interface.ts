@@ -418,6 +418,13 @@ export type SuggestionWrite = {
     /** Values added, each once, to array fields of the suggestion (dotted paths). */
     addToSet?: Record<string, string[]>;
     /**
+     * Writes `set`, `unset` and `addToSet` only while the suggestion still
+     * stores this many `implementationCheck.implementedLocations` (0 also
+     * matches none stored). Locations only grow, so a write decided from
+     * fewer than are stored now is dropped. Does not apply to `raise`.
+     */
+    locationsSize?: number;
+    /**
      * Sets `implementationStatus` and `updatedAt` only while the stored status
      * is none of `notIn`; the rest of the write applies either way.
      */

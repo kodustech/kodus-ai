@@ -1429,10 +1429,15 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
     // changes nothing must not be sent.
     describe('updateSuggestion without a change', () => {
         let findOne: jest.Mock;
+        let lean: jest.Mock;
         beforeEach(() => {
-            findOne = jest.fn().mockReturnValue({
-                lean: () => ({ exec: async () => ({ _id: 'pr-1' }) }),
+            lean = jest.fn().mockReturnValue({
+                exec: async () => ({
+                    _id: 'pr-1',
+                    files: [{ suggestions: [{ id: 's-1' }] }],
+                }),
             });
+            findOne = jest.fn().mockReturnValue({ lean });
             model.findOne = findOne;
         });
 
@@ -1444,11 +1449,16 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
 
             expect(findOneAndUpdate).not.toHaveBeenCalled();
             expect(findOne).toHaveBeenCalledTimes(1);
-            expect(findOne.mock.calls[0][0].organizationId).toBe(ORG.organizationId);
-            expect(findOne.mock.calls[0][1]).toEqual({
-                'files.suggestions.id': 1,
-            });
-            expect(found).not.toBeNull();
+            expect(findOne).toHaveBeenCalledWith(
+                {
+                    'files.suggestions': { $elemMatch: { id: 's-1' } },
+                    'organizationId': ORG.organizationId,
+                },
+                { 'files.suggestions.id': 1 },
+            );
+            expect(lean).toHaveBeenCalledTimes(1);
+            expect(found?.uuid).toBe('pr-1');
+            expect(found?.files).toEqual([{ suggestions: [{ id: 's-1' }] }]);
         });
 
         it('drops an empty addition from a write that changes something', async () => {
@@ -1550,12 +1560,16 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
         });
 
         it('reads instead of writing when every addition is empty', async () => {
-            const findOne = jest.fn().mockReturnValue({
-                lean: () => ({ exec: async () => null }),
+            const lean = jest.fn().mockReturnValue({
+                exec: async () => ({
+                    _id: PR_ID,
+                    files: [{ suggestions: [{ id: 's-1' }] }],
+                }),
             });
+            const findOne = jest.fn().mockReturnValue({ lean });
             model.findOne = findOne;
 
-            await repo.updateSuggestionsOfPullRequest(
+            const found = await repo.updateSuggestionsOfPullRequest(
                 [
                     {
                         id: 's-1',
@@ -1573,6 +1587,67 @@ describe('PullRequestsRepository — multi-tenant filter coverage', () => {
 
             expect(findOneAndUpdate).not.toHaveBeenCalled();
             expect(findOne).toHaveBeenCalledTimes(1);
+            expect(findOne).toHaveBeenCalledWith(
+                {
+                    '_id': PR_ID,
+                    'files.suggestions.id': { $in: ['s-1'] },
+                    'organizationId': ORG.organizationId,
+                },
+                { 'files.suggestions.id': 1 },
+            );
+            expect(lean).toHaveBeenCalledTimes(1);
+            expect(found?.uuid).toBe(PR_ID);
+            expect(found?.files).toEqual([{ suggestions: [{ id: 's-1' }] }]);
+        });
+
+        it('writes a record only while its stored locations are the ones it was decided from', async () => {
+            await repo.updateSuggestionsOfPullRequest(
+                [
+                    {
+                        id: 's-1',
+                        locationsSize: 2,
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                    {
+                        id: 's-2',
+                        locationsSize: 0,
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                    {
+                        id: 's-3',
+                        set: { 'implementationCheck.outcome': 'decided' },
+                    },
+                ],
+                ORG,
+                { pullRequestId: PR_ID },
+            );
+
+            const [, , options] = findOneAndUpdate.mock.calls[0];
+            expect(options.arrayFilters).toEqual([
+                { 'file.suggestions.id': { $in: ['s-1', 's-2', 's-3'] } },
+                {
+                    's0.id': 's-1',
+                    's0.implementationCheck.implementedLocations': {
+                        $size: 2,
+                    },
+                },
+                {
+                    's1.id': 's-2',
+                    '$or': [
+                        {
+                            's1.implementationCheck.implementedLocations': {
+                                $size: 0,
+                            },
+                        },
+                        {
+                            's1.implementationCheck.implementedLocations': {
+                                $exists: false,
+                            },
+                        },
+                    ],
+                },
+                { 's2.id': 's-3' },
+            ]);
         });
     });
 });
