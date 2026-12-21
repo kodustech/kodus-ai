@@ -81,6 +81,8 @@ const DECLINED_CAUSE_REASON: Record<
         "No test for this file: the request that reaches it needs a login and Kody had no Header / Token test account it could use for it. Add or check one under Test Accounts & Auth on the environment page (email and password accounts sign in Flows, not probes).",
     port_not_target:
         "No test for this file: Kody judged it is served on a port the environment's recipe does not expose. Check which port serves it and that it is listed under services.expose in the recipe, then run again.",
+    job_only:
+        "No test for this file: only a queue, a webhook, a scheduled job or an LLM call reaches it, and the environment turns those off. Check it by hand, or through the request that enqueues it.",
     other: "No test for this file: Kody could not test it.",
 };
 

@@ -211,9 +211,11 @@ const MAX_UNREACHABLE = 8;
  * Why the planner left an entry point or file without a probe, as a closed word (its `cannotProve` text stays for the
  * comment). Only `no_request_reaches` may let a Run's check be neutral (run-state.ts onlyUnreachableLeft); a missing
  * cause never does. could_not_trace: it searched and found no route; needs_login: the environment declares no test
- * login or credential; port_not_target: a service on a port no target covers; other: anything else.
+ * login or credential; port_not_target: a service on a port no target covers; job_only: only a queue consumer, a
+ * webhook, a scheduled job or an LLM call reaches it, and the environment turns those off (a test account cannot
+ * help); other: anything else.
  */
-export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'other'] as const;
+export const CANNOT_PROVE_CAUSES = ['no_request_reaches', 'could_not_trace', 'needs_login', 'port_not_target', 'job_only', 'other'] as const;
 export type CannotProveCause = (typeof CANNOT_PROVE_CAUSES)[number];
 export interface DeclinedCause {
     entryPoint: string;

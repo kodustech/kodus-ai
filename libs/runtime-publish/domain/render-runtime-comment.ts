@@ -396,6 +396,8 @@ const NO_PROBE_FIX: Record<NoProbeCause, string> = {
 const DECLINED_FIX: Partial<Record<CannotProveCause, string>> = {
     needs_login: "Add or check the Header / Token test account for the route, then run again",
     port_not_target: "Check which port serves it and that it is listed under `services.expose` in the environment's recipe, then run again",
+    // A test account or a rerun changes nothing here: the generic fix would send the developer the wrong way.
+    job_only: 'Check it by hand, or through the request that enqueues it',
 };
 
 /** What would make an entry testable, per group; absent when its why already says it. */

@@ -350,6 +350,14 @@ describe('a probe whose labels were written inside it', () => {
 describe('the closed cause of a cannotProve entry', () => {
     const scoped = { mapped: ['POST /orders'], unmappedFiles: ['scripts/grants.sql'] };
 
+    it('keeps job_only, the cause for code only a queue, webhook, scheduled job or LLM call reaches', () => {
+        const plan = checkPlanSubmission(
+            { probes: [], cannotProve: ['POST /orders: only the queue consumer runs it'], cannotProveCauses: [{ entryPoint: 'POST /orders', cause: 'job_only' }] },
+            scoped,
+        );
+        expect(plan.declinedCauses).toEqual([{ entryPoint: 'POST /orders', cause: 'job_only' }]);
+    });
+
     it('keeps a known cause for an entry point or unmapped file of the diff, once each (any cause but no_request_reaches wins), and drops anything else', () => {
         const plan = checkPlanSubmission(
             {
