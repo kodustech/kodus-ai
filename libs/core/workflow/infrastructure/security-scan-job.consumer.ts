@@ -19,6 +19,7 @@ import { WORKFLOW_JOB_QUEUE_ARGUMENTS } from './workflow-queue-arguments';
 import {
     isSliceChildNonZeroExit,
     isSliceChildPreemptedExit,
+    isSliceHostLostExit,
     runSecurityScanSliceChild,
 } from './security-scan-slice.runner';
 import {
@@ -125,6 +126,10 @@ export class SecurityScanJobConsumer extends WorkflowJobConsumerBase {
         }
         if (isSliceChildPreemptedExit(error)) {
             throw this.sliceAbortedError(abortReason ?? 'child preempted');
+        }
+        // The host died under it: the scan goes on from its last unit.
+        if (isSliceHostLostExit(error)) {
+            throw this.sliceAbortedError(abortReason ?? 'slice host lost');
         }
         await this.failJobIfStillProcessing(jobId, error);
         throw error;

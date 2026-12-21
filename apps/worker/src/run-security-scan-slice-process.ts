@@ -1,3 +1,5 @@
+import { getHeapStatistics } from 'v8';
+
 import { createLogger } from '@libs/core/log/logger';
 import {
     isSlicePreemptedError,
@@ -39,6 +41,8 @@ export function runSecurityScanSliceHost(
     options?: {
         process?: SliceHostProcess;
         onError?: (error: Error, jobId: string) => void;
+        /** How often the host tells the parent its heap; 0 turns it off. */
+        heapReportMs?: number;
     },
 ): Promise<number> {
     const proc = options?.process ?? (process as unknown as SliceHostProcess);
@@ -50,9 +54,30 @@ export function runSecurityScanSliceHost(
 
     return new Promise<number>((resolveExit) => {
         let closed = false;
+        // The parent admits a slice only where the heap has room, and
+        // replaces a host that grew too much.
+        const reportHeap = () => {
+            const heap = getHeapStatistics();
+            try {
+                proc.send?.({
+                    type: 'heap',
+                    used: heap.used_heap_size,
+                    limit: heap.heap_size_limit,
+                });
+            } catch {
+                // The parent is gone; the host stops on disconnect.
+            }
+        };
+        const heapReportMs = options?.heapReportMs ?? 5_000;
+        const heapTimer =
+            heapReportMs > 0
+                ? setInterval(reportHeap, heapReportMs)
+                : undefined;
+        heapTimer?.unref();
         const closeWhenIdle = () => {
             if (!stopping || running.size > 0 || closed) return;
             closed = true;
+            clearInterval(heapTimer);
             proc.removeAllListeners('message');
             void closeQuietly(appContext).then(() => resolveExit(0));
         };
@@ -90,6 +115,7 @@ export function runSecurityScanSliceHost(
                 running.delete(runId);
             }
             reply(runId, code);
+            reportHeap();
             closeWhenIdle();
         };
 
