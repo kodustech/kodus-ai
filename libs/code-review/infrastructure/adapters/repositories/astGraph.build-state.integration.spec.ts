@@ -14,6 +14,7 @@ import { WorkflowType } from '@libs/core/workflow/domain/enums/workflow-type.enu
 import { WorkflowJobModel } from '@libs/core/workflow/infrastructure/repositories/schemas/workflow-job.model';
 
 import { GraphIndexerService } from '../services/graph/graph-indexer.service';
+import { KODUS_GRAPH_VERSION } from '../services/graph/kodus-graph-cli';
 import { RepositoryService } from '../services/repository.service';
 import { AstGraphRepository, GraphNodeJson } from './astGraph.repository';
 import { RepositoryRepository } from './repository.repository';
@@ -346,6 +347,12 @@ function node(name: string): GraphNodeJson {
                 astGraphSha: commits[0],
                 astGraphMergedDuringBuild: null,
             });
+            expect(
+                await db.getRepository(RepositoryModel).findOneOrFail({
+                    where: { uuid: repoId },
+                    select: { astGraphParserVersion: true },
+                }),
+            ).toEqual({ astGraphParserVersion: KODUS_GRAPH_VERSION });
 
             // Once READY, a merge takes the normal incremental path again.
             expect(await merge(commits[2])).toMatchObject({

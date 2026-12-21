@@ -1,4 +1,5 @@
 import { AstGraphStatus } from '@libs/code-review/infrastructure/adapters/repositories/schemas/repository.model';
+import { KODUS_GRAPH_VERSION } from '@libs/code-review/infrastructure/adapters/services/graph/kodus-graph-cli';
 import { PlatformType } from '@libs/core/domain/enums/platform-type.enum';
 import { HandlerType } from '@libs/core/workflow/domain/enums/handler-type.enum';
 import { JobStatus } from '@libs/core/workflow/domain/enums/job-status.enum';
@@ -17,6 +18,7 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
         fullName: 'org/repo',
         platform: PlatformType.GITHUB,
         astGraphStatus: AstGraphStatus.READY,
+        astGraphParserVersion: KODUS_GRAPH_VERSION as string | null,
     };
     const input = {
         prNumber: 7,
@@ -28,11 +30,11 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
         organizationAndTeamData: { organizationId: 'org', teamId: 'team' },
     };
 
-    function useCase(pending: unknown[]) {
+    function useCase(pending: unknown[], stored = repo) {
         const enqueue = jest.fn().mockResolvedValue('job-new');
         const findMany = jest.fn().mockResolvedValue({ data: pending });
         const subject = new EnqueueAstGraphUpdateOnMergedUseCase(
-            { findByExternalId: jest.fn().mockResolvedValue(repo) } as never,
+            { findByExternalId: jest.fn().mockResolvedValue(stored) } as never,
             { enqueue } as never,
             {
                 getFilesByPullRequestId: jest
@@ -107,5 +109,53 @@ describe('EnqueueAstGraphUpdateOnMergedUseCase', () => {
             retryCount: 0,
             maxRetries: 3,
         });
+    });
+    it.each([
+        ['recorded no parser version', null],
+        ['was built by another parser version', '0.3.0'],
+    ])(
+        'rebuilds the whole graph when it %s',
+        async (_case, astGraphParserVersion) => {
+            const { subject, enqueue, findMany } = useCase([], {
+                ...repo,
+                astGraphParserVersion,
+            });
+
+            const result = await subject.execute(input);
+
+            expect(result).toEqual({
+                enqueued: true,
+                jobType: 'full-rebuild',
+                jobId: 'job-new',
+                filesCount: 1,
+            });
+            expect(enqueue).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    correlationId: 'repo-1',
+                    workflowType: WorkflowType.AST_GRAPH_BUILD,
+                }),
+            );
+            expect(findMany).toHaveBeenCalledWith({
+                status: JobStatus.PENDING,
+                workflowType: WorkflowType.AST_GRAPH_BUILD,
+                correlationId: 'repo-1',
+                limit: 1,
+            });
+        },
+    );
+
+    it('does not queue a second rebuild while one has not started', async () => {
+        const { subject, enqueue } = useCase(
+            [{ id: 'job-queued', createdAt: new Date() }],
+            { ...repo, astGraphParserVersion: '0.3.0' },
+        );
+
+        const result = await subject.execute(input);
+
+        expect(result).toEqual({
+            enqueued: false,
+            reason: 'a full rebuild for this repository is already queued',
+        });
+        expect(enqueue).not.toHaveBeenCalled();
     });
 });
